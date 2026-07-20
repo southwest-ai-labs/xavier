@@ -1,0 +1,31 @@
+                       GNU AFFERO GENERAL PUBLIC LICENSE
+                          Version 3, 19 November 2007
+
+    Copyright (C) 2026 SouthWest AI Labs (SWAL)
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as published
+    by the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+### Commercial License
+
+Xavier is also available under a Commercial License for organizations that
+need proprietary integration, private mesh networks without source disclosure,
+or enterprise features (advanced-rrf, enterprise-embeddings, etc.).
+
+See COMMERCIAL_LICENSE.md for pricing and terms. Contact iberi22 for inquiries.
+
+### Xavier Mesh License
+
+The Mesh, Data Commons, and Governance features are governed by the
+Xavier Mesh License v1.0 (LICENSE-MESH) in addition to the AGPL v3.
+Use of these features requires acceptance of the Mesh License.
