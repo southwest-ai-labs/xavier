@@ -1,0 +1,1263 @@
+//! CLI command enums and subcommand definitions
+//!
+//! This module defines the [`Command`] enum and all related subcommand enums
+//! used for parsing CLI arguments via clap.
+
+use clap::Subcommand;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+/// Global HTTP client shared across all CLI commands
+pub static CLI_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent(concat!("xavier-cli/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("failed to build HTTP client")
+});
+
+/// Longer timeout for code-graph operations (scan/index/dump can exceed 30s).
+pub static CODE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .user_agent(concat!("xavier-cli/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("failed to build code HTTP client")
+});
+
+/// Top-level CLI commands for Xavier.
+///
+/// Each variant maps to a distinct subcommand exposed to the user.
+#[derive(Subcommand, Debug, Clone)]
+pub enum Command {
+    /// Start Xavier HTTP server
+    Http {
+        /// Port for the main HTTP API (default: settings/XAVIER_PORT, fallback 8006)
+        port: Option<u16>,
+        /// Port for the MCP HTTP+SSE server (default: 8100; set to 0 to disable)
+        #[arg(long)]
+        mcp_port: Option<u16>,
+    },
+    /// Start Xavier MCP-stdio server
+    Mcp,
+    /// Search memories
+    Search {
+        query: String,
+        limit: Option<usize>,
+        #[arg(short = 'n', long)]
+        max_results: Option<usize>,
+        #[arg(long)]
+        cluster: Vec<String>,
+        #[arg(long)]
+        level: Vec<String>,
+        /// Allow offline local fallback even when the server returns 401/403
+        #[arg(long)]
+        offline_ok: bool,
+    },
+    /// Interactive or direct conversational chat with Xavier memory synthesis
+    Chat {
+        /// Optional prompt or question. If omitted or with -i, starts interactive REPL mode.
+        prompt: Option<String>,
+        /// Agent or caller identifier (e.g. jules, hermes, antigravity, user)
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Force interactive REPL mode
+        #[arg(short, long)]
+        interactive: bool,
+        /// Output in JSON format for automated agent consumption
+        #[arg(long)]
+        json: bool,
+        /// Maximum number of contextual memory fragments to retrieve
+        #[arg(short, long, default_value_t = 5)]
+        limit: usize,
+        /// Override LLM model (e.g. qwen3-coder, openrouter/auto, etc.)
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+    /// Ask a question to Xavier with memory retrieval (alias for chat)
+    Ask {
+        /// Question to ask
+        prompt: String,
+        /// Agent or caller identifier
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+        /// Maximum number of contextual memory fragments to retrieve
+        #[arg(short, long, default_value_t = 5)]
+        limit: usize,
+        /// Override LLM model
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+    /// Add a memory
+    Add {
+        content: String,
+        title: Option<String>,
+        /// Memory type: episodic, semantic, procedural, fact, decision, etc.
+        #[arg(short, long)]
+        kind: Option<String>,
+        #[arg(long)]
+        cluster: Option<String>,
+        #[arg(long)]
+        level: Option<String>,
+        #[arg(long)]
+        relation: Option<String>,
+    },
+    /// Recall memories with score-based display
+    Recall {
+        query: String,
+        #[arg(short, long, default_value_t = 10)]
+        limit: usize,
+        /// Allow offline local fallback even when the server returns 401/403
+        #[arg(long)]
+        offline_ok: bool,
+    },
+    /// Export structured context pack (.xcp) for LLMs
+    ExportPack {
+        #[arg(short, long)]
+        topic: String,
+        #[arg(short, long, default_value_t = 3)]
+        max_level: usize,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Show statistics
+    Stats {
+        /// Allow offline local fallback even when the server returns 401/403
+        #[arg(long)]
+        offline_ok: bool,
+    },
+    /// Re-index all memories missing embeddings
+    Reindex,
+    /// Query Xavier code graph
+    Code {
+        #[command(subcommand)]
+        cmd: CodeCommand,
+    },
+    /// Save current session context to Xavier
+    SessionSave { session_id: String, content: String },
+    /// Spawn multiple agents with provider routing
+    Spawn {
+        #[arg(long, default_value_t = 1)]
+        count: usize,
+        #[arg(short, long)]
+        provider: Vec<String>,
+        #[arg(short, long)]
+        model: Vec<String>,
+        #[arg(short, long = "skill")]
+        skills: Vec<String>,
+        #[arg(short = 'x', long)]
+        context: Vec<String>,
+        #[arg(short, long)]
+        task: Option<String>,
+    },
+    /// Launch parallel agents with a swarm configuration file (JSON)
+    Swarm {
+        #[arg(short, long)]
+        config: PathBuf,
+        #[arg(short, long, default_value_t = 4)]
+        parallel: usize,
+    },
+    /// Batch spawn agents with provider/model routing
+    MultiSpawn {
+        #[arg(long, default_value_t = 10)]
+        agents: usize,
+        #[arg(long, default_value_t = 4)]
+        batch: usize,
+        #[arg(short, long)]
+        provider: Vec<String>,
+        #[arg(short, long)]
+        model: Vec<String>,
+        #[arg(short, long)]
+        skills: Vec<String>,
+        #[arg(short, long)]
+        task: Option<String>,
+    },
+    /// Subcomando para gestionar Chronicle
+    Chronicle {
+        #[command(subcommand)]
+        cmd: xavier::chronicle::cli::ChronicleCommand,
+    },
+    /// Manage ephemeral secrets (Clavis)
+    Secrets {
+        #[command(subcommand)]
+        cmd: SecretsCommand,
+    },
+    /// Manage the hardware vault
+    Vault {
+        #[command(subcommand)]
+        cmd: VaultCommand,
+    },
+    /// Manage provider usage and rate limits
+    Usage {
+        #[command(subcommand)]
+        cmd: UsageCommand,
+    },
+    /// Show API usage and account balance
+    Billing,
+    /// List and synchronize Xavier tasks
+    Tasks {
+        #[command(subcommand)]
+        cmd: TasksCommand,
+    },
+    /// Run Xavier system verification
+    Verify {
+        #[command(subcommand)]
+        cmd: VerifyCommand,
+    },
+    /// Generate authentication tokens
+    Token {
+        #[command(subcommand)]
+        cmd: TokenCommand,
+    },
+    /// Show API quotas and limits for providers
+    Quota,
+    /// Manage LLM providers and hot-switching
+    Provider {
+        #[command(subcommand)]
+        cmd: ProviderCommand,
+    },
+    /// Run interactive system detection and setup
+    Setup {
+        /// Run 100% local guided flow (Ollama)
+        #[arg(long)]
+        local: bool,
+    },
+
+    /// Diagnose local-first health (Ollama, models, DB, config, vector store)
+    #[command(name = "doctor")]
+    Doctor {
+        /// Output format: table (default), json, markdown
+        #[arg(long, default_value = "table")]
+        format: String,
+        /// Include soft/warning checks in output
+        #[arg(long, default_value_t = false)]
+        verbose: bool,
+    },
+
+    /// Manage Xavier Data Commons and fine-tuning readiness
+    DataCommons {
+        #[command(subcommand)]
+        cmd: DataCommonsCommand,
+    },
+
+    /// Manage Xavier Governance (DAO, Voting, Council)
+    Governance {
+        #[command(subcommand)]
+        command: GovernanceCommand,
+    },
+    /// Manage XP wallet and tokenomics [SKELETON — decisions pending]
+    Wallet {
+        #[command(subcommand)]
+        cmd: WalletCommand,
+    },
+
+    /// Manage Xavier sessions
+    Session {
+        #[command(subcommand)]
+        cmd: SessionCommand,
+    },
+
+    /// Manage Xavier Mesh P2P connections
+    Mesh {
+        #[command(subcommand)]
+        cmd: MeshCommand,
+    },
+
+    /// SWAL node identity — create / recover / status / Polygon anchors (login F0–F2)
+    Node {
+        #[command(subcommand)]
+        cmd: NodeCommand,
+    },
+
+    /// SWAL node provisioning (BaaS and SSH/VPS nodes)
+    Nodes {
+        #[command(subcommand)]
+        cmd: NodesCommand,
+    },
+
+    /// Export memories to JSON
+    Export {
+        /// Export only public memories (exclude is_private: true)
+        #[arg(long)]
+        public: bool,
+        /// Output file path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Limit the number of exported memories
+        #[arg(short, long)]
+        limit: Option<usize>,
+    },
+
+    /// List memories at current or specified path (navigation)
+    Ls {
+        /// Optional path to list
+        path: Option<String>,
+    },
+
+    /// Change current working directory in memory (navigation)
+    Cd {
+        /// Path to navigate to
+        path: String,
+    },
+
+    /// Show current working directory (navigation)
+    Pwd,
+    /// Navigation and impact analysis commands
+    Nav {
+        #[command(subcommand)]
+        cmd: NavCommand,
+    },
+
+    /// Task management (list, run)
+    Task {
+        #[command(subcommand)]
+        cmd: TaskCommand,
+    },
+
+    /// Sync operations (memory, tasks, mesh)
+    Sync {
+        #[command(subcommand)]
+        cmd: SyncCommand,
+    },
+
+    /// Manage Xavier license (MIT / Mesh License)
+    License {
+        #[command(subcommand)]
+        cmd: LicenseCommand,
+    },
+
+    /// Memory management and consolidation
+    Memory {
+        #[command(subcommand)]
+        cmd: memory::MemoryCommand,
+    },
+
+    /// Index foundational documentation into the memory store
+    IndexSelf,
+
+    /// System & security scanning
+    Scan {
+        #[command(subcommand)]
+        cmd: ScanCommand,
+    },
+
+    /// Run feature maturity scan and reporting
+    Maturity {
+        #[command(subcommand)]
+        cmd: xavier::maturity::cli::MaturityCommand,
+    },
+
+    /// Manage Xavier cloud backends and synchronization
+    Cloud {
+        #[command(subcommand)]
+        cmd: CloudCommand,
+    },
+    /// Manage agent memory and IDE sessions
+    Agent {
+        #[command(subcommand)]
+        cmd: AgentCommand,
+    },
+    /// Manage Xavier plugins
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCommand,
+    },
+    /// Show system health status
+    Health {
+        /// Show cloud backends status
+        #[arg(long)]
+        cloud: bool,
+    },
+
+    /// Run the auto-improvement loop (benchmark → gaps → experiments → validate)
+    Improve {
+        /// Run in CI mode: autonomous, non-interactive, and fails if regression or critical gaps exist
+        #[arg(long)]
+        ci: bool,
+        #[command(subcommand)]
+        cmd: Option<ImproveCommand>,
+    },
+
+    /// Context regeneration: measure recall@k and tune RRF weights
+    Regen {
+        #[command(subcommand)]
+        cmd: RegenCommand,
+    },
+
+    /// Cleanup empty conversation databases and legacy store
+    Cleanup {
+        /// Dry run mode (default: true if --apply is not set)
+        #[arg(long)]
+        dry_run: bool,
+        /// Apply the changes (actually delete files)
+        #[arg(long)]
+        apply: bool,
+        /// Only purge empty databases older than N days (default: 0)
+        #[arg(short, long, default_value_t = 0)]
+        days: u64,
+    },
+}
+
+/// Subcommands for the auto-improvement loop.
+#[derive(Subcommand, Debug, Clone)]
+pub enum ImproveCommand {
+    /// Run a full improvement cycle and print the result
+    Run {
+        /// Allow the engine to validate experiments autonomously (re-benchmark +
+        /// accept beneficial changes). Without this flag, experiments are proposed
+        /// but not executed.
+        #[arg(long)]
+        autonomous: bool,
+        /// Emit the cycle result as JSON (for scripting / scheduler capture)
+        #[arg(long)]
+        json: bool,
+        /// Run in CI mode: autonomous, non-interactive, and fails if regression or critical gaps exist
+        #[arg(long)]
+        ci: bool,
+    },
+    /// Show the last improvement cycle and benchmark history
+    Status,
+}
+
+/// Subcommands for context regeneration (recall measurement + RRF tuning).
+#[derive(Subcommand, Debug, Clone)]
+pub enum RegenCommand {
+    /// Measure recall@k against a benchmark dataset and print the metrics
+    Benchmark {
+        /// Path to the benchmark dataset JSON. Defaults to the bundled dataset.
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Emit metrics as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the RRF tuner over the benchmark dataset and print the proposal
+    Tune {
+        /// Path to the benchmark dataset JSON. Defaults to the bundled dataset.
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Emit the tuning proposal as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the recent tuning history from .xavier/tuning-history.json
+    History {
+        /// Number of recent proposals to show (newest last)
+        #[arg(short, long, default_value_t = 5)]
+        limit: usize,
+        /// Emit the history as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum AgentCommand {
+    /// Scan for IDE agent sessions (Cursor, Windsurf, etc.)
+    Scan {
+        /// Filter by agent/IDE name
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Index scanned agent sessions into Xavier memory
+    Index {
+        /// Filter by agent/IDE name
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Index local Codex CLI sessions (~/.codex/sessions)
+        #[arg(long, default_value_t = false)]
+        codex: bool,
+        /// Index Jules sessions / issues
+        #[arg(long, default_value_t = false)]
+        jules: bool,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Push agent memories to cloud backend
+    Push {
+        /// Filter by agent/IDE name
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pull agent memories from cloud backend
+    Pull {
+        /// Filter by agent/IDE name
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Direct conversational chat or question to Xavier with memory retrieval
+    Chat {
+        /// Prompt or question
+        prompt: Option<String>,
+        /// Filter or declare agent name
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Force interactive REPL mode
+        #[arg(short, long)]
+        interactive: bool,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+        /// Memory limit
+        #[arg(short, long, default_value_t = 5)]
+        limit: usize,
+        /// Model override
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+    /// Conversational alias for chat
+    Converse {
+        /// Prompt or question
+        prompt: Option<String>,
+        /// Filter or declare agent name
+        #[arg(short, long)]
+        agent: Option<String>,
+        /// Force interactive REPL mode
+        #[arg(short, long)]
+        interactive: bool,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+        /// Memory limit
+        #[arg(short, long, default_value_t = 5)]
+        limit: usize,
+        /// Model override
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum CloudCommand {
+    /// Show cloud backend status, connection, and sync stats
+    Status {
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change cloud backend in runtime (persists in config)
+    SetBackend {
+        /// Backend to use: sqlite, vec, supabase, postgres, auto
+        backend: String,
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trigger manual synchronization (local -> cloud)
+    Sync {
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a full cloud connection health check
+    Verify {
+        /// Output in JSON format
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Navigation and impact analysis subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum NavCommand {
+    /// List memories at current or specified path
+    Ls {
+        /// Optional path to list
+        path: Option<String>,
+    },
+    /// Change current working directory in memory
+    Cd {
+        /// Path to navigate to
+        path: String,
+    },
+    /// Show current working directory
+    Pwd,
+    /// Show nodes affected by a change to a document or concept
+    Affected {
+        /// Path to the document or name of the concept
+        path: String,
+        /// Maximum depth for BFS traversal
+        #[arg(short, long, default_value_t = 2)]
+        depth: usize,
+        /// Output format: table or json
+        #[arg(short, long, default_value = "table")]
+        format: String,
+        /// Filter results: 'code' to exclude code-related nodes
+        #[arg(long)]
+        exclude_file_type: Option<String>,
+    },
+    /// Render memory graph for debugging (tree, edges, weights)
+    Visualize {
+        /// Output format: text or json
+        #[arg(short, long, default_value = "text")]
+        format: String,
+        /// Show top navigation hotspots alongside the tree
+        #[arg(long)]
+        hotspots: bool,
+        /// Show directory tree view with HORMER scores
+        #[arg(long)]
+        tree: bool,
+        /// Write output to a file instead of stdout (supports .json or .txt)
+        #[arg(short, long)]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Show navigation telemetry: node hotspots, path counts, avg path length.
+    ///
+    /// With no argument prints a summary; pass `hotspots` for the top 10 nodes.
+    Telemetry {
+        /// Optional sub-selector: `hotspots` to list the top-10 visited nodes.
+        kind: Option<String>,
+    },
+}
+
+/// Provider usage subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum UsageCommand {
+    /// Show current usage status for all providers
+    Status,
+    /// Manually update a provider's used percentage (for providers without API)
+    Update { provider: String, percentage: f32 },
+    /// Set a manual cooldown for a provider (in minutes)
+    Cooldown { provider: String, minutes: i64 },
+}
+
+/// Task management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum TasksCommand {
+    /// List tasks from Xavier
+    List {
+        #[arg(short, long)]
+        project: Option<String>,
+        #[arg(short, long)]
+        status: Option<String>,
+        #[arg(short, long)]
+        search: Option<String>,
+    },
+    /// Synchronize tasks with configured backends
+    Sync,
+}
+
+/// Verification subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum VerifyCommand {
+    /// Run a system scan and verification summary
+    Scan {
+        /// Output format: table, json, or markdown
+        #[arg(short, long, default_value = "table")]
+        format: String,
+        /// Show detailed information including masked API key status
+        #[arg(short, long)]
+        detailed: bool,
+    },
+    /// Run full system health check
+    Health {
+        /// Output format: table, json, or markdown
+        #[arg(short, long, default_value = "table")]
+        format: String,
+    },
+    /// Verify memory save/retrieve round-trip
+    Save {
+        /// Content to verify with
+        #[arg(short, long, default_value = "xavier verification test content")]
+        content: String,
+    },
+    /// Scan features.json and calculate real implementation %
+    Features {
+        /// Path to project root (default: current dir, walks up for .gitcore/features.json)
+        #[arg(short, long)]
+        path: Option<String>,
+        /// Output format: table, json
+        #[arg(short, long, default_value = "table")]
+        format: String,
+    },
+}
+
+/// Code graph query subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum CodeCommand {
+    /// Scan and index a codebase path
+    Scan {
+        path: String,
+        /// Re-prompt for Colby CodeGraph sidecar install (ignores prior consent).
+        /// Also: `XAVIER_CODEGRAPH_REPROMPT=1`.
+        #[arg(long)]
+        reprompt_codegraph: bool,
+    },
+    /// Find symbols by name
+    Find {
+        query: String,
+        #[arg(short, long, default_value_t = 10)]
+        limit: usize,
+        #[arg(short, long)]
+        kind: Option<String>,
+    },
+    /// Find outgoing dependencies for a symbol/query
+    Dependencies {
+        query: String,
+        #[arg(short, long, default_value_t = 3)]
+        depth: usize,
+        #[arg(short, long, default_value_t = 50)]
+        limit: usize,
+        #[arg(short, long)]
+        edge_type: Option<String>,
+    },
+    /// Find incoming dependencies for a symbol/query
+    ReverseDependencies {
+        query: String,
+        #[arg(short, long, default_value_t = 3)]
+        depth: usize,
+        #[arg(short, long, default_value_t = 50)]
+        limit: usize,
+        #[arg(short, long)]
+        edge_type: Option<String>,
+    },
+    /// Trace a basic call chain
+    CallChain {
+        query: String,
+        #[arg(short, long, default_value_t = 3)]
+        depth: usize,
+        #[arg(short, long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Calculate blast radius of a symbol (call graph BFS traversal)
+    BlastRadius {
+        query: String,
+        #[arg(short, long, default_value_t = 3)]
+        depth: usize,
+    },
+    /// Show highly connected symbols
+    Hubs,
+    /// Show complexity hotspots
+    Hotspots,
+    /// Show code graph stats
+    Stats,
+    /// Dump portable code graph to .xavier/codegraph.json
+    Dump {
+        /// Optional path to the codebase (defaults to '.')
+        path: Option<String>,
+    },
+    /// Load portable code graph from .xavier/codegraph.json
+    Load {
+        /// Optional path to the codebase (defaults to '.')
+        path: Option<String>,
+    },
+    /// Sync CodeGraph from git deltas (incremental; no full tree walk)
+    Sync {
+        /// Use git diff against the last sync checkpoint (or --base)
+        #[arg(long)]
+        git: bool,
+        /// Base commit-ish (default: `.xavier/codegraph-sync-commit`, else HEAD~1)
+        #[arg(long)]
+        base: Option<String>,
+        /// Diff staged changes (`git diff --cached`) instead of commit range
+        #[arg(long)]
+        staged: bool,
+        /// Upsert short symbol summaries into Xavier memory (`code/{repo}/{stable_id}`)
+        #[arg(long, default_value_t = false)]
+        memory: bool,
+    },
+}
+
+/// Provider management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum ProviderCommand {
+    /// Show current provider status
+    Status,
+    /// List all available providers and strategies
+    List,
+    /// Manually switch to a provider
+    Set { name: String },
+    /// Set an automatic selection strategy
+    Auto { strategy: String },
+    /// Set the fallback chain of providers
+    Fallback { providers: Vec<String> },
+}
+
+/// System scan and discovery subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum SystemCommand {
+    /// Scan for local AI services, CLI tools, GPU, and environment
+    Scan {
+        /// Output format: table, json, or markdown
+        #[arg(short, long, default_value = "table")]
+        format: String,
+        /// Show detailed information including API key status (masked)
+        #[arg(short, long)]
+        detailed: bool,
+    },
+    /// Show system health summary
+    Health,
+    /// Detect available GPU and compute resources
+    Gpu,
+}
+
+/// Token generation subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum TokenCommand {
+    /// Generate a new random token for XAVIER_TOKEN
+    New,
+    /// Generate a signed HMAC token for a user
+    Gen { user_id: String },
+}
+
+/// Vault management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum VaultCommand {
+    /// Store a secret in the hardware vault
+    Set { key: String, value: String },
+    /// Retrieve a secret from the hardware vault
+    Get { key: String },
+    /// Delete a secret from the hardware vault
+    Delete { key: String },
+}
+
+/// SWAL decentralized login / node identity CLI (F0 vault + F2 anchors).
+#[derive(Subcommand, Debug, Clone)]
+pub enum NodeCommand {
+    /// Create BIP39-24 identity, Shamir 2-of-3 shares, sealed vault
+    Create {
+        #[arg(long)]
+        pin: Option<String>,
+        #[arg(long)]
+        passphrase: Option<String>,
+        /// 64-hex device key (WebAuthn PRF / OS keystore)
+        #[arg(long)]
+        device_key_hex: Option<String>,
+        #[arg(long, default_value_t = false)]
+        force: bool,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Write Shamir shares JSON to this path (0600)
+        #[arg(long)]
+        shares_out: Option<PathBuf>,
+    },
+    /// Recover from ≥2 Shamir shares + ordered check-code challenge
+    Recover {
+        #[arg(long)]
+        pin: Option<String>,
+        #[arg(long)]
+        passphrase: Option<String>,
+        #[arg(long)]
+        device_key_hex: Option<String>,
+        #[arg(long)]
+        shares_file: PathBuf,
+        #[arg(long, default_value = "asc")]
+        challenge_mode: String,
+        #[arg(long)]
+        response: String,
+        #[arg(long, default_value_t = false)]
+        force: bool,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Show public identity / vault presence
+    Status {
+        #[arg(long)]
+        pin: Option<String>,
+        #[arg(long)]
+        device_key_hex: Option<String>,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Unlock vault with PIN to verify (never prints seed)
+        #[arg(long, default_value_t = false)]
+        unlock: bool,
+    },
+    /// Anchor public identity content_hash on Polygon (dry-run by default)
+    Anchor {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+    /// Anchor sealed-pack content_hash only (ciphertext stays off-chain)
+    AnchorPack {
+        #[arg(long)]
+        ciphertext_hex: Option<String>,
+        #[arg(long)]
+        cipher_file: Option<PathBuf>,
+        #[arg(long, default_value = "{}")]
+        meta: String,
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+}
+
+/// SWAL node provisioning (BaaS and SSH/VPS nodes) subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum NodesCommand {
+    /// Provision and register a new node (supabase, neon, or vps)
+    Add {
+        /// Node provider: supabase, neon, or vps
+        #[arg(short, long)]
+        provider: String,
+        /// Authentication token (permitted via flag ONLY if XAVIER_ALLOW_CLI_TOKEN=1)
+        #[arg(short, long)]
+        token: Option<String>,
+        /// SSH connection target in format user@host (for VPS provider)
+        #[arg(long)]
+        ssh: Option<String>,
+        /// Visibility in mesh directory: public or private (default: private)
+        #[arg(short, long, default_value = "private")]
+        visibility: String,
+        /// Expected SSH host key fingerprint (for VPS provider)
+        #[arg(long)]
+        host_key: Option<String>,
+        /// Personal SSH key path (strictly prohibited; will be rejected)
+        #[arg(short, long)]
+        key: Option<String>,
+        /// Certificate validity TTL in seconds (default: 30 days)
+        #[arg(long, default_value_t = 2592000)]
+        cert_ttl: u64,
+        /// Ephemeral secret lease TTL in seconds (default: 24h)
+        #[arg(long, default_value_t = 86400)]
+        lease_ttl: u64,
+    },
+    /// List all registered nodes in the local registry
+    List {
+        /// Filter by visibility: public or private
+        #[arg(short, long)]
+        visibility: Option<String>,
+        /// Filter by status: active, degraded, revoked, partial_revocation
+        #[arg(short, long)]
+        status: Option<String>,
+        /// Output as JSON instead of formatted table
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Show detailed metadata for a specific node
+    Show {
+        /// Target node ID
+        node_id: String,
+        /// Output as JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Rotate credentials/token for an existing node
+    Rotate {
+        /// Target node ID
+        node_id: String,
+        /// New token (permitted via flag ONLY if XAVIER_ALLOW_CLI_TOKEN=1; else env/stdin)
+        #[arg(short, long)]
+        token: Option<String>,
+        /// New secret lease TTL in seconds (default: 24h)
+        #[arg(long, default_value_t = 86400)]
+        lease_ttl: u64,
+    },
+    /// Remove/deprovision a node
+    Remove {
+        /// Target node ID
+        node_id: String,
+    },
+    /// Check lifecycle status and certificate health for a node
+    Status {
+        /// Target node ID
+        node_id: String,
+    },
+}
+
+/// Mesh network management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum MeshCommand {
+    /// Show this node's identity (NodeID + public key)
+    Id,
+    /// Add a trusted peer node
+    AddPeer {
+        node_id: String,
+        endpoint: String,
+        #[arg(long)]
+        alias: Option<String>,
+        #[arg(long)]
+        cloud: bool,
+    },
+    /// List all known peers
+    List,
+    /// Remove a peer
+    RemovePeer { node_id: String },
+    /// Ping a peer (handshake test)
+    Ping { node_id: String },
+    /// Sync memories with a specific peer
+    Sync {
+        node_id: String,
+        #[arg(long, default_value = "bidirectional")]
+        mode: String,
+    },
+    /// Initiate private mesh sync with a same-wallet peer node
+    PrivateSync {
+        #[arg(long)]
+        wallet_id: String,
+        #[arg(long)]
+        target_node: String,
+    },
+    /// Generate a temporary pairing code
+    PairingCode {
+        #[arg(long)]
+        endpoint: Option<String>,
+    },
+    /// Join a mesh using a pairing code
+    Join { code: String },
+    /// Show mesh network status
+    Status,
+}
+
+/// Secrets management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum SessionCommand {
+    /// Export a session to a JSON bundle
+    Export {
+        /// ID of the session to export
+        session_id: String,
+        /// Output file path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Import a session from a JSON bundle
+    Import {
+        /// Path to the session bundle file
+        input: PathBuf,
+    },
+    /// Share a session with a peer via mesh
+    Share {
+        /// ID of the session to share
+        session_id: String,
+        /// Node ID of the peer to share with
+        #[arg(short, long)]
+        peer: String,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum SecretsCommand {
+    /// Lend a secret to an agent
+    Lend {
+        secret_name: String,
+        agent: String,
+        /// Time to live in seconds (default 3600)
+        #[arg(short, long, default_value_t = 3600)]
+        ttl: u64,
+    },
+    /// List all active secret leases
+    ListLeases,
+    /// Revoke a specific lease
+    Revoke { token: String },
+    /// Check the status of a lease
+    Status { token: String },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum GovernanceCommand {
+    /// List active proposals
+    List,
+    /// Create a new proposal
+    Create {
+        /// Proposal title
+        title: String,
+        /// Proposal description
+        description: String,
+    },
+    /// Show status of a proposal
+    Status {
+        /// Proposal ID
+        proposal_id: String,
+    },
+    /// Cast a vote on a proposal
+    Vote {
+        /// Proposal ID
+        proposal_id: String,
+        /// Vote in favor
+        approve: bool,
+    },
+    /// Show council members
+    Council,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum DataCommonsCommand {
+    /// Export anonymized telemetry to a training bundle
+    ExportTrainingBundle {
+        /// Output file path
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Seed for deterministic split and anonymization
+        #[arg(short, long, default_value_t = 42)]
+        seed: u64,
+        /// Ratio for eval split (0.0 to 1.0)
+        #[arg(short, long, default_value_t = 0.2)]
+        eval_ratio: f32,
+    },
+    /// Validate a training bundle for fine-tuning readiness
+    Validate {
+        /// Path to the bundle directory
+        bundle_path: PathBuf,
+    },
+}
+
+/// Billing & subscription management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum BillingCommand {
+    /// Show current billing status / subscription info
+    Status,
+    /// List available billing plans
+    Plans,
+    /// Generate or show an invoice summary
+    Invoice {
+        /// Invoice period: current, last, or specific month (YYYY-MM)
+        #[arg(short, long, default_value = "current")]
+        period: String,
+        /// Output format: table or json
+        #[arg(short, long, default_value = "table")]
+        format: String,
+    },
+}
+
+/// Task management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum TaskCommand {
+    /// List all tasks with optional filters
+    List {
+        /// Filter by project name
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Filter by status: backlog, in_progress, done
+        #[arg(short, long)]
+        status: Option<String>,
+        /// Search query
+        #[arg(short, long)]
+        search: Option<String>,
+        /// Output format: table or json
+        #[arg(short, long, default_value = "table")]
+        format: String,
+    },
+    /// Create a new task
+    Create {
+        /// Task title
+        title: String,
+        /// Project name
+        #[arg(short, long, default_value = "Xavier")]
+        project: String,
+        /// Description
+        #[arg(short, long)]
+        description: Option<String>,
+    },
+    /// Run / execute a task by ID
+    Run {
+        /// Task ID
+        id: String,
+    },
+    /// Move a task to a different status
+    Move {
+        /// Task ID
+        id: String,
+        /// New status: backlog, in_progress, done
+        status: String,
+    },
+}
+
+/// Sync operations subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum SyncCommand {
+    /// Show sync status
+    Status,
+    /// Trigger a full sync now
+    Now {
+        /// Sync mode: push, pull, bidirectional
+        #[arg(short, long, default_value = "bidirectional")]
+        mode: String,
+    },
+    /// Check last sync result
+    Check,
+}
+
+/// System scanning subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum ScanCommand {
+    /// Scan system (Ollama, CLI agents, GPU, Docker, env vars)
+    System {
+        /// Output format: table, json, or markdown
+        #[arg(short, long, default_value = "table")]
+        format: String,
+        /// Show detailed information
+        #[arg(short, long)]
+        detailed: bool,
+    },
+    /// Security scan (threat detection, token audit, suspicious activity)
+    Security {
+        /// Output format: table or json
+        #[arg(short, long, default_value = "table")]
+        format: String,
+    },
+}
+
+/// License management subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum LicenseCommand {
+    /// Show current license status
+    Status,
+    /// Accept the Xavier Mesh License (enables mesh features)
+    Accept,
+    /// Show license terms
+    Show,
+}
+
+pub mod memory {
+    use clap::Subcommand;
+
+    #[derive(Subcommand, Debug, Clone)]
+    pub enum MemoryCommand {
+        /// Index foundational documentation into the memory store
+        IndexSelf,
+
+        /// Consolidate memories and run TGD
+        Consolidate {
+            /// Start background scheduler
+            #[arg(long)]
+            start: bool,
+            /// Stop background scheduler
+            #[arg(long)]
+            stop: bool,
+            /// Show current consolidation status
+            #[arg(long)]
+            status: bool,
+            /// Enable nightly consolidation with full TGD pipeline
+            #[arg(long)]
+            nightly: bool,
+        },
+    }
+}
+
+/// XP wallet subcommands [SKELETON — decisions pending with BELA]
+#[derive(Subcommand, Debug, Clone)]
+pub enum WalletCommand {
+    /// Show XP wallet balance
+    Balance,
+    /// Show recent transactions
+    Transactions {
+        /// Limit number of transactions to show
+        #[arg(short, long, default_value_t = 10)]
+        limit: usize,
+    },
+}
+
+/// Xavier plugin subcommands
+#[derive(Subcommand, Debug, Clone)]
+pub enum PluginCommand {
+    /// Install a plugin
+    Install { name: String },
+    /// List plugins
+    List,
+}

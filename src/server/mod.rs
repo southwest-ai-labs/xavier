@@ -1,0 +1,13 @@
+//! Server modules for AgentRAG/Xavier
+
+pub mod alerts;
+pub mod events;
+pub mod f12_routes;
+pub mod headless;
+pub mod http;
+pub mod maloca;
+pub mod mcp;
+pub mod mcp_stdio;
+pub mod panel;
+pub mod training_routes;
+pub mod v1_api;
