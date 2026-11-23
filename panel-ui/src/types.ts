@@ -130,7 +130,7 @@ export interface User {
   id: string;
   email: string;
   name: string;
-  role: "admin" | "user" | "readonly";
+  role: "admin" | "user" | "readonly" | "operator";
   api_key?: string;
   created_at: number;
   updated_at: number;

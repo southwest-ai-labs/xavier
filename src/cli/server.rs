@@ -527,14 +527,17 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         space_manager,
         maloca_router,
         event_bus_for_ws,
+        #[cfg_attr(not(feature = "panel-ui"), allow(unused_variables))]
         no_ui,
     } = deps;
 
-    let protected_routes = Router::new()
-        .route(
-            "/admin/recovery/key",
-            get(crate::cli::commands::recovery::record_key_identity_handler),
-        )
+    let protected_routes = Router::new().route(
+        "/admin/recovery/key",
+        get(crate::cli::commands::recovery::record_key_identity_handler),
+    );
+
+    #[cfg(feature = "experimental-training")]
+    let protected_routes = protected_routes
         .merge(
             xavier::server::training_routes::router(
                 xavier::server::training_routes::TrainingState {
@@ -559,7 +562,9 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
                     Router::new()
                 })
                 .with_state(())
-        })
+        });
+
+    let protected_routes = protected_routes
         .nest(
             "/auth/google",
             xavier::server::auth_routes::router(
@@ -1188,7 +1193,10 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         .route(
             "/v1/mesh/status",
             get(crate::cli::handlers::mesh::v1_mesh_status_handler),
-        )
+        );
+
+    #[cfg(feature = "experimental-telecom")]
+    let protected_routes = protected_routes
         .route(
             "/v1/mesh/chat/send",
             post(xavier::server::mesh_chat_routes::v1_mesh_chat_send),
@@ -1200,7 +1208,9 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         .route(
             "/v1/mesh/chat/signal",
             post(xavier::server::mesh_chat_routes::v1_mesh_chat_signal),
-        )
+        );
+
+    let protected_routes = protected_routes
         .route(
             "/mesh/public/nodes",
             get(crate::cli::handlers::nodes::list_public_nodes_handler),
@@ -2685,7 +2695,9 @@ async fn start_http_server_inner(
             )),
             telecom: None,
         };
+        #[cfg(feature = "experimental-telecom")]
         let telecom_data_dir = state.workspace_dir.clone().join("data");
+        #[cfg(feature = "experimental-telecom")]
         let telecom_node_id = node_id.clone();
 
         let bind_host = resolve_http_bind_host();
@@ -2695,25 +2707,29 @@ async fn start_http_server_inner(
         tokio::spawn(async move {
             // SQLite open/schema work runs on the blocking pool inside this
             // independent MCP task, so it never delays the main API loop.
+            #[allow(unused_mut)]
             let mut mcp_app_state = mcp_app_state;
-            mcp_app_state.telecom = match tokio::task::spawn_blocking(move || {
-                xavier::telecom::mcp_tools::build_telecom_registry(
-                    &telecom_data_dir,
-                    &telecom_node_id,
-                )
-            })
-            .await
+            #[cfg(feature = "experimental-telecom")]
             {
-                Ok(Ok(registry)) => Some(Arc::new(RwLock::new(registry))),
-                Ok(Err(error)) => {
-                    tracing::error!("telecom MCP backend unavailable: {error:#}");
-                    None
-                }
-                Err(error) => {
-                    tracing::error!("telecom MCP backend init task failed: {error}");
-                    None
-                }
-            };
+                mcp_app_state.telecom = match tokio::task::spawn_blocking(move || {
+                    xavier::telecom::mcp_tools::build_telecom_registry(
+                        &telecom_data_dir,
+                        &telecom_node_id,
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(registry)) => Some(Arc::new(RwLock::new(registry))),
+                    Ok(Err(error)) => {
+                        tracing::error!("telecom MCP backend unavailable: {error:#}");
+                        None
+                    }
+                    Err(error) => {
+                        tracing::error!("telecom MCP backend init task failed: {error}");
+                        None
+                    }
+                };
+            }
             if let Err(error) = xavier::server::mcp::transport::start_mcp_http_server(
                 mcp_app_state,
                 mcp_workspace_ctx,

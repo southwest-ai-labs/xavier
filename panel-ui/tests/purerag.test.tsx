@@ -110,7 +110,7 @@ describe("PureRAG Components Suite", () => {
       title: "ARCHITECTURE.md",
       createdAt: "2026-10-14 09:00:00 UTC",
       lastAccessedAt: "2026-11-01 10:00:00 UTC",
-      author: "@belal",
+      author: "@architect",
       workspaceId: "swal/xavier",
       clearance: "Internal (L2)",
       connections: {
@@ -131,7 +131,7 @@ describe("PureRAG Components Suite", () => {
     );
 
     expect(screen.getByText("docs/SRS/ARCHITECTURE.md#L30")).toBeDefined();
-    expect(screen.getByText("@belal")).toBeDefined();
+    expect(screen.getByText("@architect")).toBeDefined();
     expect(screen.getByText("2026-10-14 09:00:00 UTC")).toBeDefined();
     expect(screen.getByText("2026-11-01 10:00:00 UTC")).toBeDefined();
     expect(screen.getByText("95.0% Match")).toBeDefined();
@@ -281,7 +281,7 @@ describe("PureRAG Components Suite", () => {
     const rawTranscript = `# Agent Conversation Session
 - **IDE/Tool**: JSON_Agent
 - **Last Updated**: 2026-07-25T22:21:13.713271248+00:00
-- **Source DB**: /home/belal/.cursor/projects/xavier/agent-transcripts/session-123.jsonl
+- **Source DB**: /home/user/.cursor/projects/xavier/agent-transcripts/session-123.jsonl
 
 ### RAW_JSON_EXTRACT
 {"role":"user","message":{"content":[{"type":"text","text":"revisa si xavier esta funcionando y xavier responde"}]}}

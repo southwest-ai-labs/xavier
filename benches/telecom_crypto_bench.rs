@@ -1,8 +1,11 @@
+#[cfg(feature = "experimental-telecom")]
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+#[cfg(feature = "experimental-telecom")]
 use xavier::telecom::crypto::{
     derive_shared_secret, ratchet_decrypt, ratchet_encrypt, SessionRatchet, TelecomKeypair,
 };
 
+#[cfg(feature = "experimental-telecom")]
 fn bench_encrypt_decrypt(c: &mut Criterion) {
     let mut group = c.benchmark_group("telecom_crypto_throughput");
 
@@ -28,25 +31,27 @@ fn bench_encrypt_decrypt(c: &mut Criterion) {
                 // To avoid sequence drift in benchmarking iter, we generate keys outside, or keep ratchet stepping.
                 // We'll just step the ratchet here.
                 let key = alice_ratchet.next_message_key();
-                ratchet_encrypt(&key, channel, alice_ratchet.sequence(), &payload).unwrap()
+                ratchet_encrypt(&key, 1, channel, &payload).expect("encryption succeeds");
             })
         });
 
         let key = alice_ratchet.next_message_key();
-        let frame = ratchet_encrypt(&key, channel, alice_ratchet.sequence(), &payload).unwrap();
+        let encrypted = ratchet_encrypt(&key, 1, channel, &payload).expect("encryption succeeds");
 
         group.bench_with_input(BenchmarkId::new("decrypt", size), &size, |b, &_s| {
-            b.iter(|| ratchet_decrypt(&key, &frame).unwrap())
+            b.iter(|| {
+                ratchet_decrypt(&key, &encrypted.nonce, channel, &encrypted.ciphertext)
+                    .expect("decryption succeeds");
+            })
         });
     }
 
     group.finish();
 }
 
+#[cfg(feature = "experimental-telecom")]
 fn bench_key_derivation(c: &mut Criterion) {
     let mut group = c.benchmark_group("telecom_key_derivation");
-
-    group.bench_function("generate_keypair", |b| b.iter(TelecomKeypair::generate));
 
     let alice = TelecomKeypair::generate();
     let bob = TelecomKeypair::generate();
@@ -65,8 +70,13 @@ fn bench_key_derivation(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(feature = "experimental-telecom")]
 criterion_group!(benches, bench_encrypt_decrypt, bench_key_derivation);
+#[cfg(feature = "experimental-telecom")]
 criterion_main!(benches);
+
+#[cfg(not(feature = "experimental-telecom"))]
+fn main() {}
 
 // Sandbox HOME/XDG/XAVIER_* dirs before main: tests must never touch the real ~/.xavier.
 xavier::isolate_test_process!();

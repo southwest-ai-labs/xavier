@@ -14,15 +14,16 @@ use crate::secrets::{SecretError, SecretResult};
 use keyring::Entry;
 
 /// Fallback vault storage, lazily initialized per namespace.
+#[derive(Clone, Copy)]
 struct VaultBackend {
     vault_key: [u8; 32],
 }
 
 /// Backend shared by every service except the isolated ones (legacy layout:
 /// `~/.xavier/secrets`, key derived without the service name).
-static BACKEND: OnceLock<Option<VaultBackend>> = OnceLock::new();
+static BACKEND: std::sync::RwLock<Option<VaultBackend>> = std::sync::RwLock::new(None);
 /// Isolated backend of the Clavis provider-key vault.
-static CLAVIS_BACKEND: OnceLock<Option<VaultBackend>> = OnceLock::new();
+static CLAVIS_BACKEND: std::sync::RwLock<Option<VaultBackend>> = std::sync::RwLock::new(None);
 
 /// Services with their own storage directory and a service-bound derived key.
 /// Existing services keep the legacy layout so stored secrets stay readable.
@@ -99,11 +100,22 @@ fn build_backend(isolated_service: Option<&str>) -> Option<VaultBackend> {
     }
 }
 
-fn init_backend(service_name: &str) -> &'static Option<VaultBackend> {
-    if is_isolated_service(service_name) {
-        CLAVIS_BACKEND.get_or_init(|| build_backend(Some(service_name)))
+fn get_backend(service_name: &str) -> Option<VaultBackend> {
+    let is_iso = is_isolated_service(service_name);
+    let lock = if is_iso { &CLAVIS_BACKEND } else { &BACKEND };
+    if let Ok(guard) = lock.read() {
+        if let Some(b) = *guard {
+            return Some(b);
+        }
+    }
+    let service_opt = if is_iso { Some(service_name) } else { None };
+    if let Some(new_backend) = build_backend(service_opt) {
+        if let Ok(mut guard) = lock.write() {
+            *guard = Some(new_backend);
+        }
+        Some(new_backend)
     } else {
-        BACKEND.get_or_init(|| build_backend(None))
+        None
     }
 }
 
@@ -259,8 +271,8 @@ impl HardwareVault {
 
     // --- fallback vault helpers ---
 
-    fn backend(&self) -> SecretResult<&'static VaultBackend> {
-        init_backend(&self.service_name).as_ref().ok_or_else(|| {
+    fn backend(&self) -> SecretResult<VaultBackend> {
+        get_backend(&self.service_name).ok_or_else(|| {
             SecretError::ProviderError("Fallback vault unavailable (no master key)".to_string())
         })
     }

@@ -61,7 +61,19 @@ fi
 
 # Establish the communal Maloca human portal link
 echo "🛖 Establishing communal Maloca human documentation portal link..."
-ln -sfn devlog public/maloca
+mkdir -p public/maloca
+cat << 'HTMLEOF' > public/maloca/index.html
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta http-equiv="refresh" content="0; url=/devlog/" />
+    <title>Redirecting to DevLog...</title>
+  </head>
+  <body>
+    <p>Redirecting to <a href="/devlog/">DevLog</a>...</p>
+  </body>
+</html>
+HTMLEOF
 
 # 5. Automatically stage generated documentation and blog assets
 echo "💾 Step 5/5: Staging newly generated documentation and blog assets..."

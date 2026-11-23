@@ -3031,6 +3031,7 @@ fn step_two() {}
 
 /// Same constructor the daemon boot path uses, wired into the MCP state.
 #[tokio::test]
+#[cfg(feature = "experimental-telecom")]
 async fn telecom_tools_round_trip_through_boot_built_registry() {
     crate::isolate_test_process!();
     let (mut state, workspace) = test_state().await;
@@ -4105,6 +4106,7 @@ fn error_contract_rows() -> Vec<(&'static str, Value, ProbeChannel, &'static str
             ProbeChannel::Rpc(-32602),
             "tool name",
         ),
+        #[cfg(feature = "experimental-telecom")]
         (
             "telecom_chat_history_unknown_room",
             call(
@@ -4259,12 +4261,16 @@ fn assert_probe_channel(row: &str, body: &Value, expected: &ProbeChannel, messag
 
 #[tokio::test]
 async fn error_contract_probe_matrix_http() {
+    #[allow(unused_mut)]
     let (mut state, workspace) = test_state().await;
-    let data_dir = tempfile::tempdir().expect("tempdir");
-    let registry =
-        crate::telecom::mcp_tools::build_telecom_registry(data_dir.path(), "node-local-test")
-            .expect("telecom registry builds");
-    state.telecom = Some(Arc::new(tokio::sync::RwLock::new(registry)));
+    #[cfg(feature = "experimental-telecom")]
+    {
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let registry =
+            crate::telecom::mcp_tools::build_telecom_registry(data_dir.path(), "node-local-test")
+                .expect("telecom registry builds");
+        state.telecom = Some(Arc::new(tokio::sync::RwLock::new(registry)));
+    }
     let router = test_router(state, workspace);
     for (row, request, expected, message) in error_contract_rows() {
         let body = get_json_body(post_json(router.clone(), request).await).await;

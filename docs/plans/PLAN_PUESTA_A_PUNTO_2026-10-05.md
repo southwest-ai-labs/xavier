@@ -78,10 +78,10 @@ auxiliares siguen sin cifrar. Bajar a `beta`. El ledger miente y eso ya pasó do
 con `health_check`.
 
 ### F6 — Push a main
-Sólo con OK explícito de Belal. Nada de deploy, ni rotación de llaves, ni borrar la
+Sólo con OK explícito del propietario. Nada de deploy, ni rotación de llaves, ni borrar la
 carpeta vieja de Drive.
 
-## 3. Lo que necesita a Belal (no lo decido yo)
+## 3. Lo que necesita al propietario (no lo decido yo)
 
 1. **Disco al 86%** es la única razón de que `/health` reporte `degraded`. `/tmp` ocupa 80G.
    Ya estaba en la mesa: build viejo de Xavier (45G) y `/tmp` (76→80G). No borro nada

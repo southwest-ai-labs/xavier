@@ -403,7 +403,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"text\": \"Decision: use signed mesh manifests\",\n  \"user_id\": \"belal\",\n  \"metadata\": {\n    \"project\": \"xavier\"\n  },\n  \"kind\": \"decision\",\n  \"evidence_kind\": \"direct\",\n  \"namespace\": {\n    \"project\": \"xavier\",\n    \"session_id\": \"session-001\"\n  }\n}"
+              "raw": "{\n  \"text\": \"Decision: use signed mesh manifests\",\n  \"user_id\": \"operator\",\n  \"metadata\": {\n    \"project\": \"xavier\"\n  },\n  \"kind\": \"decision\",\n  \"evidence_kind\": \"direct\",\n  \"namespace\": {\n    \"project\": \"xavier\",\n    \"session_id\": \"session-001\"\n  }\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/v1/memories",
@@ -472,7 +472,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"query\": \"mesh manifests\",\n  \"limit\": 5,\n  \"filters\": {\n    \"kinds\": [\"decision\"],\n    \"project\": \"xavier\",\n    \"user_id\": \"belal\"\n  },\n  \"active_zones\": [\"working\", \"semantic\"]\n}"
+              "raw": "{\n  \"query\": \"mesh manifests\",\n  \"limit\": 5,\n  \"filters\": {\n    \"kinds\": [\"decision\"],\n    \"project\": \"xavier\",\n    \"user_id\": \"operator\"\n  },\n  \"active_zones\": [\"working\", \"semantic\"]\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/v1/memories/search",
@@ -539,7 +539,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"text\": \"Updated memory content here\",\n  \"user_id\": \"belal\",\n  \"metadata\": {\n    \"revision_note\": \"docs update\"\n  }\n}"
+              "raw": "{\n  \"text\": \"Updated memory content here\",\n  \"user_id\": \"operator\",\n  \"metadata\": {\n    \"revision_note\": \"docs update\"\n  }\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/v1/memories/:id",

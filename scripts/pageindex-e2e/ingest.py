@@ -13,4 +13,6 @@ for fn in sorted(os.listdir(DOCS)):
     d = call("pageindex_get_document", {"doc_name": fn})
     rows.append({"doc": fn, "secs": round(dt, 2), "ingest": r, "doc_info": d})
     print(fn, round(dt, 1), json.dumps(d)[:300], flush=True)
-json.dump(rows, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ingest_results.json"), "w"), indent=1)
+out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ingest_results.json")
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(rows, f, indent=1)

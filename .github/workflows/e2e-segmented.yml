@@ -3,7 +3,7 @@ name: E2E Segmented
 # Runs 143 integration-test targets (some also covered by ci.yml), in
 # 13 independent jobs.
 #
-# Why (Belal, 2026-06-06): as a single job the first failing target hides every
+# Why (Architecture Decision, 2026-06-06): as a single job the first failing target hides every
 # target after it, and nobody learns whether the rest is green. One job per
 # segment, and inside each job the loop does not break on failure, so one run
 # reports the state of all 143 targets instead of just the first break.

@@ -20,13 +20,13 @@ When validating graphical user interfaces (UI) on Windows:
 
 ### Running a Visual Screen Capture
 ```powershell
-node E:\proyectosSWAL\xavier\panel-ui\scripts\capture-ui.mjs
+node panel-ui\scripts\capture-ui.mjs
 ```
 
 ### Visual Verification with `read_file`
 ```json
 {
-  "Path": "C:/Users/belal/.gemini/antigravity/brain/<conv_id>/xavier_brain2_dashboard.png"
+  "Path": "<brain-dir>/<conv_id>/xavier_brain2_dashboard.png"
 }
 ```
 

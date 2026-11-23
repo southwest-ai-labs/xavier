@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental-telecom")]
+
 use proptest::prelude::*;
 use xavier::telecom::crypto::EncryptedTelecomFrame;
 use xavier::telecom::protocol::{
