@@ -67,8 +67,8 @@ $candidates = @(
     (Join-Path $rootDir "target\release\xavier.exe"),
     (Join-Path $rootDir "dist\xavier-ola-graph.exe"),
     (Join-Path $rootDir "dist\xavier.exe"),
-    "C:\Users\belal\bin\xavier-ola-graph.exe",
-    "C:\Users\belal\bin\xavier.exe"
+    (if ($env:USERPROFILE) { Join-Path $env:USERPROFILE "bin\xavier-ola-graph.exe" } else { "" }),
+    (if ($env:USERPROFILE) { Join-Path $env:USERPROFILE "bin\xavier.exe" } else { "" })
 ) | Where-Object { $_ -and (Test-Path $_) }
 
 if (-not $candidates) {
@@ -95,7 +95,7 @@ function Test-BinaryParity([string]$sourcePath, [string]$targetPath) {
 
 # --- Optional install to stable path (skip if locked & verify parity) ---
 if (-not $NoInstall) {
-    $installDir = "C:\Users\belal\bin"
+    $installDir = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE "bin" } else { "bin" }
     if (Test-Path $installDir) {
         $olaTarget = Join-Path $installDir "xavier-ola-graph.exe"
         $binTarget = Join-Path $installDir "xavier.exe"

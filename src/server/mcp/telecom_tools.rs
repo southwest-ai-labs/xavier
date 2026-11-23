@@ -1,13 +1,21 @@
 //! MCP Tools Extension for Telecom Messaging and Room Management (#2395 / WAVE-27.17)
 
+use crate::server::mcp::types::MCPTool;
+
+#[cfg(feature = "experimental-telecom")]
 use serde_json::{json, Value};
+#[cfg(feature = "experimental-telecom")]
 use std::sync::Arc;
+#[cfg(feature = "experimental-telecom")]
 use tokio::sync::RwLock;
 
-use crate::server::mcp::types::{MCPTool, MCPToolResult, McpToolError};
+#[cfg(feature = "experimental-telecom")]
+use crate::server::mcp::types::{MCPToolResult, McpToolError};
+#[cfg(feature = "experimental-telecom")]
 use crate::telecom::mcp_tools::TelecomMcpRegistry;
 
 /// Returns the expanded suite of Telecom MCP Tools.
+#[cfg(feature = "experimental-telecom")]
 pub fn register_telecom_mcp_tools() -> Vec<MCPTool> {
     vec![
         MCPTool {
@@ -66,7 +74,14 @@ pub fn register_telecom_mcp_tools() -> Vec<MCPTool> {
     ]
 }
 
+/// Stubbed out when experimental-telecom feature is disabled.
+#[cfg(not(feature = "experimental-telecom"))]
+pub fn register_telecom_mcp_tools() -> Vec<MCPTool> {
+    Vec::new()
+}
+
 /// Dispatches an expanded telecom tool execution.
+#[cfg(feature = "experimental-telecom")]
 pub async fn handle_telecom_tool(
     name: &str,
     arguments: Value,
@@ -91,7 +106,19 @@ pub async fn handle_telecom_tool(
     Ok(serde_json::to_value(MCPToolResult::structured(res, false))?)
 }
 
-#[cfg(test)]
+/// Stubbed out when experimental-telecom feature is disabled.
+#[cfg(not(feature = "experimental-telecom"))]
+pub async fn handle_telecom_tool(
+    name: &str,
+    _arguments: serde_json::Value,
+    _registry: Option<()>,
+) -> anyhow::Result<serde_json::Value> {
+    anyhow::bail!(
+        "telecom tool '{name}' is unavailable because experimental-telecom feature is disabled"
+    );
+}
+
+#[cfg(all(test, feature = "experimental-telecom"))]
 mod tests {
     use super::*;
 

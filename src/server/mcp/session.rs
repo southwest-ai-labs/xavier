@@ -798,12 +798,12 @@ async fn handle_mcp_request(
             jsonrpc: "2.0".to_string(),
             id: request.id.unwrap_or(Value::Null),
             result: Some(
-                serde_json::json!({ "tools": super::server::get_xavier_tools(state.telecom.is_some()) }),
+                serde_json::json!({ "tools": super::server::get_xavier_tools(state.has_telecom()) }),
             ),
             error: None,
         }),
         "server/discover" => {
-            let tools = super::server::get_xavier_tools(state.telecom.is_some());
+            let tools = super::server::get_xavier_tools(state.has_telecom());
             let resources = super::server::get_xavier_resources();
             Some(MCPResponse {
                 jsonrpc: "2.0".to_string(),
@@ -870,7 +870,7 @@ async fn handle_mcp_request(
                 .unwrap_or_else(|| serde_json::json!({}));
             let id = request_id.clone().unwrap_or(Value::Null);
 
-            match validate_tool_call_args(name, &arguments, state.telecom.is_some()) {
+            match validate_tool_call_args(name, &arguments, state.has_telecom()) {
                 Err(ArgError::Protocol(error)) => Some(MCPResponse {
                     jsonrpc: "2.0".to_string(),
                     id,

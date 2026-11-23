@@ -21,7 +21,7 @@ impl McpServer {
 
     pub async fn run(&self) -> crate::error::Result<()> {
         Err(crate::error::GraphError::Parser(
-            "MCP Server is not implemented in this version (see issue #466)".to_string(),
+            "Standalone code-graph MCP server is deprecated; code graph tools are served natively through the Xavier MCP runtime ('xavier mcp')".to_string(),
         ))
     }
 }

@@ -1,8 +1,8 @@
 $wscript = New-Object -ComObject WScript.Shell
 $shortcuts = @(
-    "C:\Users\belal\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Xavier\Xavier.lnk",
-    "C:\Users\belal\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Xavier\Xavier TUI.lnk",
-    "C:\Users\belal\Desktop\Xavier Brain 2.lnk"
+    Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Xavier\Xavier.lnk",
+    Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Xavier\Xavier TUI.lnk",
+    Join-Path ([Environment]::GetFolderPath('Desktop')) "Xavier Brain 2.lnk"
 )
 
 foreach ($path in $shortcuts) {

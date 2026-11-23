@@ -6,7 +6,7 @@ Agent que obtiene el estado de los proyectos desde GitHub API y lo guarda en Xav
 
 ### Ejecución única
 ```bash
-cd E:\scripts-python\xavier
+cd /path/to/xavier
 python project_status_agent.py
 ```
 

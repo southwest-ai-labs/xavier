@@ -4,6 +4,7 @@
 //! providing the public API surface for module consumers.
 pub mod daemon;
 pub mod job;
+#[cfg(feature = "experimental-humanchallenge")]
 pub mod night_trainer;
 pub mod retry;
 pub mod vault_sync;
@@ -17,6 +18,7 @@ pub mod disk_monitor_tests;
 
 pub use daemon::MemoryDaemon;
 pub use job::{RecoveryConfig, ScheduledJob};
+#[cfg(feature = "experimental-humanchallenge")]
 pub use night_trainer::{ComputeProvider, NightTrainer, NightTrainerConfig, TrainingJob};
 pub use retry::{CircuitBreaker, RetryPolicy};
 

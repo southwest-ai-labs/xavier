@@ -1,16 +1,123 @@
 {
   "project": "xavier",
   "protocol_version": "3.8.0",
-  "generated_at": "2026-10-30",
+  "version": "0.2.25",
+  "target_milestone": "V1.0.0",
+  "generated_at": "2026-11-23",
   "overall_pct": null,
   "grade": null,
   "superseded_by": [
     ".gitcore/features.json",
     "docs/plans/IMPLEMENTATION-AUDIT_2026-10-28.md"
   ],
-  "breakdown": {
-    "features_count": 118,
-    "features_stable": 70
+  "feature_tiers": {
+    "v1_supported_core": {
+      "status": "enabled_by_default",
+      "description": "Audited, cross-platform, production-grade core capabilities enabled by default in Cargo.toml",
+      "features": [
+        {
+          "flag": "sqlite-vec",
+          "name": "SQLite-Vec Storage & Search",
+          "description": "High performance vector storage, BM25 hybrid search, and persistent memory storage",
+          "default": true,
+          "status": "supported_core"
+        },
+        {
+          "flag": "code-graph",
+          "name": "AST Code Graph Indexer",
+          "description": "AST code indexer, symbol graph traversal, reverse dependencies, and blast-radius analysis",
+          "default": true,
+          "status": "supported_core"
+        },
+        {
+          "flag": "pageindex",
+          "name": "PageIndex Document Retrieval",
+          "description": "Hierarchical tree-based document indexing, PDF trees, and reasoning retrieval",
+          "default": true,
+          "status": "supported_core"
+        },
+        {
+          "flag": "mcp",
+          "name": "Model Context Protocol Server",
+          "description": "Native Model Context Protocol server (Stdio & HTTP/SSE) exposing canonical tool suite",
+          "default": true,
+          "status": "supported_core"
+        },
+        {
+          "flag": "panel",
+          "name": "Web Management Portal & Panel UI",
+          "description": "React-based presentation portal, live dashboard, and Tauri desktop integration (panel-ui)",
+          "default": true,
+          "status": "supported_core"
+        }
+      ]
+    },
+    "experimental_opt_in": {
+      "status": "disabled_by_default",
+      "description": "Experimental or consensus-pending capabilities disabled by default in Cargo.toml",
+      "features": [
+        {
+          "flag": "experimental-tokenomics",
+          "name": "Tokenomics & XP Wallet",
+          "paths": [
+            "src/mesh/tokenomics",
+            "src/cli/commands/wallet.rs"
+          ],
+          "description": "XP wallet, contribution rewards, and economic models pending BELA consensus",
+          "default": false,
+          "status": "experimental_opt_in"
+        },
+        {
+          "flag": "experimental-telecom",
+          "name": "Encrypted P2P Telecom",
+          "paths": [
+            "src/telecom",
+            "src/server/mesh_chat_routes.rs"
+          ],
+          "description": "P2P node-to-node encrypted chat, ChaCha20-Poly1305 packet mesh, and telecom frame codecs",
+          "default": false,
+          "status": "experimental_opt_in"
+        },
+        {
+          "flag": "experimental-humanchallenge",
+          "name": "HumanChallenge Curation",
+          "paths": [
+            "src/humanchallenge"
+          ],
+          "description": "Autonomous curation, challenge introspection, and scoring guide",
+          "default": false,
+          "status": "experimental_opt_in"
+        },
+        {
+          "flag": "experimental-training",
+          "name": "Night Trainer & Datasets",
+          "paths": [
+            "src/training",
+            "src/server/training_routes.rs"
+          ],
+          "description": "Night trainer engine and training dataset export pipeline",
+          "default": false,
+          "status": "experimental_opt_in"
+        },
+        {
+          "flag": "experimental-wiki-vram",
+          "name": "GPU VRAM Wiki Engine",
+          "paths": [
+            "src/wiki/gpu_vram.rs"
+          ],
+          "description": "CSR graph & tensor engine resident in GPU VRAM for sub-millisecond knowledge traversal",
+          "default": false,
+          "status": "experimental_opt_in"
+        }
+      ]
+    }
   },
-  "notes": "The ledger .gitcore/features.json is the source of truth and this file is no longer a score."
+  "breakdown": {
+    "features_total": 129,
+    "features_stable": 113,
+    "features_deferred": 16,
+    "core_flags_count": 5,
+    "experimental_opt_in_flags_count": 5
+  },
+  "notes": "The ledger .gitcore/features.json is the source of truth. Version 0.2.25 explicitly defines V1.0 Supported Core (default) and Experimental Opt-In tiers."
 }

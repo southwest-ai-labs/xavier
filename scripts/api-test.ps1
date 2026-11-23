@@ -1,8 +1,7 @@
 $TOKEN = $env:XAVIER_TOKEN
 if (-not $TOKEN) { $TOKEN = $env:XAVIER_API_KEY }
-if (-not $TOKEN) { $TOKEN = $env:XAVIER_TOKEN }
 if (-not $TOKEN) {
-    throw "Missing Xavier token. Set XAVIER_TOKEN, XAVIER_API_KEY, or XAVIER_TOKEN."
+    throw "Missing Xavier token. Set XAVIER_TOKEN or XAVIER_API_KEY."
 }
 
 $body = @{"content"="test123"; "path"="test/debug"} | ConvertTo-Json

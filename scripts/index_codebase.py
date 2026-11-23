@@ -13,9 +13,12 @@ import sqlite3
 import datetime
 from pathlib import Path
 
-SWAL_ROOT = Path("/home/belal/proyectosSWAL")
-XAVIER_ROOT = SWAL_ROOT / "apps" / "xavier"
-DB_PATH = XAVIER_ROOT / "data" / "vec-store.sqlite3"
+import os
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+XAVIER_ROOT = REPO_ROOT
+SWAL_ROOT = Path(os.getenv("SWAL_ROOT", REPO_ROOT.parent.parent))
+DB_PATH = Path(os.getenv("XAVIER_DATA_DIR", XAVIER_ROOT / "data")) / "vec-store.sqlite3"
 
 def generate_ulid():
     """Generates a sortable ULID string compatible with Xavier."""

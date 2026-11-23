@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental-telecom")]
+
 use anyhow::Result;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};

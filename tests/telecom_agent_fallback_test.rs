@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental-telecom")]
+
 use jiff::Timestamp;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};

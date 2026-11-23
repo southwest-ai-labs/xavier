@@ -2715,13 +2715,19 @@ name = "demo"
     // ---- MALOCAPRIV: personal introspection/challenge reads need a credential ----
 
     const PROTECTED_READS: &[&str] = &[
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/pending-votes",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/available",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/some-session-id",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/list",
     ];
     const PUBLIC_READS: &[&str] = &[
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/stats",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/training-gate",
         "/v1/maloca/registry",
     ];
