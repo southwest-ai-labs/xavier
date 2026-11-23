@@ -2,7 +2,7 @@
 # Captura de pantalla nativa de Windows mediante System.Drawing
 
 param(
-    [string]$OutputPath = "C:\Users\belal\.gemini\antigravity\brain\70b40135-4b0b-40ae-a388-de843e7b2d27\current_screen.png",
+    [string]$OutputPath = $(if ($env:SCREENSHOT_PATH) { $env:SCREENSHOT_PATH } else { [System.IO.Path]::Combine($env:TEMP, "current_screen.png") }),
     [string]$WindowTitle = ""
 )
 

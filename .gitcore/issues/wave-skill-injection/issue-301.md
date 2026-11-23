@@ -17,7 +17,7 @@
 - `reindex()` (`skill_registry.rs:77-111`) uses `WalkDir` with no cycle protection; a symlink cycle (cf. karpathy-principles 2-cycle, fixed 2026-09-20) would loop forever.
 
 ## Desired State (DELTA)
-- **Update**: `src/context/skill_registry.rs` — resolve `$HOME` via env (never hardcode `/home/belal`), add `~/.hermes/skills` to default scan paths.
+- **Update**: `src/context/skill_registry.rs` — resolve `$HOME` via env (never hardcode real user paths), add `~/.hermes/skills` to default scan paths.
 - **Update**: traversal tracks visited `(device, inode)` pairs and skips already-seen dirs (cycle-safe), still follows file symlinks (system convention: 228 symlinks under `.agents/skills`).
 - **Update**: when readable, parse Hermes `config.yaml` `skills.disabled` list and exclude those names from the index.
 - **Keep**: sha256 incremental reindex behavior unchanged.
@@ -42,7 +42,7 @@
 ## Acceptance Criteria (VERIFICABLES POR COMANDO)
 - [ ] `GET /skills` against a HOME containing the real store returns `count >= 300`
 - [ ] `cargo test -p xavier --lib context::skill_registry` — all green, incl. new `test_registry_symlink_cycle_terminates` (tempdir with A→B→A links finishes <5s)
-- [ ] `rg -n "/home/belal" src/context/skill_registry.rs` → 0 hits (no hardcoded paths)
+- [ ] `rg -n "/home/" src/context/skill_registry.rs` → 0 hits (no hardcoded paths)
 - [ ] `cargo clippy --all-targets -- -D warnings` — 0 warnings
 - [ ] `cargo fmt --check` — clean
 

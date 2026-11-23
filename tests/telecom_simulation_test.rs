@@ -5,6 +5,8 @@
 //! 2. Autonomous Agent Auto-Responder Loop
 //! 3. RBAC & Clearance Level Security Blocking
 
+#![cfg(feature = "experimental-telecom")]
+
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};

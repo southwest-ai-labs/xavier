@@ -42,6 +42,7 @@ pub mod espacio;
 pub mod explain;
 pub mod governance;
 pub mod health;
+#[cfg(feature = "experimental-humanchallenge")]
 pub mod humanchallenge;
 pub mod kernel;
 pub mod keystore;
@@ -75,12 +76,14 @@ pub mod storage;
 pub mod sync;
 pub mod system;
 pub mod tasks;
+#[cfg(feature = "experimental-telecom")]
 pub mod telecom;
 #[cfg(feature = "telegram")]
 pub mod telegram;
 pub mod test_support;
 pub mod tgd;
 pub mod tools;
+#[cfg(feature = "experimental-training")]
 pub mod training;
 pub mod ui;
 pub mod utils;
@@ -117,5 +120,22 @@ pub struct AppState {
     pub security_service: Arc<SecurityService>,
     pub code_graph_dump_path: Option<std::path::PathBuf>,
     /// Telecom MCP backend; `None` when the daemon could not open its telecom store.
+    #[cfg(feature = "experimental-telecom")]
     pub telecom: Option<Arc<tokio::sync::RwLock<telecom::mcp_tools::TelecomMcpRegistry>>>,
+    #[cfg(not(feature = "experimental-telecom"))]
+    pub telecom: Option<()>,
+}
+
+impl AppState {
+    /// Returns true if telecom subsystem is available and configured on this state.
+    pub fn has_telecom(&self) -> bool {
+        #[cfg(feature = "experimental-telecom")]
+        {
+            self.telecom.is_some()
+        }
+        #[cfg(not(feature = "experimental-telecom"))]
+        {
+            false
+        }
+    }
 }

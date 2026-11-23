@@ -87,7 +87,7 @@ export async function deriveHardwareSeedWithPrf(
 		if (credentialId) {
 			const allowCredentials: PublicKeyCredentialDescriptor[] = [
 				{
-					id: hexToBuf(credentialId),
+					id: hexToBuf(credentialId) as unknown as BufferSource,
 					type: "public-key",
 				},
 			];

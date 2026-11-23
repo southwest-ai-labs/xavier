@@ -13,9 +13,22 @@ DBS=(
     "${DATA_DIR}/vec-store.sqlite3"
 )
 
+if pgrep -f "xavier" >/dev/null 2>&1; then
+    echo "⚠️ Warning: Xavier daemon is currently running."
+    echo "Executing safe non-blocking checkpoint (PASSIVE) without VACUUM to prevent locking hazards..."
+    for db in "${DBS[@]}"; do
+        if [ -f "$db" ]; then
+            echo "Processing database: ${db}"
+            sqlite3 "$db" "PRAGMA wal_checkpoint(PASSIVE);" || true
+        fi
+    done
+    echo "==> Passive checkpoint completed. Run VACUUM when daemon is offline or via CLI maintenance."
+    exit 0
+fi
+
 for db in "${DBS[@]}"; do
     if [ -f "$db" ]; then
-        echo "Processing database: ${db}"
+        echo "Processing offline database: ${db}"
         sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);"
         sqlite3 "$db" "VACUUM;"
         echo "Completed checkpoint & vacuum for ${db}"

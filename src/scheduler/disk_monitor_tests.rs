@@ -1,7 +1,5 @@
 use super::disk_monitor::DiskMonitor;
-use crate::settings::AdvancedSettings;
-use crate::settings::XavierSettings;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[test]
 fn test_disk_monitor_creation() {

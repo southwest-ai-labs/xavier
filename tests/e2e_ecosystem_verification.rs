@@ -13,6 +13,7 @@ use tokio::net::TcpListener;
 use xavier::governance::quadratic_voting::{
     calculate_effective_votes, IvnIdentityTier, QuadraticVoteEngine,
 };
+#[cfg(feature = "experimental-humanchallenge")]
 use xavier::humanchallenge::SessionScanner;
 use xavier::memory::compression::semantic_compressor::{
     DialogueTurn, SemanticCompressor, SemanticCompressorConfig,
@@ -199,7 +200,8 @@ async fn test_full_ecosystem_flow() {
 
     // --- Part 3: Memory Subsystem Contracts ---
     // 3.1 Cognitive Challenge Session Scanning
-    let session_events = vec![
+    #[allow(clippy::useless_vec)]
+    let _session_events = vec![
         SessionEvent {
             session_id: "e2e_ecosystem_sess_1".to_string(),
             event_type: SessionEventType::Message,
@@ -220,12 +222,15 @@ async fn test_full_ecosystem_flow() {
             metadata: None,
         },
     ];
-    let scanner = SessionScanner::new();
-    let candidates = scanner.scan_session_events(&session_events);
-    assert!(
-        !candidates.is_empty(),
-        "Session scanner must detect challenges"
-    );
+    #[cfg(feature = "experimental-humanchallenge")]
+    {
+        let scanner = SessionScanner::new();
+        let candidates = scanner.scan_session_events(&_session_events);
+        assert!(
+            !candidates.is_empty(),
+            "Session scanner must detect challenges"
+        );
+    }
 
     // 3.2 Semantic Compression Card Generation
     let turn1 = DialogueTurn::new(

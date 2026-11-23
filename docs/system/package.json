@@ -13,9 +13,9 @@
   "dependencies": {
     "@astrojs/svelte": "^9.0.1",
     "@astrojs/node": "^11.1.5",
-    "astro": "^7.3.2",
+    "astro": "^7.4.12",
     "svelte": "^5.0.0",
-    "marked": "^15.0.0",
+    "marked": "^18.2.1",
     "gray-matter": "^4.0.3",
     "flexsearch": "^0.7.43"
   },

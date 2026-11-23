@@ -137,7 +137,7 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
           onChange={(e) =>
             onFilterChange({ ...filters, userId: e.target.value })
           }
-          placeholder="ej: @belal, jules, hermes..."
+          placeholder="ej: @alice, jules, hermes..."
           className="w-full bg-[var(--surface-card)] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] text-[var(--foreground)] placeholder-[var(--foreground)]/40 font-mono text-xs focus:outline-none focus:border-emerald-500/50"
         />
       </div>

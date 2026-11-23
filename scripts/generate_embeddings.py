@@ -11,7 +11,9 @@ import urllib.request
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path("/home/belal/proyectosSWAL/apps/xavier/data/vec-store.sqlite3")
+import os
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = Path(os.getenv("XAVIER_DATA_DIR", REPO_ROOT / "data")) / "vec-store.sqlite3"
 OLLAMA_URL = "http://localhost:11434/v1/embeddings"
 BATCH_SIZE = 25
 

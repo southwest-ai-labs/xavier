@@ -132,11 +132,38 @@ pub async fn handle_wiki_tool(
     arguments: Value,
 ) -> Result<Value> {
     let ws_path = {
-        let p = PathBuf::from(&workspace.workspace_id);
-        if p.exists() {
-            p
+        if let Some(repo_arg) = arguments
+            .get("repo_path")
+            .or_else(|| arguments.get("path"))
+            .and_then(|v| v.as_str())
+        {
+            let p = PathBuf::from(repo_arg);
+            if p.exists() {
+                p
+            } else {
+                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+            }
         } else {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+            let candidate_ws = PathBuf::from(&workspace.workspace_id);
+            if candidate_ws.join(".xavier").join("wiki").exists()
+                || candidate_ws.join(".xavier").join(WIKI_SQLITE_FILE).exists()
+            {
+                candidate_ws
+            } else if let Ok(cwd) = std::env::current_dir() {
+                if cwd.join(".xavier").join("wiki").exists()
+                    || cwd.join(".xavier").join(WIKI_SQLITE_FILE).exists()
+                {
+                    cwd
+                } else if candidate_ws.exists() {
+                    candidate_ws
+                } else {
+                    cwd
+                }
+            } else if candidate_ws.exists() {
+                candidate_ws
+            } else {
+                PathBuf::from(".")
+            }
         }
     };
 
@@ -357,4 +384,108 @@ fn format_mcp_result(val: Value) -> Result<Value> {
         structured_content: Some(val),
         is_error: Some(false),
     })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::RuntimeConfig;
+    use crate::workspace::{WorkspaceConfig, WorkspaceState};
+    use tempfile::TempDir;
+
+    async fn mock_workspace(dir: &Path) -> WorkspaceContext {
+        let state = WorkspaceState::new(
+            WorkspaceConfig {
+                id: format!("test-ws-{}", ulid::Ulid::new()),
+                token: "test".to_string(),
+                plan: crate::workspace::PlanTier::Personal,
+                memory_backend: crate::memory::store::MemoryBackend::File,
+                storage_limit_bytes: None,
+                request_limit: None,
+                request_unit_limit: None,
+                embedding_provider_mode: crate::workspace::EmbeddingProviderMode::BringYourOwn,
+                managed_google_embeddings: false,
+                sync_policy: crate::workspace::SyncPolicy::LocalOnly,
+                protocol: Default::default(),
+                dedup: Default::default(),
+            },
+            RuntimeConfig::default(),
+            dir.join("threads"),
+        )
+        .await
+        .expect("WorkspaceState");
+
+        WorkspaceContext {
+            workspace_id: dir.display().to_string(),
+            workspace: Arc::new(state),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_handle_wiki_tool_vram_status() {
+        let temp = TempDir::new().unwrap();
+        let ws = mock_workspace(temp.path()).await;
+
+        let res = handle_wiki_tool(&ws, "wiki_vram_status", json!({})).await;
+        assert!(res.is_ok());
+        let val = res.unwrap();
+        let structured = &val["structuredContent"];
+        assert_eq!(structured["node_count"], 0);
+        assert_eq!(structured["active"], false);
+    }
+
+    #[tokio::test]
+    async fn test_handle_wiki_tool_read_page_sqlite_and_fallback() {
+        let temp = TempDir::new().unwrap();
+        let wiki_dir = temp.path().join(".xavier").join("wiki");
+        std::fs::create_dir_all(&wiki_dir).unwrap();
+        let entities_dir = wiki_dir.join("entities");
+        std::fs::create_dir_all(&entities_dir).unwrap();
+
+        std::fs::write(
+            entities_dir.join("test_entity.md"),
+            "# Test Entity\nContent here",
+        )
+        .unwrap();
+
+        let ws = mock_workspace(temp.path()).await;
+
+        // 1. Read existing page on filesystem
+        let res = handle_wiki_tool(&ws, "wiki_read_page", json!({ "page_id": "test_entity" }))
+            .await
+            .unwrap();
+        assert_eq!(res["structuredContent"]["found"], true);
+        assert_eq!(res["structuredContent"]["source"], "filesystem");
+
+        // 2. Read missing page
+        let res_missing =
+            handle_wiki_tool(&ws, "wiki_read_page", json!({ "page_id": "nonexistent" }))
+                .await
+                .unwrap();
+        assert_eq!(res_missing["structuredContent"]["found"], false);
+    }
+
+    #[tokio::test]
+    async fn test_handle_wiki_tool_repo_path_override() {
+        let temp = TempDir::new().unwrap();
+        let wiki_dir = temp.path().join(".xavier").join("wiki");
+        std::fs::create_dir_all(&wiki_dir).unwrap();
+        std::fs::write(wiki_dir.join("index.md"), "# Index").unwrap();
+
+        let unrelated_temp = TempDir::new().unwrap();
+        let ws = mock_workspace(unrelated_temp.path()).await;
+
+        // When passing repo_path, it finds the index
+        let res = handle_wiki_tool(
+            &ws,
+            "wiki_read_page",
+            json!({
+                "page_id": "index",
+                "repo_path": temp.path().display().to_string()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["structuredContent"]["found"], true);
+    }
 }

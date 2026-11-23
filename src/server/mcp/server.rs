@@ -26,7 +26,11 @@ pub(crate) fn root_credential_present() -> bool {
 }
 
 /// Get xavier tools.
-pub fn get_xavier_tools(has_telecom: bool) -> Vec<MCPTool> {
+pub fn get_xavier_tools(_has_telecom: bool) -> Vec<MCPTool> {
+    #[cfg(feature = "experimental-telecom")]
+    let has_telecom = _has_telecom;
+    #[cfg(not(feature = "experimental-telecom"))]
+    let has_telecom = false;
     let mut tools = super::tools_core::get_xavier_core_tools();
     tools.extend(super::tools_secrets::get_xavier_secrets_tools());
     tools.extend(super::tools_memory::get_xavier_memory_tools());
@@ -190,6 +194,7 @@ pub async fn handle_tool_call(
     } else if super::tools_expert::is_expert_tool(name) {
         super::tools_expert::handle_expert_tool(name, arguments).await
     } else if name.starts_with("telecom_") {
+        #[allow(clippy::clone_on_copy)]
         super::telecom_tools::handle_telecom_tool(name, arguments, state.telecom.clone()).await
     } else {
         super::tools_memory::handle_memory_tool(state, workspace, name, arguments).await
@@ -218,9 +223,24 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "experimental-telecom")]
     fn get_xavier_tools_telecom_visibility() {
         let tools_with_telecom = get_xavier_tools(true);
         assert!(tools_with_telecom
+            .iter()
+            .any(|t| t.name.starts_with("telecom_")));
+
+        let tools_without_telecom = get_xavier_tools(false);
+        assert!(!tools_without_telecom
+            .iter()
+            .any(|t| t.name.starts_with("telecom_")));
+    }
+
+    #[test]
+    #[cfg(not(feature = "experimental-telecom"))]
+    fn get_xavier_tools_telecom_disabled() {
+        let tools_with_telecom = get_xavier_tools(true);
+        assert!(!tools_with_telecom
             .iter()
             .any(|t| t.name.starts_with("telecom_")));
 

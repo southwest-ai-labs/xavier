@@ -3644,7 +3644,7 @@ mod tests {
         for payload in [
             serde_json::json!({
                 "text": "Decision: use typed provenance for OpenClaw bridge.",
-                "user_id": "belal",
+                "user_id": "test-operator",
                 "kind": "decision",
                 "namespace": {
                     "project": "xavier",
@@ -3709,7 +3709,7 @@ mod tests {
                     "filters": {
                         "kinds": ["decision"],
                         "project": "xavier",
-                        "user_id": "belal",
+                        "user_id": "test-operator",
                         "source_app": "openclaw"
                     }
                 })
@@ -3731,7 +3731,7 @@ mod tests {
             .expect("search response 'results' should be an array");
 
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0]["user_id"], "belal");
+        assert_eq!(results[0]["user_id"], "test-operator");
         assert_eq!(results[0]["metadata"]["kind"], "decision");
         assert_eq!(results[0]["metadata"]["namespace"]["project"], "xavier");
         assert_eq!(
@@ -3754,7 +3754,7 @@ mod tests {
             .body(Body::from(
                 serde_json::json!({
                     "text": long_content,
-                    "user_id": "belal",
+                    "user_id": "test-operator",
                     "kind": "decision",
                 })
                 .to_string(),
@@ -3808,7 +3808,7 @@ mod tests {
 
         let item = &results[0];
         assert!(item.get("id").is_some());
-        assert_eq!(item["path"], "belal");
+        assert_eq!(item["path"], "test-operator");
         assert_eq!(item["kind"], "decision");
         assert!(item.get("score").is_some());
 

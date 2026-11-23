@@ -9,11 +9,12 @@ import re
 from pathlib import Path
 
 # Paths
-MEMORY_MD = Path("C:/Users/belal/clawd/agents/ventas/MEMORY.md")
-USER_MD = Path("C:/Users/belal/clawd/agents/ventas/USER.md")
-SOUL_MD = Path("C:/Users/belal/clawd/agents/ventas/SOUL.md")
-DAILY_DIR = Path("C:/Users/belal/clawd/agents/ventas/memory")
-OUTPUT = Path("E:/datasetsDrive/training/curated_raw.jsonl")
+_base_openclaw = Path.home() / ".openclaw" / "agents" / "ventas"
+MEMORY_MD = _base_openclaw / "MEMORY.md"
+USER_MD = _base_openclaw / "USER.md"
+SOUL_MD = _base_openclaw / "SOUL.md"
+DAILY_DIR = _base_openclaw / "memory"
+OUTPUT = Path("data/training/curated_raw.jsonl")
 
 # Sensitive patterns to REMOVE
 SENSITIVE_PATTERNS = [

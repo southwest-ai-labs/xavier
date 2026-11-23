@@ -64,16 +64,16 @@ rm -f ~/.config/opencode/skills/$NAME && ln -sfn "$REPO/skills/$NAME" ~/.config/
 
 ```bash
 # Todos los skills presentes en el repo
-ls /home/belal/proyectosSWAL/apps/xavier/skills/
+ls skills/
 
 # Consistencia repo ↔ copias
 for s in maloca-hub maloca-backlog-ops maloca-xavier-integration \
          maloca-atlas-tasks maloca-security maloca-cloudflare; do
-  diff -q "/home/belal/proyectosSWAL/apps/xavier/skills/$s/SKILL.md" \
-          "/home/belal/.hermes/skills/$s/SKILL.md" && echo "✓ $s"
+  diff -q "skills/$s/SKILL.md" \
+          "$HOME/.hermes/skills/$s/SKILL.md" && echo "✓ $s"
 done
 
 # Sin secretos
 grep -rlE "XAVIER_TOKEN=[A-Za-z0-9]{8}|sk-[A-Za-z0-9]{20}|cfoat_|cfut_" \
-  /home/belal/proyectosSWAL/apps/xavier/skills/*/SKILL.md || echo "✓ limpio"
+  skills/*/SKILL.md || echo "✓ limpio"
 ```

@@ -46,7 +46,7 @@ pub fn maloca_static_routes() -> Router<CliState> {
         )
 }
 
-pub fn build_maloca_router(state: &CliState, shutdown: CancellationToken) -> MalocaWiring {
+pub fn build_maloca_router(state: &CliState, _shutdown: CancellationToken) -> MalocaWiring {
     // Maloca ops API — public local dogfood (matches @swal/maloca-client; no token).
     let maloca_store = state.maloca.clone();
 
@@ -60,6 +60,7 @@ pub fn build_maloca_router(state: &CliState, shutdown: CancellationToken) -> Mal
     // HumanChallenge + introspection persist in `{data dir}/humanchallenge.db` (same data
     // dir resolution as the Maloca store). On failure fall back to in-memory (None) so the
     // daemon still boots, but say so loudly.
+    #[cfg(feature = "experimental-humanchallenge")]
     let hc_store = {
         let hc_dir = crate::settings::paths::state_dir();
         let _ = std::fs::create_dir_all(&hc_dir);
@@ -81,32 +82,41 @@ pub fn build_maloca_router(state: &CliState, shutdown: CancellationToken) -> Mal
             }
         }
     };
+    #[cfg(not(feature = "experimental-humanchallenge"))]
+    let hc_store: Option<Arc<xavier::server::maloca::HumanChallengeStore>> = None;
+
     // Opt-in harvester: only runs when XAVIER_HC_SESSIONS_DIR points at a sessions directory
     // (no default scan of an arbitrary path on the production node).
-    let hc_sessions_dir = match std::env::var("XAVIER_HC_SESSIONS_DIR") {
-        Ok(dir) if !dir.trim().is_empty() => Some(dir),
-        Ok(_) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            tracing::warn!("XAVIER_HC_SESSIONS_DIR is not valid UTF-8; harvester disabled");
-            None
+    #[cfg(feature = "experimental-humanchallenge")]
+    let hc_harvester = {
+        let hc_sessions_dir = match std::env::var("XAVIER_HC_SESSIONS_DIR") {
+            Ok(dir) if !dir.trim().is_empty() => Some(dir),
+            Ok(_) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                tracing::warn!("XAVIER_HC_SESSIONS_DIR is not valid UTF-8; harvester disabled");
+                None
+            }
+            Err(std::env::VarError::NotPresent) => None,
+        };
+        match (hc_store.clone(), hc_sessions_dir) {
+            (Some(store), Some(dir)) => {
+                let config = xavier::server::maloca::HcCronBridgeConfig {
+                    sessions_dir: PathBuf::from(dir),
+                    ..Default::default()
+                };
+                Some(
+                    Arc::new(xavier::server::maloca::HcCronBridge::with_shared_store(
+                        config, store,
+                    ))
+                    .start_background_worker_with_cancel(_shutdown.clone()),
+                )
+            }
+            _ => None,
         }
-        Err(std::env::VarError::NotPresent) => None,
     };
-    let hc_harvester = match (hc_store.clone(), hc_sessions_dir) {
-        (Some(store), Some(dir)) => {
-            let config = xavier::server::maloca::HcCronBridgeConfig {
-                sessions_dir: PathBuf::from(dir),
-                ..Default::default()
-            };
-            Some(
-                Arc::new(xavier::server::maloca::HcCronBridge::with_shared_store(
-                    config, store,
-                ))
-                .start_background_worker_with_cancel(shutdown.clone()),
-            )
-        }
-        _ => None,
-    };
+    #[cfg(not(feature = "experimental-humanchallenge"))]
+    let hc_harvester = None;
+
     let maloca_router = xavier::maloca::nested_router::<()>(maloca_store.clone())
         .merge(xavier::server::maloca::v1_maloca_router_with_maloca_store(
             hc_store,

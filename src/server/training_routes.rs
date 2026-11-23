@@ -3,11 +3,14 @@
 use crate::curation::CurationQueue;
 use crate::data_commons::egress::{exclusion_for, EgressGrant};
 use crate::data_commons::privacy::{PrivacyConfig, PrivacyLevel, DEFAULT_EPSILON, DEFAULT_K};
+#[cfg(not(feature = "experimental-humanchallenge"))]
+use crate::data_commons::sources::challenge::HumanChallengeStore;
 use crate::data_commons::training::{
     load_dataset_audit, load_dataset_manifest, load_dataset_metadata, load_dataset_split,
     scan_datasets, write_bundle_to_dir, AuditSummary, ChallengeSource, MemorySource,
     TelemetrySource, TrainingExporter, TrainingSource,
 };
+#[cfg(feature = "experimental-humanchallenge")]
 use crate::humanchallenge::store::HumanChallengeStore;
 use crate::memory::store::MemoryStore;
 use crate::security::redaction::RedactionEngine;

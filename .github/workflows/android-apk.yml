@@ -7,7 +7,7 @@ name: Android APK (unsigned build check)
 # app, because `gen/android/app/build.gradle.kts` has no `signingConfig` and the
 # repository has no keystore. An unsigned APK is installable only with
 # `adb install`, and a signing key, once created, must be stored as a secret:
-# losing it means the app can never be updated again. That decision is Belal's,
+# losing it means the app can never be updated again. That decision is the owner's,
 # so this workflow deliberately stops at "the code builds".
 #
 # `tauri android init` already generated `gen/android/`, so this does not run it —

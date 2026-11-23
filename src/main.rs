@@ -36,6 +36,7 @@ pub use xavier_lib::secrets;
 pub use xavier_lib::security;
 pub use xavier_lib::storage;
 pub use xavier_lib::system;
+#[cfg(feature = "experimental-telecom")]
 pub use xavier_lib::telecom;
 pub use xavier_lib::workspace;
 

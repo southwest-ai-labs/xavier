@@ -96,7 +96,8 @@ function Chunk-Text($text, $maxSize) {
 
 # ==================== CLAUDE CODE ====================
 Write-Host "=== Processing Claude Code histories ===" -ForegroundColor Cyan
-$claudeFiles = Get-ChildItem "C:\Users\belal\.claude" -Recurse -Filter "*.jsonl" -ErrorAction SilentlyContinue | 
+$claudeDir = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".claude" } else { "~/.claude" }
+$claudeFiles = Get-ChildItem $claudeDir -Recurse -Filter "*.jsonl" -ErrorAction SilentlyContinue | 
     Where-Object { $_.LastWriteTime -gt $cutoffDate } |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First $MaxFilesPerTool
@@ -134,7 +135,8 @@ Write-Host "Claude: $totalIndexed chunks indexed" -ForegroundColor Green
 
 # ==================== CODEX ====================
 Write-Host "`n=== Processing Codex histories ===" -ForegroundColor Cyan
-$codexFiles = Get-ChildItem "C:\Users\belal\.codex" -Recurse -Filter "*.jsonl" -ErrorAction SilentlyContinue | 
+$codexDir = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".codex" } else { "~/.codex" }
+$codexFiles = Get-ChildItem $codexDir -Recurse -Filter "*.jsonl" -ErrorAction SilentlyContinue | 
     Where-Object { $_.LastWriteTime -gt $cutoffDate } |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First $MaxFilesPerTool
@@ -169,7 +171,8 @@ Write-Host "Codex: $totalIndexed chunks indexed" -ForegroundColor Green
 
 # ==================== OPENCLAW ====================
 Write-Host "`n=== Processing OpenClaw histories ===" -ForegroundColor Cyan
-$ocFiles = Get-ChildItem "C:\Users\belal\.openclaw" -Recurse -Filter "*.jsonl" -ErrorAction SilentlyContinue | 
+$ocDir = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".openclaw" } else { "~/.openclaw" }
+$ocFiles = Get-ChildItem $ocDir -Recurse -Filter "*.jsonl" -ErrorAction SilentlyContinue | 
     Where-Object { $_.LastWriteTime -gt $cutoffDate } |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First $MaxFilesPerTool

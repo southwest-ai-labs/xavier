@@ -1,6 +1,6 @@
 # FEATURE: Clasificación por identidad (clearance atado a la identidad + planes internos del laboratorio)
 
-**Status:** F1 ✅ · F2.1 ✅ · F2.2 ✅ · F3 pendiente · F4 pendiente | **Tier:** núcleo (seguridad/gobernanza) | **Owner:** Belal + Hermes
+**Status:** F1 ✅ · F2.1 ✅ · F2.2 ✅ · F3 pendiente · F4 pendiente | **Tier:** núcleo (seguridad/gobernanza) | **Owner:** Core Maintainer + Hermes
 **Última actualización:** 2026-09-15
 
 ## Problema

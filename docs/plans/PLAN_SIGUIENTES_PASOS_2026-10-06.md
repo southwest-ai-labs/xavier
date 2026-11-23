@@ -53,7 +53,7 @@ Tras F1, relanzar `windows-installers.yml`. Verificar los artefactos leyendo el 
 ### F3 — Terminar el APK
 - Instalar NDK: `sdkmanager "ndk;26.1.10909125"` + `chmod +x gradlew` + la plataforma 36.
 - Decidir si `abiFilters` necesita armv7 (hoy solo se construye aarch64).
-Criterio de éxito: APK subido como artefacto. **El firma sigue siendo decisión de Belal**:
+Criterio de éxito: APK subido como artefacto. **El firma sigue siendo decisión del propietario**:
 sin keystore el APK solo instala con `adb install`, y perder la clave impide actualizar
 la app para siempre.
 
@@ -69,7 +69,7 @@ tras cada build: comprobar que el paquete tiene `debian-binary`/`control.tar.*`/
 `data.tar.*`, que el binario existe dentro, y que las `Depends` no están duplicadas
 (ahí encontré que Tauri duplica tres).
 
-## 3. LO QUE SIGUE SIENDO DE BELAL
+## 3. LO QUE SIGUE SIENDO DEL PROPIETARIO
 
 1. **Firma del APK**: crear el keystore y guardarlo en GitHub Secrets. Es una
    credencial; no la genero.

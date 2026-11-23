@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental-humanchallenge")]
+
 //! End-to-End Cognitive Challenge Generation & Semantic Verification Test (`test_hc_e2e`)
 //!
 //! Tests the full cognitive alignment loop:

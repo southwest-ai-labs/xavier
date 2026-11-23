@@ -1072,7 +1072,7 @@ pub async fn handle_core_tool(
         }
         "health_check" => {
             let health = collect_health_blocking().await;
-            let tools_count = served_tools_count(state.telecom.is_some());
+            let tools_count = served_tools_count(state.has_telecom());
 
             // The store is OK when it actually answers a query; a measured SQLite
             // integrity failure overrides that.

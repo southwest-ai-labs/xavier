@@ -1,6 +1,6 @@
 # M5 — Plan por fases: auditoría adversaria + cierre de defects
 
-Repo: `/home/belal/proyectosSWAL/apps/xavier` (rama `main`, HEAD `5718de47`)
+Repo: `$REPO_ROOT` (rama `main`, HEAD `5718de47`)
 
 ## Estado heredado de M4 (VERIFICADO, no trustworthy de palabra)
 

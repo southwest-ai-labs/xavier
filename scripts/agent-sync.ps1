@@ -8,7 +8,7 @@ param(
 # Configuration from environment or default path
 $XavierBin = $env:XAVIER_BIN_PATH
 if (-not $XavierBin) {
-    $XavierBin = "C:\Users\belal\bin\xavier.exe"
+    $XavierBin = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE "bin\xavier.exe" } else { "xavier.exe" }
 }
 
 if (-not (Test-Path $XavierBin)) {

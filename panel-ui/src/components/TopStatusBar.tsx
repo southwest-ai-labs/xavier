@@ -36,6 +36,7 @@ import WorkspaceSelector from "./WorkspaceSelector";
 import NodeConnectionModal from "./modals/NodeConnectionModal";
 import SyncStatusPopover from "./popovers/SyncStatusPopover";
 import LoadingSpinner from "./ui/LoadingSpinner";
+import { useInternalTranslation } from "../i18n";
 
 type MessagingPlatform =
   | "telegram"
@@ -68,6 +69,7 @@ export default React.memo(function TopStatusBar({
   onOpenConfig,
 }: TopStatusBarProps) {
   const [time, setTime] = useState(new Date());
+  const { currentLocale, setInternalLocale } = useInternalTranslation();
   const [memoryCount, setMemoryCount] = useState(0);
   const { unreadCount: streamUnreadCount } = useNotificationStream();
   const [internalLoading, setInternalLoading] = useState(true);
@@ -592,6 +594,41 @@ export default React.memo(function TopStatusBar({
               </span>
             </motion.button>
           )}
+
+          {/* Internal Language Restriction: EN | ES only */}
+          <div
+            className="bg-[var(--surface-card)]/80 backdrop-blur-md border border-[var(--border-subtle)] shadow-md rounded-full px-2 py-0.5 flex items-center gap-1 h-7 shrink-0 font-mono text-[9px]"
+            title="Internal UI Language (English / Español)"
+            aria-label="Language selection"
+          >
+            <button
+              type="button"
+              onClick={() => setInternalLocale("en")}
+              className={`px-1.5 py-0.5 rounded-full transition-colors cursor-pointer ${
+                currentLocale === "en"
+                  ? "bg-emerald-500 text-black font-bold shadow-sm"
+                  : "text-[var(--foreground)]/60 hover:text-[var(--foreground)]"
+              }`}
+              title="Switch internal UI to English"
+              aria-label="English language"
+            >
+              EN
+            </button>
+            <span className="text-[var(--foreground)]/30">|</span>
+            <button
+              type="button"
+              onClick={() => setInternalLocale("es")}
+              className={`px-1.5 py-0.5 rounded-full transition-colors cursor-pointer ${
+                currentLocale === "es"
+                  ? "bg-emerald-500 text-black font-bold shadow-sm"
+                  : "text-[var(--foreground)]/60 hover:text-[var(--foreground)]"
+              }`}
+              title="Cambiar UI interna a Español"
+              aria-label="Idioma español"
+            >
+              ES
+            </button>
+          </div>
 
           {/* Marketplace Status Card Pill (Desktop) */}
           {modules.marketplace && (

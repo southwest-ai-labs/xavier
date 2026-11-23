@@ -1,9 +1,9 @@
 # Xavier — Fast Vector Memory & Communal Context Runtime for AI Agents
 
-> Some features are experimental or beta — see [Experimental and beta features](#-experimental-and-beta-features).
+> Some features are experimental or beta — see [Feature Tiers: V1.0 Supported Core vs Experimental Opt-In](#feature-tiers-v10-supported-core-vs-experimental-opt-in).
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
-[![Version](https://img.shields.io/badge/version-0.2.21-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
+[![Version](https://img.shields.io/badge/version-0.2.25-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
 [![CI Build Status](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml/badge.svg)](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
@@ -254,6 +254,74 @@ Short summary:
 
 ---
 
+## Feature Tiers: V1.0 Supported Core vs Experimental Opt-In
+
+Starting with **v0.2.25** (the stepping stone towards the **V1.0** production release), Xavier explicitly distinguishes **V1.0 Supported Core** capabilities from **Experimental Opt-In Features**.
+
+This separation ensures the core memory and contextual reasoning engine remains lean, cross-platform, auditable, and reliable for production deployments, while bleeding-edge research components remain accessible behind explicit compile-time feature gates.
+
+### 1. V1.0 Supported Core (Enabled by Default)
+
+All default builds of Xavier compile the full, production-ready memory runtime without requiring extra build flags:
+
+| Cargo Feature Flag | Default | Component / Modules | Description |
+|---|---|---|---|
+| `sqlite-vec` | **Yes** | `src/storage/`, `src/memory/` | High-performance vector storage, BM25 + vector hybrid search, and persistent memory storage (`sqlite-vec`). |
+| `code-graph` | **Yes** | `code-graph/`, `src/codebase/` | Tree-sitter AST code indexer, symbol graph traversal, reverse dependencies, and blast-radius analysis. |
+| `pageindex` | **Yes** | `crates/pageindex/`, `src/server/pageindex_routes.rs` | Hierarchical tree-based document indexing, PDF reasoning trees, and structured document retrieval. |
+| `mcp` | **Yes** | `src/server/mcp/`, `src/server/mcp_stdio.rs` | Native Model Context Protocol (MCP) server over HTTP/SSE and Stdio, exposing the canonical 65-tool suite. |
+| `panel` / `panel-ui` | **Yes** | `panel-ui/`, `src/server/panel.rs` | React-based web management portal, real-time agent dashboard, and Tauri desktop integration. |
+
+*Core runtime components also include:* `headless` (Axum REST daemon), `cli-interactive` (terminal CLI and interactive tools), and `notification-*` (webhook, in-app, and email delivery).
+
+### 2. Experimental Opt-In Features (Disabled by Default)
+
+Experimental features are under active development, pending consensus, or require specialized hardware. They are disabled by default in `Cargo.toml` and must be explicitly enabled at compile time:
+
+| Cargo Feature Flag | Default | Source Locations | Purpose & Current Status |
+|---|---|---|---|
+| `experimental-tokenomics` | **No** | `src/mesh/tokenomics/`, `src/cli/commands/wallet.rs` | XP wallet, contribution reward engine, and economy models pending community BELA consensus. |
+| `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat, ChaCha20-Poly1305 packet mesh, and telecom frame codecs. |
+| `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation, challenge introspection, and human-in-the-loop scoring guide. |
+| `experimental-training` | **No** | `src/training/`, `src/server/training_routes.rs` | Continuous night trainer engine, training dataset export pipeline, and synthetic fine-tuning datasets. |
+| `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | Compressed Sparse Row (CSR) graph & tensor engine resident in GPU VRAM for sub-millisecond knowledge traversal. |
+
+### 3. Compilation Guide: Lean V1.0 vs Experimental Binaries
+
+#### Building the Lean V1.0 Supported Core Binary
+Standard release builds automatically include all V1.0 Supported Core features without any experimental overhead:
+```bash
+# Standard release build with default V1.0 Core features
+cargo build --release
+
+# Ultra-lean headless server build (no GUI or panel-ui, pure HTTP + MCP + CLI)
+cargo build --release --no-default-features --features headless,mcp,sqlite-vec,code-graph,pageindex
+```
+
+#### Building with Experimental Opt-In Features
+To compile with one or more experimental subsystems, activate the corresponding feature flags:
+```bash
+# Enable encrypted P2P telecom subsystem
+cargo build --release --features experimental-telecom
+
+# Enable tokenomics XP wallet
+cargo build --release --features experimental-tokenomics
+
+# Enable night trainer & training dataset export pipeline
+cargo build --release --features experimental-training
+
+# Enable human challenge & curation introspection
+cargo build --release --features experimental-humanchallenge
+
+# Enable GPU VRAM CSR knowledge graph engine
+cargo build --release --features experimental-wiki-vram
+
+# Enable all experimental opt-in features alongside default core
+cargo build --release --features experimental-tokenomics,experimental-telecom,experimental-humanchallenge,experimental-training,experimental-wiki-vram
+```
+
+---
+
 ## 🧪 Experimental and beta features
 
 These features are experimental or beta: APIs and on-disk formats may change between releases. Do not rely on them for production workloads or irreplaceable data, and keep your own backups.
@@ -281,10 +349,10 @@ These features are experimental or beta: APIs and on-disk formats may change bet
 | Autonomous Delivery Pipeline | planned | Evidence-gated ship/show/ask delivery (ledger: `feat-autonomous-delivery`). |
 | Generative UI (OpenUI) | planned | Structured answers rendered as OpenUI markup (ledger: `feat-generative-ui`). |
 | Skill store / registry / projector / ephemeral / drift-audit / usage-telemetry | planned | Skill subsystem redesign, grouped (ledger: `feat-skill-*`: store-config, registry-unify, projector, ephemeral, drift-audit, usage-telemetry). |
-| `telecom_*` MCP tools | preview | Tool names are registered, but dispatch has no backend wired and returns `telecom backend unavailable` (`src/server/mcp/telecom_tools.rs`, `src/server/mcp/server.rs`). |
+| `telecom_*` MCP tools | preview | Behind `--features experimental-telecom`. Tool names are registered; requires active telecom backend (`src/server/mcp/telecom_tools.rs`, `src/server/mcp/server.rs`). |
 | Maloca model router (`/v1/maloca/models/*`) | placeholder | Handlers return `501 Not Implemented` (`src/server/maloca/model_routes.rs`). |
 | Maloca alignment routes (`/v1/maloca/alignment*`) | preview | Returns a static checklist and score (`src/server/maloca/alignment_route.rs`). |
-| Mesh tokenomics / wallet | placeholder | Module header describes a placeholder XP system (`src/mesh/tokenomics/mod.rs`). |
+| Mesh tokenomics / wallet | placeholder | Behind `--features experimental-tokenomics`. Module header describes a placeholder XP system pending BELA consensus (`src/mesh/tokenomics/mod.rs`, `src/cli/commands/wallet.rs`). |
 | Mesh governance / DAO | preview | Off-chain proposal store with fixed example entries; on-chain client is behind the optional `dao-evm` build feature (`src/mesh/governance/`, `Cargo.toml`). |
 | Mesh transports (iroh / libp2p) | preview | `mesh` (iroh) is an optional build feature; `libp2p` transport was removed (`Cargo.toml`, `src/mesh/maturity.rs`). |
 | Mesh maturity in `/health` | preview | Reports 0/100 projections of checked flags and starts unmeasured (`src/mesh/maturity.rs`, `src/mesh/dashboard.rs`). |

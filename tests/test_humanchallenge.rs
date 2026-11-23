@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental-humanchallenge")]
+
 use jiff::Timestamp;
 use std::time::Duration;
 use xavier::humanchallenge::{
