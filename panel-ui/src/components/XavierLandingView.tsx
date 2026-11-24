@@ -67,30 +67,6 @@ export function XavierLandingView() {
     },
   ];
 
-  const microExperts = [
-    {
-      name: "AST Blast-Radius Expert",
-      base: "Qwen2.5-Coder-0.5B",
-      size: "380 MB",
-      task: "Predicts code refactor impacts and deep call chains with zero latency.",
-      speed: "140 t/s",
-    },
-    {
-      name: "MCP Tool-Calling Runner",
-      base: "SmolLM2-1.7B",
-      size: "980 MB",
-      task: "High-precision JSON-RPC tool orchestration and parameter synthesis.",
-      speed: "95 t/s",
-    },
-    {
-      name: "Socratic Ground-Truth Critic",
-      base: "Llama-3.2-1B",
-      size: "620 MB",
-      task: "5-Whys root-cause verification and contradiction detection in memory.",
-      speed: "115 t/s",
-    },
-  ];
-
   const filteredFeatures = FEATURE_CATALOG.filter((f) => {
     if (activeFeatureFilter === "all") return true;
     if (activeFeatureFilter === "v1_core") return f.tier === "v1_core";
@@ -818,27 +794,57 @@ export function XavierLandingView() {
 
           <div className="lg:col-span-6 space-y-4">
             <h3 className="text-xs font-mono uppercase tracking-wider text-[var(--foreground)]/70 flex items-center gap-2">
-              <Boxes className="w-4 h-4 text-cyan-400" />
-              {t("experts.catalogTitle")}
+              <Lock className="w-4 h-4 text-cyan-400" />
+              <span>Garantías Criptográficas de Privacidad</span>
             </h3>
-            {microExperts.map((exp) => (
-              <div
-                key={exp.name}
-                className="p-5 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)] hover:border-emerald-500/30 transition-all"
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-mono font-bold text-[var(--foreground)] text-sm">{exp.name}</span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                    {exp.speed}
-                  </span>
-                </div>
-                <div className="text-xs text-[var(--foreground)]/70 mb-3">{exp.task}</div>
-                <div className="flex items-center gap-4 text-[10px] font-mono text-[var(--foreground)]/60">
-                  <span>Base: {exp.base}</span>
-                  <span>Tamaño: {exp.size}</span>
-                </div>
+
+            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Identidad Soberana Ed25519</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  BIP39 24-Words
+                </span>
               </div>
-            ))}
+              <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
+                Firma criptográfica determinista sin cuentas externas. Cada nodo genera su identidad localmente sin depender de ningún proveedor centralizado.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Perturbación Laplaciana Diferencial</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+                  P3 Sanitizer
+                </span>
+              </div>
+              <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
+                Scrubbing automático con ruido matemático sobre PII, tokens, rutas y credenciales antes de cualquier sincronización o exportación.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Cero Telemetría Saliente (Air-Gapped)</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  P4 100% On-Device
+                </span>
+              </div>
+              <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
+                El daemon se enlaza estrictamente a loopback (127.0.0.1:8006). Cero llamadas a APIs de analíticas, cero rastreadores y cero llamadas no solicitadas.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Cifrado Local en Reposo</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                  AES-256 / ChaCha20
+                </span>
+              </div>
+              <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
+                Base de datos vectorial y grafo de creencias sellados criptográficamente. Desbloqueo mediante credenciales en memoria local.
+              </p>
+            </div>
           </div>
         </div>
       </section>
