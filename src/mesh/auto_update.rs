@@ -331,21 +331,14 @@ impl AutoUpdateService {
             Self::execute_update_hook(&hook_cmd);
         }
 
-        // Format user-friendly notification message with improvements and details link
-        let mut body = format!(
-            "Se aplicaron las siguientes mejoras desde {}:\n• {}",
-            self.branch, commit.title
-        );
-        for imp in &commit.improvements {
-            if imp != &commit.title {
-                body.push_str(&format!("\n• {}", imp));
-            }
-        }
-        body.push_str(&format!("\n\nDetalles: {}", commit.commit_url));
-
+        // Format user-friendly notification message with improvements, technical doc links, and direct commit link
         let notif_title = format!("Xavier actualizado ({})", commit.short_sha);
+        let body = format_update_body(&self.branch, commit);
 
-        // Dispatch via Xavier's global NOTIFICATIONS manager
+        // Native desktop notification (via notify-send on Linux if available, non-blocking)
+        send_desktop_notification(&notif_title, &body);
+
+        // Dispatch via Xavier's global NOTIFICATIONS manager (feeds SQLite and SSE to panel-ui)
         let notification_sent = match crate::notifications::NOTIFICATIONS
             .notify(
                 crate::notifications::IslandId::System,
@@ -671,6 +664,182 @@ pub fn parse_improvements(message: &str) -> (String, Vec<String>) {
     }
 
     (title, improvements)
+}
+
+/// Canonical documentation links for technical sections in the repository.
+pub const DOC_LINK_VERSIONING: &str =
+    "https://github.com/southwest-ai-labs/xavier/blob/main/docs/SWAL_VERSIONING.md";
+pub const DOC_LINK_MAIN_DOCS: &str = "https://github.com/southwest-ai-labs/xavier/tree/main/docs";
+pub const DOC_LINK_SRS_REQUIREMENTS: &str =
+    "https://github.com/southwest-ai-labs/xavier/blob/main/docs/SRS/REQUIREMENTS.md";
+pub const DOC_LINK_SECURITY_AUDIT: &str =
+    "https://github.com/southwest-ai-labs/xavier/blob/main/docs/adr/ADR-035-trunk-based-ship-show-ask.md";
+pub const DOC_LINK_VECTOR_MEMORY: &str =
+    "https://github.com/southwest-ai-labs/xavier/blob/main/docs/reference/ENV_VARS.md";
+
+/// Parse conventional commit type and scope from title or commit line.
+/// e.g. "feat(ui): responsive configuration panel" -> (Some("feat"), Some("ui"))
+/// "fix: broken link" -> (Some("fix"), None)
+pub fn parse_conventional_type_and_scope(text: &str) -> (Option<String>, Option<String>) {
+    let trimmed = text.trim();
+    if let Some(colon_pos) = trimmed.find(':') {
+        let prefix = trimmed[..colon_pos].trim();
+        if let Some(open) = prefix.find('(') {
+            if let Some(close) = prefix.find(')') {
+                if open < close {
+                    let commit_type = prefix[..open].trim().to_lowercase();
+                    let scope = prefix[open + 1..close].trim().to_lowercase();
+                    return (Some(commit_type), Some(scope));
+                }
+            }
+        }
+        let commit_type = prefix.to_lowercase();
+        return (Some(commit_type), None);
+    }
+    (None, None)
+}
+
+/// Resolves technical documentation links according to conventional commit types and scopes:
+/// - Features / core -> SWAL_VERSIONING.md and docs/
+/// - UI / frontend -> SRS/REQUIREMENTS.md
+/// - Security / audit -> ADR-035-trunk-based-ship-show-ask.md
+/// - Vector / memory -> reference/ENV_VARS.md
+/// - Default doc link -> docs/
+pub fn resolve_doc_links(commit_title: &str) -> Vec<String> {
+    let mut links = Vec::new();
+    let (commit_type, commit_scope) = parse_conventional_type_and_scope(commit_title);
+    let t = commit_type.as_deref().unwrap_or("");
+    let s = commit_scope.as_deref().unwrap_or("");
+
+    let is_ui = s.contains("ui")
+        || s.contains("frontend")
+        || s.contains("panel")
+        || s.contains("web")
+        || t == "ui"
+        || t == "frontend";
+
+    let is_sec = s.contains("sec")
+        || s.contains("security")
+        || s.contains("audit")
+        || s.contains("auth")
+        || t == "sec"
+        || t == "security"
+        || t == "audit";
+
+    let is_vec = s.contains("vector")
+        || s.contains("memory")
+        || s.contains("sqlite-vec")
+        || s.contains("vec")
+        || s.contains("embedding")
+        || t == "vector"
+        || t == "memory";
+
+    let is_feat_core = t == "feat" || t == "feature" || s.contains("core");
+
+    if is_ui {
+        let link = DOC_LINK_SRS_REQUIREMENTS.to_string();
+        if !links.contains(&link) {
+            links.push(link);
+        }
+    }
+    if is_sec {
+        let link = DOC_LINK_SECURITY_AUDIT.to_string();
+        if !links.contains(&link) {
+            links.push(link);
+        }
+    }
+    if is_vec {
+        let link = DOC_LINK_VECTOR_MEMORY.to_string();
+        if !links.contains(&link) {
+            links.push(link);
+        }
+    }
+    if is_feat_core {
+        let l1 = DOC_LINK_VERSIONING.to_string();
+        let l2 = DOC_LINK_MAIN_DOCS.to_string();
+        if !links.contains(&l1) {
+            links.push(l1);
+        }
+        if !links.contains(&l2) {
+            links.push(l2);
+        }
+    }
+
+    if links.is_empty() {
+        links.push(DOC_LINK_MAIN_DOCS.to_string());
+    }
+
+    links
+}
+
+/// Formats a rich, user-friendly changelog message with improvements,
+/// relevant technical documentation links, and direct commit link.
+pub fn format_update_body(branch: &str, commit: &MainCommitInfo) -> String {
+    let mut body = format!(
+        "Se aplicaron las siguientes mejoras desde {}:\n• {}",
+        branch, commit.title
+    );
+    for imp in &commit.improvements {
+        if imp != &commit.title {
+            body.push_str(&format!("\n• {}", imp));
+        }
+    }
+
+    let doc_links = resolve_doc_links(&commit.title);
+    if !doc_links.is_empty() {
+        body.push_str("\n\nDocumentación técnica:");
+        for link in doc_links {
+            body.push_str(&format!("\n• {}", link));
+        }
+    }
+
+    let direct_commit_link = if !commit.commit_url.is_empty() {
+        commit.commit_url.clone()
+    } else {
+        format!(
+            "https://github.com/southwest-ai-labs/xavier/commit/{}",
+            commit.sha
+        )
+    };
+    body.push_str(&format!("\n\nDetalles del commit: {}", direct_commit_link));
+
+    body
+}
+
+/// Sends a native desktop notification via `notify-send` on Linux if available.
+/// Executes non-blocking and behaves safely even if `notify-send` is absent or succeeds.
+pub fn send_desktop_notification(title: &str, body: &str) -> bool {
+    send_desktop_notification_with_bin("notify-send", title, body)
+}
+
+/// Helper allowing a specified binary for desktop notification delivery (for testing and extensibility).
+pub fn send_desktop_notification_with_bin(bin: &str, title: &str, body: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match std::process::Command::new(bin)
+            .arg("-a")
+            .arg("Xavier")
+            .arg(title)
+            .arg(body)
+            .spawn()
+        {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                true
+            }
+            Err(e) => {
+                tracing::debug!("Native desktop notification ({}) unavailable: {}", bin, e);
+                false
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (bin, title, body);
+        false
+    }
 }
 
 fn normalize_version(version: &str) -> Vec<u64> {
@@ -1125,5 +1294,122 @@ mod tests {
         // Non-existent binary should gracefully return None
         let pid_missing = execute_update_hook("non_existent_binary_xyz_12345 --flag");
         assert!(pid_missing.is_none());
+    }
+
+    #[test]
+    fn test_parse_conventional_type_and_scope() {
+        let (t, s) = parse_conventional_type_and_scope("feat(ui): responsive configuration panel");
+        assert_eq!(t.as_deref(), Some("feat"));
+        assert_eq!(s.as_deref(), Some("ui"));
+
+        let (t, s) =
+            parse_conventional_type_and_scope("fix(core): thread safety in connection pool");
+        assert_eq!(t.as_deref(), Some("fix"));
+        assert_eq!(s.as_deref(), Some("core"));
+
+        let (t, s) = parse_conventional_type_and_scope("sec(auth): token rotation mechanism");
+        assert_eq!(t.as_deref(), Some("sec"));
+        assert_eq!(s.as_deref(), Some("auth"));
+
+        let (t, s) = parse_conventional_type_and_scope("feat: direct feature without scope");
+        assert_eq!(t.as_deref(), Some("feat"));
+        assert_eq!(s, None);
+
+        let (t, s) =
+            parse_conventional_type_and_scope("regular commit message without conventional prefix");
+        assert_eq!(t, None);
+        assert_eq!(s, None);
+    }
+
+    #[test]
+    fn test_resolve_doc_links_mappings() {
+        // Features / core -> SWAL_VERSIONING.md and docs/
+        let feat_links = resolve_doc_links("feat: autonomous sync engine");
+        assert!(feat_links.contains(&DOC_LINK_VERSIONING.to_string()));
+        assert!(feat_links.contains(&DOC_LINK_MAIN_DOCS.to_string()));
+
+        let core_links = resolve_doc_links("fix(core): connection keepalive");
+        assert!(core_links.contains(&DOC_LINK_VERSIONING.to_string()));
+        assert!(core_links.contains(&DOC_LINK_MAIN_DOCS.to_string()));
+
+        // UI / frontend -> SRS/REQUIREMENTS.md
+        let ui_links = resolve_doc_links("fix(ui): responsive modal dialog");
+        assert!(ui_links.contains(&DOC_LINK_SRS_REQUIREMENTS.to_string()));
+
+        let panel_links = resolve_doc_links("feat(panel-ui): dark mode toggle");
+        assert!(panel_links.contains(&DOC_LINK_SRS_REQUIREMENTS.to_string()));
+
+        // Security / audit -> ADR-035-trunk-based-ship-show-ask.md
+        let sec_links = resolve_doc_links("sec(auth): BIP39 session validation");
+        assert!(sec_links.contains(&DOC_LINK_SECURITY_AUDIT.to_string()));
+
+        let audit_links = resolve_doc_links("fix(security): sanitize path traversal");
+        assert!(audit_links.contains(&DOC_LINK_SECURITY_AUDIT.to_string()));
+
+        // Vector / memory -> reference/ENV_VARS.md
+        let vec_links = resolve_doc_links("perf(vector): sqlite-vec batch indexing");
+        assert!(vec_links.contains(&DOC_LINK_VECTOR_MEMORY.to_string()));
+
+        let mem_links = resolve_doc_links("fix(memory): prune expired cache entries");
+        assert!(mem_links.contains(&DOC_LINK_VECTOR_MEMORY.to_string()));
+
+        // Default doc link -> docs/
+        let default_links = resolve_doc_links("chore: update build dependencies");
+        assert_eq!(default_links, vec![DOC_LINK_MAIN_DOCS.to_string()]);
+    }
+
+    #[test]
+    fn test_format_update_body_includes_bullets_docs_and_commit() {
+        let commit = MainCommitInfo {
+            sha: "a1b2c3d4e5f67890abcdef1234567890abcdef12".to_string(),
+            short_sha: "a1b2c3d".to_string(),
+            title: "feat(ui): responsive configuration panel".to_string(),
+            improvements: vec![
+                "Unified 15 settings into 4 categories".to_string(),
+                "Responsive pill bar for smartphones".to_string(),
+            ],
+            commit_url: "https://github.com/southwest-ai-labs/xavier/commit/a1b2c3d4e5f67890abcdef1234567890abcdef12".to_string(),
+            author: "SWAL Team".to_string(),
+            date: "2026-11-24T12:00:00Z".to_string(),
+        };
+
+        let body = format_update_body("main", &commit);
+
+        // Verify improvement bullets
+        assert!(body.contains("Se aplicaron las siguientes mejoras desde main:"));
+        assert!(body.contains("• feat(ui): responsive configuration panel"));
+        assert!(body.contains("• Unified 15 settings into 4 categories"));
+        assert!(body.contains("• Responsive pill bar for smartphones"));
+
+        // Verify technical documentation section & links
+        assert!(body.contains("Documentación técnica:"));
+        assert!(body.contains(DOC_LINK_SRS_REQUIREMENTS));
+        assert!(body.contains(DOC_LINK_VERSIONING));
+        assert!(body.contains(DOC_LINK_MAIN_DOCS));
+
+        // Verify direct commit link
+        assert!(body.contains("Detalles del commit:"));
+        assert!(body.contains("https://github.com/southwest-ai-labs/xavier/commit/a1b2c3d4e5f67890abcdef1234567890abcdef12"));
+    }
+
+    #[test]
+    fn test_send_desktop_notification_behavior() {
+        // Must behave safely whether notify-send is present or absent, without panicking or blocking
+        let _ = send_desktop_notification("Xavier Update Test", "Test notification body");
+
+        // Fails safely (returns false) for an invalid / missing binary
+        let missing = send_desktop_notification_with_bin(
+            "nonexistent_notify_binary_xyz_12345",
+            "Xavier Title",
+            "Xavier Body",
+        );
+        assert!(!missing);
+
+        #[cfg(target_os = "linux")]
+        {
+            // If echo or true is used, succeeds and returns true safely
+            let success = send_desktop_notification_with_bin("echo", "Title", "Body");
+            assert!(success);
+        }
     }
 }
