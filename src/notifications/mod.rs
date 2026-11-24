@@ -6,6 +6,8 @@
 pub mod db;
 pub mod dispatcher;
 
+pub use crate::mesh::auto_update::send_desktop_notification;
+
 use crate::codebase::connection_manager::ConnectionManager;
 use crate::domain::cycle_breaks::w30_04::SYSTEM_ALERTS;
 use crate::domain::cycle_breaks::w30_09::SyncNotifier;
@@ -286,6 +288,26 @@ impl NotificationProvider for EmailProvider {
     }
 }
 
+pub struct DesktopProvider;
+
+#[async_trait::async_trait]
+impl NotificationProvider for DesktopProvider {
+    async fn send(&self, notification: &Notification) -> Result<()> {
+        send_desktop_notification(&notification.title, &notification.body);
+        Ok(())
+    }
+
+    fn id(&self) -> &'static str {
+        "desktop"
+    }
+
+    fn is_enabled(&self) -> bool {
+        std::env::var("XAVIER_DESKTOP_NOTIFY")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false)
+    }
+}
+
 pub struct NotificationManager {
     event_tx: broadcast::Sender<Notification>,
     pub providers: Vec<Arc<dyn NotificationProvider>>,
@@ -321,6 +343,11 @@ impl NotificationManager {
         let email = EmailProvider;
         if email.is_enabled() {
             providers.push(Arc::new(email));
+        }
+
+        let desktop = DesktopProvider;
+        if desktop.is_enabled() {
+            providers.push(Arc::new(desktop));
         }
 
         Self {
