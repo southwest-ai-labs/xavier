@@ -6,6 +6,11 @@ TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT
 
 export ATLAS_REPORT_DIR="$TEMP_DIR"
+# Keep observe-mode decisions out of the real ~/.cache log; HOME is also
+# faked per run so a regression is caught instead of polluting the log.
+export ATLAS_OBSERVE_LOG_DIR="$TEMP_DIR/observe"
+FAKE_HOME="$TEMP_DIR/home"
+mkdir -p "$FAKE_HOME"
 ADAPTER_SCRIPT="$(pwd)/scripts/atlas-review-adapter.sh"
 FAKE_REVIEWER="$TEMP_DIR/fake-reviewer.sh"
 
@@ -57,7 +62,7 @@ chmod +x "$FAKE_REVIEWER"
 run_adapter() {
     local task_id="$1"
     # Ensure json structure matches task
-    jq -n -c --arg tid "$task_id" '{task_id: $tid, worktree: "/wt", claim_file: "/cf"}' | bash "$ADAPTER_SCRIPT" 2> "$TEMP_DIR/stderr_$task_id.log"
+    jq -n -c --arg tid "$task_id" '{task_id: $tid, worktree: "/wt", claim_file: "/cf"}' | HOME="$FAKE_HOME" bash "$ADAPTER_SCRIPT" 2> "$TEMP_DIR/stderr_$task_id.log"
 }
 
 check_verdict() {
@@ -134,6 +139,16 @@ if ! grep -q "Report sha256: $ACTUAL_SHA" "$STDERR_LOG"; then
     echo "FAIL: sha256 mismatch or not found in stderr"
     echo "Expected SHA: $ACTUAL_SHA"
     cat "$STDERR_LOG"
+    exit 1
+fi
+
+# Observe log isolation
+if [[ ! -s "$ATLAS_OBSERVE_LOG_DIR/decisions.jsonl" ]]; then
+    echo "FAIL: observe decisions were not written to ATLAS_OBSERVE_LOG_DIR"
+    exit 1
+fi
+if [[ -e "$FAKE_HOME/.cache/swal/atlas-observe/decisions.jsonl" ]]; then
+    echo "FAIL: adapter ignored ATLAS_OBSERVE_LOG_DIR and wrote under HOME"
     exit 1
 fi
 
