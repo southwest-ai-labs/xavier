@@ -35,7 +35,7 @@ fi
 
 if [[ "$TEST_MODE" == "partial" ]]; then
     echo "Some logs"
-    echo "PARTIAL success"
+    echo "VERDICT: PARTIAL success"
     echo "VERDICT: APPROVE"
     exit 0
 fi
@@ -84,15 +84,19 @@ export TEST_MODE="reject"
 out=$(run_adapter "test_reject")
 check_verdict "$out" "reject"
 
-# 3. PARTIAL with exit 0
+# 3. PARTIAL with exit 0 (strict mode rejects; default observe mode logs observe-partial)
 export TEST_MODE="partial"
-out=$(run_adapter "test_partial")
+out=$(ATLAS_OBSERVE_MODE=false run_adapter "test_partial")
 check_verdict "$out" "reject"
+out=$(ATLAS_OBSERVE_MODE=true run_adapter "test_partial_observe")
+check_verdict "$out" "observe-partial"
 
-# 4. malformed output
+# 4. malformed output (strict mode rejects; default observe mode logs observe-no-verdict)
 export TEST_MODE="malformed"
-out=$(run_adapter "test_malformed")
+out=$(ATLAS_OBSERVE_MODE=false run_adapter "test_malformed")
 check_verdict "$out" "reject"
+out=$(ATLAS_OBSERVE_MODE=true run_adapter "test_malformed_observe")
+check_verdict "$out" "observe-no-verdict"
 
 # 5. timeout
 export TEST_MODE="timeout"

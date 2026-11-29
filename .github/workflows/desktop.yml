@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -54,7 +56,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install JS dependencies
-        run: pnpm install --no-frozen-lockfile --config.dangerouslyAllowAllBuilds=true
+        run: pnpm install --no-frozen-lockfile
 
       - name: Build Xavier sidecar
         # ci-safe = portable release feature set; pageindex-pdfium binds
@@ -117,7 +119,7 @@ jobs:
           [ -d "$B" ] || B=target/release/bundle
           IMG="$(ls "$B"/appimage/*.AppImage)"
           curl -fsSL --retry 3 -o appimagetool \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           rm -rf squashfs-root
           "$IMG" --appimage-extract >/dev/null
@@ -160,7 +162,7 @@ jobs:
 
           # Headless test under Xvfb
           echo "Running AppImage in headless virtual framebuffer (Xvfb)..."
-          xvfb-run -a -s "-screen 0 1280x800x24" "$MAIN_BIN" --version || true
+          xvfb-run -a -s "-screen 0 1280x800x24" "$MAIN_BIN" --version
           echo "PASS: AppImage headless execution verified."
 
       - name: Collect artifacts
@@ -168,8 +170,13 @@ jobs:
           mkdir -p dist-desktop
           B=panel-ui/src-tauri/target/release/bundle
           [ -d "$B" ] || B=target/release/bundle
-          cp "$B"/appimage/*.AppImage "$B"/deb/*.deb dist-desktop/
-          cd dist-desktop && sha256sum * > SHA256SUMS-desktop.txt && ls -la
+          cp "$B"/appimage/*.AppImage "$B"/deb/*.deb "$B"/rpm/*.rpm dist-desktop/
+          cd dist-desktop
+          for f in *; do
+            [ -f "$f" ] && sha256sum "$f" > "$f.sha256"
+          done
+          sha256sum *.AppImage *.deb *.rpm > SHA256SUMS-desktop.txt
+          ls -la
 
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@v7
