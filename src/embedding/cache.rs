@@ -139,6 +139,19 @@ pub fn content_hash(model_name: &str, text: &str) -> String {
     crate::crypto::hex_encode(hasher.finalize())
 }
 
+/// Compute a dimension-aware cache key from `model_name`, `dimension`, and normalized `text`.
+/// Ensures fallback dimension shifts never poison cached vectors.
+pub fn content_hash_with_dim(model_name: &str, dimension: usize, text: &str) -> String {
+    let normalized = text.trim();
+    let mut hasher = Sha256::new();
+    hasher.update(model_name.as_bytes());
+    hasher.update(b":dim=");
+    hasher.update(dimension.to_string().as_bytes());
+    hasher.update(b":");
+    hasher.update(normalized.as_bytes());
+    crate::crypto::hex_encode(hasher.finalize())
+}
+
 // ---------------------------------------------------------------------------
 // EmbeddingCache
 // ---------------------------------------------------------------------------
@@ -205,7 +218,7 @@ impl EmbeddingCache {
         embedder: &dyn Embedder,
         text: &str,
     ) -> Result<Vec<f32>, EmbeddingError> {
-        let key = content_hash(&self.config.model_name, text);
+        let key = content_hash_with_dim(&self.config.model_name, embedder.dimension(), text);
 
         // 1. Check in-memory cache.
         if let Some(embedding) = self.inner.get(&key).await {
@@ -527,6 +540,13 @@ mod tests {
     fn test_content_hash_differs_for_different_models() {
         let h1 = content_hash("model1", "hello");
         let h2 = content_hash("model2", "hello");
+        assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn test_content_hash_with_dim_differs_for_different_dimensions() {
+        let h1 = content_hash_with_dim("model1", 384, "hello");
+        let h2 = content_hash_with_dim("model1", 768, "hello");
         assert_ne!(h1, h2);
     }
 

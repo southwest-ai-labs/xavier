@@ -26,25 +26,25 @@ impl XavierServer {
         let data_dir = tempfile::tempdir().unwrap();
 
         let child = Command::new(env!("CARGO_BIN_EXE_xavier"))
+            .arg("http")
+            .arg(port.to_string())
+            .arg("--mcp-port")
+            .arg("0")
+            .arg("--no-ui")
             .current_dir(data_dir.path())
+            .env("HOME", data_dir.path())
+            .env("XDG_CONFIG_HOME", data_dir.path().join("xdg_config"))
+            .env("XDG_DATA_HOME", data_dir.path().join("xdg_data"))
+            .env("XDG_STATE_HOME", data_dir.path().join("xdg_state"))
             .env("XAVIER_HOME", data_dir.path())
+            .env("XAVIER_CONFIG_DIR", data_dir.path().join("config"))
             .env("XAVIER_PORT", port.to_string())
             .env("XAVIER_TOKEN", &token)
             .env("XAVIER_PROXY_RATE_LIMIT", limit.to_string())
             .env("XAVIER_DATA_DIR", data_dir.path())
+            .env("XAVIER_AUTO_UPDATE", "0")
             .spawn()
             .expect("failed to spawn xavier");
-
-        // Wait for server to be ready
-        let mut attempts = 0;
-        while attempts < 30 {
-            if TcpListener::bind(format!("127.0.0.1:{}", port)).is_err() {
-                // Port is in use, server might be up
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1000));
-            attempts += 1;
-        }
 
         Self {
             child,
@@ -52,6 +52,19 @@ impl XavierServer {
             token,
             _data_dir: data_dir,
         }
+    }
+
+    async fn wait_until_ready(&self, client: &Client) {
+        let ready_url = format!("http://127.0.0.1:{}/ready", self.port);
+        for _ in 0..60 {
+            if let Ok(resp) = client.get(&ready_url).send().await {
+                if resp.status().is_success() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        panic!("xavier HTTP server /ready did not return 200 in time");
     }
 }
 
@@ -66,6 +79,7 @@ impl Drop for XavierServer {
 async fn test_proxy_auth_and_rate_limit_e2e() {
     let server = XavierServer::spawn_with_limit(5);
     let client = Client::new();
+    server.wait_until_ready(&client).await;
     let url = format!("http://127.0.0.1:{}/v1/proxy/request", server.port);
 
     // 1. Test 401 Unauthorized

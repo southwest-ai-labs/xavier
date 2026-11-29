@@ -177,7 +177,12 @@ fn test_ed25519_signature_replay_rejection() {
 #[test]
 fn test_sensitive_data_redaction_before_mesh_export() {
     let mut sanitizer = DataSanitizer::new();
-    sanitizer.add_rule("api_key", SanitizationAction::Redact("***".to_string()));
+    sanitizer.add_rule(
+        "api_key",
+        SanitizationAction::Redact {
+            replacement: "***".to_string(),
+        },
+    );
 
     #[derive(serde::Serialize)]
     struct MockPayload {
@@ -214,8 +219,8 @@ fn test_non_contributory_ecdh_key_rejection() {
     );
 
     let encrypted = EncryptedSessionPayload {
-        ciphertext_hex: to_hex(&vec![0u8; 16]),
-        nonce_hex: to_hex(&vec![0u8; 24]),
+        ciphertext_hex: to_hex(&[0u8; 16]),
+        nonce_hex: to_hex(&[0u8; 24]),
         ephemeral_public_key_hex: Some(to_hex(&degenerate_pubkey_bytes)),
     };
 

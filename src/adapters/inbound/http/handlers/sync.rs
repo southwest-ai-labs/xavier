@@ -331,9 +331,13 @@ pub async fn sync_pull_handler(Json(req): Json<SyncPeerRequest>) -> impl IntoRes
 /// The resolution is recorded (idempotently) and surfaced by the status
 /// endpoint.
 pub async fn sync_resolve_handler(
+    requester: Option<axum::extract::Extension<crate::security::clearance::ClearanceLevel>>,
     Path(conflict_id): Path<String>,
     Json(req): Json<SyncResolveRequest>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let resolution = req.resolution.trim().to_lowercase();
     if resolution != "local" && resolution != "remote" {
         return (
@@ -352,6 +356,28 @@ pub async fn sync_resolve_handler(
         if let Some(sync) = current_sync() {
             if let Some(chunk) = req.chunk.as_ref() {
                 if let Some(data) = chunk.data.as_ref() {
+                    let synthetic = crate::memory::sync::ChunkDiff {
+                        chunk_hash: chunk.chunk_hash.clone(),
+                        namespace: chunk.namespace.clone(),
+                        action: crate::memory::sync::DiffAction::Update,
+                        data: Some(data.clone()),
+                        timestamp: std::time::SystemTime::now(),
+                        record_path: None,
+                    };
+                    if let Err(_e) = crate::memory::sync::merge::validate_changes_received(
+                        &[synthetic],
+                        caller_clearance,
+                    ) {
+                        return (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            Json(SyncResolveErrorResponse {
+                                status: "error",
+                                message: "remote chunk failed validation or clearance check",
+                                conflict_id,
+                            }),
+                        )
+                            .into_response();
+                    }
                     match deserialise_chunk(data) {
                         Ok(record) => match sync.store().put(record).await {
                             Ok(()) => applied = true,
@@ -563,13 +589,35 @@ fn legacy_uninitialized_response() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-pub async fn legacy_manifest_handler() -> impl IntoResponse {
+pub async fn legacy_manifest_handler(
+    requester: Option<axum::extract::Extension<crate::security::clearance::ClearanceLevel>>,
+) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let Some(sync) = current_sync() else {
         return legacy_uninitialized_response().into_response();
     };
 
     match crate::memory::sync::manifest::build_manifest(sync.store().as_ref()).await {
-        Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
+        Ok(manifest) => {
+            let mut filtered = Vec::new();
+            for entry in manifest {
+                if let Some(ref record_path) = entry.record_path {
+                    if let Ok(Some(rec)) = sync.store().get(&entry.namespace, record_path).await {
+                        let level =
+                            rec.clearance
+                                .max(crate::security::clearance::level_from_metadata(
+                                    &rec.metadata,
+                                ));
+                        if crate::security::clearance::can_access(caller_clearance, level) {
+                            filtered.push(entry);
+                        }
+                    }
+                }
+            }
+            (StatusCode::OK, Json(filtered)).into_response()
+        }
         Err(e) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to build manifest: {}", e),
@@ -583,11 +631,24 @@ pub async fn legacy_manifest_handler() -> impl IntoResponse {
 /// Accepts the old data-plane format: raw `Vec<ChunkDiff>` as JSON body.
 /// Applies changes via the same LWW merge logic.
 pub async fn legacy_push_handler(
+    requester: Option<axum::extract::Extension<crate::security::clearance::ClearanceLevel>>,
     Json(diffs): Json<Vec<crate::memory::sync::ChunkDiff>>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let Some(sync) = current_sync() else {
         return legacy_uninitialized_response().into_response();
     };
+
+    if let Err(e) = crate::memory::sync::merge::validate_changes_received(&diffs, caller_clearance)
+    {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Invalid or unauthorized chunk diffs: {}", e),
+        )
+        .into_response();
+    }
 
     let mut conflicts = 0u64;
     match crate::memory::sync::merge::apply_changes_received(
@@ -619,15 +680,39 @@ pub async fn legacy_push_handler(
 /// Accepts `Vec<ManifestEntry>` (old data-plane format) and returns
 /// the corresponding `Vec<ChunkDiff>`.
 pub async fn legacy_pull_handler(
+    requester: Option<axum::extract::Extension<crate::security::clearance::ClearanceLevel>>,
     Json(want): Json<Vec<crate::memory::sync::ManifestEntry>>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let Some(sync) = current_sync() else {
         return legacy_uninitialized_response().into_response();
     };
 
     match crate::memory::sync::push_pull::entries_as_push_diffs(sync.store().as_ref(), &want).await
     {
-        Ok(diffs) => (StatusCode::OK, Json(diffs)).into_response(),
+        Ok(diffs) => {
+            let filtered: Vec<_> =
+                diffs
+                    .into_iter()
+                    .filter(|diff| {
+                        let Some(ref data) = diff.data else {
+                            return true;
+                        };
+                        match deserialise_chunk(data) {
+                            Ok(rec) => {
+                                let level = rec.clearance.max(
+                                    crate::security::clearance::level_from_metadata(&rec.metadata),
+                                );
+                                crate::security::clearance::can_access(caller_clearance, level)
+                            }
+                            Err(_) => false,
+                        }
+                    })
+                    .collect();
+            (StatusCode::OK, Json(filtered)).into_response()
+        }
         Err(e) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to build push diffs: {}", e),
@@ -640,8 +725,12 @@ pub async fn legacy_pull_handler(
 ///
 /// Returns all chunks modified since the given epoch timestamp.
 pub async fn legacy_pull_since_handler(
+    requester: Option<axum::extract::Extension<crate::security::clearance::ClearanceLevel>>,
     Path((workspace_id, since_secs)): Path<(String, u64)>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     if let Err(msg) = validate_workspace_id(&workspace_id) {
         return error_response(StatusCode::BAD_REQUEST, msg).into_response();
     }
@@ -658,7 +747,27 @@ pub async fn legacy_pull_since_handler(
     )
     .await
     {
-        Ok(diffs) => (StatusCode::OK, Json(diffs)).into_response(),
+        Ok(diffs) => {
+            let filtered: Vec<_> =
+                diffs
+                    .into_iter()
+                    .filter(|diff| {
+                        let Some(ref data) = diff.data else {
+                            return true;
+                        };
+                        match deserialise_chunk(data) {
+                            Ok(rec) => {
+                                let level = rec.clearance.max(
+                                    crate::security::clearance::level_from_metadata(&rec.metadata),
+                                );
+                                crate::security::clearance::can_access(caller_clearance, level)
+                            }
+                            Err(_) => false,
+                        }
+                    })
+                    .collect();
+            (StatusCode::OK, Json(filtered)).into_response()
+        }
         Err(e) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to collect changes: {}", e),
@@ -749,6 +858,7 @@ mod tests {
     async fn resolve_handler_returns_400_for_invalid_resolution() {
         use axum::response::IntoResponse;
         let resp = super::sync_resolve_handler(
+            None,
             Path("conflict-123".to_string()),
             Json(SyncResolveRequest {
                 resolution: "bogus".to_string(),

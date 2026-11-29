@@ -17,7 +17,7 @@ services:
     image: michaelf34/infinity:latest
     container_name: infinity-embed
     ports:
-      - "7997:7997"
+      - "127.0.0.1:7997:7997"
     volumes:
       - infinity-cache:/app/.cache
     environment:
@@ -43,7 +43,7 @@ services:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
     container_name: tei-embed
     ports:
-      - "7998:80"
+      - "127.0.0.1:7998:80"
     environment:
       - HF_HUB_ENABLE_HF_TRANSFER=1
     command: >
@@ -55,7 +55,7 @@ services:
     image: ollama/ollama:latest
     container_name: ollama-embed
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama-data:/root/.ollama
     command: serve

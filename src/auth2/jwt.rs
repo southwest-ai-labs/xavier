@@ -61,15 +61,24 @@ impl JwtManager {
             let public_blob = EncryptedBlob::from_bytes(&crate::crypto::hex_decode(&enc_public)?)
                 .map_err(|_| anyhow!("Invalid public key blob"))?;
 
+            let private_nonce: [u8; 12] = private_blob
+                .nonce
+                .try_into()
+                .map_err(|_| anyhow!("Invalid private key nonce length"))?;
+            let public_nonce: [u8; 12] = public_blob
+                .nonce
+                .try_into()
+                .map_err(|_| anyhow!("Invalid public key nonce length"))?;
+
             let private_pem = String::from_utf8(decrypt_data(
                 &private_blob.ciphertext,
                 &key_bytes,
-                &private_blob.nonce.try_into().unwrap(),
+                &private_nonce,
             )?)?;
             let public_pem = String::from_utf8(decrypt_data(
                 &public_blob.ciphertext,
                 &key_bytes,
-                &public_blob.nonce.try_into().unwrap(),
+                &public_nonce,
             )?)?;
 
             return Ok((private_pem, public_pem));

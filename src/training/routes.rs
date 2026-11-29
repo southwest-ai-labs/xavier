@@ -14,7 +14,7 @@ use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -197,14 +197,29 @@ pub fn router(cfg: TrainingJobsConfig) -> Result<Router> {
 }
 
 fn router_with(state: JobsState) -> Router {
+    use crate::security::auth::Permission;
     let state = Arc::new(state);
     spawn_periodic_prune(&state);
+    let edit_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_edit_config()
+        }),
+    );
     Router::new()
-        .route("/v1/training/jobs", post(create_job).get(list_jobs))
+        .route(
+            "/v1/training/jobs",
+            post(create_job).get(list_jobs).layer(edit_gate.clone()),
+        )
         .route("/v1/training/jobs/{id}", get(get_job))
-        .route("/v1/training/jobs/{id}/cancel", post(cancel_job))
+        .route(
+            "/v1/training/jobs/{id}/cancel",
+            post(cancel_job).layer(edit_gate.clone()),
+        )
         .route("/v1/training/jobs/{id}/logs", get(job_logs))
-        .route("/v1/training/jobs/{id}/artifacts", post(upload_artifact))
+        .route(
+            "/v1/training/jobs/{id}/artifacts",
+            post(upload_artifact).layer(edit_gate),
+        )
         .route("/v1/training/jobs/{id}/notebook", get(list_notebook))
         .route(
             "/v1/training/jobs/{id}/notebook/{name}",
@@ -260,7 +275,11 @@ fn bundle_hash(dir: &std::path::Path) -> std::io::Result<String> {
     Ok(crate::crypto::hex_encode(h.finalize()))
 }
 
-async fn create_job(State(st): St, Json(req): Json<CreateJobRequest>) -> Response {
+async fn create_job(
+    State(st): St,
+    Extension(claims): Extension<crate::security::auth::Claims>,
+    Json(req): Json<CreateJobRequest>,
+) -> Response {
     let dir = match (&req.bundle_path, &req.bundle_id) {
         (Some(p), None) => PathBuf::from(p),
         (None, Some(id)) => {
@@ -282,10 +301,25 @@ async fn create_job(State(st): St, Json(req): Json<CreateJobRequest>) -> Respons
             )
         }
     };
+    let canon_bundles_dir = match st.bundles_dir.canonicalize() {
+        Ok(d) => d,
+        Err(_) => {
+            return err(
+                StatusCode::FORBIDDEN,
+                "bundles directory is not configured or accessible",
+            )
+        }
+    };
     let dir = match dir.canonicalize() {
         Ok(d) if d.is_dir() => d,
         _ => return err(StatusCode::BAD_REQUEST, "bundle directory not found"),
     };
+    if !dir.starts_with(&canon_bundles_dir) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "bundle_path must be inside configured bundles_dir",
+        );
+    }
     let backend: Arc<dyn ComputeBackend> = match req.backend.as_str() {
         "local" => st.local.clone(),
         "notebook" => st.notebook.clone(),
@@ -330,7 +364,7 @@ async fn create_job(State(st): St, Json(req): Json<CreateJobRequest>) -> Respons
         }
     }
     let job = match st.repo.create(NewJob {
-        owner: "admin".into(),
+        owner: claims.sub,
         domain: req.domain,
         bundle_path: dir.to_string_lossy().into_owned(),
         bundle_hash: hash,
@@ -726,8 +760,10 @@ mod tests {
         let cmd = write_script(t.path(), script_body);
         let jobs = root.join("jobs");
         std::fs::create_dir_all(&jobs).unwrap();
+        let bundles_dir = t.path().join("bundles");
+        std::fs::create_dir_all(&bundles_dir).unwrap();
         let good = write_bundle(
-            &t.path().join("g"),
+            &bundles_dir.join("g"),
             r#"{"privacy_level":"P3","local_only":false}"#,
             Some(r#"{"passed":true}"#),
         );
@@ -736,7 +772,7 @@ mod tests {
             local: Arc::new(LocalBackend::new(cmd.clone(), jobs.clone())),
             notebook: Arc::new(ManualNotebookBackend::new(cmd, jobs.clone())),
             jobs_root: jobs,
-            bundles_dir: t.path().join("bundles"),
+            bundles_dir,
             max_artifact_bytes: max,
             max_concurrent: cap,
             create_lock: tokio::sync::Mutex::new(()),
@@ -750,18 +786,28 @@ mod tests {
         }
     }
 
+    fn test_admin_claims() -> crate::security::auth::Claims {
+        crate::security::auth::Claims::new(
+            "test-admin".to_string(),
+            "admin@xavier.test".to_string(),
+            crate::security::auth::UserRole::Admin,
+            jiff::Span::new().hours(1),
+        )
+    }
+
     async fn call(
         app: &Router,
         method: &str,
         uri: &str,
         body: Vec<u8>,
     ) -> (StatusCode, serde_json::Value) {
-        let req = Request::builder()
+        let mut req = Request::builder()
             .method(method)
             .uri(uri)
             .header("content-type", "application/json")
             .body(Body::from(body))
             .unwrap();
+        req.extensions_mut().insert(test_admin_claims());
         let res = app.clone().oneshot(req).await.unwrap();
         let code = res.status();
         let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
@@ -1278,5 +1324,64 @@ mod tests {
         )
         .await;
         assert_eq!(c, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn create_job_requires_rbac_and_bundles_dir_containment() {
+        let f = fixture(OK_SCRIPT, 1 << 20);
+
+        // 1. Missing claims -> 401 Unauthorized
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/training/jobs")
+            .header("content-type", "application/json")
+            .body(Body::from(create_body(&f.good, "local")))
+            .unwrap();
+        let res = f.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Readonly claims -> 403 Forbidden
+        let mut req_viewer = Request::builder()
+            .method("POST")
+            .uri("/v1/training/jobs")
+            .header("content-type", "application/json")
+            .body(Body::from(create_body(&f.good, "local")))
+            .unwrap();
+        req_viewer
+            .extensions_mut()
+            .insert(crate::security::auth::Claims::new(
+                "viewer-1".to_string(),
+                "v@xavier.test".to_string(),
+                crate::security::auth::UserRole::Readonly,
+                jiff::Span::new().hours(1),
+            ));
+        let res_viewer = f.app.clone().oneshot(req_viewer).await.unwrap();
+        assert_eq!(res_viewer.status(), StatusCode::FORBIDDEN);
+
+        // 3. Admin with bundle_path outside bundles_dir -> 403 Forbidden
+        let outside = write_bundle(
+            &f._t.path().join("outside_bundle"),
+            r#"{"privacy_level":"P3","local_only":false}"#,
+            Some(r#"{"passed":true}"#),
+        );
+        let (code, _) = call(
+            &f.app,
+            "POST",
+            "/v1/training/jobs",
+            create_body(&outside, "local"),
+        )
+        .await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+
+        // 4. Admin owner comes from Claims.sub, not hardcoded "admin"
+        let (code, j) = call(
+            &f.app,
+            "POST",
+            "/v1/training/jobs",
+            create_body(&f.good, "local"),
+        )
+        .await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        assert_eq!(j["owner"], "test-admin");
     }
 }

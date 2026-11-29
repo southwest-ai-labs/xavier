@@ -86,7 +86,8 @@ where
     if !is_enabled() {
         return router;
     }
-    let opened = open_store_from_env().and_then(|store| Ok((store, issuer_key_from_env()?)));
+    let opened =
+        open_store_from_env().and_then(|store| issuer_key_from_env().map(|issuer| (store, issuer)));
     match opened {
         Ok((store, issuer)) => {
             let store_arc = Arc::new(store);
@@ -989,6 +990,7 @@ async fn gossip_offers_handler(Extension(store): StoreExt, body: Bytes) -> Respo
 
 /// Verifies the publisher signature on a mutation. The signed path is the
 /// request path, and the signed body is the raw request body.
+#[allow(clippy::result_large_err)]
 fn authenticate(
     method: &Method,
     uri: &Uri,
@@ -1023,6 +1025,7 @@ fn authenticate(
     Actor::verify(&request, now_ms()).map_err(error_response)
 }
 
+#[allow(clippy::result_large_err)]
 fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
     serde_json::from_slice(body).map_err(|err| {
         error_status(
@@ -2749,7 +2752,7 @@ mod tests {
         // Verify latest_anchor_report() helper returns the report
         let latest = latest_anchor_report().expect("latest report exists");
         assert_eq!(latest.root, root_hex);
-        assert_eq!(latest.proof_valid, true);
+        assert!(latest.proof_valid);
         assert!(latest.receipt.dry_run);
     }
 

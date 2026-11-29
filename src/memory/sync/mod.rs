@@ -185,6 +185,7 @@ impl PeerMemorySync {
     ) -> Self {
         let http_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest::Client::new()");
         Self {
@@ -215,6 +216,7 @@ impl PeerMemorySync {
     ) -> Self {
         let http_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest::Client::new()");
         Self {

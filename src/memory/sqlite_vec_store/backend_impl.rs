@@ -154,39 +154,59 @@ impl VecSqliteMemoryStore {
                         table_name
                     );
 
-                    let mut stmt = conn.prepare(&vector_sql)?;
-                    let mut rows = stmt
-                        .query(params![
-                            embedding_json,
-                            workspace_id_c,
-                            candidate_limit as i64
-                        ])?;
-                    let mut rank = 0usize;
-                    while let Some(row) = rows.next()? {
-                        vec_rows += 1;
-                        let distance = match row.get::<_, rusqlite::types::Value>(18)? {
-                            rusqlite::types::Value::Real(v) => v as f32,
-                            rusqlite::types::Value::Integer(v) => v as f32,
-                            _ => 0.0,
-                        };
-                        let similarity = 1.0 - distance;
-                        let mut record = Self::deserialize_record(row)?;
-                        let _ = super::at_rest::decrypt_for(
-                            crypto.as_ref(),
-                            &mut record,
-                            node_key.as_ref(),
-                        );
-                        if Self::row_matches_filters(&workspace_id_c, &record, filters_c.as_ref()) {
-                            rank += 1;
-                            search::merge_rrf_result(
-                                &mut internal_scored,
-                                FusionSource::Vector,
-                                rrf_k,
-                                rank,
-                                Some(similarity),
-                                record,
+                    let vec_res: anyhow::Result<()> = (|| {
+                        let mut stmt = conn.prepare(&vector_sql)?;
+                        let mut rows = stmt
+                            .query(params![
+                                embedding_json,
+                                workspace_id_c,
+                                candidate_limit as i64
+                            ])?;
+                        let mut rank = 0usize;
+                        while let Some(row) = rows.next()? {
+                            vec_rows += 1;
+                            let distance = match row.get::<_, rusqlite::types::Value>(18)? {
+                                rusqlite::types::Value::Real(v) => v as f32,
+                                rusqlite::types::Value::Integer(v) => v as f32,
+                                _ => 0.0,
+                            };
+                            let similarity = 1.0 - distance;
+                            let mut record = Self::deserialize_record(row)?;
+                            let _ = super::at_rest::decrypt_for(
+                                crypto.as_ref(),
+                                &mut record,
+                                node_key.as_ref(),
                             );
+                            if Self::row_matches_filters(
+                                &workspace_id_c,
+                                &record,
+                                filters_c.as_ref(),
+                            ) {
+                                rank += 1;
+                                search::merge_rrf_result(
+                                    &mut internal_scored,
+                                    FusionSource::Vector,
+                                    rrf_k,
+                                    rank,
+                                    Some(similarity),
+                                    record,
+                                );
+                            }
                         }
+                        Ok(())
+                    })();
+                    if let Err(e) = vec_res {
+                        tracing::warn!(
+                            "sqlite-vec vector search failed; continuing with FTS+KG legs: {}",
+                            e
+                        );
+                        crate::domain::cycle_breaks::w30_04::SYSTEM_ALERTS.push_alert(
+                            "WARN",
+                            &format!(
+                                "sqlite-vec vector search failed, continuing with FTS+KG: {e}"
+                            ),
+                            "memory_search",
+                        );
                     }
                 }
                 record_slow_query(project_id_c.clone(), "vector", t0.elapsed(), vec_rows);
@@ -245,50 +265,44 @@ impl VecSqliteMemoryStore {
                 let entity_terms = utils::search_tokens(&trimmed_query_c);
                 if !entity_terms.is_empty() {
                     let mut kg_rank = 0usize;
-                    let mut seen_ids = HashSet::<String>::new();
-
-                    // Seed from entities mentioned in the query
-                    let mut entity_stmt = conn
-                        .prepare("SELECT id FROM entities WHERE workspace_id = ? AND name LIKE ?")?;
-                    for term in entity_terms {
-                        let mut entity_rows =
-                            entity_stmt.query(params![workspace_id_c, format!("%{term}%")])?;
-                        while let Some(row) = entity_rows.next()? {
-                            let entity_id: String = row.get(0)?;
-                            // Find memories linked to this entity
-                            let mut mem_stmt = conn.prepare("SELECT memory_id FROM memory_entities WHERE entity_id = ? AND workspace_id = ?")?;
-                            let mut mem_rows =
-                                mem_stmt.query(params![entity_id, workspace_id_c])?;
-                            while let Some(mem_row) = mem_rows.next()? {
-                                let memory_id: String =
-                                    mem_row.get(0)?;
-                                if seen_ids.insert(memory_id.clone()) {
-                                    // load_record_by_id logic here but sync
-                                    let mut stmt = conn.prepare("SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM memory_records WHERE id = ? AND workspace_id = ?")?;
-                                    let mut rows = stmt.query(params![memory_id, workspace_id_c])?;
-                                    if let Some(row) = rows.next()? {
-                                        kg_rows += 1;
-                                        let mut record = Self::deserialize_record(row)?;
-                                        let _ = super::at_rest::decrypt_for(
-                                            crypto.as_ref(),
-                                            &mut record,
-                                            node_key.as_ref(),
-                                        );
-                                        if Self::row_matches_filters(&workspace_id_c, &record, filters_c.as_ref())
-                                        {
-                                            kg_rank += 1;
-                                            search::merge_rrf_result(
-                                                &mut internal_scored,
-                                                FusionSource::Kg,
-                                                rrf_k,
-                                                kg_rank,
-                                                None,
-                                                record,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
+                    let like_clauses = vec!["e.name LIKE ?"; entity_terms.len()].join(" OR ");
+                    let kg_sql = format!(
+                        "SELECT DISTINCT m.id, m.workspace_id, m.path, m.content, m.metadata, m.embedding, \
+                                m.created_at, m.updated_at, m.revision, m.primary_flag, \
+                                m.parent_id, m.cluster_id, m.level, m.relation, m.revisions, \
+                                m.encrypted_dek, m.content_iv, m.metadata_iv \
+                         FROM entities e \
+                         JOIN memory_entities me ON me.entity_id = e.id AND me.workspace_id = ? \
+                         JOIN memory_records m ON m.id = me.memory_id AND m.workspace_id = ? \
+                         WHERE e.workspace_id = ? AND ({like_clauses})"
+                    );
+                    let mut bind_params: Vec<String> = Vec::with_capacity(3 + entity_terms.len());
+                    bind_params.push(workspace_id_c.clone());
+                    bind_params.push(workspace_id_c.clone());
+                    bind_params.push(workspace_id_c.clone());
+                    for term in &entity_terms {
+                        bind_params.push(format!("%{term}%"));
+                    }
+                    let mut stmt = conn.prepare(&kg_sql)?;
+                    let mut rows = stmt.query(rusqlite::params_from_iter(bind_params.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        kg_rows += 1;
+                        let mut record = Self::deserialize_record(row)?;
+                        let _ = super::at_rest::decrypt_for(
+                            crypto.as_ref(),
+                            &mut record,
+                            node_key.as_ref(),
+                        );
+                        if Self::row_matches_filters(&workspace_id_c, &record, filters_c.as_ref()) {
+                            kg_rank += 1;
+                            search::merge_rrf_result(
+                                &mut internal_scored,
+                                FusionSource::Kg,
+                                rrf_k,
+                                kg_rank,
+                                None,
+                                record,
+                            );
                         }
                     }
                 }

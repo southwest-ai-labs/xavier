@@ -9,30 +9,12 @@ pub struct VaultSyncConfig {
 /// Validates sync target URL to protect against SSRF and cleartext transport (CWE-918).
 pub fn validate_sync_url(raw: &str) -> Result<String, String> {
     let parsed = url::Url::parse(raw).map_err(|e| format!("Invalid sync URL: {e}"))?;
-    let scheme = parsed.scheme();
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "Missing host in sync URL".to_string())?;
-
-    // Block cloud metadata and link-local ranges (SSRF mitigation)
-    if host == "169.254.169.254"
-        || host.starts_with("169.254.")
-        || host.eq_ignore_ascii_case("metadata.google.internal")
-        || host.starts_with("fe80:")
-    {
-        return Err(format!(
-            "Forbidden sync target: link-local or metadata endpoint '{host}' blocked"
-        ));
-    }
-
-    let is_loopback = host == "localhost" || host == "127.0.0.1" || host == "::1";
-
-    if scheme != "https" && !is_loopback {
+    if parsed.scheme() != "https" {
         return Err(
             "Sync target URL must use secure transport (https://) in production".to_string(),
         );
     }
-
+    crate::security::url_validator::validate_outbound_url(raw)?;
     Ok(raw.to_string())
 }
 

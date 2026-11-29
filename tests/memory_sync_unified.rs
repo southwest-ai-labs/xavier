@@ -100,7 +100,9 @@ async fn control_plane_push_pull_status_resolve() {
     // The sync singleton is process-global; other tests in this binary call
     // `init_memory_sync`, so reset it first to probe the uninitialised state.
     reset_memory_sync_for_test();
-    let router = create_router();
+    let router = create_router().layer(axum::Extension(
+        xavier::security::clearance::ClearanceLevel::Confidential,
+    ));
 
     // ── status: not initialised yet ──────────────────────────────────────────
     let status = send_json(&router, Method::GET, "/api/v1/memory/sync/status", None).await;
@@ -177,7 +179,9 @@ async fn control_plane_push_pull_status_resolve() {
 /// Full scenario exercising all legacy data-plane endpoints.
 #[tokio::test]
 async fn legacy_manifest_push_pull() {
-    let router = create_router();
+    let router = create_router().layer(axum::Extension(
+        xavier::security::clearance::ClearanceLevel::Confidential,
+    ));
 
     // ── initialise sync service ──────────────────────────────────────────────
     let store = Arc::new(InMemoryMemoryStore::new());
@@ -317,7 +321,9 @@ fn peer_memory_sync_with_control_plane_adapter() {
 /// Both legacy and control-plane push return the same session structure.
 #[tokio::test]
 async fn both_paths_return_consistent_session_structure() {
-    let router = create_router();
+    let router = create_router().layer(axum::Extension(
+        xavier::security::clearance::ClearanceLevel::Confidential,
+    ));
     let store = Arc::new(InMemoryMemoryStore::new());
     store
         .put(record("x-1", "sync/x-1", "test-content"))
@@ -360,7 +366,9 @@ async fn both_paths_return_consistent_session_structure() {
 /// Control-plane push to unreachable peer returns structured error.
 #[tokio::test]
 async fn control_plane_push_unreachable_peer_returns_error() {
-    let router = create_router();
+    let router = create_router().layer(axum::Extension(
+        xavier::security::clearance::ClearanceLevel::Confidential,
+    ));
     let store = Arc::new(InMemoryMemoryStore::new());
     store
         .put(record("x-2", "sync/x-2", "test"))
@@ -389,7 +397,9 @@ async fn control_plane_push_unreachable_peer_returns_error() {
 /// Invalid resolution value is rejected by the resolve endpoint.
 #[tokio::test]
 async fn resolve_rejects_invalid_resolution() {
-    let router = create_router();
+    let router = create_router().layer(axum::Extension(
+        xavier::security::clearance::ClearanceLevel::Confidential,
+    ));
     let body = serde_json::json!({ "resolution": "bogus" }).to_string();
     let result = send_json(
         &router,

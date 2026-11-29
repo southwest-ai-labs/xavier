@@ -4,7 +4,7 @@
     container_name: xavier
     restart: unless-stopped
     ports:
-      - "8006:8006"
+      - "127.0.0.1:8006:8006"
     environment:
       # Required auth token for all protected Xavier endpoints.
       XAVIER_TOKEN: ${XAVIER_TOKEN:?Set XAVIER_TOKEN before starting xavier}

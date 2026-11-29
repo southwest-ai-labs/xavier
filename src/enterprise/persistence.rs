@@ -447,7 +447,7 @@ impl EnterpriseDb {
         let mut configs = Vec::new();
         for row in rows {
             let (key_type, key_value, rpm, burst) = row?;
-            let key = rate_limit_key_from_parts(&key_type, &key_value);
+            let key = rate_limit_key_from_parts(&key_type, &key_value)?;
             let config = RateLimitConfig {
                 rpm: rpm as u32,
                 burst: burst as u32,
@@ -551,17 +551,17 @@ fn rate_limit_key_to_parts(key: &RateLimitKey) -> (&str, String) {
     }
 }
 
-fn rate_limit_key_from_parts(key_type: &str, key_value: &str) -> RateLimitKey {
+fn rate_limit_key_from_parts(key_type: &str, key_value: &str) -> Result<RateLimitKey> {
     match key_type {
         "tenant" => {
-            let id: TenantId = key_value
-                .parse()
-                .expect("invalid tenant id in rate limit config");
-            RateLimitKey::Tenant(id)
+            let id: TenantId = key_value.parse().map_err(|_| {
+                anyhow::anyhow!("invalid tenant id in rate limit config: {}", key_value)
+            })?;
+            Ok(RateLimitKey::Tenant(id))
         }
-        "api_key" => RateLimitKey::ApiKey(key_value.to_string()),
-        "ip" => RateLimitKey::Ip(key_value.to_string()),
-        _ => panic!("unknown rate limit key type: {}", key_type),
+        "api_key" => Ok(RateLimitKey::ApiKey(key_value.to_string())),
+        "ip" => Ok(RateLimitKey::Ip(key_value.to_string())),
+        _ => Err(anyhow::anyhow!("unknown rate limit key type: {}", key_type)),
     }
 }
 

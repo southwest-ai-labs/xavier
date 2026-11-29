@@ -1,5 +1,6 @@
 //! Axum REST routes for Mesh Network creation, management, and templates.
 
+use crate::security::auth::Permission as _;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -43,11 +44,11 @@ impl NetworkTemplate {
                 grants: Vec::new(),
             },
             Self::Dao => NetworkAcl {
-                default_permission: Some(Permission::Read), // Open read for DAO members
+                default_permission: None,
                 grants: Vec::new(),
             },
             Self::Health => NetworkAcl {
-                default_permission: Some(Permission::Read), // Secure health data sharing
+                default_permission: None,
                 grants: Vec::new(),
             },
         }
@@ -155,16 +156,53 @@ pub struct AcceptInviteRequest {
 pub struct MeshNetworkStore {
     file_path: Option<PathBuf>,
     networks: Arc<RwLock<HashMap<String, NetworkRecord>>>,
+    issued_invites: Arc<RwLock<std::collections::HashSet<String>>>,
+    signing_identity: Arc<crate::mesh::node::NodeIdentity>,
 }
 
 impl MeshNetworkStore {
     pub fn new(file_path: Option<PathBuf>) -> Self {
+        let signing_identity = Arc::new(
+            crate::mesh::node::NodeIdentity::load_or_create()
+                .unwrap_or_else(|_| crate::mesh::node::NodeIdentity::generate()),
+        );
         let store = Self {
             file_path,
             networks: Arc::new(RwLock::new(HashMap::new())),
+            issued_invites: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            signing_identity,
         };
         store.load();
         store
+    }
+
+    pub fn sign_invite_payload(&self, payload: &str) -> String {
+        crate::crypto::hex_encode(self.signing_identity.sign(payload.as_bytes()))
+    }
+
+    pub fn verify_invite_signature(&self, payload: &str, sig_hex: &str) -> bool {
+        let Ok(sig) = crate::crypto::hex_decode(sig_hex) else {
+            return false;
+        };
+        crate::mesh::node::NodeIdentity::verify(
+            &self.signing_identity.public_key,
+            payload.as_bytes(),
+            &sig,
+        )
+    }
+
+    pub fn record_invite(&self, nonce: String) {
+        if let Ok(mut lock) = self.issued_invites.write() {
+            lock.insert(nonce);
+        }
+    }
+
+    pub fn consume_invite(&self, nonce: &str) -> bool {
+        if let Ok(mut lock) = self.issued_invites.write() {
+            lock.remove(nonce)
+        } else {
+            false
+        }
     }
 
     fn load(&self) {
@@ -285,8 +323,18 @@ impl MeshNetworkState {
 /// Handler for POST /v1/mesh/networks.
 pub async fn create_network(
     State(state): State<MeshNetworkState>,
+    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Json(payload): Json<CreateMeshNetworkRequest>,
 ) -> impl IntoResponse {
+    if let Some(axum::extract::Extension(role)) = requester {
+        if !role.can_edit_config() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "Insufficient permissions to create network" })),
+            )
+                .into_response();
+        }
+    }
     if payload.name.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -340,8 +388,18 @@ pub async fn list_networks(State(state): State<MeshNetworkState>) -> impl IntoRe
 /// Handler for GET /v1/mesh/networks/:id/invite.
 pub async fn generate_invite(
     State(state): State<MeshNetworkState>,
+    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    if let Some(axum::extract::Extension(role)) = requester {
+        if !role.can_edit_config() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "Insufficient permissions to generate invite" })),
+            )
+                .into_response();
+        }
+    }
     let Some(record) = state.store.get_network(&id) else {
         return (
             StatusCode::NOT_FOUND,
@@ -353,13 +411,17 @@ pub async fn generate_invite(
     let expires_at = jiff::Timestamp::now()
         .checked_add(jiff::Span::new().hours(24))
         .unwrap_or_else(|_| jiff::Timestamp::now());
-    let raw_token = format!(
+    let nonce = ulid::Ulid::new().to_string().to_lowercase();
+    let base_payload = format!(
         "xavier:invite:v1:{}:{}:{}:{}",
         record.id,
         record.template.as_str(),
         expires_at.as_second(),
-        ulid::Ulid::new().to_string().to_lowercase()
+        nonce
     );
+    let sig_hex = state.store.sign_invite_payload(&base_payload);
+    state.store.record_invite(nonce);
+    let raw_token = format!("{}:{}", base_payload, sig_hex);
 
     let qr_code_str = match QrCode::new(raw_token.as_bytes()) {
         Ok(qr) => qr.render::<unicode::Dense1x2>().build(),
@@ -380,19 +442,33 @@ pub async fn generate_invite(
         .into_response()
 }
 
-/// Helper function to parse and validate network invite tokens.
-pub fn parse_and_validate_invite_token(token: &str) -> Result<(String, i64), String> {
+/// Helper function to parse and validate signed, single-use network invite tokens.
+pub fn parse_and_validate_invite_token_with_store(
+    store: &MeshNetworkStore,
+    token: &str,
+) -> Result<(String, i64), String> {
     let parts: Vec<&str> = token.split(':').collect();
-    if parts.len() < 7 || parts[0] != "xavier" || parts[1] != "invite" || parts[2] != "v1" {
+    if parts.len() != 8 || parts[0] != "xavier" || parts[1] != "invite" || parts[2] != "v1" {
         return Err("Invalid invite token format".to_string());
     }
     let network_id = parts[3].to_string();
     let expires_at_ts: i64 = parts[5]
         .parse()
         .map_err(|_| "Invalid expiration timestamp in invite token".to_string())?;
+    let nonce = parts[6];
+    let sig_hex = parts[7];
+    let base_payload = parts[..7].join(":");
+
+    if !store.verify_invite_signature(&base_payload, sig_hex) {
+        return Err("Invalid invite token signature".to_string());
+    }
 
     if jiff::Timestamp::now().as_second() > expires_at_ts {
         return Err("Invite token expired".to_string());
+    }
+
+    if !store.consume_invite(nonce) {
+        return Err("Invite token already used or unknown".to_string());
     }
 
     Ok((network_id, expires_at_ts))
@@ -403,7 +479,8 @@ pub async fn join_network(
     State(state): State<MeshNetworkState>,
     Json(payload): Json<JoinNetworkRequest>,
 ) -> impl IntoResponse {
-    let (net_id, _) = match parse_and_validate_invite_token(&payload.token) {
+    let (net_id, _) = match parse_and_validate_invite_token_with_store(&state.store, &payload.token)
+    {
         Ok(res) => res,
         Err(err) => {
             return (
@@ -435,7 +512,8 @@ pub async fn join_network_by_id(
     Path(path_id): Path<String>,
     Json(payload): Json<JoinNetworkRequest>,
 ) -> impl IntoResponse {
-    let (net_id, _) = match parse_and_validate_invite_token(&payload.token) {
+    let (net_id, _) = match parse_and_validate_invite_token_with_store(&state.store, &payload.token)
+    {
         Ok(res) => res,
         Err(err) => {
             return (
@@ -474,7 +552,8 @@ pub async fn accept_invite(
     State(state): State<MeshNetworkState>,
     Json(payload): Json<AcceptInviteRequest>,
 ) -> impl IntoResponse {
-    let (net_id, _) = match parse_and_validate_invite_token(&payload.token) {
+    let (net_id, _) = match parse_and_validate_invite_token_with_store(&state.store, &payload.token)
+    {
         Ok(res) => res,
         Err(err) => {
             return (
@@ -661,14 +740,24 @@ mod tests {
         let join_resp: MeshNetworkResponse = serde_json::from_slice(&body).unwrap();
         assert!(join_resp.members.contains(&"node-peer-1".to_string()));
 
-        // 9. Accept invite via /v1/mesh/networks/accept
+        // 9. Accept invite via /v1/mesh/networks/accept using a fresh single-use invite
+        let invite_req2 = Request::builder()
+            .method("GET")
+            .uri("/v1/mesh/networks/net-enterprise-01/invite")
+            .body(Body::empty())
+            .unwrap();
+        let resp2 = app.clone().oneshot(invite_req2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let body2 = to_bytes(resp2.into_body(), usize::MAX).await.unwrap();
+        let invite_resp2: NetworkInviteResponse = serde_json::from_slice(&body2).unwrap();
+
         let accept_req = Request::builder()
             .method("POST")
             .uri("/v1/mesh/networks/accept")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
-                    "token": invite_resp.token,
+                    "token": invite_resp2.token,
                     "node_id": "node-peer-2"
                 })
                 .to_string(),
@@ -680,14 +769,40 @@ mod tests {
         let accept_resp: MeshNetworkResponse = serde_json::from_slice(&body).unwrap();
         assert!(accept_resp.members.contains(&"node-peer-2".to_string()));
 
-        // 10. Join by network ID /v1/mesh/networks/:id/join
+        // Reusing a consumed invite token must be rejected
+        let replay_req = Request::builder()
+            .method("POST")
+            .uri("/v1/mesh/networks/accept")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "token": invite_resp2.token,
+                    "node_id": "node-peer-replay"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let replay_resp = app.clone().oneshot(replay_req).await.unwrap();
+        assert_eq!(replay_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 10. Join by network ID /v1/mesh/networks/:id/join using a fresh single-use invite
+        let invite_req3 = Request::builder()
+            .method("GET")
+            .uri("/v1/mesh/networks/net-enterprise-01/invite")
+            .body(Body::empty())
+            .unwrap();
+        let resp3 = app.clone().oneshot(invite_req3).await.unwrap();
+        assert_eq!(resp3.status(), StatusCode::OK);
+        let body3 = to_bytes(resp3.into_body(), usize::MAX).await.unwrap();
+        let invite_resp3: NetworkInviteResponse = serde_json::from_slice(&body3).unwrap();
+
         let join_by_id_req = Request::builder()
             .method("POST")
             .uri("/v1/mesh/networks/net-enterprise-01/join")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
-                    "token": invite_resp.token,
+                    "token": invite_resp3.token,
                     "node_id": "node-peer-3"
                 })
                 .to_string(),

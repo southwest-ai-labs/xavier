@@ -175,19 +175,39 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
 
                     let mut imported_count = 0;
                     for (hash, data) in chunks {
+                        let valid_hash = (8..=64).contains(&hash.len())
+                            && hash
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                        if !valid_hash {
+                            eprintln!("Skipping chunk with invalid hash: {}", hash);
+                            continue;
+                        }
                         let chunk_path = chunks_dir.join(format!("{}.jsonl.gz", hash));
                         if std::fs::write(&chunk_path, &data).is_ok() {
                             if let Ok(docs) =
                                 xavier::sync::chunks::import_from_chunk(&sync_dir, &hash)
                             {
                                 for doc in docs {
-                                    if let Err(e) = workspace
-                                        .memory
-                                        .add_document_typed(
+                                    let doc_clearance = doc.clearance.max(
+                                        xavier::security::clearance::level_from_metadata(
+                                            &doc.metadata,
+                                        ),
+                                    );
+                                    let typed = xavier::memory::schema::TypedMemoryPayload {
+                                        clearance: Some(doc_clearance),
+                                        ..Default::default()
+                                    };
+                                    let embedding =
+                                        (!doc.embedding.is_empty()).then_some(doc.embedding);
+                                    if let Err(e) =
+                                        xavier::memory::qmd::writer::add_document_typed_with_embedding(
+                                            &workspace.memory,
                                             doc.path,
                                             doc.content,
                                             doc.metadata,
-                                            None,
+                                            Some(typed),
+                                            embedding,
                                         )
                                         .await
                                     {

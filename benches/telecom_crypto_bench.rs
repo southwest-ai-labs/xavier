@@ -31,17 +31,16 @@ fn bench_encrypt_decrypt(c: &mut Criterion) {
                 // To avoid sequence drift in benchmarking iter, we generate keys outside, or keep ratchet stepping.
                 // We'll just step the ratchet here.
                 let key = alice_ratchet.next_message_key();
-                ratchet_encrypt(&key, 1, channel, &payload).expect("encryption succeeds");
+                ratchet_encrypt(&key, channel, 1, &payload).expect("encryption succeeds");
             })
         });
 
         let key = alice_ratchet.next_message_key();
-        let encrypted = ratchet_encrypt(&key, 1, channel, &payload).expect("encryption succeeds");
+        let encrypted = ratchet_encrypt(&key, channel, 1, &payload).expect("encryption succeeds");
 
         group.bench_with_input(BenchmarkId::new("decrypt", size), &size, |b, &_s| {
             b.iter(|| {
-                ratchet_decrypt(&key, &encrypted.nonce, channel, &encrypted.ciphertext)
-                    .expect("decryption succeeds");
+                ratchet_decrypt(&key, &encrypted).expect("decryption succeeds");
             })
         });
     }

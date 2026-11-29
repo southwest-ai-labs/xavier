@@ -44,7 +44,7 @@ async fn test_unauthorized_cross_wallet_sync_rejection() {
         .unwrap();
 
     // Node A attempts to sync with Node C via standard registry sync target
-    let result = reg.sync_target(&wallet_1, &node_c_id.node_id.as_str());
+    let result = reg.sync_target(&wallet_1, node_c_id.node_id.as_str());
     assert!(result.is_err());
 
     if let Err(PrivateSyncError::CrossWallet {
@@ -135,7 +135,7 @@ async fn test_scoped_federation_sync_success() {
     // Node C's inbound validator (simulated using registry) checks access
     let mut imported = 0;
     for _mem in decrypted.memories {
-        if reg.check_permission(&node_c_id.node_id.as_str(), "shared/collab/") {
+        if reg.check_permission(node_c_id.node_id.as_str(), "shared/collab/") {
             imported += 1;
         }
     }
@@ -185,12 +185,11 @@ async fn test_strict_namespace_isolation_boundary() {
     // Node C's inbound validator rejects the record
     let mut imported = 0;
     for mem in decrypted.memories {
-        if reg.check_permission(&node_c_id.node_id.as_str(), &mem.path) {
+        if reg.check_permission(node_c_id.node_id.as_str(), &mem.path)
+            || (reg.check_permission(node_c_id.node_id.as_str(), "shared/collab/")
+                && mem.path.starts_with("shared/collab/"))
+        {
             imported += 1;
-        } else if reg.check_permission(&node_c_id.node_id.as_str(), "shared/collab/") {
-            if mem.path.starts_with("shared/collab/") {
-                imported += 1;
-            }
         }
     }
     assert_eq!(
@@ -227,7 +226,7 @@ async fn test_cross_grant_expiration() {
     )
     .unwrap();
 
-    assert!(!reg.check_permission(&node_c_id.node_id.as_str(), "shared/collab/"));
+    assert!(!reg.check_permission(node_c_id.node_id.as_str(), "shared/collab/"));
 }
 
 #[tokio::test]
@@ -256,11 +255,11 @@ async fn test_cross_grant_revocation() {
         .unwrap();
 
     // Immediately after issuance it works
-    assert!(reg.check_permission(&node_c_id.node_id.as_str(), "shared/collab/"));
+    assert!(reg.check_permission(node_c_id.node_id.as_str(), "shared/collab/"));
 
     // Revoke
     reg.revoke_grant("net-test", &grant.id).unwrap();
 
     // Now it fails
-    assert!(!reg.check_permission(&node_c_id.node_id.as_str(), "shared/collab/"));
+    assert!(!reg.check_permission(node_c_id.node_id.as_str(), "shared/collab/"));
 }

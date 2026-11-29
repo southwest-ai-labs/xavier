@@ -152,7 +152,7 @@ async fn test_mesh_permissions_and_pairing() {
             "Top secret knowledge".to_string(),
             serde_json::json!({"namespace": {"project": "open"}}),
             Some(TypedMemoryPayload {
-                clearance: Some(ClearanceLevel::Unclassified),
+                clearance: Some(ClearanceLevel::TopSecret),
                 namespace: Some(MemoryNamespace {
                     project: Some("open".to_string()),
                     ..Default::default()
@@ -186,12 +186,19 @@ async fn test_mesh_permissions_and_pairing() {
     };
 
     let manifest_a = transport_a.fetch_manifest(&peer_b, &token_b).await.unwrap();
-    // Chunks are filtered. Let's verify how many chunks we got and if they contain secrets
+    // Chunks are filtered: Unclassified Node A must not receive TopSecret records.
     for chunk in manifest_a.chunks {
-        let _chunks_a = transport_a
+        let chunks_a = transport_a
             .fetch_chunks(&peer_b, &token_b, &[chunk.hash])
             .await
             .unwrap();
+        for data in chunks_a.values() {
+            let text = String::from_utf8_lossy(data);
+            assert!(
+                !text.contains("Top secret knowledge"),
+                "Unclassified peer must never receive TopSecret records"
+            );
+        }
     }
 
     // 5. Test Namespace Restriction

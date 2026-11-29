@@ -23,10 +23,17 @@ async fn test_proxy_lending_zero_trust_flow() -> Result<()> {
     logger.init_schema_async().await?;
 
     let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(QmdAuditLogger::new()), None));
-    let proxy_use_case = Arc::new(ProxyUseCase::new(
+    let strict_proxy_use_case = Arc::new(ProxyUseCase::new(
         Arc::new(xavier::agents::rate_limit::RateLimitManager::new()),
         Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
     ));
+    let proxy_use_case = Arc::new(
+        ProxyUseCase::new(
+            Arc::new(xavier::agents::rate_limit::RateLimitManager::new()),
+            Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+        )
+        .with_loopback_egress(true),
+    );
 
     // 2. Mock external service
     let mock_service = Router::new().route(
@@ -76,6 +83,15 @@ async fn test_proxy_lending_zero_trust_flow() -> Result<()> {
         lease_token: Some(lease_token.clone()),
         secret_injection_strategy: Some(SecretInjectionStrategy::BearerToken),
     };
+
+    // Default egress policy blocks loopback SSRF even with a valid lease.
+    let ssrf_blocked = strict_proxy_use_case
+        .execute_generic(proxy_req.clone(), secrets_engine.clone())
+        .await;
+    assert!(
+        ssrf_blocked.is_err(),
+        "default ProxyUseCase must block loopback egress"
+    );
 
     let resp = proxy_use_case
         .execute_generic(proxy_req, secrets_engine.clone())

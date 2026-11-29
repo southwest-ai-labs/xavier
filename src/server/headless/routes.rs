@@ -273,9 +273,70 @@ fn open_code_graph_db(
 pub const SUPPORTED_HEADLESS_TOOLS: &[&str] =
     &["code_scan", "code_find", "code_stats", "code_context"];
 
+fn validate_headless_code_path(path_str: &str) -> Result<std::path::PathBuf, String> {
+    if std::path::Path::new(path_str)
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err("path traversal ('..') is not allowed".to_string());
+    }
+    let canon = std::fs::canonicalize(path_str)
+        .map_err(|e| format!("cannot resolve path '{path_str}': {e}"))?;
+
+    let mut allowed_roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(c) = cwd.canonicalize() {
+            allowed_roots.push(c);
+        }
+    }
+    let ws_dir = std::path::PathBuf::from(
+        crate::settings::XavierSettings::current()
+            .memory
+            .workspace_dir,
+    );
+    if let Ok(c) = ws_dir.canonicalize() {
+        allowed_roots.push(c);
+    }
+    for extra in crate::codebase::repo_identity::extra_code_roots() {
+        if let Ok(c) = extra.canonicalize() {
+            allowed_roots.push(c);
+        }
+    }
+    for env_key in ["XAVIER_SWAL_WORKSPACE", "SWAL_REPOS_DIR"] {
+        if let Ok(val) = std::env::var(env_key) {
+            if !val.trim().is_empty() {
+                if let Ok(c) = std::path::PathBuf::from(val).canonicalize() {
+                    allowed_roots.push(c);
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    if let Ok(c) = std::env::temp_dir().canonicalize() {
+        allowed_roots.push(c);
+    }
+
+    if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+        return Err(format!("path outside allowed roots rejected: {path_str}"));
+    }
+    Ok(canon)
+}
+
 async fn execute_code_tool(name: &str, args: &serde_json::Value) -> axum::response::Response {
     let path_str = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-    let workspace = std::path::PathBuf::from(path_str);
+    let workspace = match validate_headless_code_path(path_str) {
+        Ok(p) => p,
+        Err(reason) => {
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                AxumJson(serde_json::json!({
+                    "error": reason,
+                    "code": 403
+                })),
+            )
+                .into_response();
+        }
+    };
     let db = match tokio::task::spawn_blocking({
         let w = workspace.clone();
         move || open_code_graph_db(&w)

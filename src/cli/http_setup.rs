@@ -54,6 +54,8 @@ const ROOT_ONLY_PREFIXES: &[&str] = &[
     "/api/v1/espacio/admin",
     // Invite redemption issues a member token: root only.
     "/api/v1/espacio/invites",
+    // Auth recovery endpoints: root only.
+    "/auth/recovery/",
 ];
 
 /// POST routes that only read, so they need `read` and not `write`.

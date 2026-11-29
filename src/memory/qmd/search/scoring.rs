@@ -15,6 +15,7 @@ pub struct LexicalQuery<'a> {
     pub(crate) normalized_query: &'a str,
     pub(crate) query_terms: Vec<&'a str>,
     pub(crate) half_life_days: f32,
+    pub(crate) evaluated_at: jiff::Timestamp,
     pub(crate) has_multi_word: bool,
     pub(crate) active_signals: Vec<(&'static str, f32)>,
     pub(crate) reject_ac: Option<aho_corasick::AhoCorasick>,
@@ -26,12 +27,14 @@ impl<'a> LexicalQuery<'a> {
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(30.0);
+        let evaluated_at = jiff::Timestamp::now();
 
         if normalized_query.is_empty() {
             return Self {
                 normalized_query,
                 query_terms: Vec::new(),
                 half_life_days,
+                evaluated_at,
                 has_multi_word: false,
                 active_signals: Vec::new(),
                 reject_ac: None,
@@ -103,6 +106,7 @@ impl<'a> LexicalQuery<'a> {
             normalized_query,
             query_terms,
             half_life_days,
+            evaluated_at,
             has_multi_word,
             active_signals,
             reject_ac,
@@ -277,7 +281,7 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         .or_else(|| doc.metadata.get("timestamp"))
         .or_else(|| doc.metadata.get("updated_at"))
         .and_then(|value| value.as_str());
-    let decay = temporal_decay_multiplier(created_at, lq.half_life_days);
+    let decay = temporal_decay_multiplier_at(created_at, lq.half_life_days, lq.evaluated_at);
 
     score * decay
 }
@@ -613,6 +617,16 @@ pub fn contextual_boost(query: &str, document: &MemoryDocument, weight: f32) -> 
 /// Formula: `(-age_days / half_life_days).exp()`.
 /// If `created_at` is missing, unparseable, or `half_life_days <= 0.0`, returns 1.0.
 pub fn temporal_decay_multiplier(created_at: Option<&str>, half_life_days: f32) -> f32 {
+    temporal_decay_multiplier_at(created_at, half_life_days, jiff::Timestamp::now())
+}
+
+/// Evaluates [`temporal_decay_multiplier`] relative to a fixed query evaluation timestamp
+/// so all documents scored in one query see an identical `now` snapshot.
+pub(crate) fn temporal_decay_multiplier_at(
+    created_at: Option<&str>,
+    half_life_days: f32,
+    now: jiff::Timestamp,
+) -> f32 {
     let Some(raw_date) = created_at else {
         return 1.0;
     };
@@ -649,7 +663,6 @@ pub fn temporal_decay_multiplier(created_at: Option<&str>, half_life_days: f32) 
         return 1.0;
     };
 
-    let now = jiff::Timestamp::now();
     let age_seconds = now.duration_since(created_utc).as_secs_f64().max(0.0);
     let age_days = (age_seconds / 86400.0) as f32;
 
@@ -691,7 +704,17 @@ pub fn memory_decay_penalty(document: &MemoryDocument) -> f32 {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn reference_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32 {
+    reference_lexical_score_at(doc, normalized_query, jiff::Timestamp::now())
+}
+
+#[cfg(test)]
+pub(crate) fn reference_lexical_score_at(
+    doc: &MemoryDocument,
+    normalized_query: &str,
+    now: jiff::Timestamp,
+) -> f32 {
     if normalized_query.is_empty() {
         return 0.0;
     }
@@ -843,7 +866,7 @@ pub(crate) fn reference_lexical_score(doc: &MemoryDocument, normalized_query: &s
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
         .unwrap_or(30.0);
-    let decay = temporal_decay_multiplier(created_at, half_life_days);
+    let decay = temporal_decay_multiplier_at(created_at, half_life_days, now);
 
     score * decay
 }

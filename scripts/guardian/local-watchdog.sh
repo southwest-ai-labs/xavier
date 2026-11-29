@@ -131,7 +131,16 @@ incident_sha() { # the deployed binary this incident was opened for, empty when 
 record_incident() { # <deployed_sha> <outcome>: the decision, written before the swap
     if [ "$DRY_RUN" -eq 1 ]; then plan "record incident $1 outcome=$2 -> $INCIDENT"; return 0; fi
     mkdir -p "$STATE"
-    printf '{"deployed_sha":"%s","attempted_at":"%s","outcome":"%s"}\n' "$1" "$NOW" "$2" > "$INCIDENT.tmp"
+    if command -v jq >/dev/null 2>&1; then
+        jq -cn --arg deployed_sha "$1" --arg attempted_at "$NOW" --arg outcome "$2" \
+            '{deployed_sha: $deployed_sha, attempted_at: $attempted_at, outcome: $outcome}' > "$INCIDENT.tmp"
+    else
+        local esc_sha esc_now esc_out
+        esc_sha="${1//\\/\\\\}"; esc_sha="${esc_sha//\"/\\\"}"
+        esc_now="${NOW//\\/\\\\}"; esc_now="${esc_now//\"/\\\"}"
+        esc_out="${2//\\/\\\\}"; esc_out="${esc_out//\"/\\\"}"
+        printf '{"deployed_sha":"%s","attempted_at":"%s","outcome":"%s"}\n' "$esc_sha" "$esc_now" "$esc_out" > "$INCIDENT.tmp"
+    fi
     mv -f "$INCIDENT.tmp" "$INCIDENT"
 }
 preflight() { # 0 ready, 1 nothing retained, 2 checksum mismatch.

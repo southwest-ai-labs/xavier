@@ -1445,9 +1445,30 @@ pub async fn memory_prune_handler(
 /// GET /v1/memory/manifest
 pub async fn memory_manifest_handler(
     State(state): State<CliState>,
+    requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
 ) -> impl axum::response::IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(level)| level)
+        .unwrap_or_else(xavier::security::clearance::default_clearance);
     match xavier::memory::sync::manifest::build_manifest(&*state.store).await {
-        Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
+        Ok(manifest) => {
+            let mut filtered = Vec::new();
+            for entry in manifest {
+                if let Some(ref record_path) = entry.record_path {
+                    if let Ok(Some(rec)) = state.store.get(&entry.namespace, record_path).await {
+                        let rec_level =
+                            rec.clearance
+                                .max(xavier::security::clearance::level_from_metadata(
+                                    &rec.metadata,
+                                ));
+                        if xavier::security::clearance::can_access(caller_clearance, rec_level) {
+                            filtered.push(entry);
+                        }
+                    }
+                }
+            }
+            (StatusCode::OK, Json(filtered)).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({
@@ -1667,10 +1688,33 @@ pub async fn memory_push_handler(
 /// POST /v1/memory/pull
 pub async fn memory_pull_handler(
     State(state): State<CliState>,
+    requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
     Json(want): Json<Vec<xavier::memory::sync::ManifestEntry>>,
 ) -> impl axum::response::IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(level)| level)
+        .unwrap_or_else(xavier::security::clearance::default_clearance);
     match xavier::memory::sync::push_pull::entries_as_push_diffs(&*state.store, &want).await {
-        Ok(diffs) => (StatusCode::OK, Json(diffs)).into_response(),
+        Ok(diffs) => {
+            let filtered: Vec<_> = diffs
+                .into_iter()
+                .filter(|diff| {
+                    let Some(ref data) = diff.data else {
+                        return true;
+                    };
+                    match xavier::memory::sync::merge::deserialise_chunk(data) {
+                        Ok(rec) => {
+                            let level = rec.clearance.max(
+                                xavier::security::clearance::level_from_metadata(&rec.metadata),
+                            );
+                            xavier::security::clearance::can_access(caller_clearance, level)
+                        }
+                        Err(_) => false,
+                    }
+                })
+                .collect();
+            (StatusCode::OK, Json(filtered)).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({
@@ -1685,8 +1729,12 @@ pub async fn memory_pull_handler(
 /// GET /v1/memory/pull-since/{workspace_id}/{since}
 pub async fn memory_pull_since_handler(
     State(state): State<CliState>,
+    requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
     axum::extract::Path((workspace_id, since_secs)): axum::extract::Path<(String, u64)>,
 ) -> impl axum::response::IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(level)| level)
+        .unwrap_or_else(xavier::security::clearance::default_clearance);
     let since = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(since_secs);
     match xavier::memory::sync::push_pull::collect_changes_since(
         &*state.store,
@@ -1695,7 +1743,26 @@ pub async fn memory_pull_since_handler(
     )
     .await
     {
-        Ok(diffs) => (StatusCode::OK, Json(diffs)).into_response(),
+        Ok(diffs) => {
+            let filtered: Vec<_> = diffs
+                .into_iter()
+                .filter(|diff| {
+                    let Some(ref data) = diff.data else {
+                        return true;
+                    };
+                    match xavier::memory::sync::merge::deserialise_chunk(data) {
+                        Ok(rec) => {
+                            let level = rec.clearance.max(
+                                xavier::security::clearance::level_from_metadata(&rec.metadata),
+                            );
+                            xavier::security::clearance::can_access(caller_clearance, level)
+                        }
+                        Err(_) => false,
+                    }
+                })
+                .collect();
+            (StatusCode::OK, Json(filtered)).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({

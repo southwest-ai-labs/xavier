@@ -281,7 +281,7 @@ impl XavierWallet {
             .ok_or(WalletError::SignatureFailed)?;
 
         let signature = sig
-            .sign(data, &sk)
+            .sign(data, sk)
             .map_err(|_| WalletError::SignatureFailed)?;
         Ok(signature.as_ref().to_vec())
     }
@@ -301,7 +301,7 @@ impl XavierWallet {
             .signature_from_bytes(signature_bytes)
             .ok_or(WalletError::SignatureFailed)?;
 
-        Ok(sig.verify(data, &signature, &pk).is_ok())
+        Ok(sig.verify(data, signature, pk).is_ok())
     }
 
     /// Cifrar datos para un destinatario (ML-KEM-1024)
@@ -316,7 +316,7 @@ impl XavierWallet {
             .ok_or(WalletError::EncryptionFailed)?;
 
         let (ciphertext, shared_secret) = kem
-            .encapsulate(&pk)
+            .encapsulate(pk)
             .map_err(|_| WalletError::EncryptionFailed)?;
 
         // Usamos el shared secret para cifrar el contenido real con AES-256-GCM
@@ -359,7 +359,7 @@ impl XavierWallet {
             .ok_or(WalletError::EncryptionFailed)?;
 
         let shared_secret = kem
-            .decapsulate(&sk, &kem_ct)
+            .decapsulate(sk, kem_ct)
             .map_err(|_| WalletError::EncryptionFailed)?;
 
         let mut key = [0u8; 32];
@@ -464,7 +464,7 @@ impl XavierWallet {
         };
         // Derivamos una clave específica para sincronización de chunks
         let mut h = Sha256::new();
-        h.update(&secrets.ed25519_sk);
+        h.update(secrets.ed25519_sk);
         h.update(b"chunk_sync_v1");
         let res = h.finalize();
         let mut key = [0u8; 32];
@@ -477,6 +477,7 @@ impl XavierWallet {
 ///
 /// Devuelve `Ok(true)` si la firma es válida y `now_secs <= expires_at`.
 /// Formato canónico de bytes: `swal-wallet-ephemeral-challenge-v1|{session_id}|{nonce}|{peer_node_id}|{issued_at}|{expires_at}`
+#[allow(clippy::too_many_arguments)]
 pub fn verify_ephemeral_challenge(
     session_id: &str,
     nonce: &str,

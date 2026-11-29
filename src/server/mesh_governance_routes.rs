@@ -1,5 +1,6 @@
 //! REST routes for DAO democratic 1-node-1-vote proposal and quorum management under `/v1/mesh/dao/*`.
 
+use crate::security::auth::Permission;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -42,6 +43,10 @@ pub struct VoteRequest {
     pub node_id: String,
     pub ballot: VoteOption,
     pub endorsement_badge: Option<String>,
+    #[serde(default)]
+    pub public_key_hex: Option<String>,
+    #[serde(default)]
+    pub signature_hex: Option<String>,
 }
 
 /// Representation of a node's endorsement badge (avales).
@@ -136,12 +141,13 @@ impl MeshGovernanceState {
 
     /// Helper to register a node endorsement badge (avales).
     pub fn register_node_endorsement(&self, node_id: &str, badge: &str) {
-        let mut store = self.inner.write().unwrap();
-        store
-            .node_endorsements
-            .entry(node_id.to_string())
-            .or_default()
-            .insert(badge.to_string());
+        if let Ok(mut store) = self.inner.write() {
+            store
+                .node_endorsements
+                .entry(node_id.to_string())
+                .or_default()
+                .insert(badge.to_string());
+        }
     }
 }
 
@@ -162,8 +168,21 @@ pub fn router(state: MeshGovernanceState) -> Router {
 /// Creates a new governance proposal.
 pub async fn create_proposal_handler(
     State(state): State<MeshGovernanceState>,
+    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Json(payload): Json<CreateProposalRequest>,
 ) -> impl IntoResponse {
+    if let Some(axum::extract::Extension(role)) = requester {
+        if !role.can_edit_config() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "message": "Insufficient permissions to create proposal"
+                })),
+            )
+                .into_response();
+        }
+    }
     if payload.title.trim().is_empty() || payload.description.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -175,7 +194,16 @@ pub async fn create_proposal_handler(
             .into_response();
     }
 
-    let mut store = state.inner.write().unwrap();
+    let Ok(mut store) = state.inner.write() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Governance store lock poisoned"
+            })),
+        )
+            .into_response();
+    };
     let proposal_id = format!("prop_{}", store.next_proposal_id);
     store.next_proposal_id += 1;
 
@@ -221,14 +249,70 @@ pub async fn cast_vote_handler(
     Path(id): Path<String>,
     Json(payload): Json<VoteRequest>,
 ) -> impl IntoResponse {
-    let mut store = state.inner.write().unwrap();
-    let min_quorum = store.minimum_quorum;
-
     let node_id = if payload.node_id.trim().is_empty() {
         "node-self".to_string()
     } else {
         payload.node_id.trim().to_string()
     };
+
+    // Verify Ed25519 signature proof matching payload.node_id
+    let (Some(pk_hex), Some(sig_hex)) = (&payload.public_key_hex, &payload.signature_hex) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Missing Ed25519 signature proof for vote"
+            })),
+        )
+            .into_response();
+    };
+    let (Ok(pubkey), Ok(sig), Ok(parsed_node_id)) = (
+        crate::crypto::hex_decode(pk_hex),
+        crate::crypto::hex_decode(sig_hex),
+        crate::mesh::node::NodeId::parse(&node_id),
+    ) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Invalid node_id or signature encoding"
+            })),
+        )
+            .into_response();
+    };
+    if crate::mesh::node::NodeId::from_public_key_bytes(&pubkey) != parsed_node_id {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "node_id does not match public key"
+            })),
+        )
+            .into_response();
+    }
+    let vote_msg = format!("{}:{}:{:?}", id, node_id, payload.ballot);
+    if !crate::mesh::node::NodeIdentity::verify(&pubkey, vote_msg.as_bytes(), &sig) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Invalid vote signature"
+            })),
+        )
+            .into_response();
+    }
+
+    let Ok(mut store) = state.inner.write() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Governance store lock poisoned"
+            })),
+        )
+            .into_response();
+    };
+    let min_quorum = store.minimum_quorum;
 
     // Endorsement lookup before mutable borrow of proposal
     let node_badges = store
@@ -314,7 +398,16 @@ pub async fn cast_vote_handler(
 pub async fn list_endorsements_handler(
     State(state): State<MeshGovernanceState>,
 ) -> impl IntoResponse {
-    let store = state.inner.read().unwrap();
+    let Ok(store) = state.inner.read() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Governance store lock poisoned"
+            })),
+        )
+            .into_response();
+    };
     let endorsements: HashMap<String, Vec<String>> = store
         .node_endorsements
         .iter()
@@ -328,8 +421,21 @@ pub async fn list_endorsements_handler(
 /// Registers a node endorsement badge (avales).
 pub async fn register_endorsement_handler(
     State(state): State<MeshGovernanceState>,
+    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Json(payload): Json<NodeEndorsement>,
 ) -> impl IntoResponse {
+    if let Some(axum::extract::Extension(role)) = requester {
+        if !role.can_edit_config() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "message": "Insufficient permissions to register endorsement"
+                })),
+            )
+                .into_response();
+        }
+    }
     if payload.node_id.trim().is_empty() || payload.badge.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -365,11 +471,13 @@ mod tests {
         let app = router(state.clone());
 
         // 1. Register node endorsement badge for test nodes
-        state.register_node_endorsement("node_alpha", "core_maintainer");
-        state.register_node_endorsement("node_beta", "core_maintainer");
-        state.register_node_endorsement("node_gamma", "core_maintainer");
-        state.register_node_endorsement("node_delta", "core_maintainer");
-        state.register_node_endorsement("node_epsilon", "core_maintainer");
+        let identities: Vec<_> = (0..5)
+            .map(|_| crate::mesh::node::NodeIdentity::generate())
+            .collect();
+        for id in &identities {
+            state.register_node_endorsement(id.node_id.as_str(), "core_maintainer");
+        }
+        let unendorsed = crate::mesh::node::NodeIdentity::generate();
 
         // 2. Create proposal with required endorsement "core_maintainer"
         let create_req = Request::builder()
@@ -399,14 +507,22 @@ mod tests {
         assert!(!prop_res.quorum_reached);
 
         // 3. Test node without required endorsement badge (should be forbidden)
+        let unendorsed_msg = format!(
+            "prop_1:{}:{:?}",
+            unendorsed.node_id.as_str(),
+            VoteOption::For
+        );
+        let unendorsed_sig = crate::crypto::hex_encode(unendorsed.sign(unendorsed_msg.as_bytes()));
         let unendorsed_vote_req = Request::builder()
             .method("POST")
             .uri("/v1/mesh/dao/proposals/prop_1/vote")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
-                    "node_id": "node_unauthorized",
-                    "ballot": "For"
+                    "node_id": unendorsed.node_id.as_str(),
+                    "ballot": "For",
+                    "public_key_hex": crate::crypto::hex_encode(&unendorsed.public_key),
+                    "signature_hex": unendorsed_sig
                 })
                 .to_string(),
             ))
@@ -416,22 +532,26 @@ mod tests {
         assert_eq!(unendorsed_res.status(), StatusCode::FORBIDDEN);
 
         // 4. Cast votes from valid endorsed nodes
-        let nodes = vec![
-            ("node_alpha", VoteOption::For),
-            ("node_beta", VoteOption::For),
-            ("node_gamma", VoteOption::Against),
-            ("node_delta", VoteOption::Abstain),
+        let ballots = vec![
+            VoteOption::For,
+            VoteOption::For,
+            VoteOption::Against,
+            VoteOption::Abstain,
         ];
 
-        for (node_id, ballot) in nodes {
+        for (id, ballot) in identities[..4].iter().zip(ballots.into_iter()) {
+            let msg = format!("prop_1:{}:{:?}", id.node_id.as_str(), ballot);
+            let sig = crate::crypto::hex_encode(id.sign(msg.as_bytes()));
             let vote_req = Request::builder()
                 .method("POST")
                 .uri("/v1/mesh/dao/proposals/prop_1/vote")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
-                        "node_id": node_id,
-                        "ballot": ballot
+                        "node_id": id.node_id.as_str(),
+                        "ballot": ballot,
+                        "public_key_hex": crate::crypto::hex_encode(&id.public_key),
+                        "signature_hex": sig
                     })
                     .to_string(),
                 ))
@@ -442,14 +562,22 @@ mod tests {
         }
 
         // 5. Test Anti-Hallucination Guard: enforce 1 vote per node ID per proposal
+        let dup_msg = format!(
+            "prop_1:{}:{:?}",
+            identities[0].node_id.as_str(),
+            VoteOption::Against
+        );
+        let dup_sig = crate::crypto::hex_encode(identities[0].sign(dup_msg.as_bytes()));
         let duplicate_vote_req = Request::builder()
             .method("POST")
             .uri("/v1/mesh/dao/proposals/prop_1/vote")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
-                    "node_id": "node_alpha",
-                    "ballot": "Against"
+                    "node_id": identities[0].node_id.as_str(),
+                    "ballot": "Against",
+                    "public_key_hex": crate::crypto::hex_encode(&identities[0].public_key),
+                    "signature_hex": dup_sig
                 })
                 .to_string(),
             ))
@@ -478,14 +606,22 @@ mod tests {
         assert!(!list_props[0].quorum_reached);
 
         // 6. Cast 5th vote reaching minimum quorum of 5
+        let fifth_msg = format!(
+            "prop_1:{}:{:?}",
+            identities[4].node_id.as_str(),
+            VoteOption::For
+        );
+        let fifth_sig = crate::crypto::hex_encode(identities[4].sign(fifth_msg.as_bytes()));
         let fifth_vote_req = Request::builder()
             .method("POST")
             .uri("/v1/mesh/dao/proposals/prop_1/vote")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
-                    "node_id": "node_epsilon",
-                    "ballot": "For"
+                    "node_id": identities[4].node_id.as_str(),
+                    "ballot": "For",
+                    "public_key_hex": crate::crypto::hex_encode(&identities[4].public_key),
+                    "signature_hex": fifth_sig
                 })
                 .to_string(),
             ))

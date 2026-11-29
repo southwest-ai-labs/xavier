@@ -38,7 +38,9 @@ impl AuthStore {
 
     fn init_schema(&self) -> Result<()> {
         self.get_conn()?.execute_batch(
-            "CREATE TABLE IF NOT EXISTS refresh_tokens (
+            "PRAGMA journal_mode=WAL;
+             PRAGMA busy_timeout=5000;
+             CREATE TABLE IF NOT EXISTS refresh_tokens (
                 token TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 expires_at INTEGER NOT NULL,

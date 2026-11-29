@@ -6,10 +6,10 @@ services:
     image: xavier-benchmark:latest
     container_name: xavier-benchmark
     environment:
-      - XAVIER_DEV_MODE=1
+      - XAVIER_TOKEN=${XAVIER_TOKEN:-benchmark-local-token}
       - RUST_LOG=info
     ports:
-      - "${XAVIER_BENCHMARK_PORT:-8006}:8006"
+      - "127.0.0.1:${XAVIER_BENCHMARK_PORT:-8006}:8006"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8006/health"]
       interval: 10s
@@ -54,7 +54,6 @@ services:
     working_dir: /workspace
     volumes:
       - ./benchmark-results:/workspace/benchmark-results
-      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - PYTHONUNBUFFERED=1
     command:

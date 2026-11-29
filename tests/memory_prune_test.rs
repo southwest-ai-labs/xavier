@@ -106,6 +106,9 @@ async fn create_test_app() -> (Router, WorkspaceContext) {
         )
         .route("/v1/memories/prune", post(v1_api::v1_memories_prune))
         .layer(Extension(workspace_context.clone()))
+        .layer(Extension(
+            xavier::security::clearance::ClearanceLevel::Confidential,
+        ))
         .with_state(state);
 
     (router, workspace_context)

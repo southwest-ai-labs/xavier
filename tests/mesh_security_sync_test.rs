@@ -393,23 +393,64 @@ async fn test_replay_attack_protection() {
     let temp_dir = tempdir().unwrap();
     std::env::set_var("XAVIER_CONFIG_DIR", temp_dir.path());
 
-    let (_url_a, token_a, _ws_a) = start_test_server().await;
-    let (url_b, _token_b, _ws_b) = start_test_server().await;
+    let (url_b, token_b, _ws_b) = start_test_server().await;
 
     let identity_a = Arc::new(NodeIdentity::generate());
-    let transport_a = MeshTransport::new(identity_a.clone());
+    let mut acl = MeshAcl::load().unwrap();
+    acl.set_entry(
+        identity_a.node_id.clone(),
+        NodeAclEntry {
+            role: Role::Viewer,
+            clearance: ClearanceLevel::Unclassified,
+            namespaces: None,
+            namespace_acl: None,
+            public_key_hex: xavier::crypto::hex_encode(&identity_a.public_key),
+        },
+    )
+    .unwrap();
 
-    // Sequential handshakes with unique nonces — all should succeed
-    for i in 0..3 {
-        let resp = transport_a.handshake(&url_b, &token_a).await;
-        assert!(
-            resp.is_ok(),
-            "Handshake #{} should succeed with fresh nonce",
-            i + 1
-        );
-    }
+    // Capture a signed /v1/mesh/manifest request and replay the exact same nonce/timestamp/signature.
+    let ts = jiff::Timestamp::now().as_second().to_string();
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let msg = format!("{}:{}", ts, nonce);
+    let sig = xavier::crypto::hex_encode(identity_a.sign(msg.as_bytes()));
 
-    eprintln!("✅ test_replay_attack_protection: 3 sequential handshakes with different nonces OK");
+    let client = reqwest::Client::new();
+    let manifest_url = format!(
+        "{}/v1/mesh/manifest?node_id={}&timestamp={}&nonce={}&signature={}",
+        url_b,
+        identity_a.node_id.as_str(),
+        ts,
+        nonce,
+        sig
+    );
+
+    let first = client
+        .get(&manifest_url)
+        .header("X-Xavier-Token", &token_b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        first.status(),
+        reqwest::StatusCode::OK,
+        "First signed manifest request with fresh nonce must succeed"
+    );
+
+    let replay = client
+        .get(&manifest_url)
+        .header("X-Xavier-Token", &token_b)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        replay.status() == reqwest::StatusCode::UNAUTHORIZED
+            || replay.status() == reqwest::StatusCode::FORBIDDEN,
+        "Replayed signed manifest request with identical nonce must be rejected (got {})",
+        replay.status()
+    );
+
+    eprintln!("✅ test_replay_attack_protection: replayed signed request rejected");
 }
 
 // ============================================================================

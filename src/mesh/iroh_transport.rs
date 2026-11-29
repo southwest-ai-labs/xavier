@@ -108,6 +108,8 @@ pub struct MemorySyncAck {
 
 /// Maximum clock skew tolerated for a signed `MemorySync` request.
 const MEMORY_SYNC_MAX_SKEW_SECS: i64 = 300;
+/// Maximum wire frame size (16 MiB) accepted before allocating receive buffers.
+const MAX_WIRE_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
 /// Decides which sender node ids the accept loop serves, and which workspaces
 /// a sealed memory sync from them may write into.
@@ -116,6 +118,10 @@ pub trait SenderPolicy: Send + Sync {
     /// Receiver-owned destination check; the payload's workspace is only a request.
     fn allows_workspace(&self, _node_id: &str, workspace: &str) -> bool {
         workspace == MESH_SYNC_DEFAULT_WORKSPACE
+    }
+    /// Clearance ceiling for records received from `node_id`.
+    fn clearance_for(&self, _node_id: &str) -> crate::security::clearance::ClearanceLevel {
+        crate::security::clearance::ClearanceLevel::Internal
     }
 }
 
@@ -318,6 +324,9 @@ impl IrohTransport {
         let mut len_buf = [0u8; 4];
         recv.read_exact(&mut len_buf).await?;
         let len = u32::from_be_bytes(len_buf) as usize;
+        if len > MAX_WIRE_FRAME_SIZE {
+            anyhow::bail!("wire frame too large: {len} > {MAX_WIRE_FRAME_SIZE}");
+        }
         let mut buf = vec![0u8; len];
         recv.read_exact(&mut buf).await?;
 
@@ -623,6 +632,10 @@ impl IrohTransport {
                         break;
                     }
                     let len = u32::from_be_bytes(len_buf) as usize;
+                    if len > MAX_WIRE_FRAME_SIZE {
+                        tracing::warn!("Rejected oversized wire frame: {len} bytes");
+                        break;
+                    }
                     let mut buf = vec![0u8; len];
                     if recv.read_exact(&mut buf).await.is_err() {
                         break;
@@ -674,12 +687,13 @@ impl IrohTransport {
 ///
 /// Extracted as a standalone `async fn` (outside the `impl` block) so it can
 /// be unit-tested without an Iroh endpoint.
+#[cfg(test)]
 pub(crate) async fn handle_request(
     local_identity: &NodeIdentity,
     store: &dyn MemoryStore,
     req: &MeshRequest,
 ) -> Result<serde_json::Value> {
-    handle_request_with_policy(local_identity, store, req, &None).await
+    handle_request_with_policy_inner(local_identity, store, req, &None, true).await
 }
 
 /// Reject a handshake whose identity is forged or not allowlisted.
@@ -727,8 +741,31 @@ async fn apply_memory_sync(
         Some(allowed) if allowed.allows(sender.as_str()) => allowed,
         _ => return Err("unknown peer".into()),
     };
-    if (jiff::Timestamp::now().as_second() - timestamp).abs() > MEMORY_SYNC_MAX_SKEW_SECS {
+    let now = jiff::Timestamp::now().as_second();
+    if (now - timestamp).abs() > MEMORY_SYNC_MAX_SKEW_SECS {
         return Err("stale request".into());
+    }
+    let replay_dir = std::env::var("XAVIER_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|_| dirs::config_dir().map(|d| d.join("xavier")).ok_or(()))
+        .unwrap_or_else(|_| std::env::temp_dir().join("xavier"));
+    let _ = std::fs::create_dir_all(&replay_dir);
+    let replay_db_path = replay_dir.join("iroh_replay.db");
+    let replay_store = crate::mesh::replay_store::SqliteReplayStore::open(&replay_db_path)
+        .map_err(|e| format!("replay store error: {e}"))?;
+    match crate::mesh::replay_store::ReplayStore::claim(
+        &replay_store,
+        sender.as_str(),
+        nonce,
+        *timestamp,
+        now,
+    )
+    .map_err(|e| format!("replay claim error: {e}"))?
+    {
+        crate::mesh::replay_store::Claim::Fresh => {}
+        crate::mesh::replay_store::Claim::Replayed => return Err("replayed nonce".into()),
+        crate::mesh::replay_store::Claim::Stale => return Err("stale request".into()),
+        crate::mesh::replay_store::Claim::Full => return Err("replay store full".into()),
     }
     let seed: [u8; 32] = local_identity
         .private_key_bytes()
@@ -801,19 +838,111 @@ async fn apply_memory_sync(
             record_path: Some(record.path.clone()),
         });
     }
+    // Apply vector deltas: attach to matching memory records or persist as searchable vector records.
+    for v in &payload.vectors {
+        let path = v.path.trim();
+        if path.is_empty()
+            || path.starts_with('/')
+            || path.starts_with('\\')
+            || path.split(['/', '\\']).any(|c| c == "..")
+        {
+            return Err(format!("unsafe vector path: {path}"));
+        }
+        let workspace = match v.metadata.get("workspace_id") {
+            None | Some(serde_json::Value::Null) => MESH_SYNC_DEFAULT_WORKSPACE.to_string(),
+            Some(serde_json::Value::String(ws))
+                if !ws.is_empty() && allowed.allows_workspace(sender.as_str(), ws) =>
+            {
+                ws.clone()
+            }
+            Some(_) => {
+                rejected += 1;
+                continue;
+            }
+        };
+        let mut attached = false;
+        for diff in &mut diffs {
+            if diff.namespace == workspace && diff.record_path.as_deref() == Some(path) {
+                if let Some(ref data) = diff.data {
+                    if let Ok(mut rec) = crate::memory::sync::merge::deserialise_chunk(data) {
+                        rec.embedding = v.embedding.clone();
+                        rec.embedding_status = "ready".into();
+                        diff.data = Some(
+                            crate::memory::sync::merge::serialise_chunk(&rec)
+                                .map_err(|e| e.to_string())?,
+                        );
+                        diff.chunk_hash = crate::memory::sync::merge::chunk_hash(&rec);
+                        attached = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !attached {
+            let mut rec = match store.get(&workspace, path).await {
+                Ok(Some(existing)) => existing,
+                _ => {
+                    let now_ts = jiff::Timestamp::now();
+                    let content = v
+                        .metadata
+                        .get("content")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    crate::memory::store::MemoryRecord {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        workspace_id: workspace.clone(),
+                        path: path.to_string(),
+                        content,
+                        metadata: v.metadata.clone(),
+                        embedding: Vec::new(),
+                        created_at: now_ts,
+                        updated_at: now_ts,
+                        revision: 1,
+                        primary: true,
+                        parent_id: None,
+                        cluster_id: None,
+                        level: Default::default(),
+                        relation: None,
+                        clearance: Default::default(),
+                        revisions: Vec::new(),
+                        encrypted_dek: None,
+                        content_iv: None,
+                        metadata_iv: None,
+                        score: 0.0,
+                        deleted_at: None,
+                        embedding_status: "ready".into(),
+                        embedding_attempts: 0,
+                    }
+                }
+            };
+            rec.embedding = v.embedding.clone();
+            rec.embedding_status = "ready".into();
+            rec.updated_at = jiff::Timestamp::now();
+            let data =
+                crate::memory::sync::merge::serialise_chunk(&rec).map_err(|e| e.to_string())?;
+            diffs.push(crate::memory::sync::ChunkDiff {
+                chunk_hash: crate::memory::sync::merge::chunk_hash(&rec),
+                namespace: workspace,
+                action: crate::memory::sync::DiffAction::Add,
+                data: Some(data),
+                timestamp: std::time::SystemTime::now(),
+                record_path: Some(rec.path.clone()),
+            });
+        }
+    }
+
     // Refuse the whole batch before anything is written. Counts only: the
     // reason never echoes the requested workspace, path or content.
     if rejected > 0 {
         return Err(format!(
             "workspace not allowed ({rejected} of {} records)",
-            payload.memories.len()
+            payload.memories.len() + payload.vectors.len()
         ));
     }
-    crate::memory::sync::merge::validate_changes_received(
-        &diffs,
-        crate::security::clearance::ClearanceLevel::Internal,
-    )
-    .map_err(|e| e.to_string())?;
+    let sender_clearance = allowed.clearance_for(sender.as_str());
+    crate::memory::sync::merge::validate_changes_received(&diffs, sender_clearance)
+        .map_err(|e| e.to_string())?;
     let mut conflicts = 0u64;
     crate::memory::sync::merge::apply_changes_received(store, &diffs, &mut conflicts)
         .await
@@ -832,8 +961,18 @@ async fn handle_request_with_policy(
     req: &MeshRequest,
     policy: &PeerPolicy,
 ) -> Result<serde_json::Value> {
+    handle_request_with_policy_inner(local_identity, store, req, policy, false).await
+}
+
+async fn handle_request_with_policy_inner(
+    local_identity: &NodeIdentity,
+    store: &dyn MemoryStore,
+    req: &MeshRequest,
+    policy: &PeerPolicy,
+    allow_unauthenticated_test: bool,
+) -> Result<serde_json::Value> {
     // Fail closed: these arms carry no verified sender identity.
-    if policy.is_some()
+    if !allow_unauthenticated_test
         && matches!(
             req,
             MeshRequest::FetchManifest { .. }
@@ -873,7 +1012,22 @@ async fn handle_request_with_policy(
             Ok(serde_json::to_value(resp)?)
         }
 
-        MeshRequest::Handshake { body: _ } => {
+        MeshRequest::Handshake { body } => {
+            if !allow_unauthenticated_test {
+                let pk = crate::crypto::hex_decode(&body.public_key_hex).unwrap_or_default();
+                let sig = crate::crypto::hex_decode(&body.signature_hex).unwrap_or_default();
+                if !NodeIdentity::verify(&pk, body.nonce.as_bytes(), &sig)
+                    || crate::mesh::node::NodeId::from_public_key_bytes(&pk) != body.node_id
+                {
+                    let resp = MeshHandshakeResponse {
+                        accepted: false,
+                        node_id: local_identity.node_id.clone(),
+                        public_key_hex: crate::crypto::hex_encode(&local_identity.public_key),
+                        reason: Some("invalid handshake signature".into()),
+                    };
+                    return Ok(serde_json::to_value(resp)?);
+                }
+            }
             let resp = MeshHandshakeResponse {
                 accepted: true,
                 node_id: local_identity.node_id.clone(),
@@ -1130,8 +1284,34 @@ mod tests {
         assert!(res.is_err());
         let err_msg = res.unwrap_err().to_string();
         assert!(
-            err_msg.contains("handshake timed out for peer"),
-            "Error was: {}",
+            err_msg.contains("handshake timed out for peer")
+                || err_msg.contains("failed to connect to iroh peer"),
+            "Unexpected error for unroutable peer: {}",
+            err_msg
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_addr_times_out_on_silent_udp_peer() {
+        let silent_socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind silent udp");
+        let silent_addr = silent_socket.local_addr().expect("silent local addr");
+
+        tokio::time::pause();
+        let transport = IrohTransport::new_direct(
+            Arc::new(test_identity()),
+            test_store_with_records(vec![]),
+            [],
+        );
+
+        let secret = iroh::SecretKey::generate();
+        let target = iroh::EndpointAddr::new(secret.public()).with_ip_addr(silent_addr);
+
+        let res = transport.handshake_addr(target, None).await;
+        assert!(res.is_err());
+        let err_msg = res.unwrap_err().to_string();
+        assert!(
+            err_msg.contains("handshake timed out"),
+            "Expected timeout error on silent UDP peer, got: {}",
             err_msg
         );
     }
@@ -1439,7 +1619,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_policy_still_serves_manifest() {
+    async fn no_policy_refuses_unauthenticated_manifest() {
         let identity = test_identity();
         let store = test_store_with_records(vec![make_test_record("p4", "ws1", "x", 1)]);
         let req = MeshRequest::FetchManifest {
@@ -1451,7 +1631,9 @@ mod tests {
         let val = handle_request_with_policy(&identity, &*store, &req, &None)
             .await
             .unwrap();
-        assert_eq!(val["chunks"].as_array().unwrap().len(), 1);
+        assert_eq!(val["accepted"], false);
+        assert_eq!(val["reason"], "unauthorized");
+        assert!(val.get("chunks").is_none());
     }
 
     // -----------------------------------------------------------------------

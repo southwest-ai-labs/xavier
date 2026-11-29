@@ -606,7 +606,13 @@ impl HumanChallengeStore {
                 turns: serde_json::from_str(&turns_json).unwrap_or_default(),
                 depth_score: row.get(4)?,
                 insights: serde_json::from_str(&insights_json).unwrap_or_default(),
-                status: IntrospectionStatus::from_str(&row.get::<_, String>(6)?).unwrap(),
+                status: IntrospectionStatus::from_str(&row.get::<_, String>(6)?).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        6,
+                        rusqlite::types::Type::Text,
+                        Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+                    )
+                })?,
                 started_at: Timestamp::from_second(started_ts).unwrap_or_else(|_| Timestamp::now()),
                 completed_at: completed_ts.and_then(|ts| Timestamp::from_second(ts).ok()),
                 training_consent: row.get::<_, i32>(9)? != 0,

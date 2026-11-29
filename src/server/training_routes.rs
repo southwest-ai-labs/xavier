@@ -150,6 +150,12 @@ pub fn router(state: TrainingState) -> Router {
 
 /// Same as `router`, with the memory / HumanChallenge stores wired in.
 pub fn router_with_sources(state: TrainingState, sources: TrainingSources) -> Router {
+    use crate::security::auth::Permission;
+    let edit_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_edit_config()
+        }),
+    );
     Router::new()
         .route("/v1/training/datasets", get(list_datasets_handler))
         .route(
@@ -164,21 +170,30 @@ pub fn router_with_sources(state: TrainingState, sources: TrainingSources) -> Ro
             "/v1/training/datasets/{id}/eval",
             get(get_dataset_eval_handler),
         )
-        .route("/v1/training/bundles", post(generate_bundle_handler))
+        .route(
+            "/v1/training/bundles",
+            post(generate_bundle_handler).layer(edit_gate.clone()),
+        )
         .route(
             "/v1/training/bundles/{id}/audit",
             get(get_bundle_audit_handler),
         )
-        .route("/v1/training/export", post(export_handler))
-        .route("/v1/training/curate/bulk", post(bulk_curate_handler))
+        .route(
+            "/v1/training/export",
+            post(export_handler).layer(edit_gate.clone()),
+        )
+        .route(
+            "/v1/training/curate/bulk",
+            post(bulk_curate_handler).layer(edit_gate.clone()),
+        )
         .route("/v1/curation/pending", get(get_pending_curation_handler))
         .route(
             "/v1/curation/{id}/approve",
-            post(approve_curation_item_handler),
+            post(approve_curation_item_handler).layer(edit_gate.clone()),
         )
         .route(
             "/v1/curation/{id}/reject",
-            post(reject_curation_item_handler),
+            post(reject_curation_item_handler).layer(edit_gate),
         )
         .layer(Extension(state))
         .layer(Extension(sources))
@@ -236,6 +251,7 @@ fn build_export(
     state: &TrainingState,
     sources: &TrainingSources,
     scope: &SourceScope,
+    caller_clearance: crate::security::clearance::ClearanceLevel,
 ) -> Result<ExportPlan, (StatusCode, String)> {
     let level = match scope.privacy_level.as_deref() {
         None => PrivacyLevel::P2,
@@ -280,7 +296,8 @@ fn build_export(
                     MemorySource::new(store, workspace)
                         .with_kinds(scope.kinds.clone())
                         .with_namespace(scope.namespace.clone())
-                        .with_domain(scope.domain.clone()),
+                        .with_domain(scope.domain.clone())
+                        .with_max_clearance(caller_clearance),
                 ));
             }
             "challenge" => {
@@ -470,12 +487,27 @@ pub async fn get_dataset_eval_handler(
 pub async fn generate_bundle_handler(
     Extension(state): Extension<TrainingState>,
     Extension(sources): Extension<TrainingSources>,
+    clearance: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<GenerateBundleRequest>,
 ) -> impl IntoResponse {
-    let (exporter, built, grant) = match build_export(&state, &sources, &payload.scope) {
-        Ok(v) => v,
-        Err((code, msg)) => return (code, msg).into_response(),
-    };
+    let caller_clearance = clearance
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
+    if let Some(ref requested) = payload.clearance {
+        let req_level = crate::security::clearance::ClearanceLevel::parse(requested);
+        if req_level > caller_clearance {
+            return (
+                StatusCode::FORBIDDEN,
+                "Requested bundle clearance exceeds caller clearance",
+            )
+                .into_response();
+        }
+    }
+    let (exporter, built, grant) =
+        match build_export(&state, &sources, &payload.scope, caller_clearance) {
+            Ok(v) => v,
+            Err((code, msg)) => return (code, msg).into_response(),
+        };
     match exporter
         .generate_bundle_from_sources_with_grant(&grant, &built, payload.seed, payload.eval_ratio)
         .await
@@ -625,8 +657,12 @@ pub async fn bulk_curate_handler(
 pub async fn export_handler(
     Extension(state): Extension<TrainingState>,
     Extension(sources): Extension<TrainingSources>,
+    clearance: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<ExportRequest>,
 ) -> impl IntoResponse {
+    let caller_clearance = clearance
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     if payload.curated_only {
         let queue = load_curation_queue(&state);
         let mut approved_items = queue.curated_dataset();
@@ -651,6 +687,12 @@ pub async fn export_handler(
 
         for item in approved_items {
             audit.total += 1;
+            let item_clearance =
+                crate::security::clearance::ClearanceLevel::parse(&item.proposed_clearance);
+            if item_clearance > caller_clearance {
+                audit.exclude("clearance");
+                continue;
+            }
             // OWNER-GATED: `content_ref` is read as an inline snapshot of the item. If it
             // ever references a live memory instead, the live record must be re-checked
             // for revocation at export time. Flags are read from the raw metadata, before
@@ -694,10 +736,11 @@ pub async fn export_handler(
             });
     }
 
-    let (exporter, built, grant) = match build_export(&state, &sources, &payload.scope) {
-        Ok(v) => v,
-        Err((code, msg)) => return (code, msg).into_response(),
-    };
+    let (exporter, built, grant) =
+        match build_export(&state, &sources, &payload.scope, caller_clearance) {
+            Ok(v) => v,
+            Err((code, msg)) => return (code, msg).into_response(),
+        };
     match exporter
         .generate_bundle_from_sources_with_grant(&grant, &built, payload.seed, payload.eval_ratio)
         .await
@@ -791,6 +834,23 @@ mod tests {
     use tempfile::{tempdir, NamedTempFile};
     use tower::util::ServiceExt;
 
+    fn test_authed_router(state: TrainingState) -> Router {
+        test_authed_router_with_sources(state, TrainingSources::default())
+    }
+
+    fn test_authed_router_with_sources(state: TrainingState, sources: TrainingSources) -> Router {
+        router_with_sources(state, sources)
+            .layer(Extension(crate::security::auth::Claims::new(
+                "test-admin".to_string(),
+                "admin@xavier.test".to_string(),
+                crate::security::auth::UserRole::Admin,
+                jiff::Span::new().hours(1),
+            )))
+            .layer(Extension(
+                crate::security::clearance::ClearanceLevel::TopSecret,
+            ))
+    }
+
     fn setup_test_env() -> (NamedTempFile, tempfile::TempDir) {
         std::env::set_var(
             "XAVIER_MAINTAINER_PRIVATE_KEY_HEX",
@@ -828,7 +888,7 @@ mod tests {
             db_path: _db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         let req = Request::builder()
             .method("GET")
@@ -852,7 +912,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         let req = Request::builder()
             .method("POST")
@@ -905,7 +965,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         // Generate bundle first
         let req_gen = Request::builder()
@@ -956,7 +1016,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         // Generate bundle
         let req_gen = Request::builder()
@@ -1004,7 +1064,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         // Generate bundle
         let req_gen = Request::builder()
@@ -1050,7 +1110,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         let req = Request::builder()
             .method("GET")
@@ -1101,7 +1161,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().join("datasets"),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         let req = Request::builder()
             .method("POST")
@@ -1186,7 +1246,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().join("datasets"),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
         let req = Request::builder()
             .method("POST")
             .uri("/v1/training/export")
@@ -1235,7 +1295,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         let req = Request::builder()
             .method("POST")
@@ -1268,7 +1328,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         let req = Request::builder()
             .method("POST")
@@ -1332,7 +1392,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().join("datasets"),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         // 1. Test Anti-Hallucination Guard with non-existent item ID
         let invalid_req = Request::builder()
@@ -1455,7 +1515,7 @@ mod tests {
             db_path: db_file.path().to_path_buf(),
             data_dir: data_dir.path().join("datasets"),
         };
-        let app = router(state);
+        let app = test_authed_router(state);
 
         // 1. GET /v1/curation/pending
         let req_pending = Request::builder()
@@ -1570,7 +1630,7 @@ mod tests {
             db_path: data_dir.path().join("unused.sqlite3"),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router_with_sources(
+        let app = test_authed_router_with_sources(
             state,
             TrainingSources {
                 memory_store: Some(Arc::new(store)),
@@ -1633,7 +1693,7 @@ mod tests {
             db_path: data_dir.path().join("unused.sqlite3"),
             data_dir: data_dir.path().to_path_buf(),
         };
-        let app = router_with_sources(
+        let app = test_authed_router_with_sources(
             state,
             TrainingSources {
                 memory_store: Some(Arc::new(store)),
@@ -1768,6 +1828,63 @@ mod tests {
         assert_eq!(s, StatusCode::NOT_FOUND);
         let (s, _) = get_json(&app, "/v1/training/bundles/..%2Fx/audit").await;
         assert_ne!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_mutating_training_routes_require_rbac_and_clearance() {
+        let (_db_file, data_dir) = setup_test_env();
+        let state = TrainingState {
+            db_path: _db_file.path().to_path_buf(),
+            data_dir: data_dir.path().to_path_buf(),
+        };
+        let app = router(state);
+
+        for (uri, body) in [
+            ("/v1/training/bundles", serde_json::json!({"seed": 1})),
+            ("/v1/training/export", serde_json::json!({"seed": 1})),
+            (
+                "/v1/training/curate/bulk",
+                serde_json::json!({"curator": "x", "items": []}),
+            ),
+            (
+                "/v1/curation/item-1/approve",
+                serde_json::json!({"curator": "x"}),
+            ),
+            (
+                "/v1/curation/item-1/reject",
+                serde_json::json!({"curator": "x", "reason": "no"}),
+            ),
+        ] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "uri={uri}");
+        }
+
+        // Authenticated Admin with Unclassified clearance cannot generate a TopSecret bundle
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/v1/training/bundles")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"seed": 1, "clearance": "TOP_SECRET"}).to_string(),
+            ))
+            .unwrap();
+        req.extensions_mut()
+            .insert(crate::security::auth::Claims::new(
+                "admin-1".to_string(),
+                "a@xavier.test".to_string(),
+                crate::security::auth::UserRole::Admin,
+                jiff::Span::new().hours(1),
+            ));
+        req.extensions_mut()
+            .insert(crate::security::clearance::ClearanceLevel::Unclassified);
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 }
 

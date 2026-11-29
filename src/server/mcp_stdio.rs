@@ -6,27 +6,79 @@ use crate::server::mcp::auth::validate_stdio_connection;
 use crate::server::mcp::session::dispatch_mcp_value;
 use crate::{workspace::WorkspaceContext, AppState};
 use anyhow::Result;
-use std::io::{self, BufRead, Write};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const MAX_STDIO_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Run stdio loop.
 pub async fn run_stdio_loop(state: AppState, workspace: WorkspaceContext) -> Result<()> {
     validate_stdio_connection()?;
 
-    let stdin = io::stdin();
-    let mut stdin = stdin.lock();
-    let stdout = io::stdout();
-    let mut stdout = stdout.lock();
-    let mut input = String::new();
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+    let mut buf = Vec::with_capacity(4096);
 
     loop {
-        input.clear();
-        if stdin.read_line(&mut input)? == 0 {
+        buf.clear();
+        let n = read_bounded_line(&mut stdin, &mut buf, MAX_STDIO_LINE_BYTES).await?;
+        if n == 0 {
             break;
         }
+        if buf.len() > MAX_STDIO_LINE_BYTES {
+            let err_resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": serde_json::Value::Null,
+                "error": {
+                    "code": -32700,
+                    "message": "Parse error: stdio line exceeds maximum size"
+                }
+            });
+            let output = serde_json::to_vec(&err_resp)?;
+            stdout.write_all(&output).await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+            continue;
+        }
 
-        let payload = match serde_json::from_str(&input) {
+        let input = match std::str::from_utf8(&buf) {
+            Ok(s) => s.trim(),
+            Err(_) => {
+                let err_resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": "Parse error: invalid UTF-8"
+                    }
+                });
+                let output = serde_json::to_vec(&err_resp)?;
+                stdout.write_all(&output).await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+                continue;
+            }
+        };
+        if input.is_empty() {
+            continue;
+        }
+
+        let payload = match serde_json::from_str(input) {
             Ok(payload) => payload,
-            Err(_) => continue,
+            Err(e) => {
+                let err_resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Parse error: {e}")
+                    }
+                });
+                let output = serde_json::to_vec(&err_resp)?;
+                stdout.write_all(&output).await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+                continue;
+            }
         };
 
         let Some(response) = dispatch_stdio_value(state.clone(), workspace.clone(), payload)
@@ -38,12 +90,43 @@ pub async fn run_stdio_loop(state: AppState, workspace: WorkspaceContext) -> Res
         };
 
         let output = serde_json::to_vec(&response)?;
-        stdout.write_all(&output)?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
+        stdout.write_all(&output).await?;
+        stdout.write_all(b"\n").await?;
+        stdout.flush().await?;
     }
 
     Ok(())
+}
+
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(total);
+        }
+        if let Some(newline_pos) = available.iter().position(|&b| b == b'\n') {
+            let take = newline_pos + 1;
+            if buf.len() <= max_bytes {
+                let room = (max_bytes + 1).saturating_sub(buf.len());
+                buf.extend_from_slice(&available[..take.min(room)]);
+            }
+            reader.consume(take);
+            total += take;
+            return Ok(total);
+        }
+        let len = available.len();
+        if buf.len() <= max_bytes {
+            let room = (max_bytes + 1).saturating_sub(buf.len());
+            buf.extend_from_slice(&available[..len.min(room)]);
+        }
+        reader.consume(len);
+        total += len;
+    }
 }
 
 /// Subject of the local stdio identity; it carries no root credential.

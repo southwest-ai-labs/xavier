@@ -46,6 +46,7 @@ pub struct ProxyUseCase {
     pub threat_detector: Option<Arc<dyn ThreatDetectionPort>>,
     pub event_bus: Option<Arc<crate::coordination::XavierEventBus>>,
     pub provider_router: Option<Arc<tokio::sync::RwLock<ProviderRouter>>>,
+    pub allow_loopback_egress: bool,
 }
 
 impl ProxyUseCase {
@@ -63,7 +64,14 @@ impl ProxyUseCase {
             threat_detector: None,
             event_bus: None,
             provider_router: None,
+            allow_loopback_egress: false,
         }
+    }
+
+    /// Opts a dedicated instance into loopback egress (for isolated mock server tests only).
+    pub fn with_loopback_egress(mut self, allow: bool) -> Self {
+        self.allow_loopback_egress = allow;
+        self
     }
 
     /// Share process-local usage counters (same Arc as CliState).
@@ -125,14 +133,15 @@ impl ProxyUseCase {
         }
     }
 
-    /// Handle provider fallback.
+    /// Handle provider fallback along the full configured chain (not capped at 1 hop).
     pub(crate) async fn handle_provider_fallback(
         &self,
         old_provider: &str,
         requested_model: &str,
-        fallback_attempted: &mut bool,
+        fallback_hops: &mut usize,
     ) -> Option<(String, ModelProviderConfig)> {
-        if *fallback_attempted {
+        const MAX_FALLBACK_HOPS: usize = 8;
+        if *fallback_hops >= MAX_FALLBACK_HOPS {
             return None;
         }
 
@@ -141,14 +150,19 @@ impl ProxyUseCase {
             if let Some(next_kind) = writer.on_provider_failure() {
                 let next_name = next_kind.as_str().to_string();
                 warn!(
-                    "Provider {} failed, falling back to {}",
-                    old_provider, next_name
+                    "Provider {} failed, falling back to {} (hop {})",
+                    old_provider,
+                    next_name,
+                    *fallback_hops + 1
                 );
                 self.usage_counters.record_fallback_hop();
-                *fallback_attempted = true;
+                *fallback_hops += 1;
 
-                let config = ModelProviderConfig::for_provider(&next_name)
+                let mut config = ModelProviderConfig::for_provider(&next_name)
                     .with_model_override(Some(requested_model.to_string()));
+                if let Some(endpoint) = writer.current_local_endpoint() {
+                    config = config.with_base_url(Some(endpoint));
+                }
                 Some((next_name, config))
             } else {
                 None
@@ -182,10 +196,14 @@ impl ProxyUseCase {
         let mut request_builder = client.request(method, &req.url);
 
         // 0. Egress policy: validate destination before attaching any
-        // secret. Blocks metadata endpoints, link-local/multicast and
-        // non-HTTP(S) schemes; optional allowlist via XAVIER_ALLOWED_DOMAINS.
-        // Loopback stays allowed for legitimate local providers (Ollama).
-        if let Err(reason) = crate::security::url_validator::validate_internal_url(&req.url) {
+        // secret. Blocks loopback, metadata endpoints, link-local/multicast and
+        // non-HTTP(S) schemes unless `allow_loopback_egress` is explicitly opted in.
+        let egress_check = if self.allow_loopback_egress {
+            crate::security::url_validator::validate_internal_url(&req.url)
+        } else {
+            crate::security::url_validator::validate_outbound_url(&req.url)
+        };
+        if let Err(reason) = egress_check {
             return Err(ProxyError::InvalidRequest(format!(
                 "URL blocked by egress policy: {reason}"
             )));
@@ -372,8 +390,18 @@ impl ProxyUseCase {
             }
         }
 
-        // 1. Resolve Provider based on Rate Limits
-        let providers = [
+        // 1. Resolve Provider based on Rate Limits, Configuration, and Reachability
+        let mut providers: Vec<String> = if let Some(ref router) = self.provider_router {
+            let reader = router.read().await;
+            reader
+                .fallback_chain()
+                .iter()
+                .map(|k| k.as_str().to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for default_label in [
             "opencode-go",
             "deepseek",
             "groq",
@@ -384,31 +412,43 @@ impl ProxyUseCase {
             "managed-local",
             "local",
             "ollama",
-        ];
+        ] {
+            if !providers.iter().any(|p| p == default_label) {
+                providers.push(default_label.to_string());
+            }
+        }
         let mut selected_provider = None;
+        let mut any_configured_or_reachable = false;
 
-        for provider in providers {
+        for provider in &providers {
+            // OpenCode CLI is a specialized opencode/* provider; do not hijack
+            // explicit non-opencode models (e.g. "gpt-4") when cloud keys are absent.
+            if (provider == "opencode-go" || provider == "opencode")
+                && cmd.model.trim() != "auto"
+                && !cmd.model.trim().starts_with("opencode/")
+            {
+                continue;
+            }
+            let mut probe_cfg = ModelProviderConfig::for_provider(provider);
+            if cmd.model.trim() != "auto" {
+                probe_cfg = probe_cfg.with_model_override(Some(cmd.model.clone()));
+            }
+            let is_local = matches!(provider.as_str(), "local" | "ollama" | "managed-local");
+            if is_local {
+                let reachability = probe_cfg.is_reachable().await;
+                if reachability != ProviderReachability::ConfiguredAndReachable {
+                    continue;
+                }
+            } else if !probe_cfg.is_configured() {
+                continue;
+            }
+            any_configured_or_reachable = true;
+
             match self.rate_manager.get_status(provider).await {
                 Ok(status) => {
                     let now = jiff::Timestamp::now();
                     if status.rate_limited_until.is_none_or(|until| until < now) {
-                        if provider == "local"
-                            || provider == "ollama"
-                            || provider == "managed-local"
-                        {
-                            // Probe with the model the caller asked for, so an
-                            // explicit request works even without a server-side
-                            // default model ("auto" defers to the configured one).
-                            let mut probe_cfg = ModelProviderConfig::for_provider(provider);
-                            if cmd.model.trim() != "auto" {
-                                probe_cfg = probe_cfg.with_model_override(Some(cmd.model.clone()));
-                            }
-                            let reachability = probe_cfg.is_reachable().await;
-                            if reachability != ProviderReachability::ConfiguredAndReachable {
-                                continue;
-                            }
-                        }
-                        selected_provider = Some(provider.to_string());
+                        selected_provider = Some(provider.clone());
                         break;
                     }
                 }
@@ -420,6 +460,11 @@ impl ProxyUseCase {
 
         let mut provider_name = match selected_provider {
             Some(p) => p,
+            None if !any_configured_or_reachable => {
+                return Err(ProxyError::ProviderError(
+                    "No configured or reachable LLM provider available".to_string(),
+                ))
+            }
             None => return Err(ProxyError::RateLimited),
         };
 
@@ -563,7 +608,7 @@ impl ProxyUseCase {
 
         let mut retry_count = 0;
         let max_retries = 1;
-        let mut fallback_attempted = false;
+        let mut fallback_hops = 0usize;
 
         loop {
             let client = ModelProviderClient::new(config.clone());
@@ -692,7 +737,7 @@ impl ProxyUseCase {
                             .handle_provider_fallback(
                                 &provider_name,
                                 &requested_model,
-                                &mut fallback_attempted,
+                                &mut fallback_hops,
                             )
                             .await
                         {
@@ -723,7 +768,7 @@ impl ProxyUseCase {
                             .handle_provider_fallback(
                                 &provider_name,
                                 &requested_model,
-                                &mut fallback_attempted,
+                                &mut fallback_hops,
                             )
                             .await
                         {
@@ -752,7 +797,7 @@ impl ProxyUseCase {
                         .handle_provider_fallback(
                             &provider_name,
                             &requested_model,
-                            &mut fallback_attempted,
+                            &mut fallback_hops,
                         )
                         .await
                     {

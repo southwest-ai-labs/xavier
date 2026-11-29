@@ -368,15 +368,30 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
     let canonical_path = is_canonical_path(&doc.path);
     let mut updated_in_memory = false;
 
-    if !canonical_path
-        && identical_record_id(memory, &doc.path, &doc.content, &doc.metadata)
-            .await
-            .is_some()
-    {
-        // Idempotent retry: the record is already stored, so there is nothing to
-        // add and no second index entry to create. Checked against the store
-        // first, before the guard, because that lookup awaits.
-        return Ok(doc.id);
+    if !canonical_path {
+        if let Some(existing_id) =
+            identical_record_id(memory, &doc.path, &doc.content, &doc.metadata).await
+        {
+            // Idempotent retry: keep the backing store untouched, but ensure
+            // a lazy or bridged in-memory pool mirrors the entry immediately.
+            let missing_in_mem = {
+                let mut docs = memory.docs.write().await;
+                if docs
+                    .iter()
+                    .any(|d| is_identical_document(d, &doc.path, &doc.content, &doc.metadata))
+                {
+                    false
+                } else {
+                    doc.id = Some(existing_id.clone());
+                    docs.push(doc);
+                    true
+                }
+            };
+            if missing_in_mem {
+                memory.invalidate_cache().await;
+            }
+            return Ok(Some(existing_id));
+        }
     }
 
     {

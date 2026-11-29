@@ -710,10 +710,19 @@ async fn test_mesh_permissions_killswitch_and_dao_governance() {
     let prop_id = created_prop.id;
 
     // 2. Cast Votes across mesh peers
+    let voter_1 = NodeIdentity::generate();
+    let msg_1 = format!(
+        "{}:{}:{:?}",
+        prop_id,
+        voter_1.node_id.as_str(),
+        VoteOption::For
+    );
     let vote_1 = VoteRequest {
-        node_id: "node-alpha".to_string(),
+        node_id: voter_1.node_id.as_str().to_string(),
         ballot: VoteOption::For,
         endorsement_badge: Some("core-node".to_string()),
+        public_key_hex: Some(xavier::crypto::hex_encode(&voter_1.public_key)),
+        signature_hex: Some(xavier::crypto::hex_encode(voter_1.sign(msg_1.as_bytes()))),
     };
     let v1_res = client
         .post(format!(
@@ -726,10 +735,19 @@ async fn test_mesh_permissions_killswitch_and_dao_governance() {
         .unwrap();
     assert_eq!(v1_res.status(), 200);
 
+    let voter_2 = NodeIdentity::generate();
+    let msg_2 = format!(
+        "{}:{}:{:?}",
+        prop_id,
+        voter_2.node_id.as_str(),
+        VoteOption::For
+    );
     let vote_2 = VoteRequest {
-        node_id: "node-beta".to_string(),
+        node_id: voter_2.node_id.as_str().to_string(),
         ballot: VoteOption::For,
         endorsement_badge: Some("core-node".to_string()),
+        public_key_hex: Some(xavier::crypto::hex_encode(&voter_2.public_key)),
+        signature_hex: Some(xavier::crypto::hex_encode(voter_2.sign(msg_2.as_bytes()))),
     };
     let v2_res = client
         .post(format!(
