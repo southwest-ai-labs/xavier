@@ -168,7 +168,7 @@ fn save_initial_config(config: InitialConfig) -> Result<(), String> {
     json["models"] = model_settings;
 
     let updated_json = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-    std::fs::write(home, updated_json).map_err(|e| e.to_string())?;
+    write_private_file(&home, updated_json.as_bytes()).map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -331,6 +331,16 @@ fn sidecar_token(data_dir: &std::path::Path) -> String {
     token
 }
 
+fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, contents)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 fn resolve_desktop_token(data_dir: &std::path::Path) -> String {
     if let Ok(tok) = std::env::var("XAVIER_TOKEN") {
         let t = tok.trim();
@@ -339,11 +349,7 @@ fn resolve_desktop_token(data_dir: &std::path::Path) -> String {
         }
     }
     if let Some(home) = home_dir() {
-        let candidates = [
-            home.join("proyectosSWAL/apps/xavier/.env"),
-            home.join(".config/xavier/.env"),
-            home.join(".xavier/.env"),
-        ];
+        let candidates = [home.join(".config/xavier/.env"), home.join(".xavier/.env")];
         for cand in &candidates {
             if cand.exists() {
                 if let Ok(content) = std::fs::read_to_string(cand) {
@@ -396,7 +402,7 @@ fn start_backend(app: &tauri::App, port: u16, state: &SidecarState, token: &str)
         return Backend::Unavailable(format!("Cannot create {}: {e}", data_dir.display()));
     }
     let token_path = data_dir.join("sidecar-token");
-    let _ = std::fs::write(&token_path, token);
+    let _ = write_private_file(&token_path, token.as_bytes());
 
     let mut cmd = match app.shell().sidecar("xavier") {
         Ok(cmd) => cmd,
@@ -507,13 +513,17 @@ pub fn run() {
             let desktop_token = resolve_desktop_token(&desktop_data);
             let backend = start_backend(app, port, &sidecar_state, &desktop_token);
             let base = format!("http://127.0.0.1:{port}");
+            let base_json =
+                serde_json::to_string(&base).unwrap_or_else(|_| "\"http://127.0.0.1:8006\"".into());
+            let token_json =
+                serde_json::to_string(&desktop_token).unwrap_or_else(|_| "\"\"".into());
 
             // Point the panel at the resolved server and inject local desktop session.
             let init = format!(
                 "try{{\
 var k='xavier_remote_url',v=localStorage.getItem(k);\
-if(!v||v.indexOf('http://127.0.0.1:')===0)localStorage.setItem(k,'{base}');\
-localStorage.setItem('xavier_desktop_token','{desktop_token}');\
+if(!v||v.indexOf('http://127.0.0.1:')===0)localStorage.setItem(k,{base_json});\
+localStorage.setItem('xavier_desktop_token',{token_json});\
 localStorage.setItem('xavier_onboarding_completed','true');\
 if(!localStorage.getItem('xavier_active_top_tab')){{\
 localStorage.setItem('xavier_active_top_tab','purerag');\

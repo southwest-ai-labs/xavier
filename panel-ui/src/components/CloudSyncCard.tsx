@@ -15,6 +15,7 @@ import {
 import type React from "react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getApiUrl } from "../api/client";
+import { XAVIER_CLOUD_HOSTNAME, XAVIER_CLOUD_URL } from "../config/cloud";
 
 export interface CloudSyncStatus {
   connected: boolean;
@@ -55,7 +56,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
     storageQuotaBytes: 1073741824, // 1 GiB
     chunksVerified: 0,
     lastSyncedAt: null,
-    endpoint: "xavier-cloud.swal.network",
+    endpoint: XAVIER_CLOUD_HOSTNAME,
   });
 
   const [isLoading, setIsLoading] = useState(false);
@@ -199,7 +200,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
         method: "POST",
         headers,
         body: JSON.stringify({
-          peer_url: "https://xaviercloud.swal.network",
+          peer_url: XAVIER_CLOUD_URL,
           workspace_id: "default",
         }),
       });
@@ -248,7 +249,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
     setLoginSuccess(null);
 
     try {
-      const targetEndpoint = "https://xavier-cloud.swal.network/auth/magic-link";
+      const targetEndpoint = `${XAVIER_CLOUD_URL}/auth/magic-link`;
       const res = await fetch(getApiUrl("/auth/magic-link"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -547,7 +548,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
                   1-Click Cloud Login
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-white/50">
-                  Authenticate your Xavier node with xavier-cloud
+                  Authenticate your Xavier node with {XAVIER_CLOUD_HOSTNAME}
                 </p>
               </div>
             </div>

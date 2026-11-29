@@ -1,5 +1,5 @@
 import type React from "react";
-import { useState } from "react";
+import { useId, useState } from "react";
 // HTTP auth client — works in browser /panel and Tauri (no invoke required).
 import { authClient } from "../../api/authClient";
 
@@ -9,6 +9,11 @@ interface AuthStepProps {
 }
 
 export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
+  const regNameId = useId();
+  const regEmailId = useId();
+  const regPasswordId = useId();
+  const loginEmailId = useId();
+  const loginPasswordId = useId();
   const [mode, setMode] = useState<"register" | "login" | "seed">("register");
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -88,25 +93,47 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
           Create Account
         </h2>
         <form onSubmit={handleRegister} className="flex flex-col gap-3 w-full">
+          <label htmlFor={regNameId} className="sr-only">
+            Full name
+          </label>
           <input
+            id={regNameId}
+            name="name"
+            type="text"
+            autoComplete="name"
             className="w-full bg-white/5 border border-neutral-700 rounded-lg p-3 text-sm text-white focus:border-emerald-500 focus:outline-none font-mono"
             placeholder="Name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             required
           />
+          <label htmlFor={regEmailId} className="sr-only">
+            Email address
+          </label>
           <input
+            id={regEmailId}
+            name="email"
             className="w-full bg-white/5 border border-neutral-700 rounded-lg p-3 text-sm text-white focus:border-emerald-500 focus:outline-none font-mono"
             placeholder="Email"
             type="email"
+            autoComplete="username"
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
           />
+          <label htmlFor={regPasswordId} className="sr-only">
+            New password
+          </label>
           <input
+            id={regPasswordId}
+            name="new-password"
             className="w-full bg-white/5 border border-neutral-700 rounded-lg p-3 text-sm text-white focus:border-emerald-500 focus:outline-none font-mono"
             placeholder="Password"
             type="password"
+            autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -127,12 +154,14 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
         </form>
         <div className="flex gap-4 mt-2">
           <button
+            type="button"
             className="text-[10px] text-neutral-500 hover:text-emerald-400 transition-colors uppercase"
             onClick={() => setMode("login")}
           >
             Already have an account?
           </button>
           <button
+            type="button"
             className="text-[10px] text-neutral-500 hover:text-neutral-300 transition-colors uppercase"
             onClick={onSkip}
           >
@@ -149,18 +178,33 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
         Sign In
       </h2>
       <form onSubmit={handleLogin} className="flex flex-col gap-3 w-full">
+        <label htmlFor={loginEmailId} className="sr-only">
+          Email address
+        </label>
         <input
+          id={loginEmailId}
+          name="email"
           className="w-full bg-white/5 border border-neutral-700 rounded-lg p-3 text-sm text-white focus:border-emerald-500 focus:outline-none font-mono"
           placeholder="Email"
           type="email"
+          autoComplete="username"
+          spellCheck={false}
+          autoCapitalize="none"
+          autoCorrect="off"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           required
         />
+        <label htmlFor={loginPasswordId} className="sr-only">
+          Password
+        </label>
         <input
+          id={loginPasswordId}
+          name="current-password"
           className="w-full bg-white/5 border border-neutral-700 rounded-lg p-3 text-sm text-white focus:border-emerald-500 focus:outline-none font-mono"
           placeholder="Password"
           type="password"
+          autoComplete="current-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           required
@@ -180,12 +224,14 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
       </form>
       <div className="flex gap-4 mt-2">
         <button
+          type="button"
           className="text-[10px] text-neutral-500 hover:text-emerald-400 transition-colors uppercase"
           onClick={() => setMode("register")}
         >
           Create account
         </button>
         <button
+          type="button"
           className="text-[10px] text-neutral-500 hover:text-neutral-300 transition-colors uppercase"
           onClick={onSkip}
         >

@@ -2,6 +2,7 @@ import { Brain, MessageSquare, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getApiUrl } from "./api/client";
+import { isXavierCloudHostname } from "./config/cloud";
 import { useAuthStore } from "./auth/AuthProvider";
 import { BackupCodesPage } from "./auth/BackupCodesPage";
 import { LoginPage } from "./auth/LoginPage";
@@ -72,7 +73,7 @@ function normalizeMessage(msg: unknown): PanelMessage {
 }
 
 function AppContent() {
-	const { token, isAuthenticated } = useAuthStore();
+	const { token, isAuthenticated, isVerifyingSession } = useAuthStore();
 	const [hash, setHash] = useState(window.location.hash);
 	const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
 	const [threads, setThreads] = useState<ThreadSummary[]>([]);
@@ -143,8 +144,7 @@ function AppContent() {
 	const [showOnboarding, setShowOnboarding] = useState(() => {
 		if (typeof window === "undefined") return false;
 		const isCloud =
-			window.location.hostname === "xavier-cloud.swal.network" ||
-			window.location.hostname.endsWith(".xavier-panel.pages.dev") ||
+			isXavierCloudHostname(window.location.hostname) ||
 			window.location.hash.startsWith("#/session");
 		if (isCloud) return false;
 		return !localStorage.getItem("xavier_onboarding_completed");
@@ -291,26 +291,6 @@ function AppContent() {
 
 	useEffect(() => {
 		if (typeof window === "undefined") return;
-		const h = window.location.hash;
-		if (h.startsWith("#/session")) {
-			const q = h.indexOf("?");
-			if (q >= 0) {
-				const params = new URLSearchParams(h.slice(q + 1));
-				const sessionToken = params.get("token");
-				const email = params.get("email") || undefined;
-				const tenant = params.get("tenant") || undefined;
-				if (sessionToken) {
-					useAuthStore.getState().setSession(sessionToken, email, tenant);
-					localStorage.setItem("xavier_onboarding_completed", "true");
-					localStorage.setItem("xavier_security_onboarding_completed", "true");
-					setShowOnboarding(false);
-					setShowSecurityOnboarding(false);
-					window.history.replaceState(null, "", window.location.pathname);
-					setHash("");
-				}
-			}
-		}
-
 		const handleHashChange = () => setHash(window.location.hash);
 		window.addEventListener("hashchange", handleHashChange);
 		return () => window.removeEventListener("hashchange", handleHashChange);
@@ -630,25 +610,39 @@ function AppContent() {
 		);
 	}
 
+	if (!isAuthenticated && isVerifyingSession) {
+		return (
+			<div className="min-h-screen w-full flex items-center justify-center bg-background text-foreground font-mono text-xs tracking-wider">
+				VERIFYING SESSION...
+			</div>
+		);
+	}
+
 	if (!isAuthenticated) {
 		if (hash === "#/register") return <RegisterPage />;
 		if (hash === "#/recovery") return <RecoveryPage />;
 		return <LoginPage />;
 	}
 
-	if (showOnboarding) {
+	const onboardingCompleted =
+		typeof window !== "undefined" &&
+		localStorage.getItem("xavier_onboarding_completed") === "true";
+	if (showOnboarding && !onboardingCompleted) {
 		const isCloud =
 			typeof window !== "undefined" &&
-			(window.location.hostname === "xavier-cloud.swal.network" ||
-				window.location.hostname.endsWith(".xavier-panel.pages.dev") ||
+			(isXavierCloudHostname(window.location.hostname) ||
 				window.location.hash.startsWith("#/session"));
 		if (!isCloud) {
 			return <OnboardingFlow onComplete={handleCompleteOnboarding} />;
 		}
 	}
 
+	const securityOnboardingCompleted =
+		typeof window !== "undefined" &&
+		localStorage.getItem("xavier_security_onboarding_completed") === "true";
 	if (
 		showSecurityOnboarding &&
+		!securityOnboardingCompleted &&
 		hash !== "#/2fa/setup" &&
 		hash !== "#/2fa/backup" &&
 		hash !== "#/master-key"

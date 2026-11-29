@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { getApiUrl } from "../api/client";
 
 interface XUIEvent {
   type: "action" | "submit" | "change";
@@ -8,13 +9,30 @@ interface XUIEvent {
   timestamp: number;
 }
 
+function buildPanelWsUrl(threadId: string): string {
+  const relativeOrAbsolute = getApiUrl(`/ws/panel/${encodeURIComponent(threadId)}`);
+  if (typeof window !== "undefined") {
+    if (relativeOrAbsolute.startsWith("/")) {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${protocol}//${window.location.host}${relativeOrAbsolute}`;
+    }
+    if (relativeOrAbsolute.startsWith("http://")) {
+      return relativeOrAbsolute.replace(/^http:\/\//i, "ws://");
+    }
+    if (relativeOrAbsolute.startsWith("https://")) {
+      return relativeOrAbsolute.replace(/^https:\/\//i, "wss://");
+    }
+  }
+  return relativeOrAbsolute;
+}
+
 export function useXavierWebSocket(threadId: string | null) {
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     if (!threadId) return;
 
-    const wsUrl = `ws://localhost:8006/ws/panel/${threadId}`;
+    const wsUrl = buildPanelWsUrl(threadId);
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
