@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.2.25] — 2026-11-25
+
+### Added
+- **Auto-Update Modalidad B & Blue-Green Resilience**: Wired `SlotManager` and `RollbackSentinel` into `MemoryDaemon` via `AutoUpdateService::with_node_resilience()`, and added GitHub Releases binary auto-updating (`XAVIER_UPDATE_MODE=release`) with fail-closed SHA-256 verification, sandboxed canary pre-flight, atomic slot swap, and rich changelog notifications.
+
+### Security & CI/CD
+- **Release & Installer Integrity**: Fail-closed SHA-256 verification in `scripts/install.ps1` and `.sha256` sidecar emission for `.msi`, `.exe`, `.deb`, `.rpm`, and `.AppImage` artifacts.
+- **Docker & Workflow Hardening**: Bound Compose host ports to `127.0.0.1`, dropped root privileges in `docker/benchmark-runner.Dockerfile`, removed `docker.sock` mount in benchmark compose, added explicit `permissions` and `persist-credentials: false` across GitHub Actions workflows.
+
 ## [0.2.20] — 2026-11-08
 
 ### Added
