@@ -34,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config libsqlite3-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf file xdg-utils
+            libayatana-appindicator3-dev librsvg2-dev patchelf file xdg-utils xvfb
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
@@ -162,8 +162,15 @@ jobs:
 
           # Headless test under Xvfb
           echo "Running AppImage in headless virtual framebuffer (Xvfb)..."
-          xvfb-run -a -s "-screen 0 1280x800x24" "$MAIN_BIN" --version
-          echo "PASS: AppImage headless execution verified."
+          # The GUI has no --version flag: it must still be running after 20 s
+          # (timeout exit 124). Any other non-zero exit is a startup crash.
+          rc=0
+          timeout -k 5 20 xvfb-run -a -s "-screen 0 1280x800x24" "$MAIN_BIN" || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+            echo "::error::xavier-desktop exited with code $rc under Xvfb"
+            exit 1
+          fi
+          echo "PASS: AppImage headless execution verified (exit $rc)."
 
       - name: Collect artifacts
         run: |

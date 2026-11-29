@@ -129,5 +129,5 @@ autofix_forbidden_paths:
 # ── Merge guard (manual only) ────────────────────────────────────────────
 # No auto-merge without explicit owner OK in chat.
 # Mirror of the standing rule in swal-t3-pr-babysitter:
-# "Never merge or enable auto-merge without Bel's explicit OK in chat."
+# "Never merge or enable auto-merge without the owner's explicit OK in chat."
 merge_requires_owner_ok: true
