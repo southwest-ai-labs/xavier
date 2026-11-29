@@ -39,6 +39,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Use the runner's preinstalled SDK and NDK; set up the project against them.
       - name: Install Rust toolchain with the Android target
@@ -64,11 +66,11 @@ jobs:
           cache: 'pnpm'
 
       - name: Install JS dependencies
-        run: pnpm install --no-frozen-lockfile --config.dangerouslyAllowAllBuilds=true
+        run: pnpm install --no-frozen-lockfile
 
       - name: Build Panel UI
         run: |
-          pnpm --prefix panel-ui install --config.dangerouslyAllowAllBuilds=true
+          pnpm --prefix panel-ui install
           pnpm --prefix panel-ui build
 
       - name: Set up Android NDK toolchain
