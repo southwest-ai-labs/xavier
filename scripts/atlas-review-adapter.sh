@@ -6,7 +6,7 @@
 #   - mode: observe  → opencode/beam-free (coste 0)
 #   - classification: ask → agy/gemini-3.8-flash-medium
 # Env overrides: ATLAS_REVIEW_CMD, ATLAS_REVIEW_TIMEOUT_MS, ATLAS_REPORT_DIR,
-#                ATLAS_OBSERVE_MODE (default: true), REVIEWER_MODEL
+#                ATLAS_OBSERVE_MODE (default: true), ATLAS_OBSERVE_LOG_DIR, REVIEWER_MODEL
 set -euo pipefail
 
 # Helper function to emit reject
@@ -19,7 +19,7 @@ emit_reject() {
 
 # Log observe-mode decisions for auditing (without blocking PR)
 OBSERVE_MODE="${ATLAS_OBSERVE_MODE:-true}"
-OBSERVE_LOG_DIR="${HOME}/.cache/swal/atlas-observe"
+OBSERVE_LOG_DIR="${ATLAS_OBSERVE_LOG_DIR:-${HOME}/.cache/swal/atlas-observe}"
 mkdir -p "$OBSERVE_LOG_DIR"
 
 # 1. Read one Atlas JSON object on stdin
