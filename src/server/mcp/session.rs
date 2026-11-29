@@ -281,6 +281,8 @@ pub async fn mcp_delete_handler(headers: HeaderMap) -> Response {
     }
 }
 
+const MAX_ACTIVE_SESSIONS: usize = 10_000;
+
 /// Mcp sse stream handler for server-sent events notification stream.
 pub async fn mcp_sse_handler(headers: HeaderMap) -> Response {
     let session_id = headers
@@ -290,16 +292,25 @@ pub async fn mcp_sse_handler(headers: HeaderMap) -> Response {
 
     let manager = McpSessionManager::global();
     if manager.get_session(session_id).is_none() {
+        if manager.active_session_count() >= MAX_ACTIVE_SESSIONS {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(error_response(
+                    None,
+                    XAVIER_ERROR_INTERNAL,
+                    "Server at capacity: too many active MCP sessions".to_string(),
+                )),
+            )
+                .into_response();
+        }
         manager.create_session(session_id, None, None);
     }
     let _ = manager.transition_state(session_id, McpSessionState::Connected);
 
+    let event_payload = serde_json::json!({ "session_id": session_id }).to_string();
     (
         [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
-        format!(
-            "event: connected\ndata: {{\"session_id\": \"{}\"}}\n\n",
-            session_id
-        ),
+        format!("event: connected\ndata: {event_payload}\n\n"),
     )
         .into_response()
 }
@@ -334,7 +345,7 @@ pub async fn mcp_post_handler(
     if manager.get_session(session_id).is_none() {
         // Unknown ids are adopted, not rejected with 404: sessions live in memory, so
         // every daemon restart or prune would otherwise break all connected clients.
-        if manager.active_session_count() > 10_000 {
+        if manager.active_session_count() >= MAX_ACTIVE_SESSIONS {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(error_response(
@@ -540,8 +551,11 @@ fn validate_request_headers(headers: &HeaderMap, body: &Value) -> Result<(), Str
 }
 
 fn decode_mcp_header_value(value: &str) -> String {
-    if value.starts_with("=?base64?") && value.ends_with("?=") {
-        let b64 = &value[9..value.len() - 2];
+    if let Some(b64) = value
+        .strip_prefix("=?base64?")
+        .and_then(|s| s.strip_suffix("?="))
+        .filter(|s| !s.is_empty())
+    {
         if let Some(decoded) = crate::crypto::base64_decode(b64) {
             if let Ok(utf8) = String::from_utf8(decoded) {
                 return utf8;
@@ -1060,6 +1074,11 @@ async fn read_xavier_resource(
                 .list_memory_records()
                 .await
                 .map_err(|e| e.to_string())?;
+            let caller_clearance = crate::server::mcp::tools_memory::caller_clearance();
+            let (records, _) =
+                crate::security::clearance::split_by_clearance(caller_clearance, records, |r| {
+                    crate::security::clearance::level_from_metadata(&r.metadata)
+                });
             let text = serde_json::to_string_pretty(&records).map_err(|e| e.to_string())?;
             Ok(Some(("application/json".to_string(), text)))
         }
@@ -1069,6 +1088,11 @@ async fn read_xavier_resource(
                 .list_memory_records()
                 .await
                 .map_err(|e| e.to_string())?;
+            let caller_clearance = crate::server::mcp::tools_memory::caller_clearance();
+            let (records, _) =
+                crate::security::clearance::split_by_clearance(caller_clearance, records, |r| {
+                    crate::security::clearance::level_from_metadata(&r.metadata)
+                });
             let mut projects = std::collections::BTreeMap::<String, usize>::new();
             for record in records {
                 if let Some(project) = record
@@ -1134,5 +1158,12 @@ mod tests {
         });
         let res = post_json(app.clone(), valid_5mb_json).await;
         assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn decode_mcp_header_value_handles_short_base64_marker_without_panic() {
+        assert_eq!(decode_mcp_header_value("=?base64?="), "=?base64?=");
+        assert_eq!(decode_mcp_header_value("=?base64??="), "=?base64??=");
+        assert_eq!(decode_mcp_header_value("plain"), "plain");
     }
 }

@@ -962,6 +962,32 @@ impl MemoryStore for FileMemoryStore {
             .cloned())
     }
 
+    async fn set_embedding(
+        &self,
+        workspace_id: &str,
+        id_or_path: &str,
+        embedding: Vec<f32>,
+    ) -> Result<()> {
+        if embedding.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut state = self.state.write().await;
+            let workspace = Self::workspace_mut(&mut state, workspace_id);
+            let Some(existing) = workspace
+                .memories
+                .iter_mut()
+                .find(|item| item.id == id_or_path || item.path == id_or_path)
+            else {
+                anyhow::bail!("set_embedding: memory not found: {id_or_path}");
+            };
+            existing.embedding = embedding;
+            existing.embedding_status = "completed".to_string();
+            existing.embedding_attempts = 0;
+        }
+        self.persist().await
+    }
+
     async fn update(&self, record: MemoryRecord) -> Result<()> {
         let workspace_id = record.workspace_id.clone();
         {

@@ -60,12 +60,22 @@ pub fn condense_output(stdout: &str, stderr: &str) -> String {
     };
 
     if combined.len() > 2000 {
-        let prefix = &combined[..1000];
-        let suffix = &combined[combined.len() - 1000..];
+        let mut prefix_end = 1000.min(combined.len());
+        while prefix_end > 0 && !combined.is_char_boundary(prefix_end) {
+            prefix_end -= 1;
+        }
+        let mut suffix_start = combined.len().saturating_sub(1000);
+        while suffix_start < combined.len() && !combined.is_char_boundary(suffix_start) {
+            suffix_start += 1;
+        }
+        let prefix = &combined[..prefix_end];
+        let suffix = &combined[suffix_start..];
         format!(
             "{}\n\n[... condensed {} bytes ...]\n\n{}",
             prefix,
-            combined.len() - 2000,
+            combined
+                .len()
+                .saturating_sub(prefix_end + (combined.len() - suffix_start)),
             suffix
         )
     } else {
@@ -513,5 +523,15 @@ mod tests {
         assert_eq!(result.exit_code, 0);
         assert!(!result.truncated);
         assert!(result.output.contains("hello world"));
+    }
+
+    #[test]
+    fn condense_output_handles_multibyte_utf8_boundaries() {
+        // 4-byte emoji repeated 600 times = 2400 bytes; 1000 is not a char boundary.
+        let emojis = "🦀".repeat(600);
+        let condensed = condense_output(&emojis, "");
+        assert!(condensed.contains("[... condensed"));
+        assert!(condensed.starts_with('🦀'));
+        assert!(condensed.ends_with('🦀'));
     }
 }

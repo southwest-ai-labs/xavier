@@ -801,7 +801,12 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         .route("/code/memories", post(code_memories_handler))
         .route("/code/context", post(code_context_handler))
         .route("/code/stats", get(code_stats_handler))
-        .route("/code/sync", post(code_sync_handler))
+        .route(
+            "/code/sync",
+            post(code_sync_handler).layer(middleware::from_fn(require_permission(|r| {
+                r.can_edit_config()
+            }))),
+        )
         .route("/code/dependencies", post(code_dependencies_handler))
         .route(
             "/code/reverse-dependencies",
@@ -1028,7 +1033,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/v1/system/update/apply",
-            post(crate::cli::handlers::headless_api::headless_system_update_apply),
+            post(
+                crate::cli::handlers::headless_api::headless_system_update_apply.layer(
+                    middleware::from_fn(require_permission(|r| r.can_edit_config())),
+                ),
+            ),
         )
         .route(
             "/v1/chat/completions",
@@ -1047,8 +1056,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/v1/ollama/active",
-            get(crate::cli::handlers::ollama_models::get_active_handler)
-                .post(crate::cli::handlers::ollama_models::set_active_handler),
+            get(crate::cli::handlers::ollama_models::get_active_handler).post(
+                crate::cli::handlers::ollama_models::set_active_handler.layer(middleware::from_fn(
+                    require_permission(|r| r.can_edit_config()),
+                )),
+            ),
         )
         // ── Offline Models API ──────────────────────────────────────────
         .route(
@@ -1091,7 +1103,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/v1/providers/switch",
-            post(crate::cli::handlers::headless_api::headless_switch_provider),
+            post(
+                crate::cli::handlers::headless_api::headless_switch_provider.layer(
+                    middleware::from_fn(require_permission(|r| r.can_edit_config())),
+                ),
+            ),
         )
         .route(
             "/v1/quota",
@@ -1107,7 +1123,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/v1/agents/spawn",
-            post(crate::cli::handlers::headless_api::headless_spawn),
+            post(
+                crate::cli::handlers::headless_api::headless_spawn.layer(middleware::from_fn(
+                    require_permission(|r| r.can_edit_config()),
+                )),
+            ),
         )
         .route(
             "/v1/agents/mini-experts",
@@ -1129,11 +1149,15 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/v1/memory/add",
-            post(crate::cli::handlers::headless_api::headless_memory_add),
+            post(
+                add_handler.layer(middleware::from_fn(require_permission(|r| {
+                    r.can_add_memory()
+                }))),
+            ),
         )
         .route(
             "/v1/memory/export",
-            get(crate::cli::handlers::headless_api::headless_memory_export),
+            get(xavier::server::v1_api::v1_memories_export),
         )
         // ── Mesh API ──────────────────────────────────────────────────────
         .route(
@@ -1150,13 +1174,19 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/v1/mesh/cloud",
-            get(xavier::server::v1_api::v1_mesh_cloud_get)
-                .put(xavier::server::v1_api::v1_mesh_cloud_update),
+            get(xavier::server::v1_api::v1_mesh_cloud_get).put(
+                xavier::server::v1_api::v1_mesh_cloud_update.layer(middleware::from_fn(
+                    require_permission(|r| r.can_edit_config()),
+                )),
+            ),
         )
         .route(
             "/v1/mesh/data_commons/opt_in",
-            get(xavier::server::v1_api::v1_mesh_data_commons_get)
-                .post(xavier::server::v1_api::v1_mesh_data_commons_opt_in),
+            get(xavier::server::v1_api::v1_mesh_data_commons_get).post(
+                xavier::server::v1_api::v1_mesh_data_commons_opt_in.layer(middleware::from_fn(
+                    require_permission(|r| r.can_edit_config()),
+                )),
+            ),
         )
         .route(
             "/v1/mesh/manifest",
@@ -1210,168 +1240,194 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
             post(xavier::server::mesh_chat_routes::v1_mesh_chat_signal),
         );
 
-    let protected_routes = protected_routes
-        .route(
-            "/mesh/public/nodes",
-            get(crate::cli::handlers::nodes::list_public_nodes_handler),
-        )
-        .route(
-            "/v1/mesh/public/nodes",
-            get(crate::cli::handlers::nodes::list_public_nodes_handler),
-        )
-        .route(
-            "/v1/mesh/peers",
-            get(list_peers_handler).post(crate::cli::handlers::mesh::add_peer_handler.layer(
-                middleware::from_fn(require_permission(|r| r.can_edit_config())),
-            )),
-        )
-        .route("/v1/mesh/peers/pair", post(pair_peer_handler))
-        .route("/v1/mesh/peers/decode", post(decode_pairing_code_handler))
-        .route(
-            "/v1/mesh/peers/generate-code",
-            post(generate_pairing_code_handler),
-        )
-        .route(
-            "/v1/mesh/peers/{node_id}/acl",
-            put(
-                update_peer_acl_handler.layer(middleware::from_fn(require_permission(|r| {
-                    r.can_edit_config()
-                }))),
-            ),
-        )
-        .route(
-            "/v1/mesh/peers/{node_id}",
-            delete(
-                remove_peer_handler.layer(middleware::from_fn(require_permission(|r| {
-                    r.can_edit_config()
-                }))),
-            ),
-        )
-        .route(
-            "/v1/mesh/workspaces/share",
-            post(crate::cli::handlers::mesh::share_workspace_handler),
-        )
-        .route(
-            "/v1/mesh/workspaces/join",
-            post(crate::cli::handlers::mesh::join_workspace_handler),
-        )
-        .route(
-            "/v1/mesh/workspaces/query",
-            post(crate::cli::handlers::mesh::query_workspace_handler),
-        )
-        .route(
-            "/v1/mesh/consent/revoke",
-            post(crate::cli::handlers::mesh::revoke_consent_handler),
-        )
-        .route(
-            "/v1/mesh/consent/list",
-            get(crate::cli::handlers::mesh::list_consents_handler),
-        )
-        .route(
-            "/v1/mesh/bridges",
-            post(crate::cli::handlers::mesh::create_bridge_handler)
+    let protected_routes =
+        protected_routes
+            .route(
+                "/mesh/public/nodes",
+                get(crate::cli::handlers::nodes::list_public_nodes_handler),
+            )
+            .route(
+                "/v1/mesh/public/nodes",
+                get(crate::cli::handlers::nodes::list_public_nodes_handler),
+            )
+            .route(
+                "/v1/mesh/peers",
+                get(list_peers_handler).post(crate::cli::handlers::mesh::add_peer_handler.layer(
+                    middleware::from_fn(require_permission(|r| r.can_edit_config())),
+                )),
+            )
+            .route(
+                "/v1/mesh/peers/pair",
+                post(
+                    pair_peer_handler.layer(middleware::from_fn(require_permission(|r| {
+                        r.can_edit_config()
+                    }))),
+                ),
+            )
+            .route("/v1/mesh/peers/decode", post(decode_pairing_code_handler))
+            .route(
+                "/v1/mesh/peers/generate-code",
+                post(generate_pairing_code_handler),
+            )
+            .route(
+                "/v1/mesh/peers/{node_id}/acl",
+                put(
+                    update_peer_acl_handler.layer(middleware::from_fn(require_permission(|r| {
+                        r.can_edit_config()
+                    }))),
+                ),
+            )
+            .route(
+                "/v1/mesh/peers/{node_id}",
+                delete(
+                    remove_peer_handler.layer(middleware::from_fn(require_permission(|r| {
+                        r.can_edit_config()
+                    }))),
+                ),
+            )
+            .route(
+                "/v1/mesh/workspaces/share",
+                post(crate::cli::handlers::mesh::share_workspace_handler.layer(
+                    middleware::from_fn(require_permission(|r| r.can_edit_config())),
+                )),
+            )
+            .route(
+                "/v1/mesh/workspaces/join",
+                post(crate::cli::handlers::mesh::join_workspace_handler.layer(
+                    middleware::from_fn(require_permission(|r| r.can_edit_config())),
+                )),
+            )
+            .route(
+                "/v1/mesh/workspaces/query",
+                post(crate::cli::handlers::mesh::query_workspace_handler),
+            )
+            .route(
+                "/v1/mesh/consent/revoke",
+                post(crate::cli::handlers::mesh::revoke_consent_handler.layer(
+                    middleware::from_fn(require_permission(|r| r.can_edit_config())),
+                )),
+            )
+            .route(
+                "/v1/mesh/consent/list",
+                get(crate::cli::handlers::mesh::list_consents_handler),
+            )
+            .route(
+                "/v1/mesh/bridges",
+                post(
+                    crate::cli::handlers::mesh::create_bridge_handler.layer(middleware::from_fn(
+                        require_permission(|r| r.can_edit_config()),
+                    )),
+                )
                 .get(crate::cli::handlers::mesh::list_bridges_handler),
-        )
-        .route(
-            "/v1/mesh/bridges/{id}",
-            delete(crate::cli::handlers::mesh::delete_bridge_handler),
-        )
-        // ── Headless E2E API (New Structure) ──────────────────────────────
-        .route(
-            "/headless/health",
-            get(crate::cli::handlers::headless_e2e::health),
-        )
-        .route(
-            "/headless/context",
-            get(crate::cli::handlers::headless_e2e::context),
-        )
-        .route(
-            "/headless/memory/search",
-            post(crate::cli::handlers::headless_e2e::memory_search),
-        )
-        .route(
-            "/headless/tools",
-            get(crate::cli::handlers::headless_e2e::tools),
-        )
-        .route(
-            "/headless/tools/{name}",
-            post(crate::cli::handlers::headless_e2e::execute_tool),
-        )
-        .route(
-            "/headless/provider/status",
-            get(crate::cli::handlers::headless_e2e::provider_status),
-        )
-        // ── Navigation API ────────────────────────────────────────────────
-        .route(
-            "/v1/nav/ls",
-            get(crate::cli::handlers::navigation::ls_handler),
-        )
-        .route(
-            "/v1/nav/cd",
-            post(crate::cli::handlers::navigation::cd_handler),
-        )
-        .route(
-            "/v1/nav/pwd",
-            get(crate::cli::handlers::navigation::pwd_handler),
-        )
-        .route(
-            "/v1/nav/affected",
-            get(crate::cli::handlers::navigation::affected_handler),
-        )
-        .route(
-            "/v1/nav/visualize",
-            get(crate::cli::handlers::navigation::visualize_handler),
-        )
-        .route(
-            "/v1/nav/telemetry",
-            get(crate::cli::handlers::navigation::telemetry_handler),
-        )
-        .route(
-            "/notifications",
-            get(crate::cli::handlers::notifications::list_notifications_handler),
-        )
-        .route(
-            "/notifications/stream",
-            get(crate::cli::handlers::notifications::stream_notifications_handler),
-        )
-        .route(
-            "/notifications/{id}/read",
-            axum::routing::patch(
-                crate::cli::handlers::notifications::mark_notification_read_handler,
-            ),
-        )
-        .route(
-            "/notifications/read-all",
-            axum::routing::patch(
-                crate::cli::handlers::notifications::mark_all_notifications_read_handler,
-            ),
-        )
-        .route(
-            "/notifications/all",
-            axum::routing::delete(
-                crate::cli::handlers::notifications::delete_all_notifications_handler,
-            ),
-        )
-        .route(
-            "/notifications/subscriptions",
-            get(crate::cli::handlers::notifications::list_subscriptions_handler)
-                .post(crate::cli::handlers::notifications::create_subscription_handler),
-        )
-        .route(
-            "/notifications/subscriptions/{id}",
-            axum::routing::delete(crate::cli::handlers::notifications::delete_subscription_handler),
-        )
-        .merge(explain_routes(&state).with_state(()))
-        .route(
-            "/system/alerts",
-            get(crate::cli::handlers::system::system_alerts_handler),
-        )
-        .route("/health/history", get(health_history_handler))
-        .route(
-            "/v1/messaging/status",
-            get(crate::cli::handlers::config::get_messaging_status_handler),
-        )
-        .route("/health/cloud", get(cloud_health_handler));
+            )
+            .route(
+                "/v1/mesh/bridges/{id}",
+                delete(crate::cli::handlers::mesh::delete_bridge_handler.layer(
+                    middleware::from_fn(require_permission(|r| r.can_edit_config())),
+                )),
+            )
+            // ── Headless E2E API (New Structure) ──────────────────────────────
+            .route(
+                "/headless/health",
+                get(crate::cli::handlers::headless_e2e::health),
+            )
+            .route(
+                "/headless/context",
+                get(crate::cli::handlers::headless_e2e::context),
+            )
+            .route(
+                "/headless/memory/search",
+                post(crate::cli::handlers::headless_e2e::memory_search),
+            )
+            .route(
+                "/headless/tools",
+                get(crate::cli::handlers::headless_e2e::tools),
+            )
+            .route(
+                "/headless/tools/{name}",
+                post(
+                    crate::cli::handlers::headless_e2e::execute_tool.layer(middleware::from_fn(
+                        require_permission(|r| r.can_edit_config()),
+                    )),
+                ),
+            )
+            .route(
+                "/headless/provider/status",
+                get(crate::cli::handlers::headless_e2e::provider_status),
+            )
+            // ── Navigation API ────────────────────────────────────────────────
+            .route(
+                "/v1/nav/ls",
+                get(crate::cli::handlers::navigation::ls_handler),
+            )
+            .route(
+                "/v1/nav/cd",
+                post(crate::cli::handlers::navigation::cd_handler),
+            )
+            .route(
+                "/v1/nav/pwd",
+                get(crate::cli::handlers::navigation::pwd_handler),
+            )
+            .route(
+                "/v1/nav/affected",
+                get(crate::cli::handlers::navigation::affected_handler),
+            )
+            .route(
+                "/v1/nav/visualize",
+                get(crate::cli::handlers::navigation::visualize_handler),
+            )
+            .route(
+                "/v1/nav/telemetry",
+                get(crate::cli::handlers::navigation::telemetry_handler),
+            )
+            .route(
+                "/notifications",
+                get(crate::cli::handlers::notifications::list_notifications_handler),
+            )
+            .route(
+                "/notifications/stream",
+                get(crate::cli::handlers::notifications::stream_notifications_handler),
+            )
+            .route(
+                "/notifications/{id}/read",
+                axum::routing::patch(
+                    crate::cli::handlers::notifications::mark_notification_read_handler,
+                ),
+            )
+            .route(
+                "/notifications/read-all",
+                axum::routing::patch(
+                    crate::cli::handlers::notifications::mark_all_notifications_read_handler,
+                ),
+            )
+            .route(
+                "/notifications/all",
+                axum::routing::delete(
+                    crate::cli::handlers::notifications::delete_all_notifications_handler,
+                ),
+            )
+            .route(
+                "/notifications/subscriptions",
+                get(crate::cli::handlers::notifications::list_subscriptions_handler)
+                    .post(crate::cli::handlers::notifications::create_subscription_handler),
+            )
+            .route(
+                "/notifications/subscriptions/{id}",
+                axum::routing::delete(
+                    crate::cli::handlers::notifications::delete_subscription_handler,
+                ),
+            )
+            .merge(explain_routes(&state).with_state(()))
+            .route(
+                "/system/alerts",
+                get(crate::cli::handlers::system::system_alerts_handler),
+            )
+            .route("/health/history", get(health_history_handler))
+            .route(
+                "/v1/messaging/status",
+                get(crate::cli::handlers::config::get_messaging_status_handler),
+            )
+            .route("/health/cloud", get(cloud_health_handler));
 
     let metrics_auth_disabled = std::env::var("XAVIER_METRICS_AUTH_DISABLED")
         .map(|v| v == "true" || v == "1")
@@ -1401,9 +1457,24 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
     let large_body_routes = Router::new()
         .merge(memory_large_body_routes())
         .route("/panel/api/chat", post(panel_process_chat))
-        .route("/code/scan", post(code_scan_handler))
-        .route("/code/reindex", post(code_reindex_handler))
-        .route("/code/index-self", post(code_index_self_handler))
+        .route(
+            "/code/scan",
+            post(code_scan_handler).layer(middleware::from_fn(require_permission(|r| {
+                r.can_edit_config()
+            }))),
+        )
+        .route(
+            "/code/reindex",
+            post(code_reindex_handler).layer(middleware::from_fn(require_permission(|r| {
+                r.can_edit_config()
+            }))),
+        )
+        .route(
+            "/code/index-self",
+            post(code_index_self_handler).layer(middleware::from_fn(require_permission(|r| {
+                r.can_edit_config()
+            }))),
+        )
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1489,13 +1560,28 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
 
     let app = app.with_state(state.clone());
 
-    let app = app
-        .merge(maloca_router)
-        .layer(build_cors_layer())
-        .layer(middleware::from_fn(security_headers_middleware))
-        .layer(middleware::from_fn(
-            xavier::adapters::inbound::http::middleware::timeout::timeout_middleware,
+    let mesh_peer_state = xavier::server::mesh_peer_routes::MeshPeerState::new(
+        xavier::settings::XavierSettings::current()
+            .memory
+            .data_dir
+            .clone()
+            .into(),
+    );
+    let mesh_health_state = xavier::server::mesh_health_routes::MeshHealthState::new();
+    let extra_mesh_routes = xavier::server::mesh_peer_routes::router(mesh_peer_state)
+        .merge(xavier::server::mesh_health_routes::router(
+            mesh_health_state,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
         ));
+
+    let app = app.merge(maloca_router).merge(extra_mesh_routes);
 
     #[cfg(feature = "enterprise")]
     let app = {
@@ -1510,7 +1596,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
     };
 
-    app
+    app.layer(build_cors_layer())
+        .layer(middleware::from_fn(security_headers_middleware))
+        .layer(middleware::from_fn(
+            xavier::adapters::inbound::http::middleware::timeout::timeout_middleware,
+        ))
 }
 
 /// Start http server.

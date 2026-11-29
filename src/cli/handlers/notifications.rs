@@ -85,8 +85,31 @@ pub struct CreateSubscriptionPayload {
 /// Create subscription handler.
 pub async fn create_subscription_handler(
     State(_state): State<CliState>,
+    claims: Option<axum::Extension<xavier::security::auth::Claims>>,
     Json(payload): Json<CreateSubscriptionPayload>,
 ) -> Response {
+    use xavier::security::auth::Permission;
+    match claims {
+        None => {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "error": "Authentication required" }),
+            );
+        }
+        Some(axum::Extension(c)) if !c.role.can_edit_config() => {
+            return json_response(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "error": "Insufficient permissions" }),
+            );
+        }
+        _ => {}
+    }
+    if let Err(reason) = xavier::security::url_validator::validate_outbound_url(&payload.url) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": format!("Invalid webhook URL: {reason}") }),
+        );
+    }
     match NOTIFICATIONS
         .add_subscription(&payload.url, payload.event_types)
         .await

@@ -700,13 +700,22 @@ mod tests {
         let store: std::sync::Arc<dyn crate::memory::store::MemoryStore> =
             std::sync::Arc::new(crate::memory::store::InMemoryMemoryStore::default());
         let project_id = format!("fusion-e2e-{}", ulid::Ulid::new());
-        let state = crate::workspace::WorkspaceState::new_minimal(
+        // The minimal workspace's shared test database can retain records sealed
+        // under another test's key. Give this fixture its own conversation store.
+        let conversations_db = crate::codebase::conversations_db::ConversationsDb::open_at(
+            &project_id,
+            &home.path().join("conversations.db"),
+        )
+        .await
+        .expect("fixture conversations database");
+        let mut state = crate::workspace::WorkspaceState::new_minimal(
             project_id,
             root.path().to_path_buf(),
             memory,
             store,
         )
         .await;
+        state.conversations_db = std::sync::Arc::new(conversations_db);
         let workspace = crate::workspace::WorkspaceContext {
             workspace_id: root.path().to_string_lossy().into_owned(),
             workspace: std::sync::Arc::new(state),

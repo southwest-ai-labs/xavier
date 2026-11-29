@@ -65,21 +65,26 @@ pub struct NetworkAcl {
     pub grants: Vec<CrossGrant>,
 }
 
+fn permission_rank(p: &Permission) -> u8 {
+    match p {
+        Permission::Read => 1,
+        Permission::Write => 2,
+        Permission::Share => 3,
+        Permission::Delete => 4,
+        Permission::Manage => 5,
+    }
+}
+
 impl NetworkAcl {
     /// Check if a node has permission for a resource via grants.
+    ///
+    /// Enforces the permission hierarchy: `Manage > Delete > Share > Write > Read`.
     pub fn has_permission(&self, node: &str, resource: &str, required: &Permission) -> bool {
+        let req_rank = permission_rank(required);
         for g in &self.grants {
             if g.target_node == node
-                && g.resource_id == resource
-                && g.permission == *required
-                && g.is_active()
-            {
-                return true;
-            }
-            // Wildcard resource_id "*" grants permission on any resource
-            if g.target_node == node
-                && g.resource_id == "*"
-                && g.permission == *required
+                && (g.resource_id == resource || g.resource_id == "*")
+                && permission_rank(&g.permission) >= req_rank
                 && g.is_active()
             {
                 return true;
@@ -162,6 +167,12 @@ impl MeshNetwork {
                 )
             })?;
         self.members.remove(pos);
+        // Strip active CrossGrants for the removed member so offboarded nodes cannot retain access.
+        for grant in &mut self.acl.grants {
+            if grant.target_node == node_id {
+                grant.revoked = true;
+            }
+        }
         self.updated_at = Timestamp::now();
         Ok(())
     }

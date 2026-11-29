@@ -164,10 +164,12 @@ impl ModelProviderConfig {
                 | "deepseek"
                 | "minimax"
                 | "gemini"
+                | "google"
                 | "groq"
                 | "z.ai"
                 | "zai"
                 | "opencode"
+                | "opencode-go"
                 | "openrouter"
         )
     }
@@ -183,12 +185,18 @@ impl ModelProviderConfig {
             "openai" => Self::openai_cloud_from_env(),
             "deepseek" => Self::deepseek_cloud_from_env(),
             "minimax" => Self::minimax_cloud_from_env(),
-            "gemini" => Self::gemini_cloud_from_env(),
+            "gemini" | "google" => Self::gemini_cloud_from_env(),
             "groq" => Self::groq_cloud_from_env(),
             "z.ai" | "zai" => Self::zai_cloud_from_env(),
-            "opencode" => Self::opencode_from_env(),
+            "opencode" | "opencode-go" => Self::opencode_from_env(),
             "openrouter" => Self::openrouter_cloud_from_env(),
-            _ => Self::local_from_env(),
+            other => {
+                tracing::warn!(
+                    provider = other,
+                    "Unknown provider label; returning disabled config instead of falling back to local"
+                );
+                Self::disabled()
+            }
         }
     }
 

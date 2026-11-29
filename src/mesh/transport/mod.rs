@@ -166,11 +166,19 @@ impl MeshTransport {
             peer.endpoint_url.trim_end_matches('/')
         );
         let chunk_map: HashMap<String, Vec<u8>> = chunks.iter().cloned().collect();
+        let ts = jiff::Timestamp::now().as_second().to_string();
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let message = format!("{}:{}", ts, nonce);
+        let signature = crate::crypto::hex_encode(self.local_identity.sign(message.as_bytes()));
 
         let resp = self
             .client
             .post(&url)
             .header("X-Xavier-Token", token)
+            .header("X-Xavier-Node-Id", self.local_identity.node_id.as_str())
+            .header("X-Xavier-Timestamp", &ts)
+            .header("X-Xavier-Nonce", &nonce)
+            .header("X-Xavier-Signature", &signature)
             .json(&chunk_map)
             .send()
             .await

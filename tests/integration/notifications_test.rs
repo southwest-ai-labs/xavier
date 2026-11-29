@@ -163,6 +163,15 @@ async fn test_email_notification_dedup_suppresses_repeat() {
 
 #[tokio::test]
 async fn test_webhook_subscription_management_and_delivery() {
+    struct ResetLoopbackGuard;
+    impl Drop for ResetLoopbackGuard {
+        fn drop(&mut self) {
+            xavier::notifications::set_allow_loopback_webhooks_for_test(false);
+        }
+    }
+    xavier::notifications::set_allow_loopback_webhooks_for_test(true);
+    let _loopback_guard = ResetLoopbackGuard;
+
     setup_test().await;
     // Clear subscriptions
     let subs = NOTIFICATIONS

@@ -12,7 +12,10 @@ pub use sentinel::{
 pub use slots::{BinarySlot, CanaryReport, SlotConfig, SlotManager, SwapMode};
 
 use anyhow::{anyhow, Context, Result};
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tracing::{info, warn};
@@ -73,10 +76,20 @@ pub enum UpdateStatus {
     },
 }
 
-#[derive(Debug, Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-    html_url: String,
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct GitHubReleaseAsset {
+    pub name: String,
+    pub browser_download_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GitHubRelease {
+    pub tag_name: String,
+    pub html_url: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<GitHubReleaseAsset>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,15 +129,46 @@ impl AutoUpdateService {
             std::env::var("XAVIER_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_GITHUB_REPO.to_string());
         let branch = std::env::var("XAVIER_UPDATE_BRANCH")
             .unwrap_or_else(|_| DEFAULT_GITHUB_BRANCH.to_string());
+        let latest_release_url = if repo == DEFAULT_GITHUB_REPO {
+            GITHUB_LATEST_RELEASE_URL.to_string()
+        } else {
+            format!("https://api.github.com/repos/{}/releases/latest", repo)
+        };
 
         Self {
             client,
             current_version: version.into(),
-            latest_release_url: GITHUB_LATEST_RELEASE_URL.to_string(),
+            latest_release_url,
             repo,
             branch,
             slot_manager: None,
             sentinel: None,
+        }
+    }
+
+    /// Wire Blue-Green SlotManager and RollbackSentinel from environment defaults.
+    /// Falls back gracefully without panicking if slot directories cannot be created.
+    pub fn with_node_resilience(self) -> Self {
+        let base_dir = std::env::var("XAVIER_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(".xavier"));
+        let bin_name = if cfg!(windows) {
+            "xavier.exe"
+        } else {
+            "xavier"
+        };
+        let sentinel = RollbackSentinel::with_config(SentinelConfig::default());
+        match SlotManager::new(base_dir, bin_name) {
+            Ok(slot_mgr) => self.with_resilience(slot_mgr, sentinel),
+            Err(e) => {
+                warn!(
+                    "AutoUpdateService: Could not initialize SlotManager from env ({}); continuing with sentinel only",
+                    e
+                );
+                let mut svc = self;
+                svc.sentinel = Some(sentinel);
+                svc
+            }
         }
     }
 
@@ -164,10 +208,9 @@ impl AutoUpdateService {
         self
     }
 
-    /// Query GitHub releases for a new semver version tag.
-    pub async fn check_for_updates(&self) -> Result<UpdateStatus> {
-        let release: GitHubRelease = self
-            .client
+    /// Query GitHub releases for the latest release payload (including assets).
+    pub async fn fetch_latest_release(&self) -> Result<GitHubRelease> {
+        self.client
             .get(&self.latest_release_url)
             .header("Accept", "application/vnd.github+json")
             .send()
@@ -177,8 +220,12 @@ impl AutoUpdateService {
             .context("GitHub release check returned an error")?
             .json()
             .await
-            .context("Failed to parse GitHub release response")?;
+            .context("Failed to parse GitHub release response")
+    }
 
+    /// Query GitHub releases for a new semver version tag.
+    pub async fn check_for_updates(&self) -> Result<UpdateStatus> {
+        let release = self.fetch_latest_release().await?;
         Ok(self.compare_versions_with_url(&release.tag_name, release.html_url))
     }
 
@@ -286,44 +333,59 @@ impl AutoUpdateService {
     pub async fn apply_silent_update(&self, commit: &MainCommitInfo) -> Result<SilentUpdateReport> {
         let previous_sha = get_last_known_sha();
 
-        // If resilient SlotManager and Sentinel are attached, perform staged canary check and atomic swap
-        if let (Some(slot_mgr), Some(sentinel)) = (&self.slot_manager, &self.sentinel) {
-            if let Ok(cand_path_str) = std::env::var("XAVIER_UPDATE_CANDIDATE_PATH") {
-                let cand_path = PathBuf::from(cand_path_str);
-                if cand_path.exists() {
-                    info!(
-                        "AutoUpdateService: Verifying pre-flight canary in sandbox for {:?}",
-                        cand_path
-                    );
-                    let canary = slot_mgr.verify_binary_preflight(
-                        &cand_path,
-                        &["--version"],
-                        Duration::from_secs(5),
-                    )?;
-                    info!(
-                        "AutoUpdateService: Canary pre-flight PASSED in {}ms",
-                        canary.duration_ms
-                    );
+        // If a staged candidate path is configured, pre-flight canary, slot seeding,
+        // Sentinel probation, and atomic swap are mandatory (never mark applied on failure).
+        let cand_env = std::env::var("XAVIER_UPDATE_CANDIDATE_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
-                    let cand_slot = slot_mgr.candidate_slot()?;
-                    let active_slot = slot_mgr.detect_active_slot()?;
-
-                    // Arm Sentinel in probation
-                    sentinel.start_probation(
-                        &commit.sha,
-                        previous_sha.as_deref().unwrap_or("unknown"),
-                        active_slot.as_str(),
-                        cand_slot.as_str(),
-                    )?;
-
-                    // Atomic swap to candidate slot
-                    slot_mgr.atomic_swap(&cand_path, cand_slot)?;
-                    info!(
-                        "AutoUpdateService: Atomic swap completed into slot {:?}",
-                        cand_slot
-                    );
-                }
+        if let Some(cand_path_str) = cand_env {
+            let (Some(slot_mgr), Some(sentinel)) = (&self.slot_manager, &self.sentinel) else {
+                return Err(anyhow!(
+                    "XAVIER_UPDATE_CANDIDATE_PATH is set, but update slots and rollback sentinel are not initialized"
+                ));
+            };
+            let cand_path = PathBuf::from(&cand_path_str);
+            if !cand_path.exists() {
+                return Err(anyhow!(
+                    "Update candidate binary does not exist at {:?}",
+                    cand_path
+                ));
             }
+
+            info!(
+                "AutoUpdateService: Verifying pre-flight canary in sandbox for {:?}",
+                cand_path
+            );
+            let canary = slot_mgr.verify_binary_preflight(
+                &cand_path,
+                &["--version"],
+                Duration::from_secs(5),
+            )?;
+            info!(
+                "AutoUpdateService: Canary pre-flight PASSED in {}ms",
+                canary.duration_ms
+            );
+
+            slot_mgr.seed_active_slot_if_missing(None)?;
+            let cand_slot = slot_mgr.candidate_slot()?;
+            let active_slot = slot_mgr.detect_active_slot()?;
+
+            // Arm Sentinel in probation
+            sentinel.start_probation(
+                &commit.sha,
+                previous_sha.as_deref().unwrap_or("unknown"),
+                active_slot.as_str(),
+                cand_slot.as_str(),
+            )?;
+
+            // Atomic swap to candidate slot
+            slot_mgr.atomic_swap(&cand_path, cand_slot)?;
+            info!(
+                "AutoUpdateService: Atomic swap completed into slot {:?}",
+                cand_slot
+            );
         }
 
         // If a custom update hook is defined, run it safely in background (SEC-03)
@@ -379,7 +441,8 @@ impl AutoUpdateService {
     /// Executes an immediate startup check without waiting for the periodic cycle.
     ///
     /// 1. Inspects Sentinel state for any pending probation (e.g. node restarted into candidate binary).
-    ///    Runs the 30-second Health Gate immediately. If healthy -> commits; if unhealthy -> rolls back autonomously.
+    ///    Runs the 30-second Health Gate immediately. If healthy -> commits and notifies;
+    ///    if unhealthy -> rolls back autonomously without re-running the update cycle.
     /// 2. Verifies Sentinel quarantine: if active, suppresses update checks during cooldown.
     /// 3. If clear, immediately queries main branch / releases for pending updates.
     pub async fn run_startup_check(&self) -> Result<SilentUpdateReport> {
@@ -408,7 +471,7 @@ impl AutoUpdateService {
                     state.candidate_sha
                 );
                 if let Some(slot_mgr) = &self.slot_manager {
-                    let port = std::env::var("PORT").unwrap_or_else(|_| "8006".to_string());
+                    let port = resolve_sentinel_health_port();
                     let health_url = format!("http://127.0.0.1:{}/health", port);
                     let client = self.client.clone();
 
@@ -428,6 +491,70 @@ impl AutoUpdateService {
                     match decision {
                         HealthGateDecision::Committed { sha } => {
                             info!("AutoUpdateService: Candidate {} committed at startup!", sha);
+                            let pending = take_pending_release_meta(Some(slot_mgr), &sha);
+                            let previous_sha = pending
+                                .as_ref()
+                                .map(|m| m.previous_version.clone())
+                                .or_else(|| {
+                                    (!state.previous_sha.is_empty())
+                                        .then(|| state.previous_sha.clone())
+                                })
+                                .or_else(get_last_known_sha);
+
+                            let notif_title = pending
+                                .as_ref()
+                                .map(|m| m.title.clone())
+                                .unwrap_or_else(|| format!("Xavier actualizado ({})", sha));
+                            let body = pending
+                                .as_ref()
+                                .map(|m| m.body.clone())
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "La actualización {} superó el Health Gate y quedó confirmada.",
+                                        sha
+                                    )
+                                });
+                            let improvements = pending
+                                .as_ref()
+                                .map(|m| m.improvements.clone())
+                                .unwrap_or_default();
+                            let commit_url = pending
+                                .as_ref()
+                                .map(|m| m.release_url.clone())
+                                .unwrap_or_default();
+
+                            send_desktop_notification(&notif_title, &body);
+                            let notification_sent = match crate::notifications::NOTIFICATIONS
+                                .notify(
+                                    crate::notifications::IslandId::System,
+                                    &notif_title,
+                                    &body,
+                                    "success",
+                                )
+                                .await
+                            {
+                                Ok(_) => true,
+                                Err(e) => {
+                                    warn!(
+                                        "Failed to dispatch committed update notification: {}",
+                                        e
+                                    );
+                                    false
+                                }
+                            };
+
+                            save_last_known_sha(&sha);
+
+                            return Ok(SilentUpdateReport {
+                                status: "updated".to_string(),
+                                applied: true,
+                                previous_sha,
+                                current_sha: sha,
+                                title: notif_title,
+                                improvements,
+                                commit_url,
+                                notification_sent,
+                            });
                         }
                         HealthGateDecision::RolledBack {
                             sha,
@@ -438,8 +565,46 @@ impl AutoUpdateService {
                                 "AutoUpdateService: Candidate {} rolled back to {}! Reason: {}",
                                 sha, target_slot, reason
                             );
+                            clear_pending_release_meta(Some(slot_mgr));
+                            return Ok(SilentUpdateReport {
+                                status: "rolled_back".to_string(),
+                                applied: false,
+                                previous_sha: Some(sha),
+                                current_sha: state.previous_sha.clone(),
+                                title: format!(
+                                    "Rollback ejecutado hacia {}: {}",
+                                    target_slot, reason
+                                ),
+                                improvements: vec![],
+                                commit_url: String::new(),
+                                notification_sent: false,
+                            });
                         }
-                        _ => {}
+                        HealthGateDecision::Quarantined {
+                            consecutive_failures,
+                            until_secs: _,
+                            reason,
+                        } => {
+                            warn!(
+                                "AutoUpdateService: Candidate entered quarantine after {} consecutive failures: {}",
+                                consecutive_failures, reason
+                            );
+                            clear_pending_release_meta(Some(slot_mgr));
+                            return Ok(SilentUpdateReport {
+                                status: "quarantined".to_string(),
+                                applied: false,
+                                previous_sha: Some(state.candidate_sha.clone()),
+                                current_sha: state.previous_sha.clone(),
+                                title: format!(
+                                    "Actualizaciones en cuarentena tras {} fallos: {}",
+                                    consecutive_failures, reason
+                                ),
+                                improvements: vec![],
+                                commit_url: String::new(),
+                                notification_sent: false,
+                            });
+                        }
+                        HealthGateDecision::Skipped => {}
                     }
                 }
             }
@@ -470,6 +635,10 @@ impl AutoUpdateService {
             }
         }
 
+        if self.should_use_release_mode() {
+            return self.run_release_update_cycle().await;
+        }
+
         let last_sha = get_last_known_sha();
 
         match self.check_main_branch().await {
@@ -486,6 +655,212 @@ impl AutoUpdateService {
             }),
             Err(e) => Err(e),
         }
+    }
+
+    /// Determines whether Modalidad B (GitHub Releases binary updater) should be used.
+    /// Activated when `XAVIER_UPDATE_MODE=release`, or automatically when running outside
+    /// a local git checkout without `XAVIER_UPDATE_HOOK`.
+    pub fn should_use_release_mode(&self) -> bool {
+        if let Ok(mode) = std::env::var("XAVIER_UPDATE_MODE") {
+            let m = mode.trim().to_ascii_lowercase();
+            if m == "release" {
+                return true;
+            }
+            if m == "git" {
+                return false;
+            }
+        }
+        !Path::new(".git").exists() && std::env::var("XAVIER_UPDATE_HOOK").is_err()
+    }
+
+    /// Modalidad B: check latest GitHub Release, download + verify SHA-256 (fail-closed),
+    /// stage + canary pre-flight + atomic swap via SlotManager, arm RollbackSentinel,
+    /// notify user, and trigger controlled restart.
+    pub async fn run_release_update_cycle(&self) -> Result<SilentUpdateReport> {
+        let release = self.fetch_latest_release().await?;
+        match self.compare_versions_with_url(&release.tag_name, release.html_url.clone()) {
+            UpdateStatus::UpdateAvailable { .. } => self.apply_release_update(&release).await,
+            UpdateStatus::UpToDate {
+                current_version, ..
+            }
+            | UpdateStatus::CurrentAhead {
+                current_version, ..
+            } => Ok(SilentUpdateReport {
+                status: "up_to_date".to_string(),
+                applied: false,
+                previous_sha: Some(current_version.clone()),
+                current_sha: current_version,
+                title: "Sistema al día".to_string(),
+                improvements: vec![],
+                commit_url: release.html_url,
+                notification_sent: false,
+            }),
+        }
+    }
+
+    /// Apply a GitHub Release update (Modalidad B) with fail-closed SHA-256 verification.
+    ///
+    /// Stages and swaps the verified candidate into probation, persisting pending release
+    /// metadata so the `"success"` notification and `last_known_sha` are emitted only after
+    /// the post-restart Sentinel Health Gate commits the update.
+    pub async fn apply_release_update(
+        &self,
+        release: &GitHubRelease,
+    ) -> Result<SilentUpdateReport> {
+        let (Some(slot_mgr), Some(sentinel)) = (&self.slot_manager, &self.sentinel) else {
+            return Err(anyhow!(
+                "Release update requires initialized update slots and rollback sentinel"
+            ));
+        };
+
+        let target = current_platform_target();
+        let asset = select_platform_asset(&release.assets, target).ok_or_else(|| {
+            anyhow!(
+                "No matching release archive found for target '{}' in release {}",
+                target,
+                release.tag_name
+            )
+        })?;
+
+        let (checksum_asset, is_sums_file) = find_checksum_asset(&release.assets, &asset.name)
+            .ok_or_else(|| {
+                anyhow!(
+                    "Fail-closed: no .sha256 sidecar or SHA256SUMS.txt found for asset '{}'",
+                    asset.name
+                )
+            })?;
+
+        let checksum_text = self
+            .client
+            .get(&checksum_asset.browser_download_url)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "Fail-closed: failed to download checksum asset '{}'",
+                    checksum_asset.name
+                )
+            })?
+            .error_for_status()
+            .with_context(|| {
+                format!(
+                    "Fail-closed: checksum asset '{}' returned HTTP error",
+                    checksum_asset.name
+                )
+            })?
+            .text()
+            .await
+            .context("Fail-closed: failed to read checksum asset body")?;
+
+        let expected_sha256 = if is_sums_file {
+            parse_sha256_for_asset(&checksum_text, &asset.name)?
+        } else {
+            parse_sha256_for_asset(&checksum_text, &asset.name).or_else(|_| {
+                checksum_text
+                    .split_whitespace()
+                    .next()
+                    .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+                    .map(|s| s.to_ascii_lowercase())
+                    .ok_or_else(|| anyhow!("Fail-closed: invalid .sha256 sidecar format"))
+            })?
+        };
+
+        let archive_bytes = self
+            .client
+            .get(&asset.browser_download_url)
+            .send()
+            .await
+            .with_context(|| format!("Failed to download release archive '{}'", asset.name))?
+            .error_for_status()
+            .with_context(|| format!("Release archive '{}' returned HTTP error", asset.name))?
+            .bytes()
+            .await
+            .context("Failed to read release archive bytes")?;
+
+        verify_sha256_bytes(&archive_bytes, &expected_sha256)?;
+        info!(
+            "AutoUpdateService: SHA-256 verified for {} ({})",
+            asset.name, expected_sha256
+        );
+
+        let bin_name = if cfg!(windows) {
+            "xavier.exe"
+        } else {
+            "xavier"
+        };
+        let binary_bytes = extract_binary_from_archive(&asset.name, &archive_bytes, bin_name)?;
+
+        let staged_path = slot_mgr.stage_binary(&binary_bytes, None)?;
+        let canary = slot_mgr.verify_binary_preflight(
+            &staged_path,
+            &["--version"],
+            Duration::from_secs(5),
+        )?;
+        info!(
+            "AutoUpdateService: Modalidad B canary pre-flight PASSED in {}ms",
+            canary.duration_ms
+        );
+
+        slot_mgr.seed_active_slot_if_missing(None)?;
+        let cand_slot = slot_mgr.candidate_slot()?;
+        let active_slot = slot_mgr.detect_active_slot()?;
+        sentinel.start_probation(
+            &release.tag_name,
+            &self.current_version,
+            active_slot.as_str(),
+            cand_slot.as_str(),
+        )?;
+        slot_mgr.atomic_swap(&staged_path, cand_slot)?;
+        info!(
+            "AutoUpdateService: Modalidad B atomic swap completed into slot {:?}",
+            cand_slot
+        );
+
+        let notif_title = format!("Xavier actualizado a {}", release.tag_name);
+        let body = format_release_update_body(release);
+        let improvements = release
+            .body
+            .as_deref()
+            .map(|b| parse_improvements(b).1)
+            .unwrap_or_default();
+
+        save_pending_release_meta(
+            Some(slot_mgr),
+            &PendingReleaseMetadata {
+                tag_name: release.tag_name.clone(),
+                previous_version: self.current_version.clone(),
+                title: notif_title.clone(),
+                body,
+                improvements: improvements.clone(),
+                release_url: release.html_url.clone(),
+            },
+        )?;
+
+        if let Ok(hook_cmd) = std::env::var("XAVIER_UPDATE_HOOK") {
+            Self::execute_update_hook(&hook_cmd);
+        } else if std::env::var("XAVIER_UPDATE_EXIT_ON_SWAP")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            info!(
+                "AutoUpdateService: Triggering controlled exit for systemd restart into new slot"
+            );
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                std::process::exit(0);
+            });
+        }
+
+        Ok(SilentUpdateReport {
+            status: "staged_probation".to_string(),
+            applied: false,
+            previous_sha: Some(self.current_version.clone()),
+            current_sha: release.tag_name.clone(),
+            title: notif_title,
+            improvements,
+            commit_url: release.html_url.clone(),
+            notification_sent: false,
+        })
     }
 
     /// Safely executes a custom update hook command.
@@ -867,12 +1242,87 @@ fn compare_version_parts(current: &[u64], latest: &[u64]) -> std::cmp::Ordering 
     std::cmp::Ordering::Equal
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingReleaseMetadata {
+    tag_name: String,
+    previous_version: String,
+    title: String,
+    body: String,
+    improvements: Vec<String>,
+    release_url: String,
+}
+
 fn state_file_path() -> PathBuf {
     if let Ok(dir) = std::env::var("XAVIER_DATA_DIR") {
         PathBuf::from(dir).join(".last_main_sha")
     } else {
         PathBuf::from(".last_main_sha")
     }
+}
+
+fn pending_release_meta_path(slot_mgr: Option<&SlotManager>) -> PathBuf {
+    if let Some(mgr) = slot_mgr {
+        return mgr.config().base_dir.join(".pending_release_meta.json");
+    }
+    state_file_path()
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join(".pending_release_meta.json"))
+        .unwrap_or_else(|| PathBuf::from(".pending_release_meta.json"))
+}
+
+fn save_pending_release_meta(
+    slot_mgr: Option<&SlotManager>,
+    meta: &PendingReleaseMetadata,
+) -> Result<()> {
+    let path = pending_release_meta_path(slot_mgr);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_string_pretty(meta)?;
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn take_pending_release_meta(
+    slot_mgr: Option<&SlotManager>,
+    expected_sha: &str,
+) -> Option<PendingReleaseMetadata> {
+    let path = pending_release_meta_path(slot_mgr);
+    let content = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let parsed: PendingReleaseMetadata = serde_json::from_str(&content).ok()?;
+    if parsed.tag_name == expected_sha {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn clear_pending_release_meta(slot_mgr: Option<&SlotManager>) {
+    let path = pending_release_meta_path(slot_mgr);
+    let _ = std::fs::remove_file(path);
+}
+
+/// Resolve the local HTTP health-check port for the Sentinel Health Gate.
+/// Precedence: non-empty `XAVIER_PORT` -> non-empty `PORT` -> `"8006"`.
+pub fn resolve_sentinel_health_port() -> String {
+    resolve_sentinel_health_port_from(
+        std::env::var("XAVIER_PORT").ok().as_deref(),
+        std::env::var("PORT").ok().as_deref(),
+    )
+}
+
+fn resolve_sentinel_health_port_from(xavier_port: Option<&str>, port: Option<&str>) -> String {
+    for candidate in [xavier_port, port].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "8006".to_string()
 }
 
 pub fn get_last_known_sha() -> Option<String> {
@@ -929,12 +1379,351 @@ fn check_local_git_head(repo: &str) -> Option<MainCommitInfo> {
     })
 }
 
+/// Returns the Rust target triple for the current build platform.
+pub fn current_platform_target() -> &'static str {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "x86_64-pc-windows-msvc"
+    } else {
+        "unknown-target"
+    }
+}
+
+fn strip_supported_archive_ext(name: &str, allow_zip: bool) -> Option<&str> {
+    if name.ends_with(".sha256") {
+        return None;
+    }
+    if let Some(stem) = name.strip_suffix(".tar.gz") {
+        Some(stem)
+    } else if allow_zip {
+        name.strip_suffix(".zip")
+    } else {
+        None
+    }
+}
+
+fn matches_versioned_target_asset(name: &str, prefix: &str, target: &str, allow_zip: bool) -> bool {
+    if target.is_empty() {
+        return false;
+    }
+    let Some(stem) = strip_supported_archive_ext(name, allow_zip) else {
+        return false;
+    };
+    let Some(rest) = stem.strip_prefix(prefix) else {
+        return false;
+    };
+    let suffix = format!("-{}", target);
+    let Some(version) = rest.strip_suffix(&suffix) else {
+        return false;
+    };
+    !version.is_empty()
+        && !version.contains('-')
+        && !version.contains('/')
+        && version
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn matches_unversioned_target_asset(
+    name: &str,
+    prefix: &str,
+    target: &str,
+    allow_zip: bool,
+) -> bool {
+    if target.is_empty() {
+        return false;
+    }
+    let Some(stem) = strip_supported_archive_ext(name, allow_zip) else {
+        return false;
+    };
+    stem == format!("{}{}", prefix, target)
+}
+
+/// Selects the matching platform release archive using exact target matching and
+/// optional `XAVIER_UPDATE_CHANNEL` preference (`server` vs default).
+pub fn select_platform_asset<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    target: &str,
+) -> Option<&'a GitHubReleaseAsset> {
+    let channel = std::env::var("XAVIER_UPDATE_CHANNEL").ok();
+    select_platform_asset_for_channel(assets, target, channel.as_deref())
+}
+
+/// Selects the matching platform release archive for a specific update channel.
+pub fn select_platform_asset_for_channel<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    target: &str,
+    channel: Option<&str>,
+) -> Option<&'a GitHubReleaseAsset> {
+    let is_server_channel = channel
+        .map(|c| c.trim().eq_ignore_ascii_case("server"))
+        .unwrap_or(false);
+
+    if is_server_channel {
+        assets
+            .iter()
+            .find(|a| matches_versioned_target_asset(&a.name, "xavier-server-v", target, false))
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    matches_unversioned_target_asset(&a.name, "xavier-server-", target, false)
+                })
+            })
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| matches_versioned_target_asset(&a.name, "xavier-v", target, true))
+            })
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| matches_unversioned_target_asset(&a.name, "xavier-", target, true))
+            })
+    } else {
+        assets
+            .iter()
+            .find(|a| matches_versioned_target_asset(&a.name, "xavier-v", target, true))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| matches_unversioned_target_asset(&a.name, "xavier-", target, true))
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    matches_versioned_target_asset(&a.name, "xavier-server-v", target, false)
+                })
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    matches_unversioned_target_asset(&a.name, "xavier-server-", target, false)
+                })
+            })
+    }
+}
+
+/// Finds the `.sha256` sidecar or `SHA256SUMS.txt` asset for a given release archive.
+pub fn find_checksum_asset<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    asset_name: &str,
+) -> Option<(&'a GitHubReleaseAsset, bool)> {
+    let sidecar_name = format!("{}.sha256", asset_name);
+    if let Some(sidecar) = assets.iter().find(|a| a.name == sidecar_name) {
+        return Some((sidecar, false));
+    }
+    assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.txt" || a.name == "SHA256SUMS")
+        .map(|sums| (sums, true))
+}
+
+/// Parses a 64-char hex SHA-256 digest for `asset_name` from a `sha256sum` / `SHA256SUMS.txt` payload.
+pub fn parse_sha256_for_asset(content: &str, asset_name: &str) -> Result<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let Some(hash) = parts.next() {
+            if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                if let Some(file_part) = parts.next() {
+                    let clean_file = file_part.trim_start_matches('*');
+                    let base = Path::new(clean_file)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(clean_file);
+                    if base == asset_name || clean_file == asset_name {
+                        return Ok(hash.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    Err(anyhow!(
+        "Fail-closed: SHA-256 entry for '{}' not found in checksum payload",
+        asset_name
+    ))
+}
+
+/// Verifies `bytes` against an expected lowercase/uppercase hex SHA-256 digest.
+pub fn verify_sha256_bytes(bytes: &[u8], expected_hex: &str) -> Result<()> {
+    let expected = expected_hex.trim();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(anyhow!("Fail-closed: invalid expected SHA-256 format"));
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let actual: String = hasher
+        .finalize()
+        .into_iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(anyhow!(
+            "Fail-closed: SHA-256 mismatch (expected {}, got {})",
+            expected,
+            actual
+        ));
+    }
+    Ok(())
+}
+
+/// Extracts `binary_name` from a `.tar.gz` or `.zip` release archive.
+pub fn extract_binary_from_archive(
+    archive_name: &str,
+    archive_bytes: &[u8],
+    binary_name: &str,
+) -> Result<Vec<u8>> {
+    if archive_name.ends_with(".tar.gz") || archive_name.ends_with(".tgz") {
+        extract_binary_from_targz(archive_bytes, binary_name)
+    } else if archive_name.ends_with(".zip") {
+        extract_binary_from_zip(archive_bytes, binary_name)
+    } else {
+        Err(anyhow!(
+            "Unsupported release archive format: {}",
+            archive_name
+        ))
+    }
+}
+
+fn extract_binary_from_targz(bytes: &[u8], binary_name: &str) -> Result<Vec<u8>> {
+    let mut gz = GzDecoder::new(Cursor::new(bytes));
+    let mut tar_data = Vec::new();
+    gz.read_to_end(&mut tar_data)
+        .context("Failed to decompress .tar.gz release archive")?;
+
+    let mut offset = 0usize;
+    while offset + 512 <= tar_data.len() {
+        let header = &tar_data[offset..offset + 512];
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
+        let name = std::str::from_utf8(&header[..name_end]).unwrap_or("");
+        let size_str = std::str::from_utf8(&header[124..136])
+            .unwrap_or("")
+            .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+        let size = usize::from_str_radix(size_str, 8).unwrap_or(0);
+        let typeflag = header[156];
+
+        offset += 512;
+        if offset + size > tar_data.len() {
+            return Err(anyhow!("Truncated .tar.gz entry for '{}'", name));
+        }
+        let is_regular = typeflag == 0 || typeflag == b'0';
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(name);
+        if is_regular && base == binary_name {
+            return Ok(tar_data[offset..offset + size].to_vec());
+        }
+        let padded = (size + 511) & !511;
+        offset = offset.saturating_add(padded);
+    }
+
+    Err(anyhow!(
+        "Binary '{}' not found inside .tar.gz archive",
+        binary_name
+    ))
+}
+
+fn extract_binary_from_zip(bytes: &[u8], binary_name: &str) -> Result<Vec<u8>> {
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(bytes)).context("Failed to open .zip release archive")?;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        if file.is_dir() {
+            continue;
+        }
+        let file_name = file
+            .name()
+            .context("Invalid entry name in .zip archive")?
+            .into_owned();
+        let base = Path::new(&file_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&file_name);
+        if base == binary_name {
+            let mut out = Vec::with_capacity(file.size() as usize);
+            file.read_to_end(&mut out)?;
+            return Ok(out);
+        }
+    }
+    Err(anyhow!(
+        "Binary '{}' not found inside .zip archive",
+        binary_name
+    ))
+}
+
+/// Formats a rich changelog notification body for a GitHub Release update.
+pub fn format_release_update_body(release: &GitHubRelease) -> String {
+    let mut body = format!("Se instaló la versión {}:", release.tag_name);
+    if let Some(notes) = &release.body {
+        let (_, improvements) = parse_improvements(notes);
+        for imp in improvements.iter().take(6) {
+            body.push_str(&format!("\n• {}", imp));
+        }
+    }
+    body.push_str("\n\nDocumentación técnica:");
+    body.push_str(&format!("\n• {}", DOC_LINK_VERSIONING));
+    body.push_str(&format!("\n• {}", DOC_LINK_MAIN_DOCS));
+    if !release.html_url.is_empty() {
+        body.push_str(&format!("\n\nNotas del release: {}", release.html_url));
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct EnvVarGuard {
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvVarGuard {
+        fn new() -> Self {
+            Self { saved: Vec::new() }
+        }
+
+        fn set(&mut self, key: &str, value: impl AsRef<std::ffi::OsStr>) {
+            if !self.saved.iter().any(|(k, _)| k == key) {
+                self.saved.push((key.to_string(), std::env::var_os(key)));
+            }
+            std::env::set_var(key, value);
+        }
+
+        fn remove(&mut self, key: &str) {
+            if !self.saved.iter().any(|(k, _)| k == key) {
+                self.saved.push((key.to_string(), std::env::var_os(key)));
+            }
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            for (key, prev) in self.saved.drain(..).rev() {
+                match prev {
+                    Some(val) => std::env::set_var(&key, val),
+                    None => std::env::remove_var(&key),
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_parse_improvements() {
@@ -970,6 +1759,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_apply_silent_update_notification_dispatch() {
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+
         let commit = MainCommitInfo {
             sha: "fe4125ca7abcdef1234567890".to_string(),
             short_sha: "fe4125c".to_string(),
@@ -1411,5 +2206,493 @@ mod tests {
             let success = send_desktop_notification_with_bin("echo", "Title", "Body");
             assert!(success);
         }
+    }
+
+    #[tokio::test]
+    async fn test_release_update_requires_initialized_slots() {
+        let service = AutoUpdateService::with_current_version("0.2.24");
+        let release = GitHubRelease {
+            tag_name: "v0.2.25".to_string(),
+            html_url: "https://example.com/release".to_string(),
+            body: None,
+            assets: Vec::new(),
+        };
+
+        let error = service.apply_release_update(&release).await.unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("requires initialized update slots"));
+    }
+
+    #[test]
+    fn test_modalidad_b_select_platform_asset_and_checksum() {
+        let assets = vec![
+            GitHubReleaseAsset {
+                name: "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz".to_string(),
+                browser_download_url: "https://example.com/linux.tar.gz".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256".to_string(),
+                browser_download_url: "https://example.com/linux.tar.gz.sha256".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "xavier-v0.2.25-x86_64-pc-windows-msvc.zip".to_string(),
+                browser_download_url: "https://example.com/win.zip".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "SHA256SUMS.txt".to_string(),
+                browser_download_url: "https://example.com/SHA256SUMS.txt".to_string(),
+            },
+        ];
+
+        let linux = select_platform_asset(&assets, "x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(linux.name, "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz");
+        let (sidecar, is_sums) = find_checksum_asset(&assets, &linux.name).unwrap();
+        assert!(!is_sums);
+        assert_eq!(
+            sidecar.name,
+            "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256"
+        );
+
+        let win = select_platform_asset(&assets, "x86_64-pc-windows-msvc").unwrap();
+        assert_eq!(win.name, "xavier-v0.2.25-x86_64-pc-windows-msvc.zip");
+        let (sums, is_sums_win) = find_checksum_asset(&assets, &win.name).unwrap();
+        assert!(is_sums_win);
+        assert_eq!(sums.name, "SHA256SUMS.txt");
+
+        assert!(select_platform_asset(&assets, "riscv64-unknown-linux-gnu").is_none());
+    }
+
+    #[test]
+    fn test_modalidad_b_sha256_fail_closed() {
+        let payload = b"xavier-binary-payload";
+        let mut hasher = Sha256::new();
+        hasher.update(payload);
+        let valid_hex: String = hasher
+            .finalize()
+            .into_iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
+
+        assert!(verify_sha256_bytes(payload, &valid_hex).is_ok());
+
+        let wrong_hex = "0".repeat(64);
+        let err = verify_sha256_bytes(payload, &wrong_hex).unwrap_err();
+        assert!(err.to_string().contains("SHA-256 mismatch"));
+
+        let invalid_fmt = verify_sha256_bytes(payload, "not-a-hash").unwrap_err();
+        assert!(invalid_fmt.to_string().contains("invalid expected SHA-256"));
+
+        let sums_txt = format!(
+            "{}  xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz\n",
+            valid_hex
+        );
+        assert_eq!(
+            parse_sha256_for_asset(&sums_txt, "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz")
+                .unwrap(),
+            valid_hex
+        );
+        assert!(parse_sha256_for_asset(&sums_txt, "missing.tar.gz").is_err());
+    }
+
+    #[test]
+    fn test_modalidad_b_targz_extraction_and_sha256() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let bin_content = b"#!/bin/sh\necho xavier 0.2.25\n";
+        let mut tar_buf = Vec::new();
+        let mut header = [0u8; 512];
+        let name = b"xavier";
+        header[..name.len()].copy_from_slice(name);
+        let size_oct = format!("{:011o}\0", bin_content.len());
+        header[124..136].copy_from_slice(size_oct.as_bytes());
+        header[156] = b'0';
+        // Compute ustar checksum
+        header[148..156].copy_from_slice(b"        ");
+        let csum: u32 = header.iter().map(|&b| b as u32).sum();
+        let csum_str = format!("{:06o}\0 ", csum);
+        header[148..156].copy_from_slice(csum_str.as_bytes());
+        tar_buf.extend_from_slice(&header);
+        tar_buf.extend_from_slice(bin_content);
+        let pad = (512 - (bin_content.len() % 512)) % 512;
+        tar_buf.extend(std::iter::repeat_n(0u8, pad));
+        tar_buf.extend(std::iter::repeat_n(0u8, 1024));
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&tar_buf).unwrap();
+        let targz_bytes = encoder.finish().unwrap();
+
+        let mut hasher = Sha256::new();
+        hasher.update(&targz_bytes);
+        let archive_sha: String = hasher
+            .finalize()
+            .into_iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
+
+        verify_sha256_bytes(&targz_bytes, &archive_sha).unwrap();
+        let extracted = extract_binary_from_archive(
+            "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz",
+            &targz_bytes,
+            "xavier",
+        )
+        .unwrap();
+        assert_eq!(extracted, bin_content);
+    }
+
+    #[test]
+    fn test_with_node_resilience_wiring() {
+        let _lock = TEST_ENV_LOCK.blocking_lock();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        // Safe in unit test scope to verify SlotManager + RollbackSentinel wiring
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        let service = AutoUpdateService::new().with_node_resilience();
+        assert!(service.slot_manager().is_some());
+        assert!(service.sentinel().is_some());
+    }
+
+    #[test]
+    fn test_resolve_sentinel_health_port_precedence() {
+        let _lock = TEST_ENV_LOCK.blocking_lock();
+        let mut env = EnvVarGuard::new();
+
+        env.remove("XAVIER_PORT");
+        env.remove("PORT");
+        assert_eq!(resolve_sentinel_health_port(), "8006");
+
+        env.set("PORT", "9090");
+        assert_eq!(resolve_sentinel_health_port(), "9090");
+
+        env.set("XAVIER_PORT", "   ");
+        assert_eq!(resolve_sentinel_health_port(), "9090");
+
+        env.set("XAVIER_PORT", "8111");
+        assert_eq!(resolve_sentinel_health_port(), "8111");
+
+        env.set("PORT", "");
+        env.set("XAVIER_PORT", "");
+        assert_eq!(resolve_sentinel_health_port(), "8006");
+    }
+
+    #[test]
+    fn test_select_platform_asset_exact_target_and_channel() {
+        let _lock = TEST_ENV_LOCK.blocking_lock();
+        let mut env = EnvVarGuard::new();
+
+        let assets = vec![
+            GitHubReleaseAsset {
+                name: "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256".to_string(),
+                browser_download_url: "https://example.com/sha".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "custom-x86_64-unknown-linux-gnu.tar.gz".to_string(),
+                browser_download_url: "https://example.com/custom".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "xavier-v0.2.25-x86_64-unknown-linux-gnu-debug.tar.gz".to_string(),
+                browser_download_url: "https://example.com/debug".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz".to_string(),
+                browser_download_url: "https://example.com/server".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz".to_string(),
+                browser_download_url: "https://example.com/default".to_string(),
+            },
+            GitHubReleaseAsset {
+                name: "xavier-v0.2.25-x86_64-pc-windows-msvc.zip".to_string(),
+                browser_download_url: "https://example.com/win".to_string(),
+            },
+        ];
+
+        // Default channel prefers standard xavier-v... archive
+        env.remove("XAVIER_UPDATE_CHANNEL");
+        let default_linux = select_platform_asset(&assets, "x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(
+            default_linux.name,
+            "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz"
+        );
+
+        // Server channel prefers xavier-server-v... archive
+        env.set("XAVIER_UPDATE_CHANNEL", "server");
+        let server_linux = select_platform_asset(&assets, "x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(
+            server_linux.name,
+            "xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz"
+        );
+
+        // Partial target substring must never match
+        assert!(select_platform_asset_for_channel(&assets, "linux-gnu", None).is_none());
+        assert!(
+            select_platform_asset_for_channel(&assets[..3], "x86_64-unknown-linux-gnu", None)
+                .is_none()
+        );
+
+        // Exact Windows zip matches
+        let win =
+            select_platform_asset_for_channel(&assets, "x86_64-pc-windows-msvc", None).unwrap();
+        assert_eq!(win.name, "xavier-v0.2.25-x86_64-pc-windows-msvc.zip");
+    }
+
+    #[tokio::test]
+    async fn test_apply_silent_update_fails_when_candidate_missing_or_uninitialized() {
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+
+        let commit = MainCommitInfo {
+            sha: "deadbeef1234567890".to_string(),
+            short_sha: "deadbee".to_string(),
+            title: "fix: candidate staging guard".to_string(),
+            improvements: vec![],
+            commit_url: "https://example.com/commit/deadbeef".to_string(),
+            author: "SWAL".to_string(),
+            date: "2026-11-27T00:00:00Z".to_string(),
+        };
+
+        // 1. Candidate path set, but SlotManager/Sentinel missing -> must fail, not mark applied
+        let dummy_cand = temp_dir.path().join("candidate");
+        fs::write(&dummy_cand, b"#!/bin/sh\nexit 0\n").unwrap();
+        env.set("XAVIER_UPDATE_CANDIDATE_PATH", &dummy_cand);
+
+        let uninitialized = AutoUpdateService::with_current_version("0.2.24");
+        assert!(uninitialized.apply_silent_update(&commit).await.is_err());
+        assert!(get_last_known_sha().is_none());
+
+        // 2. SlotManager/Sentinel initialized, but candidate path does not exist -> must fail
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: temp_dir.path().join("sentinel.json"),
+            ..SentinelConfig::default()
+        });
+        let resilient =
+            AutoUpdateService::with_current_version("0.2.24").with_resilience(slot_mgr, sentinel);
+
+        let missing_cand = temp_dir.path().join("does-not-exist");
+        env.set("XAVIER_UPDATE_CANDIDATE_PATH", &missing_cand);
+        assert!(resilient.apply_silent_update(&commit).await.is_err());
+        assert!(get_last_known_sha().is_none());
+
+        // 3. Failing canary binary -> must fail, not arm probation or persist SHA
+        #[cfg(unix)]
+        {
+            let failing_cand = temp_dir.path().join("failing-cand");
+            fs::write(&failing_cand, b"#!/bin/sh\nexit 42\n").unwrap();
+            fs::set_permissions(&failing_cand, fs::Permissions::from_mode(0o755)).unwrap();
+            env.set("XAVIER_UPDATE_CANDIDATE_PATH", &failing_cand);
+
+            assert!(resilient.apply_silent_update(&commit).await.is_err());
+            assert!(get_last_known_sha().is_none());
+            assert_eq!(
+                resilient.sentinel().unwrap().load_state().status,
+                SentinelStatus::Idle
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_release_update_defers_notification_until_startup_health_gate_commits() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_HOOK");
+        env.remove("XAVIER_UPDATE_EXIT_ON_SWAP");
+        env.remove("XAVIER_UPDATE_CHANNEL");
+
+        // Build a valid .tar.gz containing an executable `xavier` canary script
+        let bin_content = b"#!/bin/sh\necho xavier 0.2.25\n";
+        let mut tar_buf = Vec::new();
+        let mut header = [0u8; 512];
+        let name = b"xavier";
+        header[..name.len()].copy_from_slice(name);
+        let size_oct = format!("{:011o}\0", bin_content.len());
+        header[124..136].copy_from_slice(size_oct.as_bytes());
+        header[156] = b'0';
+        header[148..156].copy_from_slice(b"        ");
+        let csum: u32 = header.iter().map(|&b| b as u32).sum();
+        let csum_str = format!("{:06o}\0 ", csum);
+        header[148..156].copy_from_slice(csum_str.as_bytes());
+        tar_buf.extend_from_slice(&header);
+        tar_buf.extend_from_slice(bin_content);
+        let pad = (512 - (bin_content.len() % 512)) % 512;
+        tar_buf.extend(std::iter::repeat_n(0u8, pad));
+        tar_buf.extend(std::iter::repeat_n(0u8, 1024));
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&tar_buf).unwrap();
+        let targz_bytes = encoder.finish().unwrap();
+
+        let mut hasher = Sha256::new();
+        hasher.update(&targz_bytes);
+        let archive_sha: String = hasher
+            .finalize()
+            .into_iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
+
+        let asset_name = format!("xavier-v0.2.25-{}.tar.gz", current_platform_target());
+        let sha_sidecar = format!("{}  {}\n", archive_sha, asset_name);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        env.set("XAVIER_PORT", addr.port().to_string());
+
+        let targz_clone = targz_bytes.clone();
+        let server_handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let archive = targz_clone.clone();
+                let sha_body = sha_sidecar.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, body): (&str, Vec<u8>) = if path == "/asset.tar.gz.sha256" {
+                        ("200 OK", sha_body.into_bytes())
+                    } else if path == "/asset.tar.gz" {
+                        ("200 OK", archive)
+                    } else if path == "/health" {
+                        ("200 OK", b"ok".to_vec())
+                    } else {
+                        ("404 Not Found", b"not found".to_vec())
+                    };
+                    let resp_header = format!(
+                        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status,
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp_header.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+        fs::write(slot_mgr.active_binary_path(), b"#!/bin/sh\necho v0.2.24\n").unwrap();
+        fs::set_permissions(
+            slot_mgr.active_binary_path(),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: temp_dir.path().join("update_sentinel.json"),
+            health_gate_duration: Duration::from_secs(2),
+            poll_interval: Duration::from_millis(25),
+            max_consecutive_failures: 3,
+            quarantine_duration: Duration::from_secs(3600),
+        });
+
+        let service = AutoUpdateService::with_current_version("0.2.24")
+            .with_resilience(slot_mgr.clone(), sentinel.clone());
+
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let release = GitHubRelease {
+            tag_name: "v0.2.25".to_string(),
+            html_url: "https://example.com/releases/v0.2.25".to_string(),
+            body: Some("- Added deferred probation commit notification".to_string()),
+            assets: vec![
+                GitHubReleaseAsset {
+                    name: asset_name.clone(),
+                    browser_download_url: format!("{}/asset.tar.gz", base_url),
+                },
+                GitHubReleaseAsset {
+                    name: format!("{}.sha256", asset_name),
+                    browser_download_url: format!("{}/asset.tar.gz.sha256", base_url),
+                },
+            ],
+        };
+
+        // 1. apply_release_update stages into Slot B + arms probation, without marking applied/notifying
+        let staged_report = service.apply_release_update(&release).await.unwrap();
+        assert_eq!(staged_report.status, "staged_probation");
+        assert!(!staged_report.applied);
+        assert!(!staged_report.notification_sent);
+        assert!(get_last_known_sha().is_none());
+        assert_eq!(sentinel.load_state().status, SentinelStatus::InProbation);
+        assert!(slot_mgr.slot_binary_path(BinarySlot::SlotA).exists());
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotB);
+
+        // 2. Post-restart run_startup_check sees InProbation, probes /health, commits & notifies
+        let commit_report = service.run_startup_check().await.unwrap();
+        assert_eq!(commit_report.status, "updated");
+        assert!(commit_report.applied);
+        assert!(commit_report.notification_sent);
+        assert_eq!(commit_report.current_sha, "v0.2.25");
+        assert_eq!(
+            commit_report.commit_url,
+            "https://example.com/releases/v0.2.25"
+        );
+        assert_eq!(get_last_known_sha().as_deref(), Some("v0.2.25"));
+        assert_eq!(sentinel.load_state().status, SentinelStatus::Committed);
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_run_startup_check_rollback_does_not_redownload() {
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.set("XAVIER_UPDATE_MODE", "release");
+
+        // Bind a closed port so /health immediately fails
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        env.set("XAVIER_PORT", closed_port.to_string());
+
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+        let v1_bytes = b"good v0.2.24";
+        fs::write(slot_mgr.active_binary_path(), v1_bytes).unwrap();
+        slot_mgr.seed_active_slot_if_missing(None).unwrap();
+
+        let staged_v2 = slot_mgr.stage_binary(b"bad v0.2.25", None).unwrap();
+        slot_mgr.atomic_swap(&staged_v2, BinarySlot::SlotB).unwrap();
+
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: temp_dir.path().join("update_sentinel.json"),
+            health_gate_duration: Duration::from_millis(120),
+            poll_interval: Duration::from_millis(25),
+            max_consecutive_failures: 3,
+            quarantine_duration: Duration::from_secs(3600),
+        });
+        sentinel
+            .start_probation("v0.2.25", "0.2.24", "slot_b", "slot_a")
+            .unwrap();
+
+        // Point latest_release_url to an unreachable address; rollback must return early
+        // without falling through to run_silent_update_cycle() and re-downloading v0.2.25.
+        let service = AutoUpdateService::with_current_version("0.2.24")
+            .with_latest_release_url(format!("http://127.0.0.1:{}/unreachable", closed_port))
+            .with_resilience(slot_mgr.clone(), sentinel.clone());
+
+        let report = service.run_startup_check().await.unwrap();
+        assert_eq!(report.status, "rolled_back");
+        assert!(!report.applied);
+        assert!(!report.notification_sent);
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+        assert_eq!(sentinel.load_state().status, SentinelStatus::RolledBack);
     }
 }

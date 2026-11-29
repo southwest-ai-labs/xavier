@@ -142,18 +142,105 @@ impl SlotManager {
         &self.config.backup_file
     }
 
-    /// Detect which slot is currently active.
-    /// If symlink points to Slot B, returns Slot B; otherwise defaults to Slot A.
-    pub fn detect_active_slot(&self) -> Result<BinarySlot> {
-        if !self.config.active_bin.exists() {
-            return Ok(BinarySlot::SlotA);
+    /// Path to the persistent active slot marker file (`base_dir/active_slot`).
+    pub fn active_slot_marker(&self) -> PathBuf {
+        self.config.base_dir.join("active_slot")
+    }
+
+    fn read_active_slot_marker(&self) -> Option<BinarySlot> {
+        let content = fs::read_to_string(self.active_slot_marker()).ok()?;
+        match content.trim() {
+            "slot_a" => Some(BinarySlot::SlotA),
+            "slot_b" => Some(BinarySlot::SlotB),
+            _ => None,
+        }
+    }
+
+    fn write_active_slot_marker(&self, slot: BinarySlot) -> Result<()> {
+        fs::create_dir_all(&self.config.base_dir)?;
+        let tmp = self.active_slot_marker().with_extension("tmp");
+        fs::write(&tmp, slot.as_str())?;
+        fs::rename(&tmp, self.active_slot_marker())?;
+        Ok(())
+    }
+
+    /// Seed Slot A from the active binary before the first swap to Slot B.
+    ///
+    /// When `detect_active_slot()` returns `SlotA` (or the `active_slot` marker is absent)
+    /// and `slot_binary_path(SlotA)` does not exist yet, copies the running binary from:
+    /// 1. `source_override` (if `Some` and a regular file),
+    /// 2. `self.config.active_bin` (if a regular file), or
+    /// 3. `std::env::current_exe()` (if a regular file and `cfg!(not(test))`).
+    pub fn seed_active_slot_if_missing(
+        &self,
+        source_override: Option<&Path>,
+    ) -> Result<BinarySlot> {
+        self.ensure_dirs()?;
+        let active = self.detect_active_slot()?;
+        let marker_exists = self.active_slot_marker().exists();
+        let slot_a_bin = self.slot_binary_path(BinarySlot::SlotA);
+
+        if (active == BinarySlot::SlotA || !marker_exists) && !slot_a_bin.exists() {
+            let current_exe_opt = if cfg!(not(test)) {
+                std::env::current_exe().ok().filter(|p| is_regular_file(p))
+            } else {
+                None
+            };
+
+            let source: Option<PathBuf> = source_override
+                .filter(|p| is_regular_file(p))
+                .map(Path::to_path_buf)
+                .or_else(|| {
+                    is_regular_file(&self.config.active_bin).then(|| self.config.active_bin.clone())
+                })
+                .or(current_exe_opt);
+
+            if let Some(src) = source {
+                fs::copy(&src, &slot_a_bin).with_context(|| {
+                    format!(
+                        "Failed to seed Slot A binary from {:?} to {:?}",
+                        src, slot_a_bin
+                    )
+                })?;
+
+                #[cfg(unix)]
+                {
+                    let mut perms = fs::metadata(&slot_a_bin)?.permissions();
+                    perms.set_mode(0o755);
+                    fs::set_permissions(&slot_a_bin, perms)?;
+                }
+
+                info!("Seeded Slot A binary at {:?} from {:?}", slot_a_bin, src);
+            } else {
+                debug!(
+                    "No regular source binary available to seed Slot A at {:?}",
+                    slot_a_bin
+                );
+            }
         }
 
+        if !marker_exists {
+            self.write_active_slot_marker(active)?;
+        }
+
+        Ok(active)
+    }
+
+    /// Detect which slot is currently active.
+    /// Checks symlink target first, then the persistent `active_slot` marker, defaulting to Slot A.
+    pub fn detect_active_slot(&self) -> Result<BinarySlot> {
         if let Ok(target) = fs::read_link(&self.config.active_bin) {
             let target_str = target.to_string_lossy();
             if target_str.contains("slot_b") {
                 return Ok(BinarySlot::SlotB);
             }
+            if target_str.contains("slot_a") {
+                return Ok(BinarySlot::SlotA);
+            }
+        }
+
+        if let Some(marker_slot) = self.read_active_slot_marker() {
+            return Ok(marker_slot);
         }
 
         Ok(BinarySlot::SlotA)
@@ -348,22 +435,57 @@ impl SlotManager {
             SwapMode::Symlink => {
                 // Prepare .bak pointing to previous active target if exists
                 if self.config.active_bin.exists() {
+                    let _ = fs::remove_file(&self.config.backup_file);
                     if let Ok(prev_target) = fs::read_link(&self.config.active_bin) {
-                        let _ = fs::remove_file(&self.config.backup_file);
                         #[cfg(unix)]
                         let _ = std::os::unix::fs::symlink(&prev_target, &self.config.backup_file);
+                        #[cfg(not(unix))]
+                        {
+                            let _ = prev_target;
+                            fs::copy(&self.config.active_bin, &self.config.backup_file)
+                                .with_context(|| {
+                                    format!(
+                                        "Failed to copy active binary to backup {:?}",
+                                        self.config.backup_file
+                                    )
+                                })?;
+                        }
+                    } else {
+                        #[cfg(unix)]
+                        {
+                            let prev_slot =
+                                self.read_active_slot_marker().unwrap_or(BinarySlot::SlotA);
+                            let prev_slot_bin = self.slot_binary_path(prev_slot);
+                            if prev_slot_bin.exists() {
+                                let _ = std::os::unix::fs::symlink(
+                                    &prev_slot_bin,
+                                    &self.config.backup_file,
+                                );
+                            } else {
+                                let _ = fs::copy(&self.config.active_bin, &self.config.backup_file);
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            fs::copy(&self.config.active_bin, &self.config.backup_file)
+                                .with_context(|| {
+                                    format!(
+                                        "Failed to copy active binary to backup {:?}",
+                                        self.config.backup_file
+                                    )
+                                })?;
+                        }
                     }
                 }
 
-                // Create temporary symlink pointing to new slot
-                let tmp_link = self.config.base_dir.join(format!(
-                    "{}.tmp.{}",
-                    self.config.binary_name,
-                    jiff::Timestamp::now().as_nanosecond() as i64
-                ));
-
                 #[cfg(unix)]
                 {
+                    // Create temporary symlink pointing to new slot
+                    let tmp_link = self.config.base_dir.join(format!(
+                        "{}.tmp.{}",
+                        self.config.binary_name,
+                        jiff::Timestamp::now().as_nanosecond() as i64
+                    ));
                     std::os::unix::fs::symlink(&dest_slot_path, &tmp_link)
                         .with_context(|| format!("Failed to create symlink at {:?}", tmp_link))?;
                     // Atomic rename of symlink over active pointer
@@ -378,7 +500,12 @@ impl SlotManager {
                 #[cfg(not(unix))]
                 {
                     // Fallback on non-unix: copy
-                    let _ = fs::copy(&dest_slot_path, &self.config.active_bin);
+                    fs::copy(&dest_slot_path, &self.config.active_bin).with_context(|| {
+                        format!(
+                            "Failed to copy candidate slot binary {:?} to {:?}",
+                            dest_slot_path, self.config.active_bin
+                        )
+                    })?;
                 }
             }
             SwapMode::AtomicRename => {
@@ -399,6 +526,8 @@ impl SlotManager {
             }
         }
 
+        self.write_active_slot_marker(candidate_slot)?;
+
         info!(
             "Atomic swap completed: active pointer now targets {:?} ({:?})",
             dest_slot_path, candidate_slot
@@ -409,7 +538,7 @@ impl SlotManager {
 
     /// Revert active binary to backup slot or .bak file atomically.
     pub fn atomic_rollback(&self, target_slot: Option<BinarySlot>) -> Result<()> {
-        match self.config.swap_mode {
+        let reverted_slot = match self.config.swap_mode {
             SwapMode::Symlink => {
                 let target_path = if let Some(slot) = target_slot {
                     self.slot_binary_path(slot)
@@ -423,22 +552,39 @@ impl SlotManager {
                     return Err(anyhow!("No valid rollback target or backup file available"));
                 };
 
-                let tmp_link = self.config.base_dir.join(format!(
-                    "{}.rollback.tmp.{}",
-                    self.config.binary_name,
-                    jiff::Timestamp::now().as_nanosecond() as i64
-                ));
-
                 #[cfg(unix)]
                 {
+                    let tmp_link = self.config.base_dir.join(format!(
+                        "{}.rollback.tmp.{}",
+                        self.config.binary_name,
+                        jiff::Timestamp::now().as_nanosecond() as i64
+                    ));
                     std::os::unix::fs::symlink(&target_path, &tmp_link)?;
                     fs::rename(&tmp_link, &self.config.active_bin)?;
                 }
 
                 #[cfg(not(unix))]
                 {
-                    let _ = fs::copy(&target_path, &self.config.active_bin);
+                    fs::copy(&target_path, &self.config.active_bin).with_context(|| {
+                        format!(
+                            "Failed to copy rollback target {:?} to {:?}",
+                            target_path, self.config.active_bin
+                        )
+                    })?;
                 }
+
+                target_slot.unwrap_or_else(|| {
+                    let path_str = target_path.to_string_lossy();
+                    if path_str.contains("slot_b") {
+                        BinarySlot::SlotB
+                    } else if path_str.contains("slot_a") {
+                        BinarySlot::SlotA
+                    } else {
+                        self.read_active_slot_marker()
+                            .map(|s| s.other())
+                            .unwrap_or(BinarySlot::SlotA)
+                    }
+                })
             }
             SwapMode::AtomicRename => {
                 if !self.config.backup_file.exists() {
@@ -449,10 +595,107 @@ impl SlotManager {
                 }
                 // Atomically rename backup over active binary
                 fs::rename(&self.config.backup_file, &self.config.active_bin)?;
-            }
-        }
 
+                target_slot.unwrap_or_else(|| {
+                    self.read_active_slot_marker()
+                        .map(|s| s.other())
+                        .unwrap_or(BinarySlot::SlotA)
+                })
+            }
+        };
+
+        self.write_active_slot_marker(reverted_slot)?;
         warn!("Atomic rollback executed: reverted to previous binary/slot.");
         Ok(())
+    }
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fresh_install_seeds_slot_a_swaps_to_b_and_rolls_back() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+
+        // Fresh install: active binary exists as a regular file, no slots or marker yet.
+        let v1_bytes = b"#!/bin/sh\necho 'xavier v0.2.24'\n";
+        fs::write(slot_mgr.active_binary_path(), v1_bytes).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(
+            slot_mgr.active_binary_path(),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        assert!(!slot_mgr.slot_binary_path(BinarySlot::SlotA).exists());
+        assert!(!slot_mgr.active_slot_marker().exists());
+
+        // Seed Slot A before first swap.
+        let active = slot_mgr.seed_active_slot_if_missing(None).unwrap();
+        assert_eq!(active, BinarySlot::SlotA);
+        assert_eq!(
+            fs::read(slot_mgr.slot_binary_path(BinarySlot::SlotA)).unwrap(),
+            v1_bytes
+        );
+        assert_eq!(
+            fs::read_to_string(slot_mgr.active_slot_marker()).unwrap(),
+            "slot_a"
+        );
+        assert_eq!(slot_mgr.candidate_slot().unwrap(), BinarySlot::SlotB);
+
+        // Stage v2 and swap to Slot B.
+        let v2_bytes = b"#!/bin/sh\necho 'xavier v0.2.25'\n";
+        let staged = slot_mgr.stage_binary(v2_bytes, None).unwrap();
+        let cand_slot = slot_mgr.candidate_slot().unwrap();
+        slot_mgr.atomic_swap(&staged, cand_slot).unwrap();
+
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotB);
+        assert_eq!(
+            fs::read_to_string(slot_mgr.active_slot_marker()).unwrap(),
+            "slot_b"
+        );
+        assert_eq!(fs::read(slot_mgr.active_binary_path()).unwrap(), v2_bytes);
+
+        // Roll back cleanly to Slot A (both explicit Some(SlotA) and backup fallback).
+        slot_mgr.atomic_rollback(Some(BinarySlot::SlotA)).unwrap();
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+        assert_eq!(
+            fs::read_to_string(slot_mgr.active_slot_marker()).unwrap(),
+            "slot_a"
+        );
+        assert_eq!(fs::read(slot_mgr.active_binary_path()).unwrap(), v1_bytes);
+    }
+
+    #[test]
+    fn test_seed_active_slot_from_source_override() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+
+        let source_bin = temp_dir.path().join("external-xavier");
+        let source_bytes = b"#!/bin/sh\necho 'seeded from override'\n";
+        fs::write(&source_bin, source_bytes).unwrap();
+
+        let active = slot_mgr
+            .seed_active_slot_if_missing(Some(&source_bin))
+            .unwrap();
+        assert_eq!(active, BinarySlot::SlotA);
+        assert_eq!(
+            fs::read(slot_mgr.slot_binary_path(BinarySlot::SlotA)).unwrap(),
+            source_bytes
+        );
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(slot_mgr.slot_binary_path(BinarySlot::SlotA))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_ne!(mode & 0o111, 0, "Seeded Slot A binary must be executable");
+        }
     }
 }

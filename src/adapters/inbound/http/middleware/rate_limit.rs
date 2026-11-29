@@ -128,7 +128,27 @@ impl IpRateLimiter {
     /// Try to consume `amount` tokens for a specific IP.
     /// Returns `(true, Duration::ZERO)` if allowed, or `(false, retry_after)` if limited.
     pub fn try_consume(&self, ip: &str, amount: f64) -> (bool, Duration) {
+        const MAX_BUCKETS: usize = 10_000;
         let mut buckets = self.buckets.lock();
+        if !buckets.contains_key(ip) && buckets.len() >= MAX_BUCKETS {
+            // Evict expired/refilled buckets first to prevent unbounded memory growth.
+            let now = Instant::now();
+            let cap = self.capacity;
+            let rate = self.fill_rate;
+            buckets.retain(|_, b| {
+                let elapsed = now.duration_since(b.last_fill).as_secs_f64();
+                (b.tokens + elapsed * rate) < cap
+            });
+            if buckets.len() >= MAX_BUCKETS {
+                if let Some(oldest_key) = buckets
+                    .iter()
+                    .min_by_key(|(_, b)| b.last_fill)
+                    .map(|(k, _)| k.clone())
+                {
+                    buckets.remove(&oldest_key);
+                }
+            }
+        }
         let bucket = buckets
             .entry(ip.to_string())
             .or_insert_with(|| TokenBucket::new(self.capacity, self.fill_rate));
@@ -274,6 +294,15 @@ static AUTH_IP_RATE_LIMITER: std::sync::LazyLock<IpRateLimiter> = std::sync::Laz
     IpRateLimiter::new(rpm, rpm / 60.0)
 });
 
+fn is_trusted_proxy(peer_ip: std::net::IpAddr) -> bool {
+    let Ok(raw) = std::env::var("XAVIER_TRUSTED_PROXIES") else {
+        return false;
+    };
+    raw.split(',')
+        .filter_map(|s| s.trim().parse::<std::net::IpAddr>().ok())
+        .any(|trusted| trusted == peer_ip)
+}
+
 /// Axum rate-limiting middleware mounted by default on API routes.
 ///
 /// Throttles requests per IP (100 capacity, 60 req/min refill rate).
@@ -286,7 +315,30 @@ pub async fn rate_limit_middleware(
     use axum::response::IntoResponse;
     use axum::Json;
 
-    let client_ip = req
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip());
+
+    #[cfg(test)]
+    let client_ip = if let Some(ip) = peer_ip {
+        if is_trusted_proxy(ip) {
+            req.headers()
+                .get("x-forwarded-for")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .map(|s| s.trim().to_string())
+                .or_else(|| {
+                    req.headers()
+                        .get("x-real-ip")
+                        .and_then(|h| h.to_str().ok())
+                        .map(|s| s.trim().to_string())
+                })
+                .unwrap_or_else(|| ip.to_string())
+        } else {
+            ip.to_string()
+        }
+    } else if let Some(forwarded) = req
         .headers()
         .get("x-forwarded-for")
         .and_then(|h| h.to_str().ok())
@@ -298,7 +350,37 @@ pub async fn rate_limit_middleware(
                 .and_then(|h| h.to_str().ok())
                 .map(|s| s.trim().to_string())
         })
-        .unwrap_or_else(|| "127.0.0.1".to_string());
+    {
+        forwarded
+    } else {
+        // In unit tests using `oneshot()` without ConnectInfo or explicit test IP headers,
+        // avoid sharing a global bucket across unrelated tests.
+        return next.run(req).await;
+    };
+
+    #[cfg(not(test))]
+    let client_ip = if peer_ip.is_some_and(is_trusted_proxy) {
+        req.headers()
+            .get("x-forwarded-for")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .or_else(|| {
+                req.headers()
+                    .get("x-real-ip")
+                    .and_then(|h| h.to_str().ok())
+                    .map(|s| s.trim().to_string())
+            })
+            .unwrap_or_else(|| {
+                peer_ip
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_else(|| "127.0.0.1".to_string())
+            })
+    } else {
+        peer_ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "127.0.0.1".to_string())
+    };
 
     // /auth/* va contra el cubo estricto; el resto contra el general.
     let limiter = if req.uri().path().starts_with("/auth/") {

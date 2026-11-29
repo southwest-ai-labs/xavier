@@ -32,7 +32,7 @@ impl SqliteStore {
         // journal_mode returns a row, so read it instead of executing.
         conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))
             .map_err(db_err)?;
-        conn.execute_batch("PRAGMA foreign_keys=ON;")
+        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")
             .map_err(db_err)?;
         conn.execute_batch(DDL_V1).map_err(db_err)?;
         let has: Option<i64> = conn

@@ -1,4 +1,4 @@
-# Xavier - Windows Installer
+﻿# Xavier - Windows Installer
 # Ejecutar en PowerShell como Administrador o Usuario
 [CmdletBinding()]
 param(
@@ -58,29 +58,63 @@ try {
         try {
             if ($Version) {
                 $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-                $ApiUrl = "https://api.github.com/repos/iberi22/xavier/releases/tags/$Tag"
+                $ApiUrl = "https://api.github.com/repos/southwest-ai-labs/xavier/releases/tags/$Tag"
             } else {
-                $ApiUrl = "https://api.github.com/repos/iberi22/xavier/releases/latest"
+                $ApiUrl = "https://api.github.com/repos/southwest-ai-labs/xavier/releases/latest"
             }
 
             Write-Log "Consultando API de GitHub: $ApiUrl" "Gray"
             $Release = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers -ErrorAction Stop
-            $Asset = $Release.assets | Where-Object { $_.name -like "*x86_64-pc-windows-msvc.zip" -or $_.name -like "xavier-*.zip" } | Select-Object -First 1
+            $Asset = $Release.assets | Where-Object { $_.name -match '^xavier-v[^/]+-x86_64-pc-windows-msvc\.zip$' -or $_.name -eq 'xavier-x86_64-pc-windows-msvc.zip' } | Select-Object -First 1
 
             if ($Asset) {
                 $ZipUrl = $Asset.browser_download_url
                 Write-Log "Asset encontrado: $($Asset.name)" "Green"
             }
         } catch {
-            Write-Log "Aviso: No se pudo consultar la API de GitHub ($($_.Exception.Message)). Usando URL de descarga directa de fallback." "Yellow"
+            Write-Log "Aviso: No se pudo consultar la API de GitHub ($($_.Exception.Message)). Resolviendo descarga directa..." "Yellow"
         }
 
         if (-not $ZipUrl) {
             if ($Version) {
                 $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-                $ZipUrl = "https://github.com/iberi22/xavier/releases/download/$Tag/xavier-$Tag-x86_64-pc-windows-msvc.zip"
+                $ZipUrl = "https://github.com/southwest-ai-labs/xavier/releases/download/$Tag/xavier-$Tag-x86_64-pc-windows-msvc.zip"
             } else {
-                $ZipUrl = "https://github.com/iberi22/xavier/releases/latest/download/xavier-x86_64-pc-windows-msvc.zip"
+                $LatestTag = $null
+                try {
+                    $Req = [System.Net.HttpWebRequest]::Create("https://github.com/southwest-ai-labs/xavier/releases/latest")
+                    $Req.Method = "GET"
+                    $Req.AllowAutoRedirect = $false
+                    $Req.UserAgent = "Xavier-Installer"
+                    $Resp = $Req.GetResponse()
+                    try {
+                        $Location = $Resp.Headers["Location"]
+                    } finally {
+                        $Resp.Close()
+                    }
+                    if ($Location -and $Location -match '/releases/tag/([^/?#]+)') {
+                        $LatestTag = $Matches[1]
+                    }
+                } catch [System.Net.WebException] {
+                    $ErrResp = $_.Exception.Response
+                    if ($ErrResp) {
+                        $Location = $ErrResp.Headers["Location"]
+                        $ErrResp.Close()
+                        if ($Location -and $Location -match '/releases/tag/([^/?#]+)') {
+                            $LatestTag = $Matches[1]
+                        }
+                    }
+                } catch {
+                    # Fallback failed; handled below
+                }
+
+                if (-not $LatestTag) {
+                    Write-Log "ERROR CRÍTICO: No se pudo determinar el tag de la última release desde GitHub API ni mediante redirección de /releases/latest. Ejecuta el instalador indicando -Version (por ejemplo: -Version v0.2.25)." "Red"
+                    exit 2
+                }
+
+                Write-Log "Tag resuelto vía redirección /releases/latest: $LatestTag" "Gray"
+                $ZipUrl = "https://github.com/southwest-ai-labs/xavier/releases/download/$LatestTag/xavier-$LatestTag-x86_64-pc-windows-msvc.zip"
             }
         }
 
@@ -92,28 +126,36 @@ try {
             Write-Log "Descargando paquete desde: $ZipUrl" "Cyan"
             Invoke-WebRequest -Uri $ZipUrl -OutFile $TempZip -UseBasicParsing -Headers $Headers
 
-            # Verificación SHA-256 sidecar
+            # Verificación SHA-256 sidecar (fail-closed)
             $ShaUrl = "$ZipUrl.sha256"
+            Write-Log "Descargando checksum SHA-256: $ShaUrl" "Gray"
             try {
-                Write-Log "Descargando checksum SHA-256: $ShaUrl" "Gray"
-                Invoke-WebRequest -Uri $ShaUrl -OutFile $TempSha -UseBasicParsing -Headers $Headers -ErrorAction SilentlyContinue
-                if (Test-Path $TempSha) {
-                    $ExpectedRaw = (Get-Content $TempSha -Raw).Trim()
-                    $ExpectedHash = ($ExpectedRaw -split '\s+')[0].Trim().ToLower()
-                    $ActualHash = (Get-FileHash -Path $TempZip -Algorithm SHA256).Hash.ToLower()
-
-                    if ($ExpectedHash.Length -ge 64 -and $ActualHash -ne $ExpectedHash) {
-                        Write-Log "ERROR CRÍTICO: Discrepancia de integridad SHA-256." "Red"
-                        Write-Log "  Esperado: $ExpectedHash" "Red"
-                        Write-Log "  Obtenido: $ActualHash" "Red"
-                        exit 2
-                    } else {
-                        Write-Log "Integridad SHA-256 verificada con éxito: $ActualHash" "Green"
-                    }
-                }
+                Invoke-WebRequest -Uri $ShaUrl -OutFile $TempSha -UseBasicParsing -Headers $Headers -ErrorAction Stop
             } catch {
-                Write-Log "Aviso: No se pudo descargar archivo .sha256 ($($_.Exception.Message)). Continuando con validación local..." "Yellow"
+                Write-Log "ERROR CRÍTICO: No se pudo descargar el checksum SHA-256 ($($_.Exception.Message)). Abortando instalación por seguridad (fail-closed)." "Red"
+                exit 2
             }
+
+            if (-not (Test-Path $TempSha)) {
+                Write-Log "ERROR CRÍTICO: Archivo .sha256 faltante tras descarga. Abortando instalación." "Red"
+                exit 2
+            }
+
+            $ExpectedRaw = (Get-Content $TempSha -Raw).Trim()
+            $ExpectedHash = ($ExpectedRaw -split '\s+')[0].Trim().ToLower()
+            if ($ExpectedHash -notmatch '^[0-9a-f]{64}$') {
+                Write-Log "ERROR CRÍTICO: Formato de checksum SHA-256 inválido en $ShaUrl. Abortando instalación." "Red"
+                exit 2
+            }
+
+            $ActualHash = (Get-FileHash -Path $TempZip -Algorithm SHA256).Hash.ToLower()
+            if ($ActualHash -ne $ExpectedHash) {
+                Write-Log "ERROR CRÍTICO: Discrepancia de integridad SHA-256." "Red"
+                Write-Log "  Esperado: $ExpectedHash" "Red"
+                Write-Log "  Obtenido: $ActualHash" "Red"
+                exit 2
+            }
+            Write-Log "Integridad SHA-256 verificada con éxito: $ActualHash" "Green"
 
             Write-Log "Extrayendo archivos..." "Yellow"
             Expand-Archive -Path $TempZip -DestinationPath $TempExtract -Force
