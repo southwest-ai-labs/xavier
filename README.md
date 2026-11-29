@@ -158,49 +158,46 @@ xavier doctor
 Before committing changes or triggering releases, verify manifest version sync and readiness using the SWAL preflight runner:
 
 ```bash
-# Run preflight check using local repo path
-node ~/proyectosSWAL/periferia/swal-preflight/bin/swal-preflight.js check --cwd .
+# Run preflight check using a local or installed preflight runner
+npx @swal/preflight check --cwd .
 
-# Recommended shell alias
-alias swal-preflight="node $HOME/proyectosSWAL/periferia/swal-preflight/bin/swal-preflight.js"
-swal-preflight check --cwd .
-
-# npm i -g @swal/preflight # when published
+# Or install globally when published
+# npm i -g @swal/preflight
 ```
 
 ---
 
 ## 📦 Downloads
 
-Latest release: **[v0.2.21](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.21)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
+Latest release: **[v0.2.25](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
 
 ### Windows Installers & Packages
 | Type | Artifact | Description |
 |---|---|---|
-| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
-| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
-| **Portable (ZIP)** | [xavier-v0.2.21-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
+| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
+| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
+| **Portable (ZIP)** | [xavier-v0.2.25-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
 
 ### Linux & macOS Packages
 | OS | Arch | Artifact |
 |---|---|---|
-| Linux (Desktop) | x86_64 | [Xavier_0.2.21_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/Xavier_0.2.21_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/Xavier_0.2.21_amd64.deb) |
-| Linux (Server) | x86_64 | [xavier-server-v0.2.21-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-server-v0.2.21-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-server-0.2.21-1.x86_64.rpm) |
-| macOS | aarch64 | [xavier-v0.2.21-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-aarch64-apple-darwin.tar.gz) |
+| Linux (Desktop) | x86_64 | [Xavier_0.2.25_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.deb) |
+| Linux (Server) | x86_64 | [xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-0.2.25-1.x86_64.rpm) |
+| macOS | aarch64 | [xavier-v0.2.25-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-aarch64-apple-darwin.tar.gz) |
 
-Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.21).
+Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25).
 
 > **UI vs CLI**: Starting Xavier with `xavier http 8006` serves the visual Web Panel at **`http://localhost:8006`** (with Brain 2 Living Knowledge Dashboard, PureRAG, and memory explorer) and Model Context Protocol (MCP) server. To run purely in headless mode without UI assets, use `xavier http --no-ui`. For the interactive terminal monitor, run `xavier-tui`.
 
 ```bash
 # Linux example
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-x86_64-unknown-linux-gnu.tar.gz -o xavier.tar.gz
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-x86_64-unknown-linux-gnu.tar.gz.sha256 -o xavier.sha256
+curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz -o xavier.tar.gz
+curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256 -o xavier.sha256
 sha256sum -c xavier.sha256
 tar -xzf xavier.tar.gz && ./xavier --help
 ```
 
-Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.21` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
+Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.25` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
 
 ---
 
@@ -234,7 +231,7 @@ XAVIER_TOKEN=dummy docker compose up -d
 
 | Mode | How to run | URL | Notes |
 |---|---|---|---|
-| **Browser (prod)** | `xavier http` (serves `panel-ui/build`) | `http://localhost:8006/` and `/panel` | No Tauri, uses `VITE_XAVIER_API_TOKEN` + polling fallback |
+| **Browser (prod)** | `xavier http` (serves `panel-ui/build`) | `http://localhost:8006/` and `/panel` | No Tauri, authenticates via `/auth/*` session or operator `XAVIER_TOKEN` |
 | **Browser (dev)** | `pnpm --filter xavier-panel-ui dev` + `cargo run -- http` | `http://localhost:5173` (Vite) proxied to `:8006` | Hot-reload, use `XAVIER_TOKEN` |
 | **Tauri Desktop** | `pnpm --filter xavier-panel-ui tauri dev` | Native window | Requires `__TAURI_INTERNALS__` guard + dynamic `invoke`/`listen` |
 | **Custom panel path** | `XAVIER_PANEL_UI_DIR=/path/to/dist xavier http` | Same as browser | Priority: `XAVIER_PANEL_UI_DIR` → `<exe_dir>/panel-ui/build` → `<cwd>/panel-ui/build` → `CARGO_MANIFEST_DIR/panel-ui/build` (see `src/server/panel/assets.rs`) |
