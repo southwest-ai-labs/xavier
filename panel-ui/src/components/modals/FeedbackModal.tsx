@@ -1,6 +1,7 @@
 import { Check, Download, MessageSquare, Send, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import React, { useState } from "react";
+import type React from "react";
+import { useEffect, useId, useState } from "react";
 
 export interface FeedbackModalProps {
   isOpen: boolean;
@@ -8,9 +9,22 @@ export interface FeedbackModalProps {
 }
 
 export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
+  const titleId = useId();
+  const textareaId = useId();
   const [feedbackText, setFeedbackText] = useState("");
   const [category, setCategory] = useState<"bug" | "feature" | "general">("general");
   const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -18,7 +32,7 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
     e.preventDefault();
     if (!feedbackText.trim()) return;
 
-    // Persist locally in feedback history
+    // Persist locally in browser storage only (no remote telemetry endpoint)
     const existing = JSON.parse(localStorage.getItem("xavier_feedbacks") || "[]");
     existing.push({
       id: Date.now(),
@@ -28,12 +42,8 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
     });
     localStorage.setItem("xavier_feedbacks", JSON.stringify(existing));
 
+    setFeedbackText("");
     setSubmitted(true);
-    setTimeout(() => {
-      setSubmitted(false);
-      setFeedbackText("");
-      onClose();
-    }, 1200);
   };
 
   const handleExportDiagnostics = () => {
@@ -45,6 +55,7 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
       settings: localStorage.getItem("vite-ui-theme-settings"),
       chatPreferences: localStorage.getItem("xavier_chat_preferences"),
       workspaces: localStorage.getItem("xavier_workspaces"),
+      localFeedbacks: JSON.parse(localStorage.getItem("xavier_feedbacks") || "[]"),
     };
 
     const blob = new Blob([JSON.stringify(diagnostics, null, 2)], {
@@ -61,7 +72,10 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
   return (
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 dark:bg-black/70 backdrop-blur-sm">
-        <motion.div
+        <motion.section
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
           initial={{ opacity: 0, scale: 0.95, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -72,40 +86,69 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
           <div className="flex items-center justify-between pb-4 border-b border-gray-200 dark:border-white/[0.08]">
             <div className="flex items-center gap-2.5">
               <div className="p-2 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400">
-                <MessageSquare className="w-4 h-4" />
+                <MessageSquare className="w-4 h-4" aria-hidden="true" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white/95">Provide Feedback</h3>
-                <p className="text-xs text-gray-500 dark:text-white/45">Help us improve the Antigravity experience</p>
+                <h3 id={titleId} className="text-sm font-semibold text-gray-900 dark:text-white/95">
+                  Provide Feedback
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-white/45">
+                  Help us improve the Antigravity experience
+                </p>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="p-1 rounded-lg text-gray-400 hover:text-gray-900 dark:text-white/40 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-white/10 transition-colors"
+              className="p-1 rounded-lg text-gray-500 hover:text-gray-900 dark:text-white/50 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-white/10 transition-colors"
               aria-label="Close Feedback Dialog"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
           {/* Form Content */}
           {submitted ? (
-            <div className="py-12 flex flex-col items-center justify-center space-y-2 text-center">
-              <div className="w-10 h-10 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                <Check className="w-5 h-5" />
+            <div className="py-10 flex flex-col items-center justify-center space-y-3 text-center">
+              <div className="w-10 h-10 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+                <Check className="w-5 h-5" aria-hidden="true" />
               </div>
-              <h4 className="text-sm font-semibold text-gray-900 dark:text-white">Thank you for your feedback!</h4>
-              <p className="text-xs text-gray-500 dark:text-white/50">Your notes have been captured in telemetry.</p>
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+                Feedback saved locally
+              </h3>
+              <p className="text-xs text-gray-600 dark:text-white/60 max-w-sm">
+                Your note is stored in local browser storage. Export Diagnostics JSON to attach it to an issue.
+              </p>
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleExportDiagnostics}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-white/15 text-xs font-medium text-gray-700 dark:text-white/80 hover:bg-gray-100 dark:hover:bg-white/10 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  Export Diagnostics JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubmitted(false);
+                    onClose();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors"
+                >
+                  Done
+                </button>
+              </div>
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="py-4 space-y-4">
               {/* Category selector */}
-              <div className="flex gap-2">
+              <div className="flex gap-2" role="group" aria-label="Feedback category">
                 {(["general", "bug", "feature"] as const).map((cat) => (
                   <button
                     key={cat}
                     type="button"
+                    aria-pressed={category === cat}
                     onClick={() => setCategory(cat)}
                     className={`px-3 py-1 rounded-lg text-xs font-medium capitalize border transition-all ${
                       category === cat
@@ -120,12 +163,16 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
 
               {/* Text Area */}
               <div>
+                <label htmlFor={textareaId} className="sr-only">
+                  Feedback comments
+                </label>
                 <textarea
-                  aria-label="Feedback comments"
+                  id={textareaId}
                   value={feedbackText}
                   onChange={(e) => setFeedbackText(e.target.value)}
                   placeholder="Share details, observed anomalies, or ideas..."
                   rows={4}
+                  required
                   className="w-full bg-gray-50 dark:bg-[#181a1f] border border-gray-200 dark:border-white/10 rounded-xl p-3 text-xs text-gray-900 dark:text-white/90 placeholder-gray-400 dark:placeholder-white/30 focus:outline-none focus:border-blue-500/50 resize-none"
                 />
               </div>
@@ -135,9 +182,9 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
                 <button
                   type="button"
                   onClick={handleExportDiagnostics}
-                  className="inline-flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-900 dark:text-white/45 dark:hover:text-white/80 transition-colors"
+                  className="inline-flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-900 dark:text-white/55 dark:hover:text-white/85 transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   Export Diagnostics JSON
                 </button>
 
@@ -154,14 +201,14 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
                     disabled={!feedbackText.trim()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white transition-colors"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
                     Submit
                   </button>
                 </div>
               </div>
             </form>
           )}
-        </motion.div>
+        </motion.section>
       </div>
     </AnimatePresence>
   );

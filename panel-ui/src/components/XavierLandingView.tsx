@@ -1,5 +1,10 @@
 import React, { useState } from "react";
 import {
+  XAVIER_CLOUD_HOSTNAME,
+  XAVIER_CLOUD_URL,
+  XAVIER_GITHUB_URL,
+} from "../config/cloud";
+import {
   Shield,
   Terminal,
   Database,
@@ -38,7 +43,7 @@ export function XavierLandingView() {
   const [activeToolCategory, setActiveToolCategory] = useState<string>("all");
   const [isLangMenuOpen, setIsLangMenuOpen] = useState<boolean>(false);
 
-  const CLOUD_URL = "https://xavier-cloud.swal.network";
+  const CLOUD_URL = XAVIER_CLOUD_URL;
 
   const pipelineSteps = [
     {
@@ -140,6 +145,8 @@ export function XavierLandingView() {
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--surface-card,#131b2e)] hover:bg-[var(--surface-card)]/80 border border-[var(--border-subtle,#1e293b)] text-xs font-mono text-[var(--foreground)] transition-all"
                 title="Select language / Seleccionar idioma"
                 aria-label="Language selector"
+                aria-expanded={isLangMenuOpen}
+                aria-haspopup="menu"
               >
                 <Globe className="w-3.5 h-3.5 text-emerald-400" />
                 <span className="font-bold">{currentLangObj.native}</span>
@@ -625,7 +632,7 @@ export function XavierLandingView() {
                   <p className="text-xs font-sans text-[var(--foreground)]/70 mb-3">
                     {tool.description}
                   </p>
-                  <div className="p-2 rounded bg-black/40 border border-white/5 text-[10px] text-emerald-300 truncate font-mono">
+                  <div className="p-2 rounded bg-[var(--surface)] border border-[var(--border-subtle)] text-[10px] text-emerald-700 dark:text-emerald-300 truncate font-mono">
                     {tool.params}
                   </div>
                 </div>
@@ -641,27 +648,27 @@ export function XavierLandingView() {
               {t("tools.cliDesc")}
             </div>
 
-            <div className="p-6 rounded-2xl bg-black/70 border border-[var(--border-subtle,#1e293b)] font-mono text-xs space-y-4">
+            <div className="p-6 rounded-2xl bg-slate-900 dark:bg-black/70 border border-[var(--border-subtle,#1e293b)] font-mono text-xs space-y-4">
               <div>
-                <div className="text-[var(--foreground)]/50 mb-1"># Búsqueda semántica de memorias</div>
+                <div className="text-slate-400 mb-1"># Búsqueda semántica de memorias</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
                   xavier memory search --query "arquitectura de base de datos" --limit 5
                 </div>
               </div>
               <div>
-                <div className="text-[var(--foreground)]/50 mb-1"># Exploración de árbol AST y blast-radius</div>
+                <div className="text-slate-400 mb-1"># Exploración de árbol AST y blast-radius</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
                   xavier codegraph explore --symbol "UserAuth" --depth 2
                 </div>
               </div>
               <div>
-                <div className="text-[var(--foreground)]/50 mb-1"># Ejecución proxy RTK (ahorro de 60-90% de tokens en LLM)</div>
+                <div className="text-slate-400 mb-1"># Ejecución proxy RTK (ahorro de 60-90% de tokens en LLM)</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
                   xavier rtk-execution cargo test --package xavier-core
                 </div>
               </div>
               <div>
-                <div className="text-[var(--foreground)]/50 mb-1"># Estado de salud y engines activos</div>
+                <div className="text-slate-400 mb-1"># Estado de salud y engines activos</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
                   xavier health --format json
                 </div>
@@ -677,46 +684,51 @@ export function XavierLandingView() {
               {t("tools.restDesc")}
             </div>
 
-            <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle,#1e293b)]">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="REST API Endpoints"
+              className="overflow-x-auto rounded-xl border border-[var(--border-subtle,#1e293b)] focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
+            >
               <table className="w-full text-left font-mono text-xs">
-                <thead className="bg-[var(--surface-card,#131b2e)] border-b border-[var(--border-subtle,#1e293b)] text-[var(--foreground)]/70">
+                <thead className="bg-[var(--surface-card,#131b2e)] border-b border-[var(--border-subtle,#1e293b)] text-[var(--foreground)]/80">
                   <tr>
-                    <th className="p-3">Método</th>
-                    <th className="p-3">Endpoint (:8006)</th>
-                    <th className="p-3">Latencia</th>
-                    <th className="p-3">Descripción</th>
+                    <th scope="col" className="p-3">Método</th>
+                    <th scope="col" className="p-3">Endpoint (:8006)</th>
+                    <th scope="col" className="p-3">Latencia</th>
+                    <th scope="col" className="p-3">Descripción</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border-subtle,#1e293b)] bg-black/40">
+                <tbody className="divide-y divide-[var(--border-subtle,#1e293b)] bg-[var(--surface)]">
                   <tr>
-                    <td className="p-3 font-bold text-emerald-400">POST</td>
+                    <td className="p-3 font-bold text-emerald-700 dark:text-emerald-400">POST</td>
                     <td className="p-3 text-[var(--foreground)]">/v1/memories/search</td>
-                    <td className="p-3 text-cyan-400">&lt; 1ms</td>
-                    <td className="p-3 font-sans text-[var(--foreground)]/70">
+                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 1ms</td>
+                    <td className="p-3 font-sans text-[var(--foreground)]/80">
                       Búsqueda de similaridad coseno vectorial + BM25.
                     </td>
                   </tr>
                   <tr>
-                    <td className="p-3 font-bold text-cyan-400">GET</td>
+                    <td className="p-3 font-bold text-cyan-700 dark:text-cyan-400">GET</td>
                     <td className="p-3 text-[var(--foreground)]">/v1/sys/health</td>
-                    <td className="p-3 text-cyan-400">&lt; 0.5ms</td>
-                    <td className="p-3 font-sans text-[var(--foreground)]/70">
+                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 0.5ms</td>
+                    <td className="p-3 font-sans text-[var(--foreground)]/80">
                       Chequeo de estado de SQLite, sqlite-vec y uptime de daemon.
                     </td>
                   </tr>
                   <tr>
-                    <td className="p-3 font-bold text-emerald-400">POST</td>
+                    <td className="p-3 font-bold text-emerald-700 dark:text-emerald-400">POST</td>
                     <td className="p-3 text-[var(--foreground)]">/v1/context/search</td>
-                    <td className="p-3 text-cyan-400">&lt; 2ms</td>
-                    <td className="p-3 font-sans text-[var(--foreground)]/70">
+                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 2ms</td>
+                    <td className="p-3 font-sans text-[var(--foreground)]/80">
                       Inyección contextual multi-capa para agentes CLI.
                     </td>
                   </tr>
                   <tr>
-                    <td className="p-3 font-bold text-emerald-400">POST</td>
+                    <td className="p-3 font-bold text-emerald-700 dark:text-emerald-400">POST</td>
                     <td className="p-3 text-[var(--foreground)]">/v1/graph/query</td>
-                    <td className="p-3 text-cyan-400">&lt; 1.5ms</td>
-                    <td className="p-3 font-sans text-[var(--foreground)]/70">
+                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 1.5ms</td>
+                    <td className="p-3 font-sans text-[var(--foreground)]/80">
                       Consulta de relaciones semánticas y jerarquías AST.
                     </td>
                   </tr>
@@ -859,8 +871,8 @@ export function XavierLandingView() {
           <h2 className="text-2xl sm:text-3xl font-bold text-[var(--foreground)] mb-4">
             ¿Listo para orquestar tu nodo en la nube?
           </h2>
-          <p className="text-sm text-[var(--foreground)]/70 mb-8 max-w-xl mx-auto">
-            Inicia sesión en Xavier Cloud (<code className="text-emerald-300">xavier-cloud.swal.network</code>)
+          <p className="text-sm text-[var(--foreground)]/80 mb-8 max-w-xl mx-auto">
+            Inicia sesión en Xavier Cloud (<code className="text-emerald-700 dark:text-emerald-300">{XAVIER_CLOUD_HOSTNAME}</code>)
             para sincronizar chunks cifrados vía Shamir 2-de-3 y monitorear la salud de tus agentes.
           </p>
 
@@ -895,7 +907,7 @@ export function XavierLandingView() {
           <a href="https://swal.network" className="hover:text-cyan-400 transition-colors">
             swal.network
           </a>
-          <a href="https://github.com/southwest-ai-labs/xavier" className="hover:text-[var(--foreground)] dark:hover:text-white transition-colors">
+          <a href={XAVIER_GITHUB_URL} className="hover:text-[var(--foreground)] dark:hover:text-white transition-colors">
             GitHub
           </a>
         </div>

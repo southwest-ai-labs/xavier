@@ -10,7 +10,7 @@ import {
 	Zap,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNotificationStream } from "../hooks/useNotificationStream";
 
 export interface Notification {
@@ -172,7 +172,7 @@ const NotificationItem = React.memo(function NotificationItem({
 					type="button"
 					onClick={() => onRead(notif.id)}
 					aria-label="Mark as read"
-					className="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 text-[var(--foreground-muted)] hover:text-[var(--foreground)] cursor-pointer"
+					className="flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-0.5 text-[var(--foreground-muted)] hover:text-[var(--foreground)] cursor-pointer"
 				>
 					<X className="w-3 h-3" aria-hidden="true" />
 				</button>
@@ -201,6 +201,16 @@ export default React.memo(function NotificationsDropdown({
 
 	const [activeIsland, setActiveIsland] = useState<IslandId | "all">("all");
 	const isLoading = propIsLoading !== undefined ? propIsLoading : streamLoading;
+
+	useEffect(() => {
+		const handleKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				onClose();
+			}
+		};
+		window.addEventListener("keydown", handleKeyDown);
+		return () => window.removeEventListener("keydown", handleKeyDown);
+	}, [onClose]);
 
 	const filtered = useMemo(() => {
 		return activeIsland === "all"

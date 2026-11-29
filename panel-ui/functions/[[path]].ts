@@ -1,7 +1,8 @@
 /**
  * Cloudflare Pages Function: Same-Origin API Proxy
  *
- * Proxies API requests (/panel/api, /health, /v1, /auth, /api, /notifications, /maloca)
+ * Proxies API requests (/panel/api, /health, /v1, /auth, /api, /notifications, /maloca,
+ * /code, /memory, /provider, /xavier, /telecom, /metrics, /agents, /secrets, /plugins)
  * to the backend Xavier Cloud Worker (https://xaviercloud.swal.network or fallback workers.dev).
  * Upstream calls must carry the caller's own token from the request.
  */
@@ -23,10 +24,84 @@ const API_PREFIXES = [
   "/api",
   "/notifications",
   "/maloca",
+  "/code",
+  "/memory",
+  "/provider",
+  "/xavier",
+  "/telecom",
+  "/metrics",
+  "/agents",
+  "/secrets",
+  "/plugins",
 ];
 
 const DEFAULT_ORIGIN = "https://xaviercloud.swal.network";
 const FALLBACK_ORIGIN = "https://xaviercloud.iberi22.workers.dev";
+
+const TRUSTED_CORS_ORIGINS = new Set([
+  "https://xavier.swal.network",
+  "https://xaviercloud.swal.network",
+  "https://xavier-cloud.swal.network",
+  "https://xavier-panel.pages.dev",
+  "http://localhost:4174",
+  "http://127.0.0.1:4174",
+  "http://localhost:8006",
+  "http://127.0.0.1:8006",
+]);
+
+function isAllowedCorsOrigin(origin: string, pageOrigin: string): boolean {
+  if (!origin) return false;
+  if (origin === pageOrigin || TRUSTED_CORS_ORIGINS.has(origin)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname.endsWith(".xavier-panel.pages.dev")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeCorsResponse(
+  response: Response,
+  request: Request,
+  pageOrigin: string,
+): Response {
+  const headers = new Headers(response.headers);
+  const acao = headers.get("Access-Control-Allow-Origin");
+  const acac = headers.get("Access-Control-Allow-Credentials");
+  const requestOrigin = request.headers.get("Origin") || "";
+  const isCredentialed =
+    acac?.toLowerCase() === "true" ||
+    request.headers.has("Authorization") ||
+    request.headers.has("Cookie") ||
+    request.headers.has("X-Xavier-Token");
+
+  if (acao !== null) {
+    if (acao === "*") {
+      if (isCredentialed) {
+        headers.delete("Access-Control-Allow-Origin");
+        headers.delete("Access-Control-Allow-Credentials");
+      }
+    } else if (!isAllowedCorsOrigin(acao, pageOrigin)) {
+      headers.delete("Access-Control-Allow-Origin");
+      headers.delete("Access-Control-Allow-Credentials");
+    } else if (requestOrigin && acao === requestOrigin) {
+      headers.append("Vary", "Origin");
+    }
+  } else if (acac?.toLowerCase() === "true") {
+    headers.delete("Access-Control-Allow-Credentials");
+  }
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 export const onRequest = async (context: {
   request: Request;
@@ -147,7 +222,8 @@ export const onRequest = async (context: {
       init.duplex = "half";
     }
 
-    return fetch(targetUrl.toString(), init);
+    const res = await fetch(targetUrl.toString(), init);
+    return sanitizeCorsResponse(res, context.request, url.origin);
   };
 
   try {

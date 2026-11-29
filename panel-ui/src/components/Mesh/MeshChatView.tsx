@@ -291,6 +291,7 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       handleSend();
     }
   };
