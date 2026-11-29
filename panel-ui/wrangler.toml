@@ -3,10 +3,10 @@ compatibility_date = "2026-09-01"
 pages_build_output_dir = "dist"
 
 # Production & Subdomain bindings
-# Target URLs: https://xavier.swal.network / xavier-panel.pages.dev
-# Cloud Platform Gateway: https://xavier-cloud.swal.network
+# Target URLs: https://xavier.swal.network / https://xavier-cloud.swal.network / xavier-panel.pages.dev
+# Cloud API Worker Origin: https://xaviercloud.swal.network
 [vars]
 ENVIRONMENT = "production"
 DEFAULT_MEMORY_NAMESPACE = "swal/xavier/community"
-XAVIER_CLOUD_ENDPOINT = "https://xavier-cloud.swal.network"
+XAVIER_CLOUD_ENDPOINT = "https://xaviercloud.swal.network"
 

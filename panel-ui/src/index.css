@@ -6,6 +6,7 @@
 :root,
 .studio-dark,
 .dark:not(.studio-bone) {
+  color-scheme: dark;
   --background: #111215;
   --foreground: #e5e7eb;
   --foreground-muted: #8c909b;
@@ -21,6 +22,7 @@
 
 .studio-bone,
 .light {
+  color-scheme: light;
   --background: #f7f6f2;
   --foreground: #1c1c1f;
   --foreground-muted: #73716c;
@@ -35,6 +37,7 @@
 }
 
 .cyberpunk {
+  color-scheme: dark;
   --background: #050505;
   --foreground: #ffffff;
   --foreground-muted: #888888;
@@ -66,7 +69,6 @@
 body {
   background-color: var(--background, #111215);
   color: var(--foreground, #e5e7eb);
-  overflow: hidden;
 }
 
 .glass {
@@ -167,33 +169,50 @@ body {
 }
 
 /* Custom Scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 10px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
+:root {
+  --scrollbar-thumb: light-dark(rgba(0, 0, 0, 0.2), rgba(255, 255, 255, 0.16));
+  --scrollbar-track: transparent;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
 }
 
-.studio-bone ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.15);
-}
-.studio-bone ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.3);
+.cyberpunk {
+  --scrollbar-thumb: rgba(57, 255, 20, 0.25);
 }
 
-.cyberpunk ::-webkit-scrollbar-thumb {
-  background: rgba(57, 255, 20, 0.2);
-}
-.cyberpunk ::-webkit-scrollbar-thumb:hover {
-  background: rgba(57, 255, 20, 0.45);
+@supports not (scrollbar-color: auto) {
+  :root {
+    scrollbar-width: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.25);
+  }
+
+  .studio-bone ::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.15);
+  }
+  .studio-bone ::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.3);
+  }
+
+  .cyberpunk ::-webkit-scrollbar-thumb {
+    background: rgba(57, 255, 20, 0.2);
+  }
+  .cyberpunk ::-webkit-scrollbar-thumb:hover {
+    background: rgba(57, 255, 20, 0.45);
+  }
 }
 
 @keyframes audioBar {

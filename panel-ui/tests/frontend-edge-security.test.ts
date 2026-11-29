@@ -99,6 +99,126 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
       const calledUrl = mockFetch.mock.calls[0][0];
       expect(calledUrl).toContain("https://custom-cloud.swal.network/panel/api/status");
     });
+
+    it.each([
+      "/code/search",
+      "/memory/query",
+      "/provider/list",
+      "/xavier/status",
+      "/telecom/peers",
+      "/metrics/summary",
+      "/agents/active",
+      "/secrets/status",
+      "/plugins/installed",
+    ])("proxies %s to the upstream worker instead of calling next()", async (pathname) => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      );
+      vi.stubGlobal("fetch", mockFetch);
+      const next = vi.fn();
+
+      const request = new Request(`https://xavier.swal.network${pathname}`, {
+        method: "GET",
+      });
+
+      const response = await onRequest({
+        request,
+        env: { XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+        next,
+      });
+
+      expect(next).not.toHaveBeenCalled();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][0]).toBe(
+        `https://xaviercloud.swal.network${pathname}`,
+      );
+      expect(response.status).toBe(200);
+    });
+
+    it("strips untrusted Access-Control-Allow-Origin and credentials headers", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "Access-Control-Allow-Origin": "https://evil.attacker.example",
+            "Access-Control-Allow-Credentials": "true",
+          },
+        }),
+      );
+      vi.stubGlobal("fetch", mockFetch);
+
+      const request = new Request("https://xavier.swal.network/api/v1/status", {
+        method: "GET",
+        headers: { Origin: "https://evil.attacker.example" },
+      });
+
+      const response = await onRequest({
+        request,
+        env: { XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+        next: vi.fn(),
+      });
+
+      expect(response.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      expect(response.headers.get("Access-Control-Allow-Credentials")).toBeNull();
+    });
+
+    it("strips wildcard Access-Control-Allow-Origin on credentialed routes", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Credentials": "true",
+          },
+        }),
+      );
+      vi.stubGlobal("fetch", mockFetch);
+
+      const request = new Request("https://xavier.swal.network/memory/list", {
+        method: "GET",
+        headers: { Authorization: "Bearer secret-token" },
+      });
+
+      const response = await onRequest({
+        request,
+        env: { XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+        next: vi.fn(),
+      });
+
+      expect(response.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      expect(response.headers.get("Access-Control-Allow-Credentials")).toBeNull();
+    });
+
+    it("preserves trusted Access-Control-Allow-Origin headers", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "Access-Control-Allow-Origin": "https://xavier.swal.network",
+            "Access-Control-Allow-Credentials": "true",
+          },
+        }),
+      );
+      vi.stubGlobal("fetch", mockFetch);
+
+      const request = new Request("https://xavier.swal.network/memory/list", {
+        method: "GET",
+        headers: { Origin: "https://xavier.swal.network" },
+      });
+
+      const response = await onRequest({
+        request,
+        env: { XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+        next: vi.fn(),
+      });
+
+      expect(response.headers.get("Access-Control-Allow-Origin")).toBe(
+        "https://xavier.swal.network",
+      );
+      expect(response.headers.get("Access-Control-Allow-Credentials")).toBe(
+        "true",
+      );
+    });
   });
 
   describe("AuthProvider URL hash verification (src/auth/AuthProvider.tsx)", () => {
@@ -157,6 +277,62 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
       expect(state.isAuthenticated).toBe(true);
       expect(state.user?.email).toBe("verified@swal.network");
       expect(state.user?.role).toBe("operator");
+    });
+
+    it("[C-1] setSession does not synchronously authenticate or fabricate admin without /auth/status 200", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }),
+      );
+      vi.stubGlobal("fetch", mockFetch);
+      sessionStorage.clear();
+      localStorage.clear();
+      useAuthStore.setState({
+        user: null,
+        token: null,
+        accessToken: null,
+        refreshToken: null,
+        isAuthenticated: false,
+      });
+
+      useAuthStore.getState().setSession("attacker_forged_token", "attacker@evil.com", "evil");
+
+      // Immediately after synchronous call: MUST still be unauthenticated
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useAuthStore.getState().user).toBeNull();
+      expect(sessionStorage.getItem("xavier.rt")).toBeNull();
+
+      await vi.waitFor(() => {
+        expect(mockFetch).toHaveBeenCalled();
+      });
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useAuthStore.getState().user).toBeNull();
+    });
+
+    it("[C-1] refreshSession never trusts xavier_desktop_token or __TAURI_INTERNALS__ with synthetic admin role when backend rejects", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }),
+      );
+      vi.stubGlobal("fetch", mockFetch);
+      localStorage.setItem("xavier_desktop_token", "forged-desktop-token");
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      useAuthStore.setState({
+        user: null,
+        token: null,
+        accessToken: null,
+        refreshToken: null,
+        isAuthenticated: false,
+      });
+
+      try {
+        await useAuthStore.getState().refreshSession();
+        const state = useAuthStore.getState();
+        expect(state.isAuthenticated).toBe(false);
+        expect(state.user).toBeNull();
+        expect(localStorage.getItem("xavier_desktop_token")).toBeNull();
+      } finally {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+        localStorage.removeItem("xavier_desktop_token");
+      }
     });
   });
 });

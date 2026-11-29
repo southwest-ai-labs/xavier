@@ -9,7 +9,7 @@ const xavierTarget =
 
 const cargoContent = (() => {
   try {
-    return fs.readFileSync(path.resolve(__dirname, "../Cargo.toml"), "utf8");
+    return fs.readFileSync(path.resolve(import.meta.dirname, "../Cargo.toml"), "utf8");
   } catch {
     try {
       return fs.readFileSync("../../Cargo.toml", "utf8");
@@ -88,17 +88,17 @@ export default defineConfig(({ command }) => {
     plugins: [tailwindcss(), react()],
     resolve: {
       alias: {
-        zustand: path.resolve(__dirname, "./node_modules/zustand"),
+        zustand: path.resolve(import.meta.dirname, "./node_modules/zustand"),
         "zustand/react/shallow": path.resolve(
-          __dirname,
+          import.meta.dirname,
           "./node_modules/zustand/react/shallow.js",
         ),
         "@swal/maloca-wasm/main": path.resolve(
-          __dirname,
+          import.meta.dirname,
           "../../maloca/packages/maloca-wasm/main.js",
         ),
         "@swal/maloca-wasm": path.resolve(
-          __dirname,
+          import.meta.dirname,
           "../../maloca/packages/maloca-wasm",
         ),
       },
