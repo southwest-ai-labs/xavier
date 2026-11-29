@@ -75,6 +75,7 @@ async fn headless_supported_tool_does_not_return_501() {
     let _env_flags = RestoreEnv::set_str(&[
         ("XAVIER_HEADLESS", "true"),
         ("XAVIER_CODE_GRAPH_DB_PATH", db_path.to_str().unwrap()),
+        ("XAVIER_SWAL_WORKSPACE", temp.path().to_str().unwrap()),
     ]);
 
     let t = test_app().await;

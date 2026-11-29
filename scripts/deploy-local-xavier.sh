@@ -185,7 +185,7 @@ for i in $(seq 1 100); do
             IMPROVEMENTS="• ${COMMIT_TITLE}\n"
         fi
 
-        DOC_URL="https://github.com/iberi22/xavier/commit/${FULL_SHA}"
+        DOC_URL="https://github.com/southwest-ai-labs/xavier/commit/${FULL_SHA}"
         NOTIF_TITLE="Xavier Actualizado (${SHORT_SHA})"
         NOTIF_BODY="Mejoras aplicadas:\n${IMPROVEMENTS}\nDocs / Detalles:\n${DOC_URL}"
         TOAST_BODY="Mejoras aplicadas:\n${TOAST_IMPROVEMENTS}\nDetalles:\n${DOC_URL}"

@@ -3,7 +3,7 @@ services:
     image: ollama/ollama:latest
     container_name: xavier-ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_models:/root/.ollama
     restart: unless-stopped
@@ -44,7 +44,7 @@ services:
     container_name: xavier-local
     restart: unless-stopped
     ports:
-      - "8006:8006"
+      - "127.0.0.1:8006:8006"
     depends_on:
       ollama:
         condition: service_healthy
@@ -56,7 +56,7 @@ services:
       - XAVIER_LOCAL_LLM_URL=http://ollama:11434/v1
       - XAVIER_LOCAL_LLM_MODEL=${XAVIER_LOCAL_LLM_MODEL:?set XAVIER_LOCAL_LLM_MODEL}
       - XAVIER_EMBEDDING_PROVIDER_MODE=local
-      - XAVIER_EMBEDDING_URL=http://ollama:11434/api/embeddings
+      - XAVIER_EMBEDDING_URL=http://ollama:11434/api/embed
       - XAVIER_EMBEDDING_MODEL=embeddinggemma
       - XAVIER_HOST=0.0.0.0
       - XAVIER_PORT=8006

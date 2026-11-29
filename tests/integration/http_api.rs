@@ -297,7 +297,29 @@ async fn test_agent_unregister_missing() {
 // ─── Verify/Save Endpoint (without env vars → graceful error) ─────────────
 
 #[tokio::test]
+#[serial_test::serial]
 async fn test_verify_save_without_env_vars() {
+    struct ClearVerifyEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for ClearVerifyEnv {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+    let saved = ["XAVIER_TOKEN", "XAVIER_AUTH_TOKEN", "XAVIER_URL"]
+        .into_iter()
+        .map(|k| {
+            let prev = std::env::var_os(k);
+            std::env::remove_var(k);
+            (k, prev)
+        })
+        .collect();
+    let _clear_env = ClearVerifyEnv(saved);
+
     let server = spawn_test_server().await;
 
     let response = server

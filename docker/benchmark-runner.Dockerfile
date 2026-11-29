@@ -11,5 +11,11 @@ WORKDIR /workspace
 
 COPY scripts/benchmarks /workspace/scripts/benchmarks
 
+RUN groupadd --system benchmark \
+    && useradd --system --gid benchmark --create-home benchmark \
+    && chown -R benchmark:benchmark /workspace
+
+USER benchmark
+
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1

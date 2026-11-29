@@ -74,7 +74,11 @@ async fn test_e2e_multi_node_memory_flow_via_mesh() {
 
     let store_b: std::sync::Arc<dyn xavier::memory::MemoryStore> =
         std::sync::Arc::new(xavier::memory::store::InMemoryMemoryStore::default());
-    let transport_a = IrohTransport::new(identity_a.clone(), store_a).localhost_only();
+    let transport_a = IrohTransport::new_direct(
+        identity_a.clone(),
+        store_a.clone(),
+        [identity_b.node_id.clone()],
+    );
     let transport_b = IrohTransport::new(identity_b.clone(), store_b).localhost_only();
 
     // Spawn accept loop for Node A through the real seam and dial the
@@ -85,7 +89,7 @@ async fn test_e2e_multi_node_memory_flow_via_mesh() {
         .await
         .expect("Node A iroh direct addr");
 
-    // 3. Node B performs handshake with Node A over QUIC using real seam behavior
+    // 3. Node B performs signed handshake with Node A over QUIC using real seam behavior
     let handshake_resp = transport_b
         .handshake_addr(addr_a.clone(), None)
         .await
@@ -94,22 +98,40 @@ async fn test_e2e_multi_node_memory_flow_via_mesh() {
     assert!(handshake_resp.accepted);
     assert_eq!(handshake_resp.node_id, identity_a.node_id);
 
-    // 4. Node B fetches manifest from Node A via fetch_manifest_addr
-    let manifest = transport_b
-        .fetch_manifest_addr(addr_a, "token")
-        .await
-        .expect("fetch_manifest_addr B -> A");
+    // 4. Unauthenticated legacy manifest probe must fail closed over Iroh accept loop
+    let manifest_err = transport_b
+        .fetch_manifest_addr(addr_a.clone(), "token")
+        .await;
+    assert!(
+        manifest_err.is_err(),
+        "unauthenticated fetch_manifest_addr must fail closed"
+    );
 
-    assert_eq!(manifest.node_id, identity_a.node_id);
-    assert_eq!(
-        manifest.chunks.len(),
-        1,
-        "expected seeded record hash chunk"
-    );
-    assert_eq!(
-        manifest.chunks[0].hash, test_record_hash,
-        "expected exact record hash match"
-    );
+    // 5. Authenticated sealed MemorySync B -> A lands in MESH_SYNC_DEFAULT_WORKSPACE
+    let payload = xavier::mesh::private_mesh::PrivateSyncPayload {
+        memories: vec![xavier::mesh::private_mesh::PrivateMemoryDelta {
+            path: "from_b/memo.md".to_string(),
+            content: format!("sealed flow hash={test_record_hash}"),
+            metadata: serde_json::json!({}),
+            created_at: jiff::Timestamp::now().as_second(),
+        }],
+        vectors: vec![],
+        snapshots: vec![],
+    };
+    let ack = transport_b
+        .send_memory_sync(addr_a, &identity_a.public_key, &payload)
+        .await
+        .expect("authenticated send_memory_sync B -> A");
+    assert!(ack.accepted, "MemorySync must be accepted: {:?}", ack);
+    let synced = store_a
+        .get(
+            xavier::mesh::private_mesh::MESH_SYNC_DEFAULT_WORKSPACE,
+            "from_b/memo.md",
+        )
+        .await
+        .expect("read store_a")
+        .expect("synced record must persist in store_a");
+    assert!(synced.content.contains(&test_record_hash));
 
     // Abort background tasks
     handle_a.abort();

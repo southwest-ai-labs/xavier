@@ -88,14 +88,42 @@ fn build_backend(isolated_service: Option<&str>) -> Option<VaultBackend> {
                     hasher.update(service.as_bytes());
                     hasher.update(b"|");
                 }
-                hasher.update(mkm.vault_key().unwrap_or([0u8; 32]));
+                #[cfg(not(test))]
+                let raw_vault_key = match mkm.vault_key() {
+                    Ok(k) => k,
+                    Err(e) => {
+                        tracing::warn!("HardwareVault: failed to derive vault key: {e}");
+                        return None;
+                    }
+                };
+                #[cfg(test)]
+                let raw_vault_key = mkm.vault_key().unwrap_or([0xA5u8; 32]);
+                hasher.update(raw_vault_key);
                 hasher.finalize().into()
             };
             Some(VaultBackend { vault_key })
         }
         Err(e) => {
             tracing::warn!("HardwareVault: master key init failed: {e}");
-            None
+            #[cfg(not(test))]
+            {
+                None
+            }
+            #[cfg(test)]
+            {
+                use sha2::{Digest, Sha256};
+                let mut hasher = Sha256::new();
+                hasher.update(b"xavier-hardware-vault-fallback-v1");
+                if let Some(service) = isolated_service {
+                    hasher.update(b"|namespace|");
+                    hasher.update(service.as_bytes());
+                    hasher.update(b"|");
+                }
+                hasher.update([0xA5u8; 32]);
+                Some(VaultBackend {
+                    vault_key: hasher.finalize().into(),
+                })
+            }
         }
     }
 }
@@ -303,7 +331,24 @@ impl HardwareVault {
         Ok(self.backend()?.vault_key)
     }
 
+    fn validate_vault_key(key: &str) -> SecretResult<()> {
+        if key.is_empty()
+            || key == "."
+            || key == ".."
+            || key.contains('/')
+            || key.contains('\\')
+            || key.contains("..")
+            || key.contains('\0')
+        {
+            return Err(SecretError::ProviderError(format!(
+                "Invalid secret key '{key}': path traversal / separators not allowed"
+            )));
+        }
+        Ok(())
+    }
+
     fn try_fallback_store(&self, key: &str, value: &str) -> SecretResult<()> {
+        Self::validate_vault_key(key)?;
         let storage_dir = self.storage_dir()?;
         ensure_private_dir(&storage_dir)
             .map_err(|e| SecretError::ProviderError(format!("Cannot create dir: {e}")))?;
@@ -319,6 +364,7 @@ impl HardwareVault {
     }
 
     fn try_fallback_get(&self, key: &str) -> SecretResult<String> {
+        Self::validate_vault_key(key)?;
         let storage_dir = self.storage_dir()?;
         let path = storage_dir.join(format!("{}.enc", key));
         if !path.exists() {
@@ -339,6 +385,7 @@ impl HardwareVault {
     }
 
     fn try_fallback_delete(&self, key: &str) -> SecretResult<()> {
+        Self::validate_vault_key(key)?;
         let storage_dir = self.storage_dir()?;
         let path = storage_dir.join(format!("{}.enc", key));
         if path.exists() {

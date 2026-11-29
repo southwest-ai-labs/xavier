@@ -230,6 +230,26 @@ async fn test_mesh_handshake_and_sync() {
     )
     .unwrap();
 
+    // Role::Viewer cannot push chunks (`Permission::Write` required).
+    let viewer_denied = transport_a
+        .push_chunks(&peer_b, &token_b, &[(hash_a.clone(), chunk_data_a.clone())])
+        .await;
+    assert!(viewer_denied.is_err(), "Viewer role must not push chunks");
+
+    // Promote Node A to Editor (`Permission::Write`) and verify push succeeds.
+    acl_b
+        .set_entry(
+            identity_a.node_id.clone(),
+            xavier::mesh::NodeAclEntry {
+                role: Role::Editor,
+                clearance: ClearanceLevel::TopSecret,
+                namespaces: None,
+                namespace_acl: None,
+                public_key_hex: xavier::crypto::hex_encode(&identity_a.public_key),
+            },
+        )
+        .unwrap();
+
     let pushed = transport_a
         .push_chunks(&peer_b, &token_b, &[(hash_a.clone(), chunk_data_a)])
         .await

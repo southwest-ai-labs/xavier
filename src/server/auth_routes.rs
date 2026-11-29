@@ -28,13 +28,28 @@ pub struct GoogleOAuthConfig {
 }
 
 impl GoogleOAuthConfig {
-    /// Loads OAuth configuration from environment variables with safe defaults for development.
+    /// Loads OAuth configuration from environment variables.
+    /// Development fallback credentials are only enabled in tests or when `XAVIER_DEV_MODE` is set.
     pub fn from_env() -> Self {
-        let client_id = std::env::var("GOOGLE_OAUTH_CLIENT_ID")
-            .unwrap_or_else(|_| "dev-google-client-id".to_string());
-        // TODO: Read client_secret from Clavis vault in production instead of environment variable.
-        let client_secret = std::env::var("GOOGLE_OAUTH_CLIENT_SECRET")
-            .unwrap_or_else(|_| "dev-google-client-secret".to_string());
+        let allow_dev_defaults = cfg!(test)
+            || std::env::var("XAVIER_DEV_MODE")
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+                .unwrap_or(false);
+
+        let client_id = std::env::var("GOOGLE_OAUTH_CLIENT_ID").unwrap_or_else(|_| {
+            if allow_dev_defaults {
+                "dev-google-client-id".to_string()
+            } else {
+                String::new()
+            }
+        });
+        let client_secret = std::env::var("GOOGLE_OAUTH_CLIENT_SECRET").unwrap_or_else(|_| {
+            if allow_dev_defaults {
+                "dev-google-client-secret".to_string()
+            } else {
+                String::new()
+            }
+        });
         let redirect_uri = std::env::var("GOOGLE_OAUTH_REDIRECT_URI")
             .unwrap_or_else(|_| "http://localhost:8006/auth/google/callback".to_string());
 

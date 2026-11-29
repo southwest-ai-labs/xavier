@@ -106,6 +106,7 @@ impl CollectionStore {
         let manager = SqliteConnectionManager::file(db_path).with_init(|conn| {
             conn.execute_batch(
                 "PRAGMA journal_mode=WAL;\
+                     PRAGMA busy_timeout=5000;\
                      PRAGMA synchronous=NORMAL;\
                      PRAGMA foreign_keys=ON;\
                      PRAGMA temp_store=MEMORY;",

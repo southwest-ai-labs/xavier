@@ -138,7 +138,9 @@ impl MarketStore {
         config: MarketConfig,
         audit: AuditChain,
     ) -> Result<Self, MarketError> {
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
+        )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(MarketError::SchemaTooNew(version));

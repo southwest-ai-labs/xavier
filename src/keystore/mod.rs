@@ -322,18 +322,15 @@ impl MasterKeyManager {
         host_name: &str,
         machine_material: &str,
     ) -> [u8; WRAPPING_KEY_LEN] {
-        let mut hasher = Sha256::default();
-        use sha2::Digest;
-        hasher.update(WRAPPING_KEY_DOMAIN_V2);
-        hasher.update([0u8]);
-        hasher.update(host_name.as_bytes());
-        hasher.update([0u8]);
-        hasher.update(machine_material.as_bytes());
-        hasher.update([0u8]);
-        hasher.update(FALLBACK_SALT_V2);
+        let mut ikm = Vec::with_capacity(host_name.len() + machine_material.len() + 2);
+        ikm.extend_from_slice(host_name.as_bytes());
+        ikm.push(0u8);
+        ikm.extend_from_slice(machine_material.as_bytes());
 
+        let hkdf = Hkdf::<Sha256>::new(Some(FALLBACK_SALT_V2), &ikm);
         let mut key = [0u8; WRAPPING_KEY_LEN];
-        key.copy_from_slice(&hasher.finalize());
+        hkdf.expand(WRAPPING_KEY_DOMAIN_V2, &mut key)
+            .expect("WRAPPING_KEY_LEN is valid for HKDF-SHA256");
         key
     }
 

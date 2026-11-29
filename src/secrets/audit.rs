@@ -205,14 +205,16 @@ impl AuditLogger for QmdAuditLogger {
         let session_token = session_token.to_string();
         let now = Timestamp::now().to_string();
         tokio::spawn(async move {
-            let _ = ConnectionManager::global().with_conn(&project_id, move |conn| {
+            if let Err(e) = ConnectionManager::global().with_conn(&project_id, move |conn| {
                 conn.execute(
                     "INSERT INTO secret_audit_logs (timestamp, event_type, agent_id, session_token, secret_id, reason)
                      VALUES (?, ?, ?, ?, ?, ?)",
                     params![now, "LEND", agent_id, session_token, secret_id, format!("TTL: {}s", ttl_secs)],
                 )?;
                 Ok(())
-            }).await;
+            }).await {
+                tracing::warn!("QmdAuditLogger: failed to persist LEND audit log: {}", e);
+            }
         });
     }
 
@@ -223,14 +225,16 @@ impl AuditLogger for QmdAuditLogger {
         let reason = reason.to_string();
         let now = Timestamp::now().to_string();
         tokio::spawn(async move {
-            let _ = ConnectionManager::global().with_conn(&project_id, move |conn| {
+            if let Err(e) = ConnectionManager::global().with_conn(&project_id, move |conn| {
                 conn.execute(
                     "INSERT INTO secret_audit_logs (timestamp, event_type, agent_id, session_token, reason)
                      VALUES (?, ?, ?, ?, ?)",
                     params![now, "REVOKE", agent_id, session_token, reason],
                 )?;
                 Ok(())
-            }).await;
+            }).await {
+                tracing::warn!("QmdAuditLogger: failed to persist REVOKE audit log: {}", e);
+            }
         });
     }
 
@@ -241,14 +245,16 @@ impl AuditLogger for QmdAuditLogger {
         let reason = endpoint.to_string();
         let now = Timestamp::now().to_string();
         tokio::spawn(async move {
-            let _ = ConnectionManager::global().with_conn(&project_id, move |conn| {
+            if let Err(e) = ConnectionManager::global().with_conn(&project_id, move |conn| {
                 conn.execute(
                     "INSERT INTO secret_audit_logs (timestamp, event_type, agent_id, session_token, reason)
                      VALUES (?, ?, ?, ?, ?)",
                     params![now, "PROXY_USE", agent_id, session_token, reason],
                 )?;
                 Ok(())
-            }).await;
+            }).await {
+                tracing::warn!("QmdAuditLogger: failed to persist PROXY_USE audit log: {}", e);
+            }
         });
     }
 }

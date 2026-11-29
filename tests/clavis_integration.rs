@@ -169,7 +169,8 @@ async fn test_clavis_proxy_integration() -> Result<()> {
     let rate_manager = Arc::new(xavier::agents::rate_limit::RateLimitManager::new());
     let prompt_cache = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
     let proxy =
-        xavier::app::proxy_use_case::ProxyUseCase::new(rate_manager.clone(), prompt_cache.clone());
+        xavier::app::proxy_use_case::ProxyUseCase::new(rate_manager.clone(), prompt_cache.clone())
+            .with_loopback_egress(true);
 
     let req = xavier::domain::proxy::GenericProxyRequest {
         url: format!("{}{}", server.url(), "/test-endpoint"),

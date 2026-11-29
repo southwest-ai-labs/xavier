@@ -71,6 +71,16 @@ pub async fn add_peer_handler(Json(payload): Json<AddPeerRequest>) -> impl IntoR
         }
     };
 
+    if let Err(msg) =
+        xavier::adapters::inbound::http::handlers::sync::validate_peer_url(&payload.endpoint_url)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response();
+    }
+
     let mut registry = match PeerRegistry::load() {
         Ok(r) => r,
         Err(e) => {
@@ -257,6 +267,11 @@ pub async fn generate_pairing_code_handler(
         endpoint.to_string(),
         xavier::crypto::hex_encode(&identity.public_key),
     );
+
+    let now = jiff::Timestamp::now().as_second().max(0) as u64;
+    if let Ok(mut secret_registry) = xavier::mesh::pairing_registry::PairingSecretRegistry::load() {
+        let _ = secret_registry.register_secret(secret.clone(), now + 3600);
+    }
 
     Json(PairingCodeResponse { code, secret }).into_response()
 }
@@ -612,6 +627,8 @@ pub async fn delete_bridge_handler(Path(id): Path<String>) -> impl IntoResponse 
 pub struct ShareWorkspaceRequest {
     pub workspace_id: String,
     pub namespaces: Option<Vec<String>>,
+    #[serde(default)]
+    pub clearance: Option<ClearanceLevel>,
 }
 
 #[derive(Debug, Serialize)]
@@ -679,6 +696,7 @@ pub async fn share_workspace_handler(
         "public_key_hex": xavier::crypto::hex_encode(&identity.public_key),
         "workspace_id": payload.workspace_id,
         "namespaces": payload.namespaces,
+        "clearance": payload.clearance.unwrap_or(ClearanceLevel::Unclassified),
         "expires_at": expires_at,
     });
 
@@ -828,6 +846,10 @@ pub async fn join_workspace_handler(
             )
         }
     };
+    if let Err(msg) = xavier::adapters::inbound::http::handlers::sync::validate_peer_url(&endpoint)
+    {
+        return json_response(StatusCode::BAD_REQUEST, serde_json::json!({ "error": msg }));
+    }
 
     let public_key_hex = match inner_payload.get("public_key_hex").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
@@ -872,6 +894,9 @@ pub async fn join_workspace_handler(
             serde_json::json!({ "error": "Invalid token signature (forgery detected)" }),
         );
     }
+
+    // Verify the token was signed by this host's local identity or an explicitly registered trusted peer key.
+    // (In join_workspace_handler, we are joining a remote host's workspace, so we only verify self-consistency above.)
 
     // Determine token_id or use fallback hash of payload_str
     let token_id = inner_payload
@@ -1131,6 +1156,9 @@ pub async fn query_workspace_handler(
         );
     }
 
+    // Verify the token was signed by this host's local identity or an explicitly registered trusted peer key.
+    // (In join_workspace_handler, we are joining a remote host's workspace, so we only verify self-consistency above.)
+
     // Determine token_id or use fallback hash of payload_str
     let token_id = inner_payload
         .get("token_id")
@@ -1165,6 +1193,36 @@ pub async fn query_workspace_handler(
     }
 
     let sender_node_id = expected_node_id.as_str().to_string();
+
+    // Verify the token was signed by this host's local identity or an explicitly registered trusted peer key.
+    let local_identity = match xavier::mesh::NodeIdentity::load_or_create() {
+        Ok(id) => id,
+        Err(e) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error": format!("Failed to load local identity: {}", e) }),
+            );
+        }
+    };
+    let is_local_issuer = public_key_bytes == local_identity.public_key;
+    let is_trusted_acl_issuer = xavier::mesh::MeshAcl::load()
+        .ok()
+        .and_then(|acl| acl.get_entry(&expected_node_id).cloned())
+        .is_some_and(|entry| {
+            !entry.public_key_hex.is_empty() && entry.public_key_hex == public_key_hex
+        });
+    let is_trusted_peer_issuer = xavier::mesh::PeerRegistry::load()
+        .ok()
+        .and_then(|reg| reg.get_peer(&expected_node_id).cloned())
+        .is_some_and(|peer| {
+            !peer.public_key_hex.is_empty() && peer.public_key_hex == public_key_hex
+        });
+    if !is_local_issuer && !is_trusted_acl_issuer && !is_trusted_peer_issuer {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "error": "Untrusted capability token issuer" }),
+        );
+    }
 
     let workspace_id = match inner_payload.get("workspace_id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
@@ -1231,27 +1289,41 @@ pub async fn query_workspace_handler(
         .get("namespaces")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
-    let filtered_memories: Vec<&xavier::memory::store::MemoryRecord> =
-        if let Some(ref namespaces) = allowed_namespaces {
-            durable_state
-                .memories
-                .iter()
-                .filter(|r| {
-                    namespaces.iter().any(|pattern| {
-                        let record_clean = r.path.trim_end_matches('/');
-                        let pattern_clean = pattern.trim_end_matches('/');
-                        if record_clean == pattern_clean {
-                            true
-                        } else {
-                            let prefix = format!("{}/", pattern_clean);
-                            record_clean.starts_with(&prefix)
-                        }
-                    })
+    let token_clearance: ClearanceLevel = inner_payload
+        .get("clearance")
+        .and_then(|v| {
+            v.as_str()
+                .map(ClearanceLevel::parse)
+                .or_else(|| serde_json::from_value(v.clone()).ok())
+        })
+        .unwrap_or(ClearanceLevel::Unclassified);
+
+    let filtered_memories: Vec<&xavier::memory::store::MemoryRecord> = durable_state
+        .memories
+        .iter()
+        .filter(|r| {
+            let ns_ok = if let Some(ref namespaces) = allowed_namespaces {
+                namespaces.iter().any(|pattern| {
+                    let record_clean = r.path.trim_end_matches('/');
+                    let pattern_clean = pattern.trim_end_matches('/');
+                    if record_clean == pattern_clean {
+                        true
+                    } else {
+                        let prefix = format!("{}/", pattern_clean);
+                        record_clean.starts_with(&prefix)
+                    }
                 })
-                .collect()
-        } else {
-            durable_state.memories.iter().collect()
-        };
+            } else {
+                true
+            };
+            let record_clearance =
+                r.clearance
+                    .max(xavier::security::clearance::level_from_metadata(
+                        &r.metadata,
+                    ));
+            ns_ok && xavier::security::clearance::can_access(token_clearance, record_clearance)
+        })
+        .collect();
 
     let docs = std::sync::Arc::new(tokio::sync::RwLock::new(
         filtered_memories
@@ -1319,6 +1391,17 @@ pub async fn query_workspace_handler(
                 }
 
                 if !propagate_to_mesh && !peer_nodes.contains(&peer.node_id.0) {
+                    continue;
+                }
+
+                if let Err(msg) = xavier::adapters::inbound::http::handlers::sync::validate_peer_url(
+                    &peer.endpoint_url,
+                ) {
+                    tracing::warn!(
+                        "Skipping federated query to peer {} with unsafe URL: {}",
+                        peer.node_id.0,
+                        msg
+                    );
                     continue;
                 }
 

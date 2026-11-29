@@ -2913,9 +2913,65 @@ category = "Updater"
 secret = false
 
 [[variables]]
+name = "XAVIER_UPDATE_MODE"
+type = "string"
+default = "auto"
+description = "Auto-update mode: release (Modalidad B GitHub Releases), git (main branch tracking), or auto"
+category = "Updater"
+secret = false
+
+[[variables]]
+name = "XAVIER_UPDATE_CHANNEL"
+type = "string"
+default = "cli"
+description = "Release artifact channel for Modalidad B auto-update (cli or server)"
+category = "Updater"
+secret = false
+
+[[variables]]
+name = "XAVIER_UPDATE_EXIT_ON_SWAP"
+type = "bool"
+default = "false"
+description = "Trigger controlled process exit after atomic Blue-Green slot swap so systemd restarts into the new binary"
+category = "Updater"
+secret = false
+
+[[variables]]
+name = "XAVIER_DESKTOP_NOTIFY"
+type = "bool"
+default = "false"
+description = "Enable native desktop notifications via notify-send on Linux"
+category = "Notifications"
+secret = false
+
+[[variables]]
 name = "XAVIER_ALLOWED_SYNC_PEERS"
 type = "string"
 default = ""
 description = "Comma-separated list of allowed hostnames or IP addresses for P2P memory sync peers (SSRF defense)"
 category = "Security / Sync"
+secret = false
+
+[[variables]]
+name = "XAVIER_DEV_MODE"
+type = "bool"
+default = "false"
+description = "Enable OAuth configuration defaults for local development"
+category = "Server & Network"
+secret = false
+
+[[variables]]
+name = "XAVIER_TRUSTED_PROXIES"
+type = "string"
+default = ""
+description = "Comma-separated IP addresses of reverse proxies trusted for client IP headers used by rate limiting"
+category = "Server & Network"
+secret = false
+
+[[variables]]
+name = "SWAL_REPOS_DIR"
+type = "string"
+default = ""
+description = "Base directory scanned by headless routes when resolving SWAL workspace repositories"
+category = "Workspace & Repos"
 secret = false
