@@ -238,7 +238,9 @@ pub fn normalize_metadata(
     metadata["zone"] = json!(resolved.zone.as_str());
     metadata["clearance"] = json!(resolved.clearance.as_str());
     metadata["namespace"] = serde_json::to_value(&resolved.namespace)?;
-    metadata["provenance"] = serde_json::to_value(&resolved.provenance)?;
+    if metadata.get("provenance").and_then(Value::as_str) != Some("session_import") {
+        metadata["provenance"] = serde_json::to_value(&resolved.provenance)?;
+    }
     metadata["updated_at"] = json!(Timestamp::now().to_string());
     Ok(metadata)
 }

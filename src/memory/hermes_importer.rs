@@ -377,6 +377,8 @@ impl HermesImporter {
             let record_id = stable_key("memory", &[&workspace_id, &record_path]);
 
             let metadata = json!({
+                "provenance": "session_import",
+                "source_tool": "hermes",
                 "source": "hermes_sessions",
                 "session_id": session_id,
                 "role": role,
@@ -476,6 +478,8 @@ impl HermesImporter {
                 let record_id = stable_key("memory", &[&workspace_id, &record_path]);
 
                 let metadata = json!({
+                    "provenance": "session_import",
+                    "source_tool": "hermes",
                     "source_app": "hermes",
                     "agent_id": "hermes",
                     "session_id": session_id,
