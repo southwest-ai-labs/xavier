@@ -167,6 +167,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn yaml_alias_expansion_is_bounded() {
+        // Ten levels of anchors, each referencing the previous one nine times.
+        let mut doc =
+            String::from("a0: &a0 [\"x\",\"x\",\"x\",\"x\",\"x\",\"x\",\"x\",\"x\",\"x\"]\n");
+        for level in 1..10 {
+            let prev = format!("*a{}", level - 1);
+            let refs = [prev.as_str(); 9].join(",");
+            doc.push_str(&format!("a{level}: &a{level} [{refs}]\n"));
+        }
+        let started = std::time::Instant::now();
+        let parsed = serde_yaml::from_str::<serde_json::Value>(&doc);
+        assert!(
+            parsed.is_err(),
+            "an exponential alias expansion must be rejected"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
     fn test_parse_rich_wikilinks() {
         let md = r#"---
 title: Test Document
