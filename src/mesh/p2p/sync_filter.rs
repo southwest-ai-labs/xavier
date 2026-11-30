@@ -866,6 +866,7 @@ mod tests {
             workspace_id: "ws_test".to_string(),
             expires_at: (jiff::Timestamp::now().as_second() + 3600) as u64,
             token: "secret_token".to_string(),
+            grant: None,
         };
         DataConsentManager::register_active_consent(active_consent.clone()).unwrap();
 
