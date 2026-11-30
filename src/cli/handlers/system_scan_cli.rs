@@ -93,10 +93,60 @@ pub struct SecurityAuditResult {
 }
 
 async fn run_security_audit() -> SecurityAuditResult {
+    security_audit_for(
+        &crate::settings::XavierSettings::resolve_config_path(),
+        &crate::settings::XavierSettings::resolve_runtime_state_path(),
+    )
+}
+
+/// Merges `overlay` into `base`; nested objects merge, other values replace.
+fn merge_json(base: &mut serde_json::Value, overlay: serde_json::Value) {
+    match (base, overlay) {
+        (serde_json::Value::Object(base), serde_json::Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                merge_json(base.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        (base, overlay) => *base = overlay,
+    }
+}
+
+/// The settings the daemon actually loads: the config file with the runtime
+/// state overlay on top (#2801).
+fn effective_config_json(
+    config_path: &std::path::Path,
+    state_path: &std::path::Path,
+) -> Option<serde_json::Value> {
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+    };
+    match (read(config_path), read(state_path)) {
+        (None, None) => None,
+        (Some(config), None) => Some(config),
+        (None, Some(state)) => Some(state),
+        (Some(mut config), Some(state)) => {
+            merge_json(&mut config, state);
+            Some(config)
+        }
+    }
+}
+
+fn security_audit_for(
+    config_path: &std::path::Path,
+    state_path: &std::path::Path,
+) -> SecurityAuditResult {
     // 1. Critical file permissions
+    let config_display = config_path.display().to_string();
+    let state_display = state_path.display().to_string();
     let critical_paths = vec![
         (".env", "Environment configuration file"),
-        ("config/xavier.config.json", "Core configuration file"),
+        (config_display.as_str(), "Core configuration file"),
+        (
+            state_display.as_str(),
+            "Runtime state overlay (takes precedence)",
+        ),
         (".xavier", "Application metadata and reports directory"),
         ("data", "Application databases directory"),
     ];
@@ -106,11 +156,8 @@ async fn run_security_audit() -> SecurityAuditResult {
         .map(|(path, desc)| check_path_security(path, desc))
         .collect();
 
-    // 2. Load settings file direct to extract credentials for token audit
-    let mut config_json: Option<serde_json::Value> = None;
-    if let Ok(content) = std::fs::read_to_string("config/xavier.config.json") {
-        config_json = serde_json::from_str(&content).ok();
-    }
+    // 2. Effective settings (config + runtime overlay) for the token audit
+    let config_json = effective_config_json(config_path, state_path);
 
     let token_keys = vec![
         (
@@ -326,4 +373,37 @@ fn print_security_table(result: &SecurityAuditResult) {
     }
 
     println!("╚═══════════════════════════════════════════════════════════════╝");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn token_audit_reads_the_runtime_overlay() {
+        let previous = std::env::var_os("XAVIER_API_KEY");
+        std::env::remove_var("XAVIER_API_KEY");
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("missing-config.json");
+        let state = dir.path().join("xavier.runtime.json");
+        std::fs::write(&state, r#"{"api_key": "overlay-value-123456"}"#).unwrap();
+
+        let result = security_audit_for(&config, &state);
+
+        if let Some(value) = previous {
+            std::env::set_var("XAVIER_API_KEY", value);
+        }
+        let item = result
+            .tokens
+            .iter()
+            .find(|t| t.name == "XAVIER_API_KEY")
+            .expect("api key audited");
+        assert_eq!(item.source, "config", "{item:?}");
+        assert!(!item.masked_value.contains("overlay-value-123456"));
+        assert!(result
+            .permissions
+            .iter()
+            .any(|p| p.path == state.display().to_string() && p.exists));
+    }
 }
