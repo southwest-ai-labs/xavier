@@ -326,7 +326,7 @@ pub fn memory_routes() -> Router<CliState> {
         .route(
             "/v1/memories/prune",
             post(xavier::server::v1_api::v1_memories_prune).layer(middleware::from_fn(
-                require_permission(|r| r.can_delete_memory()),
+                require_permission(|r| r.can_edit_config()),
             )),
         )
         .route(
