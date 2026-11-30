@@ -2,9 +2,9 @@
 # =============================================================================
 # Secret scan for the Xavier public repo.
 # Scans ONLY git-tracked files (what would be published), never local junk.
-# Uses gitleaks when available; falls back to a grep of common secret patterns.
+# Requires gitleaks in CI. Local runs can fall back to a pattern scan.
 # Exit: 0 = clean, 1 = secrets found, 2 = tooling error.
-# Usage: scripts/check-secrets.sh
+# Usage: scripts/check-secrets.sh [--log-opts=<range>]
 # =============================================================================
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,8 +14,13 @@ echo "==> Secret scan on tracked files ($(git ls-files | wc -l) files)"
 
 # ---- gitleaks (preferred) ----
 if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks detect --source "$ROOT" --config "$ROOT/.gitleaks.toml" --no-banner
+  gitleaks git "$ROOT" --config "$ROOT/.gitleaks.toml" --no-banner --redact "$@"
   exit $?
+fi
+
+if [ "${CI:-}" = true ]; then
+  echo "gitleaks is required in CI" >&2
+  exit 2
 fi
 
 # ---- fallback: grep ONLY tracked files ----
