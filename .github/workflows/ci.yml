@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main, 'sprint/**', 'integration/**']
+    types: [opened, synchronize, reopened, labeled]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -15,8 +18,8 @@ permissions:
 # tests, secret scan, frontend build, version gate) plus CI Gate, so the
 # required check still reports. Heavy suites (MSRV, local-gllm, affected and
 # integration suites, hygiene tripwire, marketplace/espacios/repo-memory, full
-# ledger) are skipped there and run on PRs to main and on main pushes, i.e.
-# once on the single integration -> main PR and on the merge commit.
+# ledger) generally skip there. The full-ci label opts PRs into the
+# integration suites independently of their target branch.
 
 # Pull requests: one group per PR, so a newer push cancels the superseded run.
 # Pushes to main and manual runs: one group per commit SHA and never cancelled.
@@ -39,6 +42,9 @@ jobs:
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       frontend: ${{ steps.filter.outputs.frontend }}
@@ -439,7 +445,11 @@ jobs:
   integration-suites-setup:
     name: Setup Integration Suites
     runs-on: ubuntu-latest
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -863,8 +873,17 @@ jobs:
     if: always()
     needs:
       - changes
+      - rust-fmt
+      - rust-clippy
+      - rust-msrv
+      - rust-affected
+      - rust-test-hygiene
+      - repo-memory-isolation
+      - rust-local-gllm-check
       - rust-test
       - rust-integration
+      - integration-suites-setup
+      - integration-suites
       - cross-platform-matrix
       - market-v2-tests
       - espacio-tests
@@ -877,16 +896,19 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUST_EXPECTED: ${{ needs.changes.outputs.rust }}
-          RUST_RESULT: ${{ needs.rust-test.result }}
         run: |
           if echo "$NEEDS_JSON" | jq -e '. | to_entries | any(.value.result == "failure" or .value.result == "cancelled")' >/dev/null; then
             echo "::error::One or more required jobs failed or were cancelled."
             exit 1
           fi
 
-          if [ "$RUST_EXPECTED" = "true" ] && [ "$RUST_RESULT" = "skipped" ]; then
-            echo "::error::rust-test was skipped but rust changes were detected."
-            exit 1
+          if [ "$RUST_EXPECTED" = "true" ]; then
+            for job in rust-test rust-fmt rust-clippy; do
+              if ! jq -e --arg job "$job" '.[$job].result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+                echo "::error::$job must succeed when Rust changes are detected."
+                exit 1
+              fi
+            done
           fi
 
           echo "✅ All required jobs passed or were legitimately skipped."
