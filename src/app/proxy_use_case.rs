@@ -841,8 +841,6 @@ mod tests {
         fn log_proxy_use(&self, _agent_id: &str, _lease_token: &str, _endpoint: &str) {}
     }
 
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
     async fn test_proxy_leak_detection() {
         let rate_manager = Arc::new(RateLimitManager::new());
@@ -887,10 +885,8 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(proxy_provider_env)]
     async fn test_proxy_local_provider_selection() {
-        // Enforce sequential execution of tests that modify environment variables
-        let _guard = ENV_LOCK.lock().await;
-
         let rate_manager = Arc::new(RateLimitManager::new_with_project(
             "test_proxy_local_selection",
         ));
@@ -1005,9 +1001,8 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(proxy_provider_env)]
     async fn test_proxy_local_provider_unreachable() {
-        let _guard = ENV_LOCK.lock().await;
-
         let rate_manager = Arc::new(RateLimitManager::new_with_project(
             "test_proxy_local_unreachable",
         ));
@@ -1026,9 +1021,28 @@ mod tests {
             rate_manager.report_429(provider, 30).await.unwrap();
         }
 
-        // Set local LLM URL to an unreachable port/address
-        let orig_url = std::env::var("XAVIER_LOCAL_LLM_URL").ok();
-        std::env::set_var("XAVIER_LOCAL_LLM_URL", "http://127.0.0.1:54321/v1");
+        let cloud_keys = [
+            "ANTHROPIC_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "GEMINI_API_KEY",
+            "GROQ_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "XAVIER_LLM_API_KEY",
+            "XAVIER_OPENROUTER_API_KEY",
+        ];
+        let local_urls = ["XAVIER_LOCAL_LLM_URL", "XAVIER_LOCAL_ANTHROPIC_URL"];
+        let saved_env = cloud_keys
+            .into_iter()
+            .chain(local_urls)
+            .map(|key| (key, std::env::var_os(key)))
+            .collect::<Vec<_>>();
+        for key in cloud_keys {
+            std::env::remove_var(key);
+        }
+        for key in local_urls {
+            std::env::set_var(key, "http://127.0.0.1:9/v1");
+        }
 
         let prompt_cache = Arc::new(Mutex::new(HashMap::new()));
         let proxy = ProxyUseCase::new(rate_manager, prompt_cache);
@@ -1048,19 +1062,17 @@ mod tests {
             .execute_secured(cmd, true, secrets_engine, event_bus)
             .await;
 
-        if let Some(val) = orig_url {
-            std::env::set_var("XAVIER_LOCAL_LLM_URL", val);
-        } else {
-            std::env::remove_var("XAVIER_LOCAL_LLM_URL");
+        for (key, saved) in saved_env {
+            match saved {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
         }
 
         assert!(
-            result.is_err(),
-            "Expected execute_secured to fail because local is unreachable"
+            matches!(&result, Err(ProxyError::ProviderError(message))
+                if message == "No configured or reachable LLM provider available"),
+            "Expected an unavailable provider error, got {result:?}"
         );
-        match result.unwrap_err() {
-            ProxyError::RateLimited => {}
-            other => panic!("Expected ProxyError::RateLimited, got {:?}", other),
-        }
     }
 }
