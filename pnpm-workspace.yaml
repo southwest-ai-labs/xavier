@@ -6,7 +6,10 @@ packages:
 overrides:
   undici: '^7.29.0'
   esbuild: '^0.28.1'
-  sharp: '^0.35.4'
+  sharp: '^0.35.5'
+  prismjs: '^1.30.0'
+  defu: '^6.1.5'
+  'picomatch@^4': '^4.0.7'
   postcss-selector-parser: '^7.1.6'
 
 # pnpm 11 blocks dependency build scripts unless listed in allowBuilds
