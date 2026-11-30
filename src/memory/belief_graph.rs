@@ -124,11 +124,11 @@ impl BeliefGraph {
 
         self.nodes
             .write()
-            .expect("belief_graph: nodes write lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, node);
         self.adjacency
             .write()
-            .expect("belief_graph: adjacency write lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(concept_norm.clone())
             .or_default();
 
@@ -206,13 +206,13 @@ impl BeliefGraph {
 
         self.edges
             .write()
-            .expect("belief_graph: edges write lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(new_edge.clone());
 
         let mut adjacency = self
             .adjacency
             .write()
-            .expect("belief_graph: adjacency write lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         adjacency
             .entry(source_norm.clone())
             .or_default()
@@ -237,7 +237,7 @@ impl BeliefGraph {
 
         self.adjacency
             .read()
-            .expect("belief_graph: adjacency read lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(concept_norm)
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default()
@@ -253,7 +253,7 @@ impl BeliefGraph {
 
         self.nodes
             .read()
-            .expect("belief_graph: nodes read lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .find(|node| node.concept == concept_norm)
             .map(|node| {
@@ -267,7 +267,7 @@ impl BeliefGraph {
     pub fn list_nodes(&self) -> Vec<BeliefNode> {
         self.nodes
             .read()
-            .expect("belief_graph: nodes read lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .map(|node| {
                 let mut n = node.clone();
@@ -281,7 +281,7 @@ impl BeliefGraph {
     pub fn get_edges(&self) -> Vec<BeliefEdge> {
         self.edges
             .read()
-            .expect("belief_graph: edges write lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -342,15 +342,15 @@ impl BeliefGraph {
         *self
             .nodes
             .write()
-            .expect("belief_graph: nodes write lock poisoned") = nodes;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nodes;
         *self
             .adjacency
             .write()
-            .expect("belief_graph: adjacency write lock poisoned") = adjacency;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = adjacency;
         *self
             .edges
             .write()
-            .expect("belief_graph: edges write lock poisoned") = normalized_edges;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized_edges;
     }
 
     /// Add belief.
@@ -427,7 +427,7 @@ impl BeliefGraph {
         let adjacency = self
             .adjacency
             .read()
-            .expect("belief_graph: adjacency read lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let mut visited = HashSet::new();
         let mut queue = VecDeque::from([start_norm]);

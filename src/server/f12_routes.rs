@@ -157,7 +157,12 @@ impl F12State {
         if reg.groups.is_none() {
             reg.groups = Some(
                 GroupRegistry::load_from(self.data_dir.join("security/groups.json"))
-                    .unwrap_or_else(|_| GroupRegistry::load().expect("groups registry")),
+                    .unwrap_or_else(|_| {
+                        GroupRegistry::load().unwrap_or_else(|e| {
+                            tracing::error!(error = %e, "groups registry unavailable");
+                            panic!("groups registry unavailable")
+                        })
+                    }),
             );
         }
         reg
@@ -168,7 +173,12 @@ impl F12State {
         if reg.directory.is_none() {
             reg.directory = Some(
                 PublicDirectory::load_from(self.data_dir.join("mesh/public-directory.json"))
-                    .unwrap_or_else(|_| PublicDirectory::load().expect("directory")),
+                    .unwrap_or_else(|_| {
+                        PublicDirectory::load().unwrap_or_else(|e| {
+                            tracing::error!(error = %e, "public directory unavailable");
+                            panic!("public directory unavailable")
+                        })
+                    }),
             );
         }
         reg
@@ -212,8 +222,10 @@ fn private_mesh_locked<'a>(
     if reg.private_mesh.is_none() {
         let path = data_dir.join("mesh/private-mesh.json");
         reg.private_mesh = Some(
-            PrivateMeshRegistry::load_or_create(path.clone())
-                .unwrap_or_else(|_| PrivateMeshRegistry::load_or_create(path).expect("mesh")),
+            PrivateMeshRegistry::load_or_create(path).unwrap_or_else(|e| {
+                tracing::error!(error = %e, "private mesh registry unavailable");
+                panic!("private mesh registry unavailable")
+            }),
         );
     }
     reg
