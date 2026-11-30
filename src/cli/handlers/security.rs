@@ -1,6 +1,7 @@
 //! Security handlers for input scanning and threat detection.
 
-use axum::{extract::State, http::StatusCode, response::Response, Json};
+use axum::{extract::State, http::StatusCode, response::Response, Extension, Json};
+use xavier::adapters::inbound::http::routes::RootCredential;
 
 use crate::cli::handlers::json_response;
 use crate::cli::state::CliState;
@@ -14,9 +15,17 @@ pub async fn security_scan_handler(
     Json(serde_json::json!({"status":"todo"}))
 }
 
-/// Session create handler.
-pub async fn session_create_handler(State(state): State<CliState>) -> Response {
-    // This handler is protected by auth_middleware which ensures the root XAVIER_TOKEN was used.
+/// Creates a session for an authenticated root caller.
+pub async fn session_create_handler(
+    State(state): State<CliState>,
+    root: Option<Extension<RootCredential>>,
+) -> Response {
+    if root.is_none() {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({"status":"error","message":"Root credential required"}),
+        );
+    }
     let session = state.session_manager.create_session();
 
     json_response(

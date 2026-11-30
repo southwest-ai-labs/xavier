@@ -227,6 +227,44 @@ async fn router_security_tokens_auth_matrix() {
     );
     let user_jwt = xavier::security::auth::generate_jwt(&user, push_secret.as_bytes()).unwrap();
 
+    let session = state.session_manager.create_session();
+    let mut failures = Vec::new();
+    for (credential, token, is_bearer, expected) in [
+        (
+            "ephemeral session",
+            session.id.as_str(),
+            false,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "scoped API token",
+            xav_token.as_str(),
+            false,
+            StatusCode::FORBIDDEN,
+        ),
+        ("JWT", user_jwt.as_str(), true, StatusCode::FORBIDDEN),
+        ("root token", "prod-root-token", false, StatusCode::OK),
+    ] {
+        let response = run_request(
+            &app,
+            Method::POST,
+            Some(token),
+            "/v1/auth/session",
+            is_bearer,
+        )
+        .await;
+        let actual = response.status();
+        if actual != expected {
+            failures.push(format!("{credential}: expected {expected}, got {actual}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} session creation cases failed: {}",
+        failures.len(),
+        failures.join(", ")
+    );
+
     for (method, path) in endpoints {
         // 1. No token -> 401 on all
         let resp = run_request(&app, method.clone(), None, path, false).await;
