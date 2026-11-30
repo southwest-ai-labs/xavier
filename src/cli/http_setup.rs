@@ -72,7 +72,10 @@ fn is_space_unlock_path(path: &str) -> bool {
 }
 
 pub(crate) fn required_scope(method: &Method, path: &str) -> RequiredScope {
-    if ROOT_ONLY_PREFIXES.iter().any(|p| path.starts_with(p)) || is_space_unlock_path(path) {
+    if path == "/v1/auth/session"
+        || ROOT_ONLY_PREFIXES.iter().any(|p| path.starts_with(p))
+        || is_space_unlock_path(path)
+    {
         return RequiredScope::RootOnly;
     }
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
