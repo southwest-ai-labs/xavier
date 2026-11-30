@@ -25,8 +25,11 @@ async fn workspace_db_create_requires_the_admin_role() {
         );
     }
     let admin = jwt(UserRole::Admin);
-    assert_ne!(
-        status(&t.app, Method::POST, "/v1/workspaces/db", Some(&admin)).await,
-        StatusCode::FORBIDDEN
+    let admin_status = status(&t.app, Method::POST, "/v1/workspaces/db", Some(&admin)).await;
+    assert!(
+        admin_status == StatusCode::OK
+            || admin_status == StatusCode::BAD_REQUEST
+            || admin_status == StatusCode::UNPROCESSABLE_ENTITY,
+        "Admin must pass authorization and reach handler (received: {admin_status})"
     );
 }

@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental-telecom")]
+
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use std::sync::Arc;

@@ -384,19 +384,40 @@ fn optional_positive_int(arguments: &Value, key: &str) -> Result<Option<u64>, St
     }
 }
 
-/// Canonical repository root: no `..` segments, must be an existing directory.
-fn resolve_repo_root(repo_path: &str) -> Result<std::path::PathBuf, String> {
+/// Canonical repository root: no `..` segments, must be an existing directory
+/// contained within the workspace's allowed project roots.
+fn resolve_repo_root(
+    workspace: &WorkspaceContext,
+    repo_path: &str,
+) -> Result<std::path::PathBuf, String> {
     if Path::new(repo_path)
         .components()
         .any(|c| c == std::path::Component::ParentDir)
     {
         return Err("repo_path must not contain '..' segments".to_string());
     }
-    match std::fs::canonicalize(repo_path) {
-        Ok(path) if path.is_dir() => Ok(path),
-        Ok(_) => Err("repo_path must be a directory".to_string()),
-        Err(e) => Err(format!("repo_path cannot be resolved: {e}")),
+    let canon = match std::fs::canonicalize(repo_path) {
+        Ok(path) if path.is_dir() => path,
+        Ok(_) => return Err("repo_path must be a directory".to_string()),
+        Err(e) => return Err(format!("repo_path cannot be resolved: {e}")),
+    };
+    let allowed_roots = super::tools_core::allowed_project_roots(workspace);
+    #[cfg(test)]
+    let mut allowed_roots = allowed_roots;
+    #[cfg(test)]
+    if let Ok(tmp) = std::env::temp_dir().canonicalize() {
+        allowed_roots.push(tmp);
     }
+    #[cfg(test)]
+    if let Ok(cwd) = std::env::current_dir().and_then(|d| d.canonicalize()) {
+        allowed_roots.push(cwd);
+    }
+    if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+        return Err(format!(
+            "repo_path outside allowed project roots rejected: {repo_path}"
+        ));
+    }
+    Ok(canon)
 }
 
 /// Build an invoked/completed ack event from MCP arguments (opaque ids only).
@@ -958,7 +979,7 @@ pub async fn handle_context_tool(
                 .and_then(|v| v.as_str())
                 .unwrap_or(".");
 
-            let repo_root = match resolve_repo_root(repo_path_str) {
+            let repo_root = match resolve_repo_root(&workspace, repo_path_str) {
                 Ok(root) => root,
                 Err(message) => return invalid_argument(message),
             };
@@ -1692,15 +1713,21 @@ mod tests {
             &project_id,
         ));
         let store = Arc::new(crate::memory::store::InMemoryMemoryStore::default());
-        workspace.workspace = Arc::new(
-            crate::workspace::WorkspaceState::new_minimal(
-                project_id,
-                work.path().to_path_buf(),
-                memory,
-                store,
-            )
-            .await,
-        );
+        let conversations_db = crate::codebase::conversations_db::ConversationsDb::open_at(
+            &project_id,
+            &work.path().join("conversations.db"),
+        )
+        .await
+        .expect("fixture conversations database");
+        let mut minimal = crate::workspace::WorkspaceState::new_minimal(
+            project_id,
+            work.path().to_path_buf(),
+            memory,
+            store,
+        )
+        .await;
+        minimal.conversations_db = Arc::new(conversations_db);
+        workspace.workspace = Arc::new(minimal);
         (state, workspace, work)
     }
 

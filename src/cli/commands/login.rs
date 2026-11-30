@@ -14,7 +14,7 @@ use crate::secrets::vault::HardwareVault;
 use crate::settings::XavierSettings;
 
 pub const DEFAULT_CLOUD_URL: &str = "https://xavier-cloud.swal.network";
-pub const DEFAULT_LOGIN_EMAIL: &str = "iberi22@gmail.com";
+pub const DEFAULT_LOGIN_EMAIL: &str = "user@example.com";
 
 #[derive(Args, Debug, Clone)]
 pub struct LoginArgs {

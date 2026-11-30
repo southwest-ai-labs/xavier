@@ -49,11 +49,13 @@ pub mod session;
 pub mod space;
 pub mod spawn;
 pub mod tasks;
+#[cfg(feature = "experimental-telecom")]
 pub mod telecom;
 pub mod token;
 pub mod usage;
 pub mod users;
 pub mod verify;
+#[cfg(feature = "experimental-tokenomics")]
 pub mod wallet;
 pub mod wiki;
 
@@ -299,7 +301,10 @@ impl Cli {
                 let token = crate::cli::config::require_xavier_token()?;
                 space::run_space_command(cmd.clone(), &base_url, &token).await
             }
+            #[cfg(feature = "experimental-telecom")]
             Command::Telecom(args) => telecom::execute_telecom_command(args.clone()).await,
+            #[cfg(not(feature = "experimental-telecom"))]
+            Command::Telecom(_) => anyhow::bail!("telecom is an experimental feature; recompile with --features experimental-telecom"),
             Command::Projects { cmd } => projects::run_projects_command(cmd),
             Command::Exec {
                 command,
@@ -473,7 +478,10 @@ impl Cli {
                 data_commons::handle_data_commons_command(cmd.clone()).await
             }
             Command::Governance { command } => governance::handle_governance(command.clone()).await,
+            #[cfg(feature = "experimental-tokenomics")]
             Command::Wallet { cmd } => wallet::handle_wallet_command(cmd.clone()).await,
+            #[cfg(not(feature = "experimental-tokenomics"))]
+            Command::Wallet { .. } => anyhow::bail!("tokenomics wallet is an experimental feature; recompile with --features experimental-tokenomics"),
             Command::Session { cmd } => session::handle_session_command(cmd.clone()).await,
             Command::Mesh { cmd } => mesh::handle_mesh_command(cmd.clone()).await,
             Command::Node { cmd } => node::handle_node_command(cmd.clone()).await,

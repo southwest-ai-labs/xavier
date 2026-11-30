@@ -1,80 +1,135 @@
 import type React from "react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 interface QrCodeDisplayProps {
   svg?: string;
   value?: string;
 }
 
-const sanitizeSvg = (svgString: string): string => {
-  if (!svgString) return "";
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const ALLOWED_TAGS = new Set([
+  "svg",
+  "path",
+  "rect",
+  "circle",
+  "g",
+  "defs",
+  "title",
+]);
+
+const ALLOWED_ATTRS = new Map<string, string>([
+  ["viewbox", "viewBox"],
+  ["width", "width"],
+  ["height", "height"],
+  ["d", "d"],
+  ["x", "x"],
+  ["y", "y"],
+  ["fill", "fill"],
+  ["stroke", "stroke"],
+  ["stroke-width", "stroke-width"],
+  ["stroke-linecap", "stroke-linecap"],
+  ["stroke-linejoin", "stroke-linejoin"],
+  ["transform", "transform"],
+  ["xmlns", "xmlns"],
+  ["rx", "rx"],
+  ["ry", "ry"],
+  ["cx", "cx"],
+  ["cy", "cy"],
+  ["r", "r"],
+]);
+
+const isUnsafeAttrValue = (value: string): boolean => {
+  const normalized = value.toLowerCase().replace(/[\u0000-\u0020]+/g, "");
+  return (
+    normalized.includes("javascript:") ||
+    normalized.includes("data:") ||
+    normalized.includes("vbscript:") ||
+    normalized.includes("url(")
+  );
+};
+
+const reconstructSafeSvgNode = (element: Element): SVGElement | null => {
+  const tag = element.tagName.toLowerCase();
+  if (!ALLOWED_TAGS.has(tag)) {
+    return null;
+  }
+
+  const cleanEl = document.createElementNS(SVG_NS, tag);
+
+  for (const attr of Array.from(element.attributes)) {
+    const lowerName = attr.name.toLowerCase();
+    if (lowerName.startsWith("on")) {
+      continue;
+    }
+    const canonicalName = ALLOWED_ATTRS.get(lowerName);
+    if (!canonicalName) {
+      continue;
+    }
+    if (isUnsafeAttrValue(attr.value)) {
+      continue;
+    }
+    cleanEl.setAttribute(canonicalName, attr.value);
+  }
+
+  if (tag === "title") {
+    cleanEl.textContent = element.textContent ?? "";
+    return cleanEl;
+  }
+
+  for (const child of Array.from(element.children)) {
+    const cleanChild = reconstructSafeSvgNode(child);
+    if (cleanChild) {
+      cleanEl.appendChild(cleanChild);
+    }
+  }
+
+  return cleanEl;
+};
+
+export const buildSafeSvgElement = (svgString: string): SVGElement | null => {
+  if (!svgString) return null;
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgString, "image/svg+xml");
 
-    // Check for parsing errors
     if (doc.querySelector("parsererror")) {
-      return "";
+      return null;
     }
 
     const root = doc.documentElement;
-    if (root.tagName.toLowerCase() !== "svg") {
-      return "";
+    if (!root || root.tagName.toLowerCase() !== "svg") {
+      return null;
     }
 
-    // Recursively check and remove elements/attributes
-    const removeDangerousNodes = (element: Element) => {
-      // Remove any script elements
-      if (element.tagName.toLowerCase() === "script") {
-         element.remove();
-         return;
-      }
-
-      // Remove foreignObject as it can contain unconstrained HTML
-      if (element.tagName.toLowerCase() === "foreignobject") {
-         element.remove();
-         return;
-      }
-
-      const attributes = Array.from(element.attributes);
-      attributes.forEach((attr) => {
-        const name = attr.name.toLowerCase();
-        const value = attr.value.toLowerCase().replace(/[\u0000-\u0020]/g, '');
-
-        // Remove event handlers
-        if (name.startsWith("on")) {
-          element.removeAttribute(attr.name);
-        }
-
-        // Remove javascript: URIs in any attribute (like href or xlink:href)
-        if (value.startsWith("javascript:")) {
-           element.removeAttribute(attr.name);
-        }
-      });
-
-      Array.from(element.children).forEach(removeDangerousNodes);
-    };
-
-    removeDangerousNodes(root);
-
-    return root.outerHTML;
+    return reconstructSafeSvgNode(root);
   } catch (error) {
     console.error("Error sanitizing SVG:", error);
-    return "";
+    return null;
   }
 };
 
 export const QrCodeDisplay: React.FC<QrCodeDisplayProps> = ({ svg, value }) => {
-  const sanitizedSvg = useMemo(() => (svg ? sanitizeSvg(svg) : ""), [svg]);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const safeSvgNode = useMemo(
+    () => (svg ? buildSafeSvgElement(svg) : null),
+    [svg],
+  );
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (safeSvgNode) {
+      container.replaceChildren(safeSvgNode.cloneNode(true));
+    } else {
+      container.replaceChildren();
+    }
+  }, [safeSvgNode]);
 
   return (
     <div className="bg-white p-4 rounded-xl inline-block mx-auto">
-      {sanitizedSvg ? (
-        <div
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: Sanitized correctly in sanitizeSvg using DOMParser to avoid XSS
-          dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
-          className="w-48 h-48"
-        />
+      {safeSvgNode ? (
+        <div ref={containerRef} className="w-48 h-48" />
       ) : (
         <div className="w-48 h-48 bg-gray-200 flex items-center justify-center text-black text-xs text-center p-4">
           {value || "QR Code Placeholder"}

@@ -21,6 +21,22 @@ run_wave_target() {
   local log="${target}.log" allowed status suite filter
   local -a filter_args=()
 
+  local extra_feature
+  case "$target" in
+    telecom_agent_fallback_test|telecom_concurrency_stress_test|telecom_file_transfer_e2e_test|telecom_packet_fuzz_test|telecom_simulation_test)
+      extra_feature=experimental-telecom
+      ;;
+    test_hc_e2e|test_humanchallenge)
+      extra_feature=experimental-humanchallenge
+      ;;
+    *) extra_feature= ;;
+  esac
+  if [ -n "$extra_feature" ]; then
+    features+=",$extra_feature"
+    # The ci-safe warmup does not compile this feature combination.
+    target_timeout=$((target_timeout + 600))
+  fi
+
   # $target keeps its old name for logs and messages; the resolver maps it to
   # the grouped suite binary and to the name filter inside that suite.
   if ! suite="$(xavier_test_suite "$target")"; then

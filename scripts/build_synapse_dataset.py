@@ -56,11 +56,11 @@ SWAL_KNOWLEDGE = {
     },
     "openclaw": {
         "type": "Agent framework",
-        "config_dir": "C:\\Users\\belal\\clawd\\",
-        "workspace": "C:\\Users\\belal\\clawd\\agents\\ventas"
+        "config_dir": "~/.openclaw/",
+        "workspace": "~/.openclaw/agents/ventas"
     },
     "projects_location": {
-        "rule": "Proyectos en E:\\scripts-python\\ (nunca en C:\\Users\\belal\\clawd\\)",
+        "rule": "Proyectos en directoriocanonico (nunca en agent workspace)",
         "valid": ["gestalt-rust", "manteniapp", "synapse-agentic", "domus-otec"]
     }
 }
@@ -448,9 +448,9 @@ def generate_swal_core_pairs(n=75):
         ("Qué es ManteniApp?", "ManteniApp es la plataforma de monitoreo de maquinaria con AI de SWAL. Tiene 3 planes: Starter $499, Pro $999, Enterprise $2499."),
         ("Quién es Leonardo Duque?", "Leonardo Duque es socio/vendedor externo de SWAL que trabaja con Rodacenter en Chile. Sincroniza tareas, no conversaciones."),
         ("Dónde está Rodacenter?", "Rodacenter está en Antofagasta, Chile. Son un cliente potencial interesado en ManteniApp."),
-        ("Qué proyectos tiene SWAL?", "Gestalt-rust, Manteniapp, Synapse-agentic, Domus-otec, Worldexams, Edge-hive. Ubicación: E:\\scripts-python\\."),
+        ("Qué proyectos tiene SWAL?", "Gestalt-rust, Manteniapp, Synapse-agentic, Domus-otec, Worldexams, Edge-hive."),
         ("Qué es Cortex?", "Cortex es el sistema de memoria centralizado para agentes SWAL. Versión 0.4.1 con backend vectorial en localhost:8006."),
-        ("Cuál es la regla de proyectos?", "Los proyectos de desarrollo VAN en E:\\scripts-python\\, nunca en C:\\Users\\belal\\clawd\\ (ese es solo para OpenClaw)."),
+        ("Cuál es la regla de proyectos?", "Los proyectos de desarrollo se mantienen en su repositorio de workspace, nunca en directorios temporales de agente."),
         ("Qué API keys tiene SWAL?", "Tavily (1000/mes), Brave Search (2000/mes), MiniMax via gateway. Fallbacks: Claude Code > Qwen > Gemini."),
         ("Qué cron jobs hay activos?", "Project Synthesizer (6h), Weekly Report (Lunes 8AM), Security Audit (8AM), GitHub Actions Analyzer (4h), GitHub Monitor (1h)."),
         ("Cuántos productos tiene SWAL?", "Tres principales: ManteniApp (monitoreo AI), Software Factory (desarrollo a medida), Cortex (memoria IA).")

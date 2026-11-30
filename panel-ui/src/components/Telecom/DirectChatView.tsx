@@ -260,7 +260,7 @@ export const MessageItem = React.memo(function MessageItem({
 			<div
 				className={`max-w-[88%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-lg ${
 					msg.isSelf
-						? "bg-emerald-600/20 border border-emerald-500/30 text-emerald-50 rounded-br-none"
+						? "bg-emerald-600/20 border border-emerald-500/30 text-emerald-950 dark:text-emerald-50 rounded-br-none"
 						: "bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] rounded-bl-none"
 				}`}
 			>
@@ -268,10 +268,11 @@ export const MessageItem = React.memo(function MessageItem({
 
 				{/* Attachment Box with Sandbox trigger */}
 				{msg.attachment && (
-					<div
+					<button
+						type="button"
 						onClick={() => onOpenAttachment?.(msg.attachment!)}
-						className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] cursor-pointer hover:opacity-90 group transition-all"
-						title="Abrir en Sandbox Seguro de Xavier"
+						className="w-full text-left mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] cursor-pointer hover:opacity-90 group transition-all"
+						aria-label={`Abrir ${msg.attachment.name} en Sandbox Seguro de Xavier`}
 					>
 						<div className="flex items-center gap-2 truncate">
 							{msg.attachment.isContext ? (
@@ -293,10 +294,10 @@ export const MessageItem = React.memo(function MessageItem({
 								</div>
 							</div>
 						</div>
-						<span className="px-2 py-0.5 rounded text-[9px] font-mono bg-white/5 border border-white/10 text-emerald-400 group-hover:bg-emerald-500/20 group-hover:border-emerald-500/40 flex-shrink-0">
+						<span className="px-2 py-0.5 rounded text-[9px] font-mono bg-[var(--surface-card)] border border-[var(--border-subtle)] text-emerald-700 dark:text-emerald-400 group-hover:bg-emerald-500/20 group-hover:border-emerald-500/40 flex-shrink-0">
 							Abrir Sandbox
 						</span>
-					</div>
+					</button>
 				)}
 
 				{/* Self Receipt Checkmark Footer */}
@@ -387,10 +388,6 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 		}
 	}, []);
 
-	useEffect(() => {
-		scrollToBottom();
-	}, [scrollToBottom]);
-
 	// Filter messages by search query if active
 	const filteredMessages = useMemo(() => {
 		if (!searchQuery.trim()) return messageList;
@@ -401,6 +398,13 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 				m.senderAlias?.toLowerCase().includes(q),
 		);
 	}, [messageList, searchQuery]);
+
+	const filteredCount = filteredMessages.length;
+	useEffect(() => {
+		if (filteredCount >= 0) {
+			scrollToBottom();
+		}
+	}, [scrollToBottom, filteredCount]);
 
 	const handleSend = () => {
 		const trimmed = inputText.trim();
@@ -462,6 +466,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "Enter" && !e.shiftKey) {
 			e.preventDefault();
+			if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 			handleSend();
 		}
 	};
@@ -826,9 +831,10 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 							<button
 								type="button"
 								onClick={() => setIsVaultInfoOpen(false)}
+								aria-label="Cerrar gobernanza de bóveda"
 								className="text-white/50 hover:text-white p-1"
 							>
-								<X className="w-4 h-4" />
+								<X className="w-4 h-4" aria-hidden="true" />
 							</button>
 						</div>
 

@@ -236,20 +236,77 @@ test.describe("Onboarding Flow (pending wave-theme)", () => {
     expect(criticalErrors).toHaveLength(0);
   });
 
-  test("Magic Link Session Hash: synchronously hydrates auth state and bypasses onboarding", async ({ page }) => {
+  test("Magic Link Session Hash: verifies token against /auth/status before persisting session", async ({ page }) => {
     test.setTimeout(60_000);
-    await page.goto("/#/session?token=swal_sess_test_123&email=user@swal.network&tenant=swal");
-    await page.waitForTimeout(1000);
+    await page.route("**/auth/status", async (route) => {
+      if (route.request().method() === "OPTIONS") {
+        await route.fulfill({ status: 204 });
+        return;
+      }
+      const authHeader = route.request().headers()["authorization"] ?? "";
+      if (authHeader === "Bearer swal_sess_test_123") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            status: "authenticated",
+            user_id: "swal",
+            email: "user@swal.network",
+            role: "operator",
+          }),
+        });
+      } else {
+        await route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "unauthorized" }) });
+      }
+    });
 
-    // Assert that 'INITIALIZING XAVIER_' is skipped
+    await page.goto("about:blank");
+    await page.goto("/#/session?token=swal_sess_test_123&email=user@swal.network&tenant=swal");
+
+    // Assert that 'INITIALIZING XAVIER_' is skipped only after /auth/status succeeds
     await expect(page.getByText('INITIALIZING XAVIER_')).toBeHidden();
 
     // Assert that sessionStorage.getItem("xavier.rt") contains swal_sess_test_123
-    const rt = await page.evaluate(() => sessionStorage.getItem("xavier.rt"));
-    expect(rt).toBe("swal_sess_test_123");
+    await expect
+      .poll(async () => page.evaluate(() => sessionStorage.getItem("xavier.rt")))
+      .toBe("swal_sess_test_123");
 
     // Assert that window.location.hash is cleaned or updated to remove sensitive query parameters
     const hash = await page.evaluate(() => window.location.hash);
     expect(hash).not.toContain("token=swal_sess_test_123");
+  });
+
+  test("Magic Link Session Hash: rejects unverified token when /auth/status returns 401", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.route("**/auth/refresh", async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "unauthorized" }),
+      });
+    });
+    await page.route("**/auth/status", async (route) => {
+      if (route.request().method() === "OPTIONS") {
+        await route.fulfill({ status: 204 });
+        return;
+      }
+      await route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "invalid_token" }),
+      });
+    });
+
+    await page.goto("about:blank");
+    await page.goto("/#/session?token=swal_sess_forged_999&email=attacker@evil.local&tenant=evil");
+
+    // Unverified session token must never persist into sessionStorage or onboarding flags
+    await expect
+      .poll(async () => page.evaluate(() => sessionStorage.getItem("xavier.rt")))
+      .toBeNull();
+    const onboardingCompleted = await page.evaluate(() =>
+      localStorage.getItem("xavier_onboarding_completed"),
+    );
+    expect(onboardingCompleted).toBeNull();
   });
 });

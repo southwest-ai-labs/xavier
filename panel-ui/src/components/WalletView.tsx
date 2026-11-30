@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { useAuthStore } from "../auth/AuthProvider";
+import { XAVIER_CLOUD_HOSTNAME } from "../config/cloud";
 import { RecoveryModal } from "./RecoveryModal";
 
 interface WalletViewProps {
@@ -95,7 +96,7 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
   const nodeId =
     (user as unknown as { node_id?: string })?.node_id ||
     (typeof user?.id === "string" ? user.id : "node_ed0fe57d1f71cbf6");
-  const genesisNode = "xaviercloud.swal.network";
+  const genesisNode = XAVIER_CLOUD_HOSTNAME;
 
   const handleCopyNodeId = () => {
     void navigator.clipboard.writeText(nodeId);

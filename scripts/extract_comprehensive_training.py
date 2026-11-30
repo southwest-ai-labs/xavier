@@ -13,8 +13,8 @@ from typing import List, Dict, Optional
 # Configuration
 MEMORY_DIR = Path("memory")
 CORE_FILES = ["MEMORY.md", "USER.md", "SOUL.md", "AGENTS.md", "TOOLS.md", "IDENTITY.md"]
-TRANSCRIPT_PATH = Path(r"C:\Users\belal\.openclaw\agents\ventas\sessions\4d8e1f61-7991-4737-8b61-6a4ced3ee158.jsonl")
-OUTPUT_FILE = Path("E:/datasetsDrive/training/swal_training_comprehensive.jsonl")
+TRANSCRIPT_PATH = Path.home() / ".openclaw" / "agents" / "ventas" / "sessions" / "session.jsonl"
+OUTPUT_FILE = Path("data/training/swal_training_comprehensive.jsonl")
 
 # Training categories for synapse balance
 CATEGORIES = {
@@ -310,7 +310,7 @@ def add_synthesis_training_pairs() -> List[Dict]:
         },
         {
             "instruction": "Cuál es la estructura correcta de proyectos SWAL?",
-            "response": "La regla es: proyectos de desarrollo VAN en E:\\scripts-python\\ (nunca en C:\\Users\\belal\\clawd\\). Estructura correcta: E:\\scripts-python\\gestalt-rust\\, E:\\scripts-python\\manteniapp\\, E:\\scripts-python\\synapse-agentic\\, etc. El directorio C:\\Users\\belal\\clawd\\ es SOLO para configuración de OpenClaw, no para código de proyectos.",
+            "response": "La regla es: proyectos de desarrollo van en sus respectivos repositorios en el workspace. El directorio de configuración del framework es solo para runtime, no para código de proyectos.",
             "category": "swal_core",
             "source": "synthetic"
         },

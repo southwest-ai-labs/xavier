@@ -367,14 +367,33 @@ fn write_checkpoint(repo_root: &Path, head: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_git_ref(rev: &str) -> Result<()> {
+    if rev.is_empty() {
+        bail!("Invalid git ref: empty ref is not allowed");
+    }
+    if rev.starts_with('-') {
+        bail!("Invalid git ref '{}': leading '-' is not allowed", rev);
+    }
+    if !rev.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '_' | '.' | '/' | '~' | '^' | '{' | '}' | '@' | '-')
+    }) {
+        bail!("Invalid git ref '{}': contains disallowed characters", rev);
+    }
+    Ok(())
+}
+
 fn resolve_base_commit(repo_root: &Path, explicit: Option<&str>, staged: bool) -> Result<String> {
     if let Some(base) = explicit {
+        validate_git_ref(base)?;
+        git_rev_parse(repo_root, base)?;
         return Ok(base.to_string());
     }
     if staged {
         return Ok("INDEX".to_string());
     }
     if let Some(cp) = read_checkpoint(repo_root) {
+        validate_git_ref(&cp)?;
         return Ok(cp);
     }
     git_rev_parse(repo_root, "HEAD~1").or_else(|_| git_rev_parse(repo_root, "HEAD"))
@@ -394,8 +413,9 @@ pub fn find_git_root(start: &Path) -> Option<PathBuf> {
 }
 
 fn git_rev_parse(repo_root: &Path, rev: &str) -> Result<String> {
+    validate_git_ref(rev)?;
     let out = Command::new("git")
-        .args(["rev-parse", rev])
+        .args(["rev-parse", "--verify", "--end-of-options", rev])
         .current_dir(repo_root)
         .output()
         .with_context(|| format!("git rev-parse {} falló", rev))?;
@@ -413,13 +433,23 @@ fn git_rev_parse(repo_root: &Path, rev: &str) -> Result<String> {
 pub fn git_name_status(repo_root: &Path, base: &str, staged: bool) -> Result<Vec<PathChange>> {
     let output = if staged {
         Command::new("git")
-            .args(["diff", "--name-status", "-z", "--cached"])
+            .args(["diff", "--name-status", "-z", "--cached", "--"])
             .current_dir(repo_root)
             .output()
             .context("git diff --cached --name-status falló")?
     } else {
+        validate_git_ref(base)?;
+        git_rev_parse(repo_root, base)?;
         Command::new("git")
-            .args(["diff", "--name-status", "-z", base, "HEAD"])
+            .args([
+                "diff",
+                "--name-status",
+                "-z",
+                "--end-of-options",
+                base,
+                "HEAD",
+                "--",
+            ])
             .current_dir(repo_root)
             .output()
             .context("git diff --name-status falló")?
@@ -536,5 +566,16 @@ mod tests {
         assert!(!should_index_path(".xavier/codegraph.json"));
         assert!(!should_index_path("data/code_graph.db"));
         assert!(should_index_path("src/main.rs"));
+    }
+
+    #[test]
+    fn rejects_git_flag_injection_in_base_ref() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(git_name_status(tmp.path(), "--output=/tmp/pwn", false).is_err());
+        assert!(git_name_status(tmp.path(), "-x", false).is_err());
+        assert!(git_name_status(tmp.path(), "", false).is_err());
+        assert!(resolve_base_commit(tmp.path(), Some("--output=/tmp/pwn"), false).is_err());
+        assert!(validate_git_ref("HEAD~1").is_ok());
+        assert!(validate_git_ref("refs/heads/main").is_ok());
     }
 }

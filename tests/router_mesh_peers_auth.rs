@@ -47,8 +47,8 @@ async fn post_json(
 /// A SWAL capability token exactly as `share_workspace_handler` mints it
 /// (`src/cli/handlers/mesh.rs`): base64 of `{"payload": ..., "signature": ...}`,
 /// where the signature is the issuing node's Ed25519 over `payload`.
-fn workspace_token(identity: &NodeIdentity, workspace_id: &str) -> String {
-    let payload = serde_json::json!({
+fn workspace_token(identity: &NodeIdentity, workspace_id: &str, clearance: Option<&str>) -> String {
+    let mut payload = serde_json::json!({
         "token_id": "router-harness-token",
         "node_id": identity.node_id.as_str(),
         "endpoint": "http://localhost",
@@ -56,6 +56,9 @@ fn workspace_token(identity: &NodeIdentity, workspace_id: &str) -> String {
         "workspace_id": workspace_id,
         "expires_at": jiff::Timestamp::now().as_second() + 3600,
     });
+    if let Some(level) = clearance {
+        payload["clearance"] = serde_json::json!(level);
+    }
     let payload_str = serde_json::to_string(&payload).expect("payload json");
     let signature = identity.sign(payload_str.as_bytes());
     let token = serde_json::json!({
@@ -158,8 +161,24 @@ async fn mesh_workspace_query_requires_a_signed_capability_token() {
         "A query without a capability token must not reach any memory",
     );
 
-    let identity = NodeIdentity::generate();
-    let valid = workspace_token(&identity, "test-ws");
+    let stranger = NodeIdentity::generate();
+    let stranger_token = workspace_token(&stranger, "test-ws", None);
+
+    // An untrusted stranger's self-signed token must be rejected with 401.
+    assert_eq!(
+        post_json(
+            &t.app,
+            WORKSPACE_QUERY,
+            serde_json::json!({ "token": stranger_token, "query": "hello" }),
+            None,
+        )
+        .await,
+        StatusCode::UNAUTHORIZED,
+        "A stranger's self-signed capability token must be rejected with 401",
+    );
+
+    let host_identity = NodeIdentity::load_or_create().expect("host identity");
+    let valid = workspace_token(&host_identity, "test-ws", Some("Unclassified"));
 
     // A tampered signature must never pass as a valid grant.
     assert_eq!(
@@ -174,7 +193,7 @@ async fn mesh_workspace_query_requires_a_signed_capability_token() {
         "A forged capability token must be rejected with 401",
     );
 
-    // A correctly signed token clears the signature gate and is served.
+    // A correctly signed host token clears the signature gate and enforces clearance ceiling.
     assert_eq!(
         post_json(
             &t.app,
@@ -184,6 +203,6 @@ async fn mesh_workspace_query_requires_a_signed_capability_token() {
         )
         .await,
         StatusCode::OK,
-        "A signed capability token must be accepted without a bearer token",
+        "A genuine host-signed capability token must be accepted without a bearer token",
     );
 }

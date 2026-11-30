@@ -237,10 +237,14 @@ pub async fn search_handler(
 /// Add handler.
 pub async fn add_handler(
     headers: HeaderMap,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     State(state): State<AppState>,
     Json(payload): Json<AddPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     check_auth(&headers, &state)?;
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
     let now = jiff::Timestamp::now();
     // FIX A001: Sanitize unicode to prevent JSON serialization errors
     let sanitized_content = sanitize_unicode(&payload.content);
@@ -257,6 +261,15 @@ pub async fn add_handler(
         if let Some(obj) = metadata.as_object_mut() {
             obj.insert("project".to_string(), serde_json::json!(project));
         }
+    }
+    let write_clearance = crate::security::clearance::level_from_metadata(&metadata);
+    if let Err(e) =
+        crate::security::clearance::check_write_clearance(write_clearance, requester_level)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ));
     }
 
     let record = DomainMemoryRecord {
@@ -299,10 +312,22 @@ pub async fn add_handler(
 /// Update handler.
 pub async fn update_handler(
     headers: HeaderMap,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     State(state): State<AppState>,
     Json(payload): Json<UpdatePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     check_auth(&headers, &state)?;
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    if let Ok(Some(existing)) = state.memory.get(&payload.id).await {
+        if crate::security::clearance::level_from_metadata(&existing.metadata) > requester_level {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "Memory clearance exceeds caller clearance" })),
+            ));
+        }
+    }
     let now = jiff::Timestamp::now();
     let sanitized_content = sanitize_unicode(&payload.content);
     let sanitized_path = sanitize_unicode(&payload.path);
@@ -318,6 +343,15 @@ pub async fn update_handler(
         if let Some(obj) = metadata.as_object_mut() {
             obj.insert("project".to_string(), serde_json::json!(project));
         }
+    }
+    let write_clearance = crate::security::clearance::level_from_metadata(&metadata);
+    if let Err(e) =
+        crate::security::clearance::check_write_clearance(write_clearance, requester_level)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ));
     }
 
     let record = DomainMemoryRecord {
@@ -359,14 +393,22 @@ pub struct ExportMarkdownQuery {
 /// Export markdown handler.
 pub async fn export_markdown_handler(
     headers: HeaderMap,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     State(state): State<AppState>,
     Query(query): Query<ExportMarkdownQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     check_auth(&headers, &state)?;
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
     let public_only = query.public_only.unwrap_or(false);
 
     match state.memory.export(public_only).await {
         Ok(records) => {
+            let (records, _hidden) =
+                crate::security::clearance::split_by_clearance(requester_level, records, |r| {
+                    crate::security::clearance::level_from_metadata(&r.metadata)
+                });
             let exported: Vec<_> = records
                 .into_iter()
                 .map(|r| {
@@ -418,10 +460,22 @@ pub async fn export_markdown_handler(
 /// Delete handler.
 pub async fn delete_handler(
     headers: HeaderMap,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     State(state): State<AppState>,
     Json(payload): Json<DeletePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     check_auth(&headers, &state)?;
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    if let Ok(Some(existing)) = state.memory.get(&payload.id).await {
+        if crate::security::clearance::level_from_metadata(&existing.metadata) > requester_level {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "Memory clearance exceeds caller clearance" })),
+            ));
+        }
+    }
 
     match state.memory.delete(&payload.id).await {
         Ok(Some(record)) => Ok(Json(serde_json::json!({
@@ -441,9 +495,13 @@ pub async fn delete_handler(
 
 /// Memory query handler.
 pub async fn memory_query_handler(
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     State(state): State<AppState>,
     Json(payload): Json<MemoryQueryPayload>,
 ) -> Json<serde_json::Value> {
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
     // Security scan on query
     let sec_result = match state.security.process_input(&payload.query).await {
         Ok(res) => res,
@@ -475,6 +533,10 @@ pub async fn memory_query_handler(
 
     match state.memory.search(effective_query, _limit, None).await {
         Ok(results) => {
+            let (results, _hidden) =
+                crate::security::clearance::split_by_clearance(requester_level, results, |doc| {
+                    crate::security::clearance::level_from_metadata(&doc.metadata)
+                });
             let documents: Vec<_> = results
                 .into_iter()
                 .map(|doc| {

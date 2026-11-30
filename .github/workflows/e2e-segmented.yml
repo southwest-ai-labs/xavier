@@ -3,7 +3,7 @@ name: E2E Segmented
 # Runs 143 integration-test targets (some also covered by ci.yml), in
 # 13 independent jobs.
 #
-# Why (Belal, 2026-06-06): as a single job the first failing target hides every
+# Why (Architecture Decision, 2026-06-06): as a single job the first failing target hides every
 # target after it, and nobody learns whether the rest is green. One job per
 # segment, and inside each job the loop does not break on failure, so one run
 # reports the state of all 143 targets instead of just the first break.
@@ -28,6 +28,7 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/e2e-segmented.yml'
       - 'scripts/e2e-wave-target.sh'
+      - 'scripts/e2e-failure-incident.sh'
 
 permissions:
   contents: read
@@ -50,6 +51,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -118,6 +121,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -184,6 +189,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -249,6 +256,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -317,6 +326,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Install mesh build dependencies
@@ -381,6 +392,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -436,6 +449,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -495,6 +510,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -548,6 +565,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -604,6 +623,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -655,6 +676,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -709,6 +732,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -760,6 +785,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo Dependencies
@@ -848,8 +875,15 @@ jobs:
           fi
           echo "E2E gate PASSED: all 13 waves reported no failing targets"
 
-      - name: Report E2E Segmented Failure Incident
+      - name: Checkout repository for incident reporting
+        id: checkout-incident
         if: failure()
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Report E2E Segmented Failure Incident
+        if: failure() && steps.checkout-incident.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CONCLUSION: failure

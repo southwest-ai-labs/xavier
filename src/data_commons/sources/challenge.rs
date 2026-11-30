@@ -9,12 +9,26 @@
 
 use super::{metadata_object, SourceBatch, SourceContext, TrainingSource};
 use crate::data_commons::privacy::PrivacyLevel;
-use crate::humanchallenge::store::HumanChallengeStore;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::sync::Arc;
 
+#[cfg(feature = "experimental-humanchallenge")]
+pub use crate::humanchallenge::store::HumanChallengeStore;
+
+#[cfg(not(feature = "experimental-humanchallenge"))]
+#[derive(Debug, Clone)]
+pub struct HumanChallengeStore;
+
+#[cfg(not(feature = "experimental-humanchallenge"))]
+impl HumanChallengeStore {
+    pub fn in_memory() -> Result<Self, String> {
+        Ok(Self)
+    }
+}
+
 pub struct ChallengeSource {
+    #[allow(dead_code)]
     store: Arc<HumanChallengeStore>,
     domain: Option<String>,
     limit: u32,
@@ -41,6 +55,19 @@ impl ChallengeSource {
     }
 }
 
+#[cfg(not(feature = "experimental-humanchallenge"))]
+#[async_trait]
+impl TrainingSource for ChallengeSource {
+    fn name(&self) -> &'static str {
+        "challenge"
+    }
+
+    async fn collect(&self, _ctx: &SourceContext) -> Result<SourceBatch, String> {
+        Err("challenge source disabled (requires experimental-humanchallenge feature)".into())
+    }
+}
+
+#[cfg(feature = "experimental-humanchallenge")]
 #[async_trait]
 impl TrainingSource for ChallengeSource {
     fn name(&self) -> &'static str {

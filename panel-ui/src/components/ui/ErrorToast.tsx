@@ -209,7 +209,7 @@ export function ErrorToast({
   return (
     <div
       aria-live="assertive"
-      className="fixed bottom-4 left-4 z-[100] flex flex-col gap-2 max-w-sm pointer-events-auto"
+      className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm pointer-events-none"
       data-testid="error-toast-container"
     >
       <AnimatePresence>
@@ -238,7 +238,7 @@ export function ErrorToast({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, x: -20, scale: 0.95 }}
               transition={{ duration: 0.2 }}
-              className={`flex items-center justify-between gap-3 p-3 rounded-xl backdrop-blur-md shadow-xl text-xs font-mono border ${borderBgStyle}`}
+              className={`pointer-events-auto flex items-center justify-between gap-3 p-3 rounded-xl backdrop-blur-md shadow-xl text-xs font-mono border ${borderBgStyle}`}
               data-testid="error-toast-item"
             >
               <div className="flex items-center gap-2.5 min-w-0 flex-wrap">

@@ -1,6 +1,11 @@
+import fs from "node:fs";
 import { defineConfig, devices } from "@playwright/test";
 
 const baseURL = process.env.PANEL_UI_BASE_URL ?? "http://127.0.0.1:4174";
+const systemChromium = "/run/current-system/sw/bin/chromium";
+const chromiumExecutable =
+	process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ??
+	(fs.existsSync(systemChromium) ? systemChromium : undefined);
 
 export default defineConfig({
 	testDir: "./tests",
@@ -27,7 +32,12 @@ export default defineConfig({
 	projects: [
 		{
 			name: "chromium",
-			use: { ...devices["Desktop Chrome"] },
+			use: {
+				...devices["Desktop Chrome"],
+				...(chromiumExecutable
+					? { launchOptions: { executablePath: chromiumExecutable } }
+					: {}),
+			},
 		},
 	],
 	// No backend is started here ON PURPOSE: every API call in this suite is mocked with

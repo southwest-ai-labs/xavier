@@ -49,14 +49,31 @@ pub struct DocBotState {
 
 /// Build the DocBot Axum router.
 pub fn docbot_router(state: DocBotState) -> Router {
+    use crate::security::auth::Permission;
+    let add_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_add_memory()
+        }),
+    );
+    let delete_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_delete_memory()
+        }),
+    );
     Router::new()
         // Collections CRUD
-        .route("/collections", post(create_collection))
+        .route(
+            "/collections",
+            post(create_collection).layer(add_gate.clone()),
+        )
         .route("/collections", get(list_collections))
         .route("/collections/{id}", get(get_collection))
-        .route("/collections/{id}", delete(delete_collection))
+        .route(
+            "/collections/{id}",
+            delete(delete_collection).layer(delete_gate),
+        )
         // Document ingestion
-        .route("/collections/{id}/ingest", post(ingest_doc))
+        .route("/collections/{id}/ingest", post(ingest_doc).layer(add_gate))
         .route("/collections/{id}/documents", get(list_documents))
         // RAG ask
         .route("/ask", post(ask_all))
@@ -382,13 +399,34 @@ mod tests {
         let state = make_state();
         let app = docbot_router(state);
 
+        // Unauthenticated POST /collections must be rejected
         let body = serde_json::json!({ "name": "Test Collection", "language": "es" });
-        let req = Request::builder()
+        let unauth_req = Request::builder()
             .method("POST")
             .uri("/collections")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
+        let unauth_resp = app.clone().oneshot(unauth_req).await.unwrap();
+        assert!(matches!(
+            unauth_resp.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ));
+
+        // Authenticated Admin succeeds
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/collections")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut()
+            .insert(crate::security::auth::Claims::new(
+                "test-admin".to_string(),
+                "admin@xavier.test".to_string(),
+                crate::security::auth::UserRole::Admin,
+                jiff::Span::new().hours(1),
+            ));
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);

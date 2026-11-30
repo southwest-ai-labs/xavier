@@ -4,9 +4,9 @@
 $desktop = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop)
 $shortcutPath = Join-Path $desktop "Xavier Brain 2.lnk"
 
-$iconPath = "C:\Users\belal\AppData\Local\Programs\Xavier\SouthWest AI Labs\Xavier\panel-ui\favicon.ico"
-$token = "8ae8b432a2f42cffcdf26838d9646ab429ca6582f593af66bd42e61dab6991f7"
-$appUrl = "http://127.0.0.1:5173/#/session?token=$token"
+$iconPath = Join-Path $env:LOCALAPPDATA "Programs\Xavier\SouthWest AI Labs\Xavier\panel-ui\favicon.ico"
+$token = if ($env:XAVIER_TOKEN) { $env:XAVIER_TOKEN } else { "" }
+$appUrl = if ($token) { "http://127.0.0.1:5173/#/session?token=$token" } else { "http://127.0.0.1:5173/#/session" }
 
 # Buscar el ejecutable de Edge o Brave
 $browserPath = ""

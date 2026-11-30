@@ -6,6 +6,8 @@
 pub mod db;
 pub mod dispatcher;
 
+pub use crate::mesh::auto_update::send_desktop_notification;
+
 use crate::codebase::connection_manager::ConnectionManager;
 use crate::domain::cycle_breaks::w30_04::SYSTEM_ALERTS;
 use crate::domain::cycle_breaks::w30_09::SyncNotifier;
@@ -169,6 +171,25 @@ pub struct WebhookSubscription {
     pub created_at: Timestamp,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+static ALLOW_LOOPBACK_WEBHOOKS_FOR_TEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only hook allowing webhook delivery to explicit loopback mock receivers (`127.0.0.1`).
+#[cfg(any(test, feature = "test-utils"))]
+#[doc(hidden)]
+pub fn set_allow_loopback_webhooks_for_test(allow: bool) {
+    ALLOW_LOOPBACK_WEBHOOKS_FOR_TEST.store(allow, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn validate_webhook_target_url(url: &str) -> std::result::Result<reqwest::Url, String> {
+    #[cfg(any(test, feature = "test-utils"))]
+    if ALLOW_LOOPBACK_WEBHOOKS_FOR_TEST.load(std::sync::atomic::Ordering::SeqCst) {
+        return crate::security::url_validator::validate_internal_url(url);
+    }
+    crate::security::url_validator::validate_outbound_url(url)
+}
+
 pub struct WebhookProvider;
 
 #[async_trait::async_trait]
@@ -181,7 +202,11 @@ impl NotificationProvider for WebhookProvider {
                 return Ok(());
             }
         };
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         let island_str = notification.island_id.as_str();
 
         for sub in subs {
@@ -194,6 +219,14 @@ impl NotificationProvider for WebhookProvider {
             }
 
             let url = sub.url.clone();
+            if let Err(reason) = validate_webhook_target_url(&url) {
+                tracing::warn!(
+                    "WebhookProvider: blocked SSRF webhook URL '{}': {}",
+                    url,
+                    reason
+                );
+                continue;
+            }
             let notification_clone = notification.clone();
             let client_clone = client.clone();
 
@@ -267,6 +300,11 @@ impl NotificationProvider for EmailProvider {
         SYSTEM_ALERTS.record_email_sent(&key);
         let mut emails = SENT_EMAILS.lock().await;
         emails.push(notification.clone());
+        const MAX_SENT_EMAILS: usize = 500;
+        if emails.len() > MAX_SENT_EMAILS {
+            let excess = emails.len() - MAX_SENT_EMAILS;
+            emails.drain(..excess);
+        }
         Ok(())
     }
 
@@ -283,6 +321,26 @@ impl NotificationProvider for EmailProvider {
         {
             std::env::var("XAVIER_TEST").is_ok()
         }
+    }
+}
+
+pub struct DesktopProvider;
+
+#[async_trait::async_trait]
+impl NotificationProvider for DesktopProvider {
+    async fn send(&self, notification: &Notification) -> Result<()> {
+        send_desktop_notification(&notification.title, &notification.body);
+        Ok(())
+    }
+
+    fn id(&self) -> &'static str {
+        "desktop"
+    }
+
+    fn is_enabled(&self) -> bool {
+        std::env::var("XAVIER_DESKTOP_NOTIFY")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false)
     }
 }
 
@@ -321,6 +379,11 @@ impl NotificationManager {
         let email = EmailProvider;
         if email.is_enabled() {
             providers.push(Arc::new(email));
+        }
+
+        let desktop = DesktopProvider;
+        if desktop.is_enabled() {
+            providers.push(Arc::new(desktop));
         }
 
         Self {

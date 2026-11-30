@@ -1,9 +1,9 @@
 {
   "protocol": "3.8.0",
-  "_comment": "Feature tracking — Xavier v1.0.0 pre-production. 34 stable + 12 honest beta = 46 features. Public release gate per d2e97587 reconciliation.",
+  "_comment": "Feature tracking — Xavier v0.2.25 (stepping stone towards V1.0). Explicitly distinguishes V1.0 Supported Core (default) from Experimental Opt-In Features.",
   "metadata": {
     "project": "Xavier",
-    "version": "1.0.0",
+    "version": "0.2.25",
     "created": "2026-03-05",
     "last_verified": "2026-11-17",
     "total_features": 113,
@@ -16,11 +16,94 @@
     "overall_progress_pct": 100.0,
     "complete": 6,
     "percent": 90.0,
-    "updated": "2026-11-05",
+    "updated": "2026-11-23",
     "verification_note": "WAVE-31 (2026-10-02) registered 4 E2E test and vault namespace features as stable (WAVE-31.01 feat-e2e-clavis-http, WAVE-31.02 feat-e2e-keygen, WAVE-31.03 feat-e2e-smoke-ci, WAVE-31.04 fix-clavis-vault-namespace). All 19 tests passing green, PRs #2812, #2813, #2814, #2818 merged.",
     "features_implemented": 0,
     "features_in_progress": 0,
-    "features_deferred": 16
+    "features_deferred": 16,
+    "v1_target_milestone": "1.0.0",
+    "feature_tiers": {
+      "v1_supported_core": {
+        "status": "enabled_by_default",
+        "description": "Production-ready, audited, cross-platform core capabilities enabled by default in Cargo.toml",
+        "cargo_features": {
+          "sqlite-vec": {
+            "name": "SQLite-Vec Storage & Search",
+            "description": "High performance vector storage, BM25 hybrid search, and persistent memory storage",
+            "default": true
+          },
+          "code-graph": {
+            "name": "AST Code Graph Indexer",
+            "description": "AST code indexer & symbol graph traversal (tree-sitter AST, reverse dependencies, blast radius)",
+            "default": true
+          },
+          "pageindex": {
+            "name": "PageIndex Document Retrieval",
+            "description": "Hierarchical tree-based document indexing, PDF trees, and reasoning retrieval",
+            "default": true
+          },
+          "mcp": {
+            "name": "Model Context Protocol Server",
+            "description": "Native Model Context Protocol server (Stdio & HTTP/SSE transports) exposing canonical tool suite",
+            "default": true
+          },
+          "panel": {
+            "name": "Web Management Portal & Panel UI",
+            "description": "React-based presentation portal, live dashboard, and Tauri desktop integration (panel-ui)",
+            "default": true
+          }
+        }
+      },
+      "experimental_opt_in": {
+        "status": "disabled_by_default",
+        "description": "Experimental capabilities disabled by default in Cargo.toml, requiring explicit opt-in",
+        "cargo_features": {
+          "experimental-tokenomics": {
+            "name": "Tokenomics & XP Wallet",
+            "paths": [
+              "src/mesh/tokenomics",
+              "src/cli/commands/wallet.rs"
+            ],
+            "description": "XP wallet, contribution rewards, and economic models pending BELA consensus",
+            "default": false
+          },
+          "experimental-telecom": {
+            "name": "Encrypted P2P Telecom",
+            "paths": [
+              "src/telecom",
+              "src/server/mesh_chat_routes.rs"
+            ],
+            "description": "P2P node-to-node encrypted chat, ChaCha20-Poly1305 packet mesh, and telecom frame codecs",
+            "default": false
+          },
+          "experimental-humanchallenge": {
+            "name": "HumanChallenge Curation",
+            "paths": [
+              "src/humanchallenge"
+            ],
+            "description": "Autonomous curation, challenge introspection, and scoring guide",
+            "default": false
+          },
+          "experimental-training": {
+            "name": "Night Trainer & Datasets",
+            "paths": [
+              "src/training",
+              "src/server/training_routes.rs"
+            ],
+            "description": "Night trainer engine and training dataset export pipeline",
+            "default": false
+          },
+          "experimental-wiki-vram": {
+            "name": "GPU VRAM Wiki Engine",
+            "paths": [
+              "src/wiki/gpu_vram.rs"
+            ],
+            "description": "CSR graph & tensor engine resident in GPU VRAM for sub-millisecond knowledge traversal",
+            "default": false
+          }
+        }
+      }
+    }
   },
   "features": {
     "feat-unified-storage": {
@@ -56,7 +139,9 @@
       "user_stories": [
         "US-001",
         "US-002"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "sqlite-vec"
     },
     "feat-explain-codegraph-source": {
       "category": "explain",
@@ -95,7 +180,9 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-hybrid-search": {
       "id": "feat-hybrid-search",
@@ -128,7 +215,9 @@
       ],
       "user_stories": [
         "US-003"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "sqlite-vec"
     },
     "feat-belief-graph": {
       "id": "feat-belief-graph",
@@ -162,7 +251,8 @@
       ],
       "user_stories": [
         "US-004"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-mcp-server": {
       "id": "feat-mcp-server",
@@ -197,7 +287,9 @@
       "user_stories": [
         "US-005",
         "US-006"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "mcp"
     },
     "feat-code-graph-index": {
       "id": "feat-code-graph-index",
@@ -230,7 +322,9 @@
       ],
       "user_stories": [
         "US-007"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-session-management": {
       "id": "feat-session-management",
@@ -263,7 +357,8 @@
       ],
       "user_stories": [
         "US-008"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-encryption-at-rest": {
       "id": "feat-encryption-at-rest",
@@ -308,7 +403,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-documentation-site": {
       "id": "feat-documentation-site",
@@ -340,7 +436,8 @@
       ],
       "user_stories": [
         "US-010"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-src-reference": {
       "id": "feat-src-reference",
@@ -372,7 +469,8 @@
       ],
       "user_stories": [
         "US-011"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-mesh-network": {
       "id": "feat-mesh-network",
@@ -395,7 +493,7 @@
       "verified_by": "wave-4",
       "github_issue": 115,
       "last_tested": "2026-08-31",
-      "notes": "Public readiness gate: P2P network & Data Commons functional; operational maturity libp2p/onchain in beta (honest 50%) [Reconciled 2026-08-29: 50-60% honest beta for v1.0.0 public release gate. Stable after E2E production usage.] [WAVE-3 2026-08-31: enforcement/mesh/gossipsub/knowledge consolidation implemented, promoted 55→75.] [WAVE-4 2026-08-31: promoted to stable 100% via PRs 1753-1759,1765-1767] [AUDIT-HERMES 2026-09-08: revertido stable-100% a valor honesto por inspeccion estatica (sin cargo test por red medida). Evidencia: maturity.rs libp2p=10% stub/onchain=0%; Iroh tras flag mesh no-default; sin endpoint join/accept para invites; sin flag publico/privado en NetworkRecord; 0 peers en prod.]\nprogress 100: verified 2026-11-01 by tests [test_mesh_handshake_and_sync, test_heartbeat_service_with_peer_count, tests/mesh_integration.rs::test_e2e_join_roundtrip_live]",
+      "notes": "Public readiness gate: P2P network & Data Commons functional; operational maturity libp2p/onchain in beta (honest 50%) [Reconciled 2026-08-29: 50-60% honest beta for v1.0.0 public release gate. Stable after E2E production usage.] [WAVE-3 2026-08-31: enforcement/mesh/gossipsub/knowledge consolidation implemented, promoted 55→75.] [WAVE-4 2026-08-31: promoted to stable 100% via PRs 1753-1759,1765-1767] [AUDIT-HERMES 2026-09-08: revertido stable-100% a valor honesto por inspeccion estatica (sin cargo test por red medida). Evidencia: maturity.rs libp2p=10% stub/onchain=0%; Iroh tras flag mesh no-default; sin endpoint join/accept para invites; sin flag publico/privado en NetworkRecord; 0 peers en prod.]\nprogress 100: verified 2026-11-01 by tests [test_mesh_handshake_and_sync, test_heartbeat_service_with_peer_count, tests/mesh_integration.rs::test_e2e_join_roundtrip_live] [AUDIT-QA 2026-11-23: Estado deferred ratificado. Evidencia técnica de código: 1) Sincronización P2P en f12_routes.rs:775 envía vectors: Vec::new(), obligando a re-embedding local con status pending en el receptor. 2) ContextBridge (context_bridges.json) opera como registro estático sin resolución semántica distribuida. 3) check_permission desacoplado del pipeline de búsqueda /v1/search.]",
       "implemented_in": "src/mesh/iroh_transport.rs, src/mesh/fallback_transport.rs",
       "tests": [
         "test_mesh_handshake_and_sync",
@@ -408,7 +506,9 @@
       "user_stories": [
         "US-012",
         "US-013"
-      ]
+      ],
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-telecom"
     },
     "feat-telegram-bot": {
       "id": "feat-telegram-bot",
@@ -440,7 +540,8 @@
       ],
       "user_stories": [
         "US-014"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-notification-system": {
       "id": "feat-notification-system",
@@ -479,7 +580,8 @@
       ],
       "user_stories": [
         "US-015"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-hormer-navigation": {
       "id": "feat-hormer-navigation",
@@ -509,7 +611,9 @@
       ],
       "user_stories": [
         "US-016"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "panel"
     },
     "feat-explain-memory-source": {
       "category": "explain",
@@ -550,7 +654,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-governance-dao": {
       "id": "feat-governance-dao",
@@ -584,7 +689,9 @@
       "user_stories": [
         "US-017",
         "US-018"
-      ]
+      ],
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-tokenomics"
     },
     "feat-runtime-health": {
       "id": "feat-runtime-health",
@@ -619,7 +726,8 @@
       ],
       "user_stories": [
         "US-019"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-auto-improvement": {
       "id": "feat-auto-improvement",
@@ -653,7 +761,8 @@
       ],
       "user_stories": [
         "US-020"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-dual-license": {
       "id": "feat-dual-license",
@@ -685,7 +794,8 @@
       ],
       "user_stories": [
         "US-021"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-context-regeneration": {
       "id": "feat-context-regeneration",
@@ -718,7 +828,8 @@
       ],
       "user_stories": [
         "US-022"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-openclaw-scanner": {
       "id": "feat-openclaw-scanner",
@@ -749,7 +860,8 @@
       ],
       "user_stories": [
         "US-023"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-agent-cli-commands": {
       "id": "feat-agent-cli-commands",
@@ -789,7 +901,8 @@
       ],
       "user_stories": [
         "US-024"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-local-first": {
       "id": "feat-local-first",
@@ -822,7 +935,8 @@
       ],
       "user_stories": [
         "US-025"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-token-savings": {
       "id": "feat-token-savings",
@@ -843,18 +957,23 @@
       "verified_by": "code-audit",
       "github_issue": 496,
       "last_tested": "2026-08-04",
-      "notes": "Progressive disclosure memory retrieval, saving up to 90% of model context tokens.",
-      "implemented_in": "src/retrieval/mod.rs, src/context/mod.rs",
+      "notes": "Progressive disclosure memory retrieval via snippet search and targeted memory_context page-in; verified by 4 MCP regression accounting tests. Note: shell command RTK token compression requires invoking xavier_run_command.",
+      "implemented_in": "src/retrieval/mod.rs, src/context/mod.rs, src/server/mcp/regression_token_savings.rs",
       "tests": [
         "test_estimate_tokens_empty",
-        "test_estimate_tokens_round_up"
+        "test_estimate_tokens_round_up",
+        "server::mcp::regression_token_savings::tests::regression_fat_search_token_savings",
+        "server::mcp::regression_token_savings::tests::regression_memory_context_targeted_page_in",
+        "server::mcp::regression_token_savings::tests::regression_token_estimation_honest_reporting",
+        "server::mcp::regression_token_savings::tests::regression_token_savings_accounting_e2e"
       ],
       "req_ids": [
         "REQ-016"
       ],
       "user_stories": [
         "US-026"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-plugin-system": {
       "id": "feat-plugin-system",
@@ -886,7 +1005,8 @@
       ],
       "user_stories": [
         "US-027"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-security-hygiene": {
       "id": "feat-security-hygiene",
@@ -918,7 +1038,8 @@
       ],
       "user_stories": [
         "US-028"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-graph-explorer": {
       "id": "feat-graph-explorer",
@@ -951,7 +1072,9 @@
       ],
       "user_stories": [
         "US-029"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "panel"
     },
     "feat-maloca-roadmap-route": {
       "category": "maloca",
@@ -979,7 +1102,8 @@
         "tests/maloca_roadmap_route_e2e.rs::roadmap_endpoint_returns_empty_when_no_projects"
       ],
       "user_stories": [],
-      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [server::maloca::roadmap_route::tests::waves_are_ascending_and_unscheduled_is_separate, server::maloca::roadmap_route::tests::counts_and_progress_mean_per_group, server::maloca::roadmap_route::tests::every_status_lands_in_exactly_one_bucket, server::maloca::roadmap_route::tests::empty_input_yields_empty_roadmap, server::maloca::roadmap_route::tests::roadmap_endpoint_reads_gitcore_ledgers, tests/maloca_roadmap_route_e2e.rs::roadmap_endpoint_reads_gitcore_ledgers_e2e, tests/maloca_roadmap_route_e2e.rs::roadmap_endpoint_returns_empty_when_no_projects]"
+      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [server::maloca::roadmap_route::tests::waves_are_ascending_and_unscheduled_is_separate, server::maloca::roadmap_route::tests::counts_and_progress_mean_per_group, server::maloca::roadmap_route::tests::every_status_lands_in_exactly_one_bucket, server::maloca::roadmap_route::tests::empty_input_yields_empty_roadmap, server::maloca::roadmap_route::tests::roadmap_endpoint_reads_gitcore_ledgers, tests/maloca_roadmap_route_e2e.rs::roadmap_endpoint_reads_gitcore_ledgers_e2e, tests/maloca_roadmap_route_e2e.rs::roadmap_endpoint_returns_empty_when_no_projects]",
+      "tier": "v1_core"
     },
     "feat-codegraph-maturity-bridge": {
       "id": "feat-codegraph-maturity-bridge",
@@ -1009,7 +1133,9 @@
       ],
       "user_stories": [
         "US-030"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-decentralized-login": {
       "id": "feat-decentralized-login",
@@ -1053,7 +1179,8 @@
       "user_stories": [
         "US-031",
         "US-032"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-clearance-levels": {
       "id": "feat-clearance-levels",
@@ -1088,7 +1215,8 @@
       ],
       "user_stories": [
         "US-033"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-explain-route-live": {
       "category": "explain",
@@ -1120,7 +1248,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-groups-permissions": {
       "id": "feat-groups-permissions",
@@ -1152,7 +1281,8 @@
       ],
       "user_stories": [
         "US-034"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-training-datasets-api": {
       "id": "feat-training-datasets-api",
@@ -1192,7 +1322,9 @@
       ],
       "user_stories": [
         "US-035"
-      ]
+      ],
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-training"
     },
     "feat-mini-experts": {
       "id": "feat-mini-experts",
@@ -1235,7 +1367,8 @@
         "note": "MiniExpertRegistry + Ollama local runtime, merged wave-16",
         "verified": "2026-08-15",
         "tests": "Validado: cargo check PASS + tests de módulo (wave-16 integration)"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-mesh-service-network": {
       "id": "feat-mesh-service-network",
@@ -1275,7 +1408,9 @@
         "note": "ServiceRegistry + TelemetrySample INTERNAL con PII redaction, merged wave-16",
         "verified": "2026-08-15",
         "tests": "Validado: cargo check PASS + tests de módulo (wave-16 integration)"
-      }
+      },
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-telecom"
     },
     "feat-mesh-private-wallet": {
       "id": "feat-mesh-private-wallet",
@@ -1319,7 +1454,9 @@
         "note": "PrivateMeshSync con cifrado de sesión (merge manual conflictos resueltos), merged wave-16",
         "verified": "2026-08-15",
         "tests": "Validado: cargo check PASS + tests de módulo (wave-16 integration)"
-      }
+      },
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-tokenomics"
     },
     "feat-content-redaction": {
       "id": "feat-content-redaction",
@@ -1360,7 +1497,8 @@
         "note": "RedactionEngine segmented + render_for_clearance, merged wave-16",
         "verified": "2026-08-29",
         "tests": "Validado: cargo check PASS + test_nested_segmented_markdown_redaction PASS"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-human-curation": {
       "id": "feat-human-curation",
@@ -1403,7 +1541,8 @@
         "note": "CurationQueue + review API + training gate, merged wave-16",
         "verified": "2026-08-15",
         "tests": "Validado: cargo check PASS + tests de módulo (wave-16 integration)"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-issue-context-packager": {
       "id": "feat-issue-context-packager",
@@ -1439,7 +1578,8 @@
       ],
       "user_stories": [
         "US-041"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-maloca": {
       "id": "feat-maloca",
@@ -1472,7 +1612,8 @@
         "test_feed_status_recording_and_backoff",
         "test_graph_node_and_link_serde"
       ],
-      "implemented_in": "src/maloca/, src/maloca/data_node.rs, src/self_manage/mod.rs"
+      "implemented_in": "src/maloca/, src/maloca/data_node.rs, src/self_manage/mod.rs",
+      "tier": "v1_core"
     },
     "feat-maloca-governance-rules": {
       "category": "maloca",
@@ -1517,7 +1658,8 @@
         "tests/maloca_governance_rules_e2e.rs::expiry_boundary"
       ],
       "user_stories": [],
-      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [maloca::governance::tests::tally_sums_weights_per_choice, maloca::governance::tests::tally_without_eligible_weight_has_zero_participation, maloca::governance::tests::one_yes_out_of_ten_eligible_is_no_quorum, maloca::governance::tests::majority_of_votes_cast_with_quorum_is_approved, maloca::governance::tests::threshold_is_relative_to_decisive_votes_not_eligible, maloca::governance::tests::yes_below_threshold_of_votes_cast_is_rejected, maloca::governance::tests::majority_at_exact_threshold_passes, maloca::governance::tests::abstentions_do_not_count_toward_approval, maloca::governance::tests::abstain_only_meets_quorum_but_never_approves, maloca::governance::tests::no_votes_with_zero_quorum_is_rejected, maloca::governance::tests::expiry_boundaries, maloca::governance::tests::expiry_out_of_range_never_expires, maloca::support_flow::tests::forward_moves_are_allowed, maloca::support_flow::tests::reopen_from_resolved_is_allowed, maloca::support_flow::tests::close_only_from_resolved, maloca::support_flow::tests::backward_and_same_state_moves_are_rejected, maloca::support_flow::tests::closed_is_terminal, maloca::support_flow::tests::error_carries_from_and_to, tests/maloca_governance_rules_e2e.rs::weighted_majority_with_quorum_is_approved, tests/maloca_governance_rules_e2e.rs::abstentions_count_for_quorum_not_for_decision, tests/maloca_governance_rules_e2e.rs::below_quorum_is_no_quorum, tests/maloca_governance_rules_e2e.rs::zero_eligible_weight_has_zero_participation_and_no_quorum, tests/maloca_governance_rules_e2e.rs::expiry_boundary]"
+      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [maloca::governance::tests::tally_sums_weights_per_choice, maloca::governance::tests::tally_without_eligible_weight_has_zero_participation, maloca::governance::tests::one_yes_out_of_ten_eligible_is_no_quorum, maloca::governance::tests::majority_of_votes_cast_with_quorum_is_approved, maloca::governance::tests::threshold_is_relative_to_decisive_votes_not_eligible, maloca::governance::tests::yes_below_threshold_of_votes_cast_is_rejected, maloca::governance::tests::majority_at_exact_threshold_passes, maloca::governance::tests::abstentions_do_not_count_toward_approval, maloca::governance::tests::abstain_only_meets_quorum_but_never_approves, maloca::governance::tests::no_votes_with_zero_quorum_is_rejected, maloca::governance::tests::expiry_boundaries, maloca::governance::tests::expiry_out_of_range_never_expires, maloca::support_flow::tests::forward_moves_are_allowed, maloca::support_flow::tests::reopen_from_resolved_is_allowed, maloca::support_flow::tests::close_only_from_resolved, maloca::support_flow::tests::backward_and_same_state_moves_are_rejected, maloca::support_flow::tests::closed_is_terminal, maloca::support_flow::tests::error_carries_from_and_to, tests/maloca_governance_rules_e2e.rs::weighted_majority_with_quorum_is_approved, tests/maloca_governance_rules_e2e.rs::abstentions_count_for_quorum_not_for_decision, tests/maloca_governance_rules_e2e.rs::below_quorum_is_no_quorum, tests/maloca_governance_rules_e2e.rs::zero_eligible_weight_has_zero_participation_and_no_quorum, tests/maloca_governance_rules_e2e.rs::expiry_boundary]",
+      "tier": "v1_core"
     },
     "feat-node-provisioning": {
       "id": "feat-node-provisioning",
@@ -1569,7 +1711,8 @@
       "user_stories": [
         "US-042",
         "US-043"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "fix-daemon-serve-while-starting": {
       "category": "server",
@@ -1605,7 +1748,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-store-path-hierarchy": {
       "id": "feat-store-path-hierarchy",
@@ -1632,7 +1776,8 @@
         "test_valid_nested_directory_paths",
         "test_path_hierarchy_queries",
         "test_path_hierarchy_unicode_and_deep_subfolders"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-ivn-api": {
       "id": "feat-ivn-api",
@@ -1669,7 +1814,8 @@
         "market_v2::tests::ivn_state_survives_a_restart_and_unsigned_votes_are_refused",
         "tests/ivn_api.rs::test_ivn_api_full_lifecycle"
       ],
-      "spec": "docs/features/specs/FEATURE-feat-ivn-api.md"
+      "spec": "docs/features/specs/FEATURE-feat-ivn-api.md",
+      "tier": "v1_core"
     },
     "feat-search-degraded-fallback": {
       "id": "feat-search-degraded-fallback",
@@ -1696,7 +1842,8 @@
         "test_rrf_fusion_two_result_sets",
         "test_fresh_doc_without_embedding_found_lexically",
         "test_expansion_merge_keeps_exact_match"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-embeddings-ollama-local": {
       "id": "feat-embeddings-ollama-local",
@@ -1720,7 +1867,8 @@
       "tests": [
         "test_local_embedding_generation_mock_ollama",
         "test_backfill_idempotent_and_resumable"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-embed-native-gemma2": {
       "id": "feat-embed-native-gemma2",
@@ -1748,7 +1896,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-embed-model-downloader": {
       "id": "feat-embed-model-downloader",
@@ -1777,7 +1926,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-embed-modality-selector": {
       "id": "feat-embed-modality-selector",
@@ -1808,7 +1958,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-embed-multimodal": {
       "id": "feat-embed-multimodal",
@@ -1838,7 +1989,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-auth-turnstile-captcha": {
       "id": "feat-auth-turnstile-captcha",
@@ -1866,7 +2018,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-ivn-karma": {
       "id": "feat-ivn-karma",
@@ -1912,7 +2065,8 @@
         "crates/xavier-market/src/ivn.rs",
         "tests/ivn_karma.rs",
         "tests/ivn_storage_persistence.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-marketplace-api": {
       "id": "feat-marketplace-api",
@@ -1967,7 +2121,8 @@
         "config_keys_map_to_env_vars_and_limit_licenses",
         "grant_delivery_wrapping_and_revocation_e2e"
       ],
-      "implemented_in": "crates/xavier-market/src/lib.rs, src/market_v2/mod.rs, tests/market_v2_router_restart.rs"
+      "implemented_in": "crates/xavier-market/src/lib.rs, src/market_v2/mod.rs, tests/market_v2_router_restart.rs",
+      "tier": "v1_core"
     },
     "feat-ivn": {
       "id": "feat-ivn",
@@ -2032,7 +2187,8 @@
         "crates/xavier-market/src/ivn.rs",
         "tests/ivn_verdict.rs",
         "tests/ivn_storage_persistence.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-explain-isolated-llm": {
       "category": "explain",
@@ -2067,7 +2223,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-data-node-consent": {
       "id": "feat-data-node-consent",
@@ -2100,7 +2257,8 @@
         "test_concurrent_registration",
         "test_persistence_survives_reload",
         "test_revoke_consent"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-wasm": {
       "id": "feat-wasm",
@@ -2132,7 +2290,8 @@
       "files": [
         "crates/xavier-wasm/Cargo.toml",
         "crates/xavier-wasm/src/lib.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-snippet-writethrough": {
       "id": "feat-snippet-writethrough",
@@ -2164,7 +2323,8 @@
       "files": [
         "src/memory/snippet_writethrough.rs",
         "src/memory/mod.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-rag-hyde": {
       "id": "feat-rag-hyde",
@@ -2195,7 +2355,8 @@
       "implemented_in": "src/search/rerank.rs",
       "files": [
         "src/search/rerank.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-code-explain-context": {
       "category": "explain",
@@ -2234,7 +2395,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "fix-explain-repo-resolution": {
       "category": "explain",
@@ -2271,7 +2433,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44171905295",
         "sha": "c59da11422c086d14dfe112c9c264c7d7b4c34a8",
         "promoted_at": "2026-11-17T22:36:35Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-vault-hardening": {
       "id": "feat-vault-hardening",
@@ -2427,7 +2590,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-clavis-lease": {
       "id": "feat-clavis-lease",
@@ -2459,7 +2623,8 @@
       "files": [
         "src/clavis/manager.rs",
         "src/clavis/mod.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-knowledge-consolidation": {
       "id": "feat-knowledge-consolidation",
@@ -2490,7 +2655,8 @@
       "implemented_in": "src/memory/entity_graph/mod.rs",
       "files": [
         "src/memory/entity_graph/mod.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-rtk-kernel-proxy": {
       "id": "feat-rtk-kernel-proxy",
@@ -2525,7 +2691,8 @@
         "src/cli/commands/mod.rs",
         "src/server/mcp/tools_context.rs",
         "src/server/mcp/server.rs"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-codegraph-walk-hardening": {
       "id": "feat-codegraph-walk-hardening",
@@ -2567,7 +2734,9 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-challenge-curation-pipeline": {
       "id": "feat-challenge-curation-pipeline",
@@ -2599,7 +2768,9 @@
       "verified_by": "wave-8",
       "last_tested": "2026-09-13",
       "implemented_in": "src/humanchallenge/types.rs, src/humanchallenge/store.rs, src/humanchallenge/curation_gate.rs, src/server/maloca/challenge_routes.rs",
-      "notes": "HumanChallenge curation pipeline gated by CurationVote with training consent and readiness checks complete."
+      "notes": "HumanChallenge curation pipeline gated by CurationVote with training consent and readiness checks complete.",
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-humanchallenge"
     },
     "feat-human-introspection-mode": {
       "id": "feat-human-introspection-mode",
@@ -2631,7 +2802,9 @@
       "verified_by": "wave-8",
       "last_tested": "2026-09-13",
       "implemented_in": "src/humanchallenge/introspection.rs, src/humanchallenge/types.rs, src/server/maloca/challenge_routes.rs, panel-ui/src/maloca/components/IntrospectionTab.tsx",
-      "notes": "Human introspection mode supporting 6 techniques (Socratic, FiveWhys, PreMortem, SteelManning, FirstPrinciples, PatternRecognition) complete."
+      "notes": "Human introspection mode supporting 6 techniques (Socratic, FiveWhys, PreMortem, SteelManning, FirstPrinciples, PatternRecognition) complete.",
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-humanchallenge"
     },
     "feat-privacy-pipeline": {
       "id": "feat-privacy-pipeline",
@@ -2660,7 +2833,8 @@
       "verified_by": "wave-8",
       "last_tested": "2026-09-13",
       "implemented_in": "src/data_commons/privacy.rs, src/data_commons/training.rs",
-      "notes": "Privacy pipeline supporting P2 scrubbing (emails, paths, keys), P3 Laplace differential privacy noise and k-anonymity checks complete."
+      "notes": "Privacy pipeline supporting P2 scrubbing (emails, paths, keys), P3 Laplace differential privacy noise and k-anonymity checks complete.",
+      "tier": "v1_core"
     },
     "feat-classified-clearance": {
       "id": "feat-classified-clearance",
@@ -2787,7 +2961,8 @@
             "log": "/tmp/swal_verify/f32_gate.log"
           }
         }
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-universal-agent-sessions": {
       "id": "feat-universal-agent-sessions",
@@ -2824,7 +2999,8 @@
       ],
       "user_stories": [
         "US-001"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-cg-honest-confidence": {
       "id": "feat-cg-honest-confidence",
@@ -2857,7 +3033,9 @@
       "user_stories": [
         "US-101",
         "US-102"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-cg-language-registry": {
       "id": "feat-cg-language-registry",
@@ -2890,7 +3068,9 @@
       "user_stories": [
         "US-103",
         "US-104"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-maloca-governance-wiring": {
       "category": "maloca",
@@ -2932,7 +3112,8 @@
         "tests/maloca_wiring_routes_e2e.rs::maloca_wiring_e2e"
       ],
       "user_stories": [],
-      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [maloca::store::tests::new_proposal_gets_expiry_from_duration_param, maloca::store::tests::expired_proposal_with_quorum_closes_as_approved, maloca::store::tests::expired_proposal_with_quorum_and_majority_no_closes_as_rejected, maloca::store::tests::expired_proposal_without_quorum_closes_as_no_quorum, maloca::store::tests::tie_is_rejected_at_store_level, maloca::store::tests::not_yet_expired_proposal_stays_open, maloca::store::tests::closing_appends_one_decision_and_is_idempotent, maloca::store::tests::legacy_proposal_without_expires_at_closes_by_created_plus_duration, maloca::store::tests::vote_after_expiry_is_rejected, maloca::store::tests::support_status_moves_forward_and_persists, maloca::store::tests::support_invalid_transition_is_reported_and_leaves_status, maloca::store::tests::support_unknown_id_is_not_an_invalid_transition, maloca::store::tests::support_unknown_stored_status_is_treated_as_open, maloca::store::tests::support_status_names_round_trip, maloca::governance::tests::tie_at_exact_threshold_is_rejected, maloca::governance::tests::majority_at_exact_threshold_passes, maloca::tests::support_patch_maps_moves_to_200_409_and_404, tests/maloca_governance_wiring_e2e.rs::proposal_lifecycle_e2e, tests/maloca_governance_wiring_e2e.rs::governance_proposal_rejection_e2e, tests/maloca_wiring_routes_e2e.rs::maloca_wiring_e2e]"
+      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [maloca::store::tests::new_proposal_gets_expiry_from_duration_param, maloca::store::tests::expired_proposal_with_quorum_closes_as_approved, maloca::store::tests::expired_proposal_with_quorum_and_majority_no_closes_as_rejected, maloca::store::tests::expired_proposal_without_quorum_closes_as_no_quorum, maloca::store::tests::tie_is_rejected_at_store_level, maloca::store::tests::not_yet_expired_proposal_stays_open, maloca::store::tests::closing_appends_one_decision_and_is_idempotent, maloca::store::tests::legacy_proposal_without_expires_at_closes_by_created_plus_duration, maloca::store::tests::vote_after_expiry_is_rejected, maloca::store::tests::support_status_moves_forward_and_persists, maloca::store::tests::support_invalid_transition_is_reported_and_leaves_status, maloca::store::tests::support_unknown_id_is_not_an_invalid_transition, maloca::store::tests::support_unknown_stored_status_is_treated_as_open, maloca::store::tests::support_status_names_round_trip, maloca::governance::tests::tie_at_exact_threshold_is_rejected, maloca::governance::tests::majority_at_exact_threshold_passes, maloca::tests::support_patch_maps_moves_to_200_409_and_404, tests/maloca_governance_wiring_e2e.rs::proposal_lifecycle_e2e, tests/maloca_governance_wiring_e2e.rs::governance_proposal_rejection_e2e, tests/maloca_wiring_routes_e2e.rs::maloca_wiring_e2e]",
+      "tier": "v1_core"
     },
     "feat-cg-blast-testgate": {
       "id": "feat-cg-blast-testgate",
@@ -2966,7 +3147,9 @@
       "user_stories": [
         "US-105",
         "US-106"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-cg-incremental-ids": {
       "id": "feat-cg-incremental-ids",
@@ -3003,7 +3186,9 @@
       "user_stories": [
         "US-107",
         "US-108"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-cg-budget-query": {
       "id": "feat-cg-budget-query",
@@ -3036,7 +3221,9 @@
       "user_stories": [
         "US-109",
         "US-110"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-cg-pagerank-router": {
       "id": "feat-cg-pagerank-router",
@@ -3069,7 +3256,9 @@
       "user_stories": [
         "US-111",
         "US-112"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-cg-contracts-arch": {
       "id": "feat-cg-contracts-arch",
@@ -3104,7 +3293,9 @@
       "user_stories": [
         "US-113",
         "US-114"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-skill-scan-paths": {
       "id": "feat-skill-scan-paths",
@@ -3135,7 +3326,8 @@
       ],
       "user_stories": [
         "US-115"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-skill-semantic-rank": {
       "id": "feat-skill-semantic-rank",
@@ -3166,7 +3358,8 @@
       ],
       "user_stories": [
         "US-116"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-skill-loader-fix": {
       "id": "feat-skill-loader-fix",
@@ -3194,7 +3387,8 @@
       ],
       "user_stories": [
         "US-117"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-skill-context-fusion": {
       "id": "feat-skill-context-fusion",
@@ -3226,7 +3420,8 @@
       ],
       "user_stories": [
         "US-118"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-skill-mcp-tool": {
       "id": "feat-skill-mcp-tool",
@@ -3256,7 +3451,9 @@
       ],
       "user_stories": [
         "US-119"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "mcp"
     },
     "feat-skill-ledger-docs": {
       "id": "feat-skill-ledger-docs",
@@ -3284,7 +3481,8 @@
       ],
       "user_stories": [
         "US-120"
-      ]
+      ],
+      "tier": "v1_core"
     },
     "feat-skill-store-config": {
       "id": "feat-skill-store-config",
@@ -3317,7 +3515,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-ticket-dedup-while-open": {
       "category": "self-manage",
@@ -3352,7 +3551,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-skill-registry-unify": {
       "id": "feat-skill-registry-unify",
@@ -3383,7 +3583,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-skill-projector": {
       "id": "feat-skill-projector",
@@ -3417,7 +3618,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-skill-ephemeral": {
       "id": "feat-skill-ephemeral",
@@ -3448,7 +3650,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-skill-drift-audit": {
       "id": "feat-skill-drift-audit",
@@ -3479,7 +3682,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-skill-usage-telemetry": {
       "id": "feat-skill-usage-telemetry",
@@ -3511,7 +3715,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-pageindex-tree-core": {
       "id": "feat-pageindex-tree-core",
@@ -3556,7 +3761,9 @@
       "req_ids": [
         "REQ-080",
         "REQ-081"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "pageindex"
     },
     "feat-pageindex-pdf": {
       "id": "feat-pageindex-pdf",
@@ -3597,7 +3804,9 @@
       ],
       "req_ids": [
         "REQ-082"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "pageindex"
     },
     "feat-pageindex-hybrid": {
       "id": "feat-pageindex-hybrid",
@@ -3634,7 +3843,9 @@
       "req_ids": [
         "REQ-083",
         "REQ-084"
-      ]
+      ],
+      "tier": "v1_core",
+      "cargo_feature": "pageindex"
     },
     "feat-cli-health-stats-parity": {
       "id": "feat-cli-health-stats-parity",
@@ -3678,7 +3889,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-codegraph-dump-path": {
       "id": "feat-codegraph-dump-path",
@@ -3711,7 +3923,9 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "feat-doctor-bounded": {
       "id": "feat-doctor-bounded",
@@ -3747,7 +3961,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-e2e-observability-contract": {
       "id": "feat-e2e-observability-contract",
@@ -3784,7 +3999,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-incident-ticket-dedup": {
       "category": "self-manage",
@@ -3815,7 +4031,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-guardian-truth": {
       "id": "feat-guardian-truth",
@@ -3849,7 +4066,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-health-truth": {
       "id": "feat-health-truth",
@@ -3881,7 +4099,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-improve-bounded": {
       "id": "feat-improve-bounded",
@@ -3915,7 +4134,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-mcp-health-honesty": {
       "id": "feat-mcp-health-honesty",
@@ -3947,7 +4167,9 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core",
+      "cargo_feature": "mcp"
     },
     "feat-memory-write-integrity": {
       "id": "feat-memory-write-integrity",
@@ -3996,7 +4218,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-skill-dispatch-confidence": {
       "id": "feat-skill-dispatch-confidence",
@@ -4029,7 +4252,8 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41081183069",
         "sha": "ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a",
         "promoted_at": "2026-10-30T16:22:02Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-e2e-clavis-http": {
       "id": "feat-e2e-clavis-http",
@@ -4062,7 +4286,8 @@
       "req_ids": [
         "REQ-035"
       ],
-      "user_stories": []
+      "user_stories": [],
+      "tier": "v1_core"
     },
     "feat-e2e-keygen": {
       "id": "feat-e2e-keygen",
@@ -4101,7 +4326,8 @@
       "req_ids": [
         "REQ-035"
       ],
-      "user_stories": []
+      "user_stories": [],
+      "tier": "v1_core"
     },
     "feat-e2e-smoke-ci": {
       "id": "feat-e2e-smoke-ci",
@@ -4130,7 +4356,8 @@
       "req_ids": [
         "REQ-035"
       ],
-      "user_stories": []
+      "user_stories": [],
+      "tier": "v1_core"
     },
     "fix-clavis-vault-namespace": {
       "id": "fix-clavis-vault-namespace",
@@ -4161,7 +4388,8 @@
       "req_ids": [
         "REQ-035"
       ],
-      "user_stories": []
+      "user_stories": [],
+      "tier": "v1_core"
     },
     "feat-repo-memory-instance": {
       "id": "feat-repo-memory-instance",
@@ -4210,7 +4438,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-espacio-runtime": {
       "id": "feat-espacio-runtime",
@@ -4305,7 +4534,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-explain-render-route": {
       "category": "explain",
@@ -4347,7 +4577,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-autonomous-delivery": {
       "id": "feat-autonomous-delivery",
@@ -4381,7 +4612,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-code-graph-fingerprint": {
       "id": "feat-code-graph-fingerprint",
@@ -4416,7 +4648,9 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core",
+      "cargo_feature": "code-graph"
     },
     "chore-oss-scanner-enrollment": {
       "id": "chore-oss-scanner-enrollment",
@@ -4445,7 +4679,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-generative-ui": {
       "id": "feat-generative-ui",
@@ -4488,7 +4723,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-mesh-replay-store": {
       "id": "feat-mesh-replay-store",
@@ -4534,7 +4770,9 @@
         "full_verifier_run": "https://github.com/iberi22/xavier/actions/runs/41133253073",
         "sha": "84074cd7a6f4a92b7e0c63db5c633602edf1eef5",
         "promoted_at": "2026-10-30T22:28:37Z"
-      }
+      },
+      "tier": "experimental_opt_in",
+      "cargo_feature": "experimental-telecom"
     },
     "feat-headless-server-packaging": {
       "category": "packaging",
@@ -4574,7 +4812,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-maloca-store-atomic-persist": {
       "category": "maloca",
@@ -4602,7 +4841,8 @@
         "tests/maloca_store_atomic_persist_e2e.rs::persist_replaces_store_file_by_rename_not_in_place_e2e"
       ],
       "user_stories": [],
-      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [maloca::store::tests::persisted_store_json_is_valid_json_after_write, maloca::store::tests::persist_leaves_no_tmp_files_after_success, maloca::store::tests::persist_replaces_store_file_by_rename_not_in_place, maloca::store::tests::persist_into_read_only_directory_returns_error_without_panicking, tests/maloca_store_atomic_persist_e2e.rs::persist_leaves_no_tmp_files_after_success_e2e, tests/maloca_store_atomic_persist_e2e.rs::persisted_store_json_is_valid_json_after_write_e2e, tests/maloca_store_atomic_persist_e2e.rs::persist_replaces_store_file_by_rename_not_in_place_e2e]"
+      "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests [maloca::store::tests::persisted_store_json_is_valid_json_after_write, maloca::store::tests::persist_leaves_no_tmp_files_after_success, maloca::store::tests::persist_replaces_store_file_by_rename_not_in_place, maloca::store::tests::persist_into_read_only_directory_returns_error_without_panicking, tests/maloca_store_atomic_persist_e2e.rs::persist_leaves_no_tmp_files_after_success_e2e, tests/maloca_store_atomic_persist_e2e.rs::persisted_store_json_is_valid_json_after_write_e2e, tests/maloca_store_atomic_persist_e2e.rs::persist_replaces_store_file_by_rename_not_in_place_e2e]",
+      "tier": "v1_core"
     },
     "feat-multi-tenant": {
       "id": "feat-multi-tenant",
@@ -4631,7 +4871,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/41691537000",
         "sha": "95e2348ad5276aba963ff28b7a5b9588e4f48315",
         "promoted_at": "2026-11-03T18:50:20Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "q1-cli-parity": {
       "id": "q1-cli-parity",
@@ -4659,7 +4900,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44148030708",
         "sha": "8a58a7dc2065fbfdef847453e7685c125953713c",
         "promoted_at": "2026-11-17T18:58:09Z"
-      }
+      },
+      "tier": "v1_core"
     },
     "feat-cloud-2fa-totp": {
       "id": "feat-cloud-2fa-totp",
@@ -4687,7 +4929,8 @@
       "req_ids": [
         "REQ-SEC-010"
       ],
-      "user_stories": []
+      "user_stories": [],
+      "tier": "v1_core"
     },
     "feat-hardwarevault-token-encryption": {
       "id": "feat-hardwarevault-token-encryption",
@@ -4716,7 +4959,8 @@
       "req_ids": [
         "REQ-SEC-011"
       ],
-      "user_stories": []
+      "user_stories": [],
+      "tier": "v1_core"
     },
     "feat-zero-loss-context-capsules": {
       "id": "feat-zero-loss-context-capsules",
@@ -4744,7 +4988,8 @@
       "req_ids": [
         "REQ-MESH-012"
       ],
-      "user_stories": []
+      "user_stories": [],
+      "tier": "v1_core"
     },
     "feat-purerag-explorer": {
       "id": "feat-purerag-explorer",
@@ -4782,7 +5027,9 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44171905295",
         "sha": "c59da11422c086d14dfe112c9c264c7d7b4c34a8",
         "promoted_at": "2026-11-17T22:36:35Z"
-      }
+      },
+      "tier": "v1_core",
+      "cargo_feature": "panel"
     },
     "feat-multimodal-rag-core": {
       "id": "feat-multimodal-rag-core",
@@ -4849,7 +5096,8 @@
         "full_verifier_run": "https://github.com/southwest-ai-labs/xavier/actions/runs/44171905295",
         "sha": "c59da11422c086d14dfe112c9c264c7d7b4c34a8",
         "promoted_at": "2026-11-17T22:36:35Z"
-      }
+      },
+      "tier": "v1_core"
     }
   },
   "verification_commands": {

@@ -8,15 +8,86 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 use xavier::codebase::codegraph_sidecar::{
     ensure_codegraph_sidecar, ensure_codegraph_sidecar_soft, EnsureOptions, InstallMode,
 };
+
+fn env_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct IsolatedSidecarEnv {
+    _guard: MutexGuard<'static, ()>,
+    prev_cwd: PathBuf,
+    prev_target_dir: Option<OsString>,
+    prev_path: Option<OsString>,
+    prev_home: Option<OsString>,
+    prev_codegraph_bin: Option<OsString>,
+}
+
+impl IsolatedSidecarEnv {
+    fn new(root: &Path) -> Self {
+        let guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let prev_cwd = env::current_dir().expect("capture cwd");
+        let prev_target_dir = env::var_os("CARGO_TARGET_DIR");
+        let prev_path = env::var_os("PATH");
+        let prev_home = env::var_os("HOME");
+        let prev_codegraph_bin = env::var_os("XAVIER_CODEGRAPH_BIN");
+
+        let empty_home = root.join("isolated_home");
+        let empty_bin = root.join("isolated_bin");
+        let empty_target = root.join("isolated_target");
+        fs::create_dir_all(&empty_home).expect("create isolated home");
+        fs::create_dir_all(&empty_bin).expect("create isolated bin");
+        fs::create_dir_all(&empty_target).expect("create isolated target");
+
+        env::set_current_dir(root).expect("set isolated cwd");
+        env::set_var("CARGO_TARGET_DIR", &empty_target);
+        env::set_var("PATH", &empty_bin);
+        env::set_var("HOME", &empty_home);
+        env::remove_var("XAVIER_CODEGRAPH_BIN");
+
+        Self {
+            _guard: guard,
+            prev_cwd,
+            prev_target_dir,
+            prev_path,
+            prev_home,
+            prev_codegraph_bin,
+        }
+    }
+}
+
+impl Drop for IsolatedSidecarEnv {
+    fn drop(&mut self) {
+        let _ = env::set_current_dir(&self.prev_cwd);
+        match &self.prev_target_dir {
+            Some(v) => env::set_var("CARGO_TARGET_DIR", v),
+            None => env::remove_var("CARGO_TARGET_DIR"),
+        }
+        match &self.prev_path {
+            Some(v) => env::set_var("PATH", v),
+            None => env::remove_var("PATH"),
+        }
+        match &self.prev_home {
+            Some(v) => env::set_var("HOME", v),
+            None => env::remove_var("HOME"),
+        }
+        match &self.prev_codegraph_bin {
+            Some(v) => env::set_var("XAVIER_CODEGRAPH_BIN", v),
+            None => env::remove_var("XAVIER_CODEGRAPH_BIN"),
+        }
+    }
+}
 
 /// Helper to resolve binary location in system PATH or custom search paths.
 fn resolve_sidecar_binary(binary_name: &str, custom_path: Option<&Path>) -> Option<PathBuf> {
@@ -99,6 +170,7 @@ async fn code_sidecar_status_handler() -> Json<Value> {
 #[test]
 fn test_codegraph_sidecar_resolution_and_health() {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let _iso = IsolatedSidecarEnv::new(temp_dir.path());
     let workspace = temp_dir.path();
 
     // 1. Verify default soft ensure outcome when mock-disabled / missing
@@ -171,6 +243,8 @@ fn test_codegraph_install_from_source_simulation() {
 
 #[tokio::test]
 async fn test_codegraph_http_status_endpoint() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let _iso = IsolatedSidecarEnv::new(temp_dir.path());
     let app = Router::new().route("/code/sidecar/status", get(code_sidecar_status_handler));
 
     let request = Request::builder()

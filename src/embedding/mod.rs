@@ -2036,4 +2036,46 @@ mod embed_warmup_tests {
         assert!(embed_warmup_enabled());
         std::env::remove_var("XAVIER_EMBED_WARMUP");
     }
+
+    #[tokio::test]
+    async fn circuit_breaker_embedder_trips_and_recovers() {
+        use std::sync::atomic::AtomicBool;
+
+        struct ToggleEmbedder {
+            fail: AtomicBool,
+        }
+
+        #[async_trait]
+        impl Embedder for ToggleEmbedder {
+            async fn encode(&self, _text: &str) -> Result<Vec<f32>, EmbeddingError> {
+                if self.fail.load(Ordering::SeqCst) {
+                    Err(EmbeddingError::Network("down".to_string()))
+                } else {
+                    Ok(vec![1.0, 2.0, 3.0])
+                }
+            }
+            fn dimension(&self) -> usize {
+                3
+            }
+        }
+
+        let inner = Arc::new(ToggleEmbedder {
+            fail: AtomicBool::new(true),
+        });
+        let cb = CircuitBreakerEmbedder::new(inner.clone(), 2, std::time::Duration::from_secs(0));
+
+        assert_eq!(cb.state(), CircuitState::Closed);
+        assert!(cb.encode("a").await.is_err());
+        assert_eq!(cb.consecutive_failures(), 1);
+        assert!(cb.encode("b").await.is_err());
+        assert_eq!(cb.consecutive_failures(), 2);
+
+        // Cooldown is 0s so state transitions to HalfOpen; next call probes and succeeds.
+        assert_eq!(cb.state(), CircuitState::HalfOpen);
+        inner.fail.store(false, Ordering::SeqCst);
+        let vec = cb.encode("c").await.expect("probe should succeed");
+        assert_eq!(vec, vec![1.0, 2.0, 3.0]);
+        assert_eq!(cb.state(), CircuitState::Closed);
+        assert_eq!(cb.consecutive_failures(), 0);
+    }
 }
