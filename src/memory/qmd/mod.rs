@@ -84,6 +84,10 @@ pub struct QmdMemory {
     pub(crate) lazy_loaded: Arc<AtomicBool>,
     /// Whether the lazy load has been triggered at least once.
     pub(crate) loaded: Arc<AtomicBool>,
+    /// Serializes the first lazy load so concurrent callers load once.
+    pub(crate) load_lock: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    pub(crate) lazy_init_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl fmt::Debug for QmdMemory {
@@ -158,6 +162,9 @@ impl QmdMemory {
             belief_graph: None,
             lazy_loaded: Arc::new(AtomicBool::new(false)),
             loaded: Arc::new(AtomicBool::new(false)),
+            load_lock: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            lazy_init_calls: Arc::default(),
         }
     }
 
@@ -173,6 +180,9 @@ impl QmdMemory {
             belief_graph: None,
             lazy_loaded: Arc::new(AtomicBool::new(true)),
             loaded: Arc::new(AtomicBool::new(false)),
+            load_lock: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            lazy_init_calls: Arc::default(),
         }
     }
 
@@ -223,7 +233,19 @@ impl QmdMemory {
             // Already loaded in a previous call.
             return Ok(());
         }
-        // Load from persistent store now.
+        // One loader at a time; later callers find `loaded` set. A failed
+        // load leaves it unset, so the next call retries.
+        let _guard = self.load_lock.lock().await;
+        if self.loaded.load(AtomicOrdering::Acquire) {
+            return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.lazy_init_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Give concurrent callers a chance to race the load.
+            tokio::task::yield_now().await;
+        }
         reader::init(self).await?;
         self.loaded.store(true, AtomicOrdering::Release);
         Ok(())
@@ -891,6 +913,27 @@ pub async fn query_with_embedding_filtered(
 #[cfg(test)]
 #[allow(hidden_glob_reexports, unsafe_code)]
 mod tests {
+    #[tokio::test]
+    async fn concurrent_lazy_loads_run_once() {
+        let memory = QmdMemory::new_lazy("lazy-once-test");
+        let calls = (0..16)
+            .map(|_| {
+                let memory = memory.clone();
+                tokio::spawn(async move { memory.ensure_loaded().await })
+            })
+            .collect::<Vec<_>>();
+        for call in calls {
+            call.await.unwrap().unwrap();
+        }
+        assert!(memory.is_loaded());
+        assert_eq!(
+            memory
+                .lazy_init_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
     use super::*;
     use std::env;
 
