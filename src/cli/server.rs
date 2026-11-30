@@ -1439,12 +1439,23 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         protected_routes
     };
 
+    #[cfg(feature = "enterprise")]
+    let protected_routes = {
+        use xavier::adapters::inbound::http::routes::{
+            plugins_health_handler, plugins_sync_handler,
+        };
+        protected_routes
+            .route("/plugins/health", get(plugins_health_handler))
+            .route("/plugins/sync", post(plugins_sync_handler))
+    };
+
     let protected_routes = protected_routes
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn(write_permission_middleware))
         // Clearance derivado de la identidad autenticada (corre DESPUÉS de auth).
         .layer(middleware::from_fn(
             xavier::adapters::inbound::http::middleware::clearance::clearance_session_middleware,
@@ -1480,6 +1491,7 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
             state.clone(),
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn(write_permission_middleware))
         // Clearance derivado de la identidad autenticada (corre DESPUÉS de auth).
         .layer(middleware::from_fn(
             xavier::adapters::inbound::http::middleware::clearance::clearance_session_middleware,
@@ -1488,16 +1500,6 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
             state.clone(),
             auth_middleware,
         ));
-
-    #[cfg(feature = "enterprise")]
-    let protected_routes = {
-        use xavier::adapters::inbound::http::routes::{
-            plugins_health_handler, plugins_sync_handler,
-        };
-        protected_routes
-            .route("/plugins/health", get(plugins_health_handler))
-            .route("/plugins/sync", post(plugins_sync_handler))
-    };
 
     let app = Router::new()
         .nest(

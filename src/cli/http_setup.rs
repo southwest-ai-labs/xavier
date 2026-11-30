@@ -9,7 +9,7 @@ use crate::cli::handlers::json_response;
 use crate::cli::state::CliState;
 use axum::{
     body::Body,
-    extract::{ConnectInfo, State},
+    extract::{ConnectInfo, OriginalUri, State},
     http::{Method, Request, StatusCode},
     middleware::Next,
     response::Response,
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use tracing::warn;
 use xavier::coordination::secrets::SecretLease;
 use xavier::espacio::{can, SpaceAction, SpaceManager, SpaceRole};
+use xavier::security::auth::{Claims, Permission};
 use xavier::workspace::SpaceScopeError;
 
 /// What a persistent `xav_` token must hold to reach a route.
@@ -60,6 +61,76 @@ const ROOT_ONLY_PREFIXES: &[&str] = &[
 
 /// POST routes that only read, so they need `read` and not `write`.
 const READ_ONLY_POST_PREFIXES: &[&str] = &["/memory/search", "/v1/memories/search"];
+
+/// Operational writes require configuration permission.
+const CONFIG_WRITE_PREFIXES: &[&str] = &[
+    "/v1/tasks/",
+    "/xavier/agents/",
+    "/xavier/openclaw/",
+    "/memory/index-self",
+    "/memory/manage",
+    "/session/compact",
+    "/v1/usage/",
+];
+
+fn requires_config_write(path: &str) -> bool {
+    CONFIG_WRITE_PREFIXES.iter().any(|&prefix| {
+        if prefix.ends_with('/') {
+            path.starts_with(prefix)
+        } else {
+            path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        }
+    })
+}
+
+fn read_only_post(path: &str) -> bool {
+    READ_ONLY_POST_PREFIXES.iter().any(|p| path.starts_with(p))
+        || matches!(
+            path,
+            "/code/find"
+                | "/code/search"
+                | "/code/memories"
+                | "/code/context"
+                | "/code/dependencies"
+                | "/code/reverse-dependencies"
+                | "/code/call-chain"
+                | "/code/blast-radius"
+                | "/code/situ"
+                | "/memory/query"
+                | "/v1/mesh/workspaces/query"
+        )
+}
+
+pub(crate) async fn write_permission_middleware(req: Request<Body>, next: Next) -> Response {
+    let path = req
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| req.uri().path(), |uri| uri.0.path());
+    let method = req.method();
+    if matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) && !(*method == Method::POST && read_only_post(path))
+    {
+        let allowed = req.extensions().get::<Claims>().is_some_and(|claims| {
+            if requires_config_write(path) {
+                claims.role.can_edit_config()
+            } else {
+                claims.role.can_add_memory()
+            }
+        });
+        if !allowed {
+            return json_response(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({"status":"error","message":"Insufficient permissions"}),
+            );
+        }
+    }
+    next.run(req).await
+}
 
 fn is_space_unlock_path(path: &str) -> bool {
     if let Some(rest) = path.strip_prefix("/api/v1/espacio/spaces/") {
@@ -1202,6 +1273,146 @@ mod space_token_tests {
             maloca: xavier::maloca::MalocaStore::open(&dir.path().join("maloca")),
         };
         (state, dir)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn operational_write_permissions_production_router() {
+        use crate::cli::server::{build_app, AppDeps};
+        use xavier::workspace::{WorkspaceContext, WorkspaceState};
+
+        let _token = TokenGuard::set(ROOT);
+        let _clearance = EnvRestore::set("XAVIER_REQUIRED_CLEARANCE_ROUTES", r#"{"routes":[]}"#);
+        let (state, _tmp) = test_state().await;
+        let session = state.session_manager.create_session();
+
+        let workspace = WorkspaceState::new_minimal(
+            state.workspace_id.clone(),
+            state.workspace_dir.clone(),
+            Arc::clone(&state.qmd_memory),
+            Arc::clone(&state.store),
+        )
+        .await;
+        let deps = AppDeps {
+            workspace_ctx: WorkspaceContext {
+                workspace_id: state.workspace_id.clone(),
+                workspace: Arc::new(workspace),
+            },
+            space_manager: None,
+            maloca_router: Router::new(),
+            event_bus_for_ws: state.event_bus.clone(),
+            no_ui: true,
+        };
+        let app = build_app(state, deps);
+
+        let mut failures = Vec::new();
+        for path in [
+            "/v1/tasks/test-id/run",
+            "/v1/tasks/sync",
+            "/xavier/agents/register",
+            "/xavier/agents/index",
+            "/xavier/agents/sync",
+            "/xavier/agents/test-id/push",
+            "/xavier/agents/test-id/heartbeat",
+            "/xavier/agents/test-id/unregister",
+            "/xavier/agents/test-id/task/complete",
+            "/xavier/agents/test-id/task/failed",
+            "/xavier/openclaw/index",
+            "/memory/index-self",
+            "/memory/manage",
+            "/session/compact",
+            "/v1/usage/update",
+            "/v1/usage/cooldown",
+            "/v1/usage/track",
+        ] {
+            let user = call(&app, "POST", path, &session.id).await;
+            let root = call(&app, "POST", path, ROOT).await;
+            if user != StatusCode::FORBIDDEN
+                || matches!(root, StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED)
+            {
+                failures.push(format!("{path} returned User {user}, root {root}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} failing route cases\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+
+        let secret = "write-permissions-test-secret";
+        let _secret = EnvRestore::set("XAVIER_JWT_SECRET", secret);
+        let reader = jwt_for(xavier::security::auth::UserRole::Readonly, secret);
+        for path in ["/panel/api/chat", "/memory/export-pack"] {
+            assert_eq!(
+                call(&app, "POST", path, &reader).await,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+            assert_ne!(
+                call(&app, "POST", path, &session.id).await,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        for path in ["/memory/search", "/memory/query", "/code/find"] {
+            assert_eq!(
+                call(&app, "POST", path, &reader).await,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{path} should reach the JSON extractor"
+            );
+        }
+    }
+
+    #[test]
+    fn single_line_mutating_routes_have_reviewed_permissions() {
+        // List the existing single-line routes that use the default write permission.
+        let default_writes = [
+            "/memory/timeline/query",
+            "/mcp/tools/call",
+            "/memory/export-pack",
+            "/v1/embeddings",
+            "/v1/auth/session",
+            "/login",
+            "/register",
+            "/refresh",
+            "/logout",
+            "/recover",
+            "/totp/verify",
+            "/totp/setup",
+            "/security/scan",
+            "/xavier/events/session",
+            "/xavier/time/metric",
+            "/xavier/sync/check",
+            "/xavier/verify/save",
+            "/panel/api/widgets",
+            "/panel/api/graph",
+            "/v1/mesh/peers/decode",
+            "/panel/api/chat",
+            "/plugins/sync",
+        ];
+        let route = regex::Regex::new(r#"^\s*\.route\("([^"]+)",.*\b(post|put|patch|delete)\("#)
+            .expect("single-line route pattern");
+        let source = include_str!("server.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production server source");
+        let mut unreviewed = Vec::new();
+        for line in source.lines() {
+            if let Some(route) = route.captures(line) {
+                let path = &route[1];
+                let method = &route[2];
+                let covered = requires_config_write(path)
+                    || ROOT_ONLY_PREFIXES.iter().any(|p| path.starts_with(p))
+                    || line.contains("require_permission(")
+                    || (method == "post"
+                        && (read_only_post(path) || default_writes.contains(&path)));
+                if !covered {
+                    unreviewed.push(line.trim());
+                }
+            }
+        }
+        assert!(unreviewed.is_empty(), "Unreviewed routes: {unreviewed:?}");
     }
 
     struct TokenGuard(Option<String>);
