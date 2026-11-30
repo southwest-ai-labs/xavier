@@ -84,8 +84,6 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
           },
         };
 
-        const DEFAULT_CANONICAL_TOKEN =
-          "26ff9137a9640f43aad03d2d583517f2788c8abkjsjdbhasd9asd87asd798as";
         const isBadToken = (t?: string | null) =>
           !t ||
           t.trim() === "" ||
@@ -100,20 +98,26 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
             const { invoke } = await import("@tauri-apps/api/core");
             authToken = await invoke<string>("get_auth_token");
           } catch {
-            // fallback to localStorage
+            // Fall back to the current session token.
           }
-        }
-        if (isBadToken(authToken) && typeof window !== "undefined") {
-          authToken = localStorage.getItem("xavier_desktop_token") || "";
         }
         if (isBadToken(authToken)) {
-          authToken = (!isBadToken(token) ? token! : "") || DEFAULT_CANONICAL_TOKEN;
-          if (typeof localStorage !== "undefined") {
-            localStorage.setItem("xavier_desktop_token", authToken);
-          }
+          authToken = token ?? "";
         }
 
-        let response = await fetch(getApiUrl("/v1/memories/search"), {
+        const showUnauthenticated = () => {
+          setError("Inicia sesión para buscar en la memoria RAG.");
+          setRawResults([]);
+          setSelectedItem(null);
+          setLatencyMs(null);
+        };
+
+        if (isBadToken(authToken)) {
+          showUnauthenticated();
+          return;
+        }
+
+        const response = await fetch(getApiUrl("/v1/memories/search"), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -123,21 +127,9 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
           body: JSON.stringify(requestBody),
         });
 
-        // Auto-heal on 401 Unauthorized
-        if (response.status === 401 && authToken !== DEFAULT_CANONICAL_TOKEN) {
-          authToken = DEFAULT_CANONICAL_TOKEN;
-          if (typeof localStorage !== "undefined") {
-            localStorage.setItem("xavier_desktop_token", DEFAULT_CANONICAL_TOKEN);
-          }
-          response = await fetch(getApiUrl("/v1/memories/search"), {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Xavier-Token": DEFAULT_CANONICAL_TOKEN,
-              "X-Workspace-Id": activeWorkspace,
-            },
-            body: JSON.stringify(requestBody),
-          });
+        if (response.status === 401) {
+          showUnauthenticated();
+          return;
         }
 
         const elapsed = Math.round(performance.now() - startTime);
@@ -160,6 +152,11 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
               },
               body: JSON.stringify({ query: searchQuery, limit: 30 }),
             });
+
+            if (fallbackRes.status === 401) {
+              showUnauthenticated();
+              return;
+            }
 
             if (fallbackRes.ok) {
               const fallbackData = await fallbackRes.json();
@@ -397,7 +394,7 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
       />
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-mono">
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-mono">
           {error}
         </div>
       )}
