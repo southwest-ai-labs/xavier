@@ -277,7 +277,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         },
         MCPTool {
             name: "memoryfragment_delete".to_string(),
-            description: "Delete a specific memory fragment by ID".to_string(),
+            description: "Delete a memory fragment via the HTTP endpoint DELETE /v1/memories/{id}".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -371,14 +371,14 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         },
         MCPTool {
             name: "memory_prune".to_string(),
-            description: "Prune stale or duplicate memories by kind, age, or path prefix".to_string(),
+            description: "Preview pruning by kind, age, or path prefix. To execute pruning, use the HTTP admin endpoint POST /v1/memories/prune".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "description": "Delete all memories of a specific kind" },
-                    "older_than_days": { "type": "integer", "description": "Delete memories not accessed in N days (0 to disable)", "default": 0 },
-                    "path_prefix": { "type": "string", "description": "Delete memories with path starting with prefix" },
-                    "dry_run": { "type": "boolean", "description": "Preview count without deleting (MANDATORY: default true)", "default": true }
+                    "kind": { "type": "string", "description": "Match memories of a specific kind" },
+                    "older_than_days": { "type": "integer", "description": "Match memories not accessed in N days (0 to disable)", "default": 0 },
+                    "path_prefix": { "type": "string", "description": "Match memories with path starting with prefix" },
+                    "dry_run": { "type": "boolean", "description": "Accepted for compatibility. Pruning over MCP always previews", "default": true }
                 }
             }),
         },
@@ -1738,17 +1738,10 @@ pub async fn handle_memory_delete(
 ) -> anyhow::Result<Value> {
     match name {
         "memoryfragment_delete" => {
-            let id = require_str_arg(arguments, "id")?;
-            let record = workspace.workspace.delete_memory_record(id).await?;
-            let (message, is_error) = if let Some(r) = record {
-                (
-                    format!("Deleted memory fragment: {} (path: {})", r.id, r.path),
-                    false,
-                )
-            } else {
-                (format!("memory fragment not found: {}", id), true)
-            };
-            super::server::mcp_text_result(message, is_error)
+            require_str_arg(arguments, "id")?;
+            Err(anyhow::Error::new(McpToolError::validation(
+                "Use the HTTP endpoint DELETE /v1/memories/{id}",
+            )))
         }
         "memory_prune" => {
             let kind = arguments
@@ -1765,13 +1758,11 @@ pub async fn handle_memory_delete(
                 .get("older_than_days")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            let dry_run = match arguments.get("dry_run") {
-                Some(v) => match v.as_bool() {
-                    Some(b) => b,
-                    None => return Err(anyhow::anyhow!("'dry_run' must be a boolean")),
-                },
-                None => true,
-            };
+            if arguments.get("dry_run").is_some_and(|v| !v.is_boolean()) {
+                return Err(anyhow::Error::new(McpToolError::validation(
+                    "'dry_run' must be a boolean",
+                )));
+            }
 
             if kind.is_none() && path_prefix.is_none() && older_than_days <= 0 {
                 return Err(anyhow::Error::new(McpToolError::validation(
@@ -1779,12 +1770,11 @@ pub async fn handle_memory_delete(
                 )));
             }
 
-            // The full-store scan is CPU-bound: run it off the Tokio workers
-            // and keep only the ids of the matches.
+            // Run the CPU-bound scan off the Tokio workers.
             let memory = &workspace.workspace.memory;
             memory.ensure_loaded().await?;
             let docs = std::sync::Arc::clone(&memory.docs).read_owned().await;
-            let matched_ids = tokio::task::spawn_blocking(move || {
+            let matched = tokio::task::spawn_blocking(move || {
                 let threshold = jiff::Timestamp::now()
                     .checked_sub(jiff::Span::new().hours(older_than_days.max(0) * 24))
                     .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
@@ -1804,27 +1794,16 @@ pub async fn handle_memory_delete(
                             .is_none_or(|prefix| doc.path.starts_with(prefix))
                     })
                     .filter(|doc| older_than_days <= 0 || get_doc_last_accessed(doc) < threshold)
-                    .map(|doc| doc.id.clone().unwrap_or_else(|| doc.path.clone()))
-                    .collect::<Vec<String>>()
+                    .count()
             })
             .await
             .map_err(|e| anyhow::anyhow!("memory_prune scan task failed: {e}"))?;
 
-            let matched = matched_ids.len();
-            let mut deleted = 0;
-
-            if !dry_run {
-                for id in matched_ids {
-                    if let Ok(Some(_)) = memory.delete(&id).await {
-                        deleted += 1;
-                    }
-                }
-            }
-
             let payload = json!({
                 "matched": matched,
-                "deleted": deleted,
-                "dry_run": dry_run,
+                "deleted": 0,
+                "dry_run": true,
+                "hint": "use the HTTP admin endpoint POST /v1/memories/prune",
             });
 
             Ok(serde_json::to_value(MCPToolResult::structured(
@@ -2241,15 +2220,15 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("frag body"));
-        let del = handle_memory_delete(
+        let err = handle_memory_delete(
             &state,
             &workspace,
             "memoryfragment_delete",
             &json!({"id": id}),
         )
         .await
-        .expect("delete");
-        assert_eq!(del["isError"], json!(false), "{del}");
+        .expect_err("fragment deletion requires HTTP");
+        assert!(err.to_string().contains("DELETE /v1/memories/{id}"));
     }
 
     #[tokio::test]

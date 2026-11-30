@@ -39,33 +39,54 @@ fn unique_test_path(prefix: &str, suffix: &str) -> PathBuf {
 
 /// Test state.
 pub async fn test_state() -> (AppState, WorkspaceContext) {
+    test_state_with_temp(None).await
+}
+
+async fn test_state_with_temp(temp: Option<&tempfile::TempDir>) -> (AppState, WorkspaceContext) {
+    let db_path = temp
+        .map(|dir| dir.path().join("code_graph.db"))
+        .unwrap_or_else(|| unique_test_path("xavier-code-mcp", "code_graph.db"));
     std::env::set_var("XAVIER_TOKEN", "test-token");
-    let db_path = unique_test_path("xavier-code-mcp", "code_graph.db");
     let code_db = Arc::new(
         code_graph::db::CodeGraphDB::new(&db_path).expect("CodeGraphDB creation failed for test"),
     );
     let code_indexer = Arc::new(code_graph::indexer::Indexer::new(Arc::clone(&code_db)));
     let code_query = Arc::new(code_graph::query::QueryEngine::new(Arc::clone(&code_db)));
     let workspace_registry = Arc::new(WorkspaceRegistry::new());
-    let workspace = WorkspaceState::new(
-        WorkspaceConfig {
-            id: format!("test-{}", ulid::Ulid::new()),
-            token: "test-token".to_string(),
-            plan: crate::workspace::PlanTier::Personal,
-            memory_backend: crate::memory::store::MemoryBackend::File,
-            storage_limit_bytes: Some(10 * 1024 * 1024),
-            request_limit: Some(10_000),
-            request_unit_limit: Some(20_000),
-            embedding_provider_mode: crate::workspace::EmbeddingProviderMode::BringYourOwn,
-            managed_google_embeddings: false,
-            sync_policy: crate::workspace::SyncPolicy::CloudMirror,
-            protocol: Default::default(),
-            dedup: crate::settings::types::DedupSettings::default(),
-        },
-        RuntimeConfig::default(),
-        unique_test_path("xavier-mcp-store", "threads"),
-    )
-    .await
+    let mut config = WorkspaceConfig {
+        id: format!("test-{}", ulid::Ulid::new()),
+        token: "test-token".to_string(),
+        plan: crate::workspace::PlanTier::Personal,
+        memory_backend: crate::memory::store::MemoryBackend::File,
+        storage_limit_bytes: Some(10 * 1024 * 1024),
+        request_limit: Some(10_000),
+        request_unit_limit: Some(20_000),
+        embedding_provider_mode: crate::workspace::EmbeddingProviderMode::BringYourOwn,
+        managed_google_embeddings: false,
+        sync_policy: crate::workspace::SyncPolicy::CloudMirror,
+        protocol: Default::default(),
+        dedup: crate::settings::types::DedupSettings::default(),
+    };
+    let workspace = match temp {
+        Some(dir) => {
+            config.protocol.storage.backend = crate::memory::store::MemoryBackend::File;
+            WorkspaceState::new_for_space(
+                config,
+                RuntimeConfig::default(),
+                dir.path().join("workspace"),
+                dir.path().join("store"),
+            )
+            .await
+        }
+        None => {
+            WorkspaceState::new(
+                config,
+                RuntimeConfig::default(),
+                unique_test_path("xavier-mcp-store", "threads"),
+            )
+            .await
+        }
+    }
     .expect("WorkspaceState creation failed for test");
     workspace_registry
         .insert(workspace)
@@ -649,16 +670,18 @@ async fn fragment_tools_integration() {
     )
     .await;
     let body = get_json_body(response).await;
+    assert_eq!(body["result"]["isError"], true, "{body}");
     assert!(body["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("Deleted memory fragment"));
+        .contains("DELETE /v1/memories/{id}"));
 }
 
 #[tokio::test]
-async fn memoryfragment_delete_evicts_get_and_search() {
-    let (state, workspace) = test_state().await;
-    let router = test_router(state, workspace);
+async fn http_memory_delete_evicts_mcp_get_and_search() {
+    let temp = tempfile::tempdir().unwrap();
+    let (state, workspace) = test_state_with_temp(Some(&temp)).await;
+    let router = test_router(state, workspace.clone());
 
     // save_fragment
     let response = post_json(
@@ -723,25 +746,13 @@ async fn memoryfragment_delete_evicts_get_and_search() {
             .to_string()
     };
 
-    // memoryfragment_delete
-    let response = post_json(
-        router.clone(),
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "memoryfragment_delete",
-                "arguments": { "id": &id }
-            }
-        }),
+    let response = crate::server::v1_api::v1_memories_delete(
+        axum::Extension(workspace),
+        axum::extract::Path(id.clone()),
     )
     .await;
-    let body = get_json_body(response).await;
-    assert!(body["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Deleted memory fragment"));
+    let body = get_json_body(axum::response::IntoResponse::into_response(response)).await;
+    assert_eq!(body["status"], "ok", "{body}");
 
     // memoryfragment_get must return an error / isError true after deletion
     let response = post_json(
@@ -3712,45 +3723,78 @@ async fn stdio_tool_result(
 
 #[tokio::test]
 #[serial_test::serial]
-async fn memoryfragment_delete_missing_id_is_tool_error() {
-    let (state, workspace) = test_state().await;
+async fn memory_prune_stdio_always_previews() {
+    let temp = tempfile::tempdir().unwrap();
+    let (state, workspace) = test_state_with_temp(Some(&temp)).await;
+    let memory = &workspace.workspace.memory;
+    for index in 0..5 {
+        memory
+            .index_upsert(crate::memory::qmd_memory::MemoryDocument {
+                path: format!("audit/{index}"),
+                content: format!("Prune fixture {index}"),
+                metadata: json!({"kind": "x"}),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
 
-    let missing = stdio_tool_result(
+    let result = stdio_tool_result(
         &state,
         &workspace,
-        "memoryfragment_delete",
-        json!({"id": "no-such-fragment"}),
+        "memory_prune",
+        json!({"kind": "x", "dry_run": false}),
     )
     .await;
-    assert_eq!(missing["isError"], true, "{missing}");
+    assert_eq!(memory.docs.read().await.len(), 5);
     assert_eq!(
-        missing["content"][0]["text"],
-        "memory fragment not found: no-such-fragment"
+        result["structuredContent"],
+        json!({
+            "matched": 5,
+            "deleted": 0,
+            "dry_run": true,
+            "hint": "use the HTTP admin endpoint POST /v1/memories/prune"
+        })
     );
+}
 
-    let saved = stdio_tool_result(
-        &state,
-        &workspace,
-        "memory_save",
-        json!({"text": "to be deleted"}),
-    )
-    .await;
-    let text = saved["content"][0]["text"].as_str().unwrap_or_default();
-    let id = text.rsplit("id=").next().unwrap_or_default().trim();
-    assert!(!id.is_empty(), "save must return an id: {saved}");
+#[tokio::test]
+#[serial_test::serial]
+async fn memoryfragment_delete_stdio_refuses_imported_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let (state, workspace) = test_state_with_temp(Some(&temp)).await;
+    let id = workspace
+        .workspace
+        .ingest_typed(
+            "sessions/imported".to_string(),
+            "Imported session fixture".to_string(),
+            json!({"source": "session_import"}),
+            None,
+            Some(Vec::new()),
+            false,
+        )
+        .await
+        .unwrap();
 
-    let deleted = stdio_tool_result(
+    let result = stdio_tool_result(
         &state,
         &workspace,
         "memoryfragment_delete",
         json!({"id": id}),
     )
     .await;
-    assert_ne!(deleted["isError"], true, "{deleted}");
-    assert!(deleted["content"][0]["text"]
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(result["structuredContent"]["error"]["kind"], "validation");
+    assert!(result["content"][0]["text"]
         .as_str()
-        .unwrap_or_default()
-        .contains("Deleted memory fragment"));
+        .unwrap()
+        .contains("DELETE /v1/memories/{id}"));
+    assert!(workspace
+        .workspace
+        .get_memory_record(&id)
+        .await
+        .unwrap()
+        .is_some());
 }
 
 #[tokio::test]
