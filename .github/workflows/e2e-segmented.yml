@@ -28,6 +28,7 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/e2e-segmented.yml'
       - 'scripts/e2e-wave-target.sh'
+      - 'scripts/e2e-failure-incident.sh'
 
 permissions:
   contents: read
@@ -874,8 +875,15 @@ jobs:
           fi
           echo "E2E gate PASSED: all 13 waves reported no failing targets"
 
-      - name: Report E2E Segmented Failure Incident
+      - name: Checkout repository for incident reporting
+        id: checkout-incident
         if: failure()
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Report E2E Segmented Failure Incident
+        if: failure() && steps.checkout-incident.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CONCLUSION: failure
