@@ -143,10 +143,11 @@ PY
   # on the big disk. Override with CARGO_TARGET_DIR if you know better.
   PER_ATTEMPT="${XAVIER_VERIFY_PER_ATTEMPT_SECS:-600}"
   if command -v timeout >/dev/null 2>&1; then TIMEOUT_BIN="timeout $PER_ATTEMPT"; else TIMEOUT_BIN=""; fi
+  EXPERIMENTAL_FEATURES="ci-safe,experimental-training,experimental-humanchallenge,experimental-telecom,experimental-tokenomics,experimental-wiki-vram"
   # Warmup: compile lib test binaries once WITHOUT the per-attempt timeout,
   # so the first filters don't burn their budget on a cold target dir.
   echo "  … warming test binaries (one-time compile, may take minutes) …"
-  for spec in "-p xavier --lib" "-p code-graph --lib" "-p xavier-core-logic --lib" "-p xavier --features telegram --lib" "-p xavier --features mesh --lib"; do
+  for spec in "-p xavier --lib" "-p code-graph --lib" "-p xavier-core-logic --lib" "-p xavier --features telegram --lib" "-p xavier --features mesh --lib" "-p xavier --features $EXPERIMENTAL_FEATURES --lib"; do
     WARMUP_OUT="$(mktemp)"
     # shellcheck disable=SC2086
     if ! (cd "$ROOT" && CARGO_TARGET_DIR="$TARGET_DIR" cargo test $spec --no-run >"$WARMUP_OUT" 2>&1); then
@@ -353,6 +354,7 @@ PY
     TRY_LABEL="xavier --lib";        try_cargo test -p xavier --lib "$testname" && return 0
     TRY_LABEL="code-graph --lib";    try_cargo test -p code-graph --lib "$testname" && return 0
     TRY_LABEL="xavier-core-logic";   try_cargo test -p xavier-core-logic --lib "$testname" && return 0
+    TRY_LABEL="xavier experimental"; try_cargo test -p xavier --features "$EXPERIMENTAL_FEATURES" --lib "$testname" && return 0
     # Whole-target names (or paths to one): every test of that target, by exact name.
     local tgt="$testname"
     case "$testname" in */*.rs) tgt="$(basename "$testname" .rs)" ;; esac
