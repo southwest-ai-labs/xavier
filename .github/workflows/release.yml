@@ -61,7 +61,7 @@ jobs:
         env:
           # Ensure portable target dir (overrides local .cargo/config if present)
           CARGO_TARGET_DIR: target
-        run: cargo build --release --target ${{ matrix.target }} --features ci-safe
+        run: cargo build --release --target ${{ matrix.target }} --features release-safe
         shell: bash
 
       - name: Package Binary Artifacts (Unix)

@@ -67,7 +67,7 @@ try {
     cargo build --release `
         --target $rustTarget `
         --workspace `
-        --features ci-safe `
+        --features release-safe `
         --exclude xavier-web `
         --bin xavier `
         --bin xavier-tui

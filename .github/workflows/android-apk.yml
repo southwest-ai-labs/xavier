@@ -104,7 +104,7 @@ jobs:
         # Same feature set as the desktop builds. The APK ships this as its
         # `libxavier.so`, so it must be built for the ABI the app targets; the
         # target itself is installed by the toolchain step above.
-        run: cargo build --release --target aarch64-linux-android --features "ci-safe,pageindex-pdfium"
+        run: cargo build --release --target aarch64-linux-android --features "release-safe,pageindex-pdfium"
 
       - name: Assemble the APK with the Tauri CLI
         # `gen/android/tauri.settings.gradle` and the Rust JNI library are
