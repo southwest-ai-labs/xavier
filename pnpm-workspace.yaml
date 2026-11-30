@@ -9,9 +9,9 @@ overrides:
   sharp: '^0.35.4'
   postcss-selector-parser: '^7.1.6'
 
-# pnpm >=10 blocks postinstall scripts unless pre-approved
+# pnpm 11 blocks dependency build scripts unless listed in allowBuilds
 # (ERR_PNPM_IGNORED_BUILDS broke the Windows release job).
 # esbuild + sharp are the only build-script deps in this workspace.
-onlyBuiltDependencies:
-  - esbuild
-  - sharp
+allowBuilds:
+  esbuild: true
+  sharp: true

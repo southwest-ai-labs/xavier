@@ -496,14 +496,16 @@ mod latency_regression {
 
         for query in queries {
             let normalized_query = normalize_query(query);
-            // Compute reference ranking using reference_lexical_score
+            let eval_now = jiff::Timestamp::now();
+            // Compute reference ranking using reference_lexical_score_at with a single query timestamp
             let mut ref_scored: Vec<(f32, usize)> = docs
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, doc)| {
-                    let s = crate::memory::qmd::search::scoring::reference_lexical_score(
+                    let s = crate::memory::qmd::search::scoring::reference_lexical_score_at(
                         doc,
                         &normalized_query,
+                        eval_now,
                     );
                     (s > 0.0).then_some((s, idx))
                 })

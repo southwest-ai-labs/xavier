@@ -54,6 +54,8 @@ const ROOT_ONLY_PREFIXES: &[&str] = &[
     "/api/v1/espacio/admin",
     // Invite redemption issues a member token: root only.
     "/api/v1/espacio/invites",
+    // Auth recovery endpoints: root only.
+    "/auth/recovery/",
 ];
 
 /// POST routes that only read, so they need `read` and not `write`.
@@ -2715,13 +2717,19 @@ name = "demo"
     // ---- MALOCAPRIV: personal introspection/challenge reads need a credential ----
 
     const PROTECTED_READS: &[&str] = &[
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/pending-votes",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/available",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/some-session-id",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/list",
     ];
     const PUBLIC_READS: &[&str] = &[
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/stats",
+        #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/training-gate",
         "/v1/maloca/registry",
     ];

@@ -262,14 +262,14 @@ mod data_dir_tests {
     fn rejects_windows_drive_letter_on_unix() {
         #[cfg(unix)]
         {
-            assert!(validate_data_dir_path(r"E:\scripts-python\xavier\data").is_err());
-            assert!(validate_data_dir_path("C:/Users/belal/xavier/data").is_err());
+            assert!(validate_data_dir_path(r"E:\app\xavier\data").is_err());
+            assert!(validate_data_dir_path("C:/Users/alice/xavier/data").is_err());
         }
     }
 
     #[test]
     fn accepts_posix_paths() {
-        assert!(validate_data_dir_path("/home/belal/proyectosSWAL/xavier/data").is_ok());
+        assert!(validate_data_dir_path("/home/user/apps/xavier/data").is_ok());
         assert!(validate_data_dir_path("data").is_ok());
         assert!(validate_data_dir_path("").is_ok());
     }

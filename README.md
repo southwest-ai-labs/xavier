@@ -1,9 +1,9 @@
 # Xavier — Fast Vector Memory & Communal Context Runtime for AI Agents
 
-> Some features are experimental or beta — see [Experimental and beta features](#-experimental-and-beta-features).
+> Some features are experimental or beta — see [Feature Tiers: V1.0 Supported Core vs Experimental Opt-In](#feature-tiers-v10-supported-core-vs-experimental-opt-in).
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
-[![Version](https://img.shields.io/badge/version-0.2.21-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
+[![Version](https://img.shields.io/badge/version-0.2.25-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
 [![CI Build Status](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml/badge.svg)](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
@@ -158,49 +158,46 @@ xavier doctor
 Before committing changes or triggering releases, verify manifest version sync and readiness using the SWAL preflight runner:
 
 ```bash
-# Run preflight check using local repo path
-node ~/proyectosSWAL/periferia/swal-preflight/bin/swal-preflight.js check --cwd .
+# Run preflight check using a local or installed preflight runner
+npx @swal/preflight check --cwd .
 
-# Recommended shell alias
-alias swal-preflight="node $HOME/proyectosSWAL/periferia/swal-preflight/bin/swal-preflight.js"
-swal-preflight check --cwd .
-
-# npm i -g @swal/preflight # when published
+# Or install globally when published
+# npm i -g @swal/preflight
 ```
 
 ---
 
 ## 📦 Downloads
 
-Latest release: **[v0.2.21](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.21)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
+Latest release: **[v0.2.25](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
 
 ### Windows Installers & Packages
 | Type | Artifact | Description |
 |---|---|---|
-| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
-| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
-| **Portable (ZIP)** | [xavier-v0.2.21-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
+| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
+| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
+| **Portable (ZIP)** | [xavier-v0.2.25-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
 
 ### Linux & macOS Packages
 | OS | Arch | Artifact |
 |---|---|---|
-| Linux (Desktop) | x86_64 | [Xavier_0.2.21_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/Xavier_0.2.21_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/Xavier_0.2.21_amd64.deb) |
-| Linux (Server) | x86_64 | [xavier-server-v0.2.21-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-server-v0.2.21-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-server-0.2.21-1.x86_64.rpm) |
-| macOS | aarch64 | [xavier-v0.2.21-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-aarch64-apple-darwin.tar.gz) |
+| Linux (Desktop) | x86_64 | [Xavier_0.2.25_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.deb) |
+| Linux (Server) | x86_64 | [xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-0.2.25-1.x86_64.rpm) |
+| macOS | aarch64 | [xavier-v0.2.25-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-aarch64-apple-darwin.tar.gz) |
 
-Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.21).
+Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25).
 
 > **UI vs CLI**: Starting Xavier with `xavier http 8006` serves the visual Web Panel at **`http://localhost:8006`** (with Brain 2 Living Knowledge Dashboard, PureRAG, and memory explorer) and Model Context Protocol (MCP) server. To run purely in headless mode without UI assets, use `xavier http --no-ui`. For the interactive terminal monitor, run `xavier-tui`.
 
 ```bash
 # Linux example
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-x86_64-unknown-linux-gnu.tar.gz -o xavier.tar.gz
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.21/xavier-v0.2.21-x86_64-unknown-linux-gnu.tar.gz.sha256 -o xavier.sha256
+curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz -o xavier.tar.gz
+curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256 -o xavier.sha256
 sha256sum -c xavier.sha256
 tar -xzf xavier.tar.gz && ./xavier --help
 ```
 
-Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.21` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
+Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.25` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
 
 ---
 
@@ -234,7 +231,7 @@ XAVIER_TOKEN=dummy docker compose up -d
 
 | Mode | How to run | URL | Notes |
 |---|---|---|---|
-| **Browser (prod)** | `xavier http` (serves `panel-ui/build`) | `http://localhost:8006/` and `/panel` | No Tauri, uses `VITE_XAVIER_API_TOKEN` + polling fallback |
+| **Browser (prod)** | `xavier http` (serves `panel-ui/build`) | `http://localhost:8006/` and `/panel` | No Tauri, authenticates via `/auth/*` session or operator `XAVIER_TOKEN` |
 | **Browser (dev)** | `pnpm --filter xavier-panel-ui dev` + `cargo run -- http` | `http://localhost:5173` (Vite) proxied to `:8006` | Hot-reload, use `XAVIER_TOKEN` |
 | **Tauri Desktop** | `pnpm --filter xavier-panel-ui tauri dev` | Native window | Requires `__TAURI_INTERNALS__` guard + dynamic `invoke`/`listen` |
 | **Custom panel path** | `XAVIER_PANEL_UI_DIR=/path/to/dist xavier http` | Same as browser | Priority: `XAVIER_PANEL_UI_DIR` → `<exe_dir>/panel-ui/build` → `<cwd>/panel-ui/build` → `CARGO_MANIFEST_DIR/panel-ui/build` (see `src/server/panel/assets.rs`) |
@@ -251,6 +248,74 @@ Short summary:
 - `XAVIER_TOKEN=foo # comment` inline — the `# comment` becomes part of the literal token; put comments on their own lines.
 - `XAVIER_PANEL_UI_DIR` priority list only in `assets.rs` — now documented in `docs/reference/ENV_VARS.md`.
 - `/v1/auth/login`, `/v1/auth/register`, `/v1/auth/refresh`, `/v1/auth/logout` and `/v1/auth/totp/*` were dead endpoints (backed by a user store nothing ever wrote to) and are now deprecated (`308`/`410` pointing to `/auth/*`) — see [GH #2545](https://github.com/southwest-ai-labs/xavier/issues/2545) and [`docs/api/README.md`](docs/api/README.md#2-authentication-protocol) for the real, working auth API and a tested install walkthrough in [`docs/manual/GETTING_STARTED.md`](docs/manual/GETTING_STARTED.md#4-instalación-desde-cero-docker--primer-usuario-admin).
+
+---
+
+## Feature Tiers: V1.0 Supported Core vs Experimental Opt-In
+
+Starting with **v0.2.25** (the stepping stone towards the **V1.0** production release), Xavier explicitly distinguishes **V1.0 Supported Core** capabilities from **Experimental Opt-In Features**.
+
+This separation ensures the core memory and contextual reasoning engine remains lean, cross-platform, auditable, and reliable for production deployments, while bleeding-edge research components remain accessible behind explicit compile-time feature gates.
+
+### 1. V1.0 Supported Core (Enabled by Default)
+
+All default builds of Xavier compile the full, production-ready memory runtime without requiring extra build flags:
+
+| Cargo Feature Flag | Default | Component / Modules | Description |
+|---|---|---|---|
+| `sqlite-vec` | **Yes** | `src/storage/`, `src/memory/` | High-performance vector storage, BM25 + vector hybrid search, and persistent memory storage (`sqlite-vec`). |
+| `code-graph` | **Yes** | `code-graph/`, `src/codebase/` | Tree-sitter AST code indexer, symbol graph traversal, reverse dependencies, and blast-radius analysis. |
+| `pageindex` | **Yes** | `crates/pageindex/`, `src/server/pageindex_routes.rs` | Hierarchical tree-based document indexing, PDF reasoning trees, and structured document retrieval. |
+| `mcp` | **Yes** | `src/server/mcp/`, `src/server/mcp_stdio.rs` | Native Model Context Protocol (MCP) server over HTTP/SSE and Stdio, exposing the canonical 65-tool suite. |
+| `panel` / `panel-ui` | **Yes** | `panel-ui/`, `src/server/panel.rs` | React-based web management portal, real-time agent dashboard, and Tauri desktop integration. |
+
+*Core runtime components also include:* `headless` (Axum REST daemon), `cli-interactive` (terminal CLI and interactive tools), and `notification-*` (webhook, in-app, and email delivery).
+
+### 2. Experimental Opt-In Features (Disabled by Default)
+
+Experimental features are under active development, pending consensus, or require specialized hardware. They are disabled by default in `Cargo.toml` and must be explicitly enabled at compile time:
+
+| Cargo Feature Flag | Default | Source Locations | Purpose & Current Status |
+|---|---|---|---|
+| `experimental-tokenomics` | **No** | `src/mesh/tokenomics/`, `src/cli/commands/wallet.rs` | XP wallet, contribution reward engine, and economy models pending community BELA consensus. |
+| `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat, ChaCha20-Poly1305 packet mesh, and telecom frame codecs. |
+| `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation, challenge introspection, and human-in-the-loop scoring guide. |
+| `experimental-training` | **No** | `src/training/`, `src/server/training_routes.rs` | Continuous night trainer engine, training dataset export pipeline, and synthetic fine-tuning datasets. |
+| `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | Compressed Sparse Row (CSR) graph & tensor engine resident in GPU VRAM for sub-millisecond knowledge traversal. |
+
+### 3. Compilation Guide: Lean V1.0 vs Experimental Binaries
+
+#### Building the Lean V1.0 Supported Core Binary
+Standard release builds automatically include all V1.0 Supported Core features without any experimental overhead:
+```bash
+# Standard release build with default V1.0 Core features
+cargo build --release
+
+# Ultra-lean headless server build (no GUI or panel-ui, pure HTTP + MCP + CLI)
+cargo build --release --no-default-features --features headless,mcp,sqlite-vec,code-graph,pageindex
+```
+
+#### Building with Experimental Opt-In Features
+To compile with one or more experimental subsystems, activate the corresponding feature flags:
+```bash
+# Enable encrypted P2P telecom subsystem
+cargo build --release --features experimental-telecom
+
+# Enable tokenomics XP wallet
+cargo build --release --features experimental-tokenomics
+
+# Enable night trainer & training dataset export pipeline
+cargo build --release --features experimental-training
+
+# Enable human challenge & curation introspection
+cargo build --release --features experimental-humanchallenge
+
+# Enable GPU VRAM CSR knowledge graph engine
+cargo build --release --features experimental-wiki-vram
+
+# Enable all experimental opt-in features alongside default core
+cargo build --release --features experimental-tokenomics,experimental-telecom,experimental-humanchallenge,experimental-training,experimental-wiki-vram
+```
 
 ---
 
@@ -281,10 +346,10 @@ These features are experimental or beta: APIs and on-disk formats may change bet
 | Autonomous Delivery Pipeline | planned | Evidence-gated ship/show/ask delivery (ledger: `feat-autonomous-delivery`). |
 | Generative UI (OpenUI) | planned | Structured answers rendered as OpenUI markup (ledger: `feat-generative-ui`). |
 | Skill store / registry / projector / ephemeral / drift-audit / usage-telemetry | planned | Skill subsystem redesign, grouped (ledger: `feat-skill-*`: store-config, registry-unify, projector, ephemeral, drift-audit, usage-telemetry). |
-| `telecom_*` MCP tools | preview | Tool names are registered, but dispatch has no backend wired and returns `telecom backend unavailable` (`src/server/mcp/telecom_tools.rs`, `src/server/mcp/server.rs`). |
+| `telecom_*` MCP tools | preview | Behind `--features experimental-telecom`. Tool names are registered; requires active telecom backend (`src/server/mcp/telecom_tools.rs`, `src/server/mcp/server.rs`). |
 | Maloca model router (`/v1/maloca/models/*`) | placeholder | Handlers return `501 Not Implemented` (`src/server/maloca/model_routes.rs`). |
 | Maloca alignment routes (`/v1/maloca/alignment*`) | preview | Returns a static checklist and score (`src/server/maloca/alignment_route.rs`). |
-| Mesh tokenomics / wallet | placeholder | Module header describes a placeholder XP system (`src/mesh/tokenomics/mod.rs`). |
+| Mesh tokenomics / wallet | placeholder | Behind `--features experimental-tokenomics`. Module header describes a placeholder XP system pending BELA consensus (`src/mesh/tokenomics/mod.rs`, `src/cli/commands/wallet.rs`). |
 | Mesh governance / DAO | preview | Off-chain proposal store with fixed example entries; on-chain client is behind the optional `dao-evm` build feature (`src/mesh/governance/`, `Cargo.toml`). |
 | Mesh transports (iroh / libp2p) | preview | `mesh` (iroh) is an optional build feature; `libp2p` transport was removed (`Cargo.toml`, `src/mesh/maturity.rs`). |
 | Mesh maturity in `/health` | preview | Reports 0/100 projections of checked flags and starts unmeasured (`src/mesh/maturity.rs`, `src/mesh/dashboard.rs`). |

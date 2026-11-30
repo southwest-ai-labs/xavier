@@ -101,6 +101,12 @@
 |----------|------|---------|-------------|--------|
 | `XAVIER_MODEL_DOWNLOAD_BASE_URL` | `string` | (unset) | Base URL for downloading offline/local ONNX embedding models (ADR-042) | ❌ |
 
+## Notifications
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `XAVIER_DESKTOP_NOTIFY` | `bool` | `false` | Enable native desktop notifications via notify-send on Linux | ❌ |
+
 ## Retrieval
 
 | Variable | Type | Default | Description | Secret |
@@ -143,6 +149,7 @@
 | `XAVIER_AUTH_RATE_LIMIT` | `u32` | `20` | Max requests per minute, per caller, accepted by the whole `/auth/*` nest (register/login/refresh/logout/2FA/recovery/OAuth), sliding 60s window. See `src/cli/http_setup.rs::auth_rate_limit_middleware`. | ❌ |
 | `XAVIER_CODE_GRAPH_DB_PATH` | `string` | `"data/code_graph.db"` | Path to code graph SQLite DB | ❌ |
 | `XAVIER_CONFIG_PATH` | `string` | `"config/xavier.config.json"` | Override config file location | ❌ |
+| `XAVIER_DEV_MODE` | `bool` | `false` | Enable OAuth configuration defaults for local development | ❌ |
 | `XAVIER_HOST` | `string` | `"127.0.0.1"` | IP address to bind the HTTP server | ❌ |
 | `XAVIER_JWT_SECRET` | `string` | (none) | HMAC signing secret for user-session JWTs issued by `/auth/login` and validated by the MCP/API JWT middleware. Must be set for `/auth/*` login to work at all. | ✅ |
 | `XAVIER_LOG_LEVEL` | `string` | `"info"` | Log level: `trace`, `debug`, `info`, `warn`, `error` | ❌ |
@@ -156,6 +163,7 @@
 | `XAVIER_TLS_CERT` / `XAVIER_TLS_KEY` | `string` (PEM paths)` | (none) | When BOTH are set, the HTTP server terminates TLS 1.3 itself (`axum_server::bind_rustls`) instead of plain HTTP. Either var alone is ignored (both required). | ✅ |
 | `XAVIER_TOKEN` | `string` | `—` | Authentication token for HTTP API and CLI clients | ✅ |
 | `XAVIER_TOKEN_SECRET` | `string` | `—` | Secret key for HMAC signing in sync/verification | ✅ |
+| `XAVIER_TRUSTED_PROXIES` | `string` |  | Comma-separated IP addresses of reverse proxies trusted for client IP headers used by rate limiting | ❌ |
 | `XAVIER_URL` | `string` | `"http://localhost:8006"` | Full URL for client, verification, and sync connections | ❌ |
 
 ## Sync & Cloud
@@ -455,8 +463,11 @@
 | `XAVIER_AUTO_UPDATE` | `bool` | `false` | Enable background auto-updater from GitHub release/main branch | ❌ |
 | `XAVIER_UPDATE_BRANCH` | `string` | `main` | Target git branch for the background auto-updater | ❌ |
 | `XAVIER_UPDATE_CANDIDATE_PATH` | `string` |  | Optional filesystem path to a candidate Xavier binary for testing blue-green auto-update slot staging and verification. | ❌ |
+| `XAVIER_UPDATE_CHANNEL` | `string` | `cli` | Release artifact channel for Modalidad B auto-update (cli or server) | ❌ |
+| `XAVIER_UPDATE_EXIT_ON_SWAP` | `bool` | `false` | Trigger controlled process exit after atomic Blue-Green slot swap so systemd restarts into the new binary | ❌ |
 | `XAVIER_UPDATE_HOOK` | `string` | `None` | Optional post-update shell command hook | ❌ |
 | `XAVIER_UPDATE_INTERVAL_SECS` | `u64` | `3600` | Polling interval in seconds for the background auto-updater | ❌ |
+| `XAVIER_UPDATE_MODE` | `string` | `auto` | Auto-update mode: release (Modalidad B GitHub Releases), git (main branch tracking), or auto | ❌ |
 | `XAVIER_UPDATE_REPO` | `string` | `southwest-ai-labs/xavier` | GitHub repository slug for auto-updater checks | ❌ |
 
 ## Vector Store Features
@@ -481,6 +492,12 @@
 | `XAVIER_STORAGE_LIMIT_BYTES` | `u64?` | `null` | Optional storage cap | ❌ |
 | `XAVIER_SYNC_POLICY` | `string` | `"local_only"` | Memory sync policy | ❌ |
 | `XAVIER_WORKSPACE_ID` | `string` | `"default"` | Legacy fallback workspace ID | ❌ |
+
+## Workspace & Repos
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `SWAL_REPOS_DIR` | `string` |  | Base directory scanned by headless routes when resolving SWAL workspace repositories | ❌ |
 
 <!-- END AUTOGEN -->
 

@@ -69,6 +69,7 @@ pub mod replay_store;
 pub mod service_network;
 pub mod telemetry;
 pub mod telemetry_collector;
+#[cfg(feature = "experimental-tokenomics")]
 pub mod tokenomics;
 pub mod transport;
 pub mod visibility;
@@ -106,6 +107,7 @@ pub use telemetry_collector::{
     global_telemetry_collector, set_global_telemetry_collector, RetentionPolicy,
     TelemetryAggregate, TelemetryCollector,
 };
+#[cfg(feature = "experimental-tokenomics")]
 pub use tokenomics::{
     ContributionType, RewardEngine, RewardEvent, Transaction, TransactionKind, Wallet,
     WalletBalance,

@@ -215,9 +215,22 @@ async fn forbidden(app: &Router, method: Method, path: &str, bearer: &str, body:
     assert!(response["message"].as_str().is_some(), "{response}");
 }
 
-fn dataset(publisher: &str, name: &str) -> Value {
-    json!({"name": name, "description": "Router authorization fixture", "category": "test",
-        "publisher": publisher, "rows": [{"value": 7}]})
+fn dataset(signer: &xavier::mesh::node::NodeIdentity, name: &str) -> Value {
+    let publisher = marketplace::derive_address_from_pk(&signer.public_key);
+    let description = "Router authorization fixture";
+    let category = "test";
+    let fp = marketplace::compute_dataset_fingerprint(name, category, &publisher, description);
+    let sig = signer.sign(fp.as_bytes());
+    json!({
+        "name": name,
+        "description": description,
+        "category": category,
+        "publisher": publisher,
+        "rows": [{"value": 7}],
+        "public_key": xavier::crypto::hex_encode(&signer.public_key),
+        "signature": xavier::crypto::hex_encode(sig),
+        "fingerprint": fp
+    })
 }
 
 fn identity_request() -> Value {
@@ -247,8 +260,11 @@ async fn productive_router_enforces_ivn_marketplace_roles_and_preserves_state() 
     ivn::init_ivn_engine(ivn::IvnEngineStore::load().unwrap());
     marketplace::init_marketplace(DataMarketplace::load().unwrap());
     let router = app(&temp).await;
+    let viewer_id = xavier::mesh::node::NodeIdentity::generate();
+    let owner_id = xavier::mesh::node::NodeIdentity::generate();
+    let owner_addr = marketplace::derive_address_from_pk(&owner_id.public_key);
     let viewer = token("viewer", UserRole::Readonly);
-    let owner = token("owner", UserRole::User);
+    let owner = token(&owner_addr, UserRole::User);
     let stranger = token("stranger", UserRole::User);
     let admin = token("admin", UserRole::Admin);
 
@@ -257,7 +273,7 @@ async fn productive_router_enforces_ivn_marketplace_roles_and_preserves_state() 
         Method::POST,
         "/v1/marketplace/datasets",
         &viewer,
-        dataset("viewer", "Denied"),
+        dataset(&viewer_id, "Denied"),
     )
     .await;
     forbidden(
@@ -281,7 +297,7 @@ async fn productive_router_enforces_ivn_marketplace_roles_and_preserves_state() 
         Method::POST,
         "/v1/marketplace/datasets",
         &stranger,
-        dataset("owner", "Spoofed"),
+        dataset(&owner_id, "Spoofed"),
     )
     .await;
 
@@ -290,7 +306,7 @@ async fn productive_router_enforces_ivn_marketplace_roles_and_preserves_state() 
         Method::POST,
         "/v1/marketplace/datasets",
         &owner,
-        dataset("owner", "Owned"),
+        dataset(&owner_id, "Owned"),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -386,7 +402,7 @@ async fn productive_router_enforces_ivn_marketplace_roles_and_preserves_state() 
         Method::POST,
         "/v1/marketplace/datasets",
         &admin,
-        dataset("owner", "Admin managed"),
+        dataset(&owner_id, "Admin managed"),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");

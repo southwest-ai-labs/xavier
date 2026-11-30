@@ -1,6 +1,6 @@
 # Encargo a Claude Code — Diseño: BDs de memoria por proyecto, on-demand, interconectadas
 
-Repo: `/home/belal/proyectosSWAL/apps/xavier` (crate Rust `xavier` v0.2.17, rama
+Repo: `$REPO_ROOT` (crate Rust `xavier` v0.2.17, rama
 `skills/sync-drift-2026-10-04`).
 
 Tu tarea es **análisis y diseño**, no implementación. Produce un documento de diseño
@@ -78,7 +78,7 @@ hace falta un gestor paralelo?** Argumenta con evidencia del código, no por gus
 ## El gap exacto (el 15% que falta)
 
 El daemon abre **un solo store global** de memoria:
-`/home/belal/proyectosSWAL/apps/xavier/data/vec-store.sqlite3` (~1.57 GB), con
+`$XAVIER_DATA_DIR/vec-store.sqlite3` (~1.57 GB), con
 22.217 filas multiplexadas por la columna `workspace_id`:
 `default` 10.599 · `agent:hermes` 9.501 · `agent:opencode` 1.808 ·
 `agent:antigravity` 184 · `agent:codex` 125. `clearance_level` es NULL en el 100%.

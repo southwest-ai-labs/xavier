@@ -10,16 +10,16 @@
 Files: `src/cli/handlers/code.rs` (`dump` / `scan` subcommands), `code-graph/` (the indexer crate)
 
 **Defect 1 — `dump` ignores its path argument and the current working directory.**
-Measured. The command was run from `/home/belal` with the argument `.`:
+Measured. The command was run from `$HOME` with the argument `.`:
 ```
-$ cd /home/belal
+$ cd $HOME
 $ xavier code dump .
 { "status": "ok",
-  "message": "Code graph dumped to /home/belal/proyectosSWAL/apps/xavier/.xavier/codegraph.json",
-  "path": "/home/belal/proyectosSWAL/apps/xavier/.xavier/codegraph.json" }
+  "message": "Code graph dumped to $REPO_ROOT/.xavier/codegraph.json",
+  "path": "$REPO_ROOT/.xavier/codegraph.json" }
 ```
-The cwd was `/home/belal` and the argument was `.` (= `/home/belal`), yet it wrote to
-`/home/belal/proyectosSWAL/apps/xavier/.xavier/`. The path argument is discarded and the
+The cwd was `$HOME` and the argument was `.` (= `$HOME`), yet it wrote to
+`$REPO_ROOT/.xavier/`. The path argument is discarded and the
 configured project root is used instead. A user asking to dump a different codebase silently gets
 the default one, with a success message and a plausible-looking absolute path.
 

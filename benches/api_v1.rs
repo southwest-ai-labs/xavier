@@ -86,7 +86,7 @@ fn bench_v1_api(c: &mut Criterion) {
                     limit: Some(100),
                     offset: Some(0),
                 };
-                v1_memories_list(Extension(context.clone()), Query(params)).await
+                v1_memories_list(Extension(context.clone()), None, Query(params)).await
             })
         });
     });

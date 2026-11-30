@@ -48,6 +48,22 @@ export function ThemeProvider({
     return { ...defaultSettings, mode: theme };
   });
 
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return true;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  });
+
+  useEffect(() => {
+    if (theme !== "system" || typeof window === "undefined" || !window.matchMedia) {
+      return;
+    }
+    const mql = window.matchMedia("(prefers-color-scheme: dark)");
+    setSystemPrefersDark(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, [theme]);
+
   const resolveTheme = (t: ThemeMode): ResolvedTheme => {
     if (t === "studio-bone" || t === "light") {
       return "studio-bone";
@@ -56,8 +72,7 @@ export function ThemeProvider({
       return "cyberpunk";
     }
     if (t === "system") {
-      const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
-      return prefersDark ? "studio-dark" : "studio-bone";
+      return systemPrefersDark ? "studio-dark" : "studio-bone";
     }
     return "studio-dark";
   };

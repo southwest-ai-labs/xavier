@@ -7,7 +7,7 @@ name: Android APK (unsigned build check)
 # app, because `gen/android/app/build.gradle.kts` has no `signingConfig` and the
 # repository has no keystore. An unsigned APK is installable only with
 # `adb install`, and a signing key, once created, must be stored as a secret:
-# losing it means the app can never be updated again. That decision is Belal's,
+# losing it means the app can never be updated again. That decision is the owner's,
 # so this workflow deliberately stops at "the code builds".
 #
 # `tauri android init` already generated `gen/android/`, so this does not run it —
@@ -39,6 +39,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Use the runner's preinstalled SDK and NDK; set up the project against them.
       - name: Install Rust toolchain with the Android target
@@ -64,11 +66,11 @@ jobs:
           cache: 'pnpm'
 
       - name: Install JS dependencies
-        run: pnpm install --no-frozen-lockfile --config.dangerouslyAllowAllBuilds=true
+        run: pnpm install --no-frozen-lockfile
 
       - name: Build Panel UI
         run: |
-          pnpm --prefix panel-ui install --config.dangerouslyAllowAllBuilds=true
+          pnpm --prefix panel-ui install
           pnpm --prefix panel-ui build
 
       - name: Set up Android NDK toolchain

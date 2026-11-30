@@ -38,6 +38,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -90,7 +92,7 @@ jobs:
       - name: Build Panel UI (Windows)
         if: runner.os == 'Windows'
         run: |
-          pnpm --prefix panel-ui install --config.dangerouslyAllowAllBuilds=true
+          pnpm --prefix panel-ui install
           pnpm --prefix panel-ui build
         shell: pwsh
 
@@ -121,6 +123,10 @@ jobs:
           Compress-Archive -Path $BinPath -DestinationPath "dist/$ArchiveName"
           $Hash = (Get-FileHash "dist/$ArchiveName" -Algorithm SHA256).Hash.ToLower()
           "$Hash *$ArchiveName" | Out-File -FilePath "dist/$ArchiveName.sha256" -Encoding ASCII
+          Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in '.msi', '.exe' } | ForEach-Object {
+            $InstHash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$InstHash *$($_.Name)" | Out-File -FilePath "$($_.FullName).sha256" -Encoding ASCII
+          }
         shell: pwsh
 
       - name: Upload Artifact
@@ -152,6 +158,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download all built binaries
         uses: actions/download-artifact@v8
@@ -180,6 +188,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -200,6 +210,8 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          build-args: |
+            XAVIER_VERSION=${{ steps.version.outputs.VERSION }}
           push: true
           tags: |
             ghcr.io/${{ github.repository }}:${{ steps.version.outputs.VERSION }}

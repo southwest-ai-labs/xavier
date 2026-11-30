@@ -7,6 +7,7 @@ use crate::mesh::governance::DaoGovernanceSystem;
 use crate::mesh::node::NodeId;
 use crate::mesh::peer::{PeerInfo, PeerRegistry};
 use crate::mesh::service_network::{ServiceRegistry, TelemetrySample};
+#[cfg(feature = "experimental-tokenomics")]
 use crate::mesh::tokenomics::wallet::{TransactionKind, Wallet};
 use crate::security::clearance::ClearanceLevel;
 use anyhow::Result;
@@ -49,6 +50,7 @@ impl MeshNodeScanner {
         let peers = peer_registry.all_peers();
         let total_scanned = peers.len();
         let mut healthy_count = 0;
+        #[allow(unused_mut)]
         let mut voters_registered = 0;
         let mut telemetry_count = 0;
 
@@ -64,6 +66,7 @@ impl MeshNodeScanner {
                     .or_insert(500);
 
                 // 2. Ensure active peer has an associated XP wallet in DAO governance
+                #[cfg(feature = "experimental-tokenomics")]
                 if !dao_governance.wallets.contains_key(&node_id_str) {
                     let mut wallet = Wallet::new(peer.node_id.clone());
                     wallet.credit(
@@ -243,7 +246,10 @@ mod tests {
 
         assert_eq!(report.scanned_nodes, 2);
         assert_eq!(report.healthy_nodes, 1);
+        #[cfg(feature = "experimental-tokenomics")]
         assert_eq!(report.registered_dao_voters, 1);
+        #[cfg(not(feature = "experimental-tokenomics"))]
+        assert_eq!(report.registered_dao_voters, 0);
         assert_eq!(report.telemetry_samples_collected, 1);
 
         // Maintainer trust score registered
@@ -252,9 +258,12 @@ mod tests {
             Some(&500)
         );
 
-        // Wallet & initial grant registered
-        let wallet = dao_governance.wallets.get("xv1-healthy-node").unwrap();
-        assert_eq!(wallet.balance.xp_balance, 100);
+        #[cfg(feature = "experimental-tokenomics")]
+        {
+            // Wallet & initial grant registered
+            let wallet = dao_governance.wallets.get("xv1-healthy-node").unwrap();
+            assert_eq!(wallet.balance.xp_balance, 100);
+        }
 
         // Telemetry emitted and consumable
         let samples = service_registry.consume_telemetry(0);

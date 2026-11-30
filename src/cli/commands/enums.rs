@@ -27,6 +27,15 @@ pub static CODE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("failed to build code HTTP client")
 });
 
+/// Placeholder arguments for experimental CLI subcommands when compiled out.
+#[cfg(not(feature = "experimental-telecom"))]
+#[derive(Args, Debug, Clone)]
+pub struct DisabledExperimentalArgs {
+    /// Experimental command arguments
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<String>,
+}
+
 /// Top-level CLI commands for Xavier.
 ///
 /// Each variant maps to a distinct subcommand exposed to the user.
@@ -172,7 +181,10 @@ pub enum Command {
         cmd: CodeCommand,
     },
     /// Private Telecom node-to-node communications
+    #[cfg(feature = "experimental-telecom")]
     Telecom(crate::cli::commands::telecom::TelecomArgs),
+    #[cfg(not(feature = "experimental-telecom"))]
+    Telecom(crate::cli::commands::enums::DisabledExperimentalArgs),
     /// Execute a shell command via Xavier RTK Kernel Proxy with token reduction
     Exec {
         /// Command and arguments to execute

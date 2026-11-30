@@ -15,7 +15,7 @@ Write-Host "====================================================================
 # 1. Resolve Binaries & Parity Verification
 $PSScriptRootResolved = Split-Path -Parent $MyInvocation.MyCommand.Path
 $releaseBin = "$PSScriptRootResolved\..\target\release\xavier.exe"
-$installedBin = "C:\Users\belal\bin\xavier.exe"
+$installedBin = if ($env:USERPROFILE) { "$env:USERPROFILE\bin\xavier.exe" } else { "xavier.exe" }
 
 $xavierBin = if (Test-Path $releaseBin) {
     # Check parity if an installed binary exists
@@ -24,7 +24,7 @@ $xavierBin = if (Test-Path $releaseBin) {
             $h1 = (Get-FileHash -Path $releaseBin -Algorithm SHA256).Hash
             $h2 = (Get-FileHash -Path $installedBin -Algorithm SHA256).Hash
             if ($h1 -ne $h2) {
-                Write-Host "[WARN] Parity mismatch between target\release\xavier.exe and C:\Users\belal\bin\xavier.exe" -ForegroundColor Yellow
+                Write-Host "[WARN] Parity mismatch between target\release\xavier.exe and installed xavier.exe" -ForegroundColor Yellow
                 Write-Host "       Using target\release\xavier.exe to avoid stale database schema / XRK1 crypto drift." -ForegroundColor Gray
             }
         } catch {}

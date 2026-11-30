@@ -4,9 +4,10 @@
 # Designed to be invoked by the Windows Task Scheduler at logon ("XavierServer").
 set -euo pipefail
 
-XAVIER_DIR="E:/scripts-python/xavier"
-XAVIER_BIN="C:/Users/belal/bin/xavier.exe"
-LOG_DIR="$XAVIER_DIR/data/logs"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+XAVIER_DIR="${XAVIER_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+XAVIER_BIN="${XAVIER_BIN:-$(which xavier 2>/dev/null || echo "$XAVIER_DIR/target/release/xavier")}"
+LOG_DIR="${XAVIER_DATA_DIR:-$XAVIER_DIR/data}/logs"
 mkdir -p "$LOG_DIR"
 
 cd "$XAVIER_DIR"

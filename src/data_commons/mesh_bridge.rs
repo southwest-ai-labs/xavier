@@ -11,6 +11,7 @@ use crate::data_commons::reputation::{
 };
 use crate::data_commons::types::{DataCategory, ReputationAttestation, WalletAddress};
 use crate::mesh::node::NodeId;
+#[cfg(feature = "experimental-tokenomics")]
 use crate::mesh::tokenomics::accounting::{PeerAccount, ResourceAccounting};
 use std::collections::HashMap;
 
@@ -46,6 +47,7 @@ impl MeshCommonsBridge {
     /// Maps resource contribution metrics from Xavier Mesh `ResourceAccounting`
     /// into Data Commons `ContributionHistory` and adds system endorsements (`ReputationAttestation`)
     /// in the `EigenTrustEngine` based on active participation.
+    #[cfg(feature = "experimental-tokenomics")]
     pub fn sync_mesh_to_commons(
         &self,
         node_id: &NodeId,
@@ -121,6 +123,7 @@ impl MeshCommonsBridge {
     /// Bi-directional Reputation Sync: Data Commons -> Mesh.
     /// Propagates computed EigenTrust hybrid scores back to `ResourceAccounting` peer accounts,
     /// directly impacting their reputation_score and freeloader status.
+    #[cfg(feature = "experimental-tokenomics")]
     pub fn sync_commons_to_mesh(
         &self,
         node_id: &NodeId,
@@ -184,6 +187,7 @@ impl MeshCommonsBridge {
     /// Consumes a data package (dataset) from the marketplace.
     /// Enforces access control by verifying the buyer is not a freeloader (bad karma) in the mesh,
     /// executes the query with payment, and handles transaction settlements by updating resource accounting.
+    #[cfg(feature = "experimental-tokenomics")]
     #[allow(clippy::too_many_arguments)]
     pub fn consume_dataset_mesh(
         &self,
@@ -221,6 +225,7 @@ impl MeshCommonsBridge {
 
     /// Charge storage rent in the node network.
     /// Nodes storing files/data packages in the mesh pay rent (modeled as resource consumption).
+    #[cfg(feature = "experimental-tokenomics")]
     pub fn charge_storage_rent_consumer(
         &self,
         accounting: &mut ResourceAccounting,
@@ -232,6 +237,7 @@ impl MeshCommonsBridge {
     }
 
     /// Reward storage rent to a provider node hosting data in the mesh.
+    #[cfg(feature = "experimental-tokenomics")]
     pub fn reward_storage_rent_provider(
         &self,
         accounting: &mut ResourceAccounting,
@@ -268,6 +274,7 @@ mod tests {
         assert_eq!(bridge.get_wallet(&node_a).unwrap(), &wallet_a);
     }
 
+    #[cfg(feature = "experimental-tokenomics")]
     #[test]
     fn test_announce_and_consume_data_package() {
         let mut bridge = MeshCommonsBridge::new();
@@ -338,6 +345,7 @@ mod tests {
         assert_eq!(seller_acc.quality_contributions, 1);
     }
 
+    #[cfg(feature = "experimental-tokenomics")]
     #[test]
     fn test_freeloader_access_denied() {
         let mut bridge = MeshCommonsBridge::new();
@@ -393,6 +401,7 @@ mod tests {
         assert!(query_res.unwrap_err().contains("Access Denied"));
     }
 
+    #[cfg(feature = "experimental-tokenomics")]
     #[test]
     fn test_bidirectional_reputation_sync() {
         let mut bridge = MeshCommonsBridge::new();
@@ -444,6 +453,7 @@ mod tests {
         assert!(peer_acc.reputation_score >= 300);
     }
 
+    #[cfg(feature = "experimental-tokenomics")]
     #[test]
     fn test_storage_rent_consumer_provider() {
         let bridge = MeshCommonsBridge::new();
@@ -466,6 +476,7 @@ mod tests {
         assert!(consumer_acc.reputation_score < provider_acc.reputation_score);
     }
 
+    #[cfg(feature = "experimental-tokenomics")]
     #[test]
     fn test_multi_node_sharing_and_economy_settlement() {
         let (node_a, node_b) = make_test_nodes();

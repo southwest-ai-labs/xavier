@@ -12,9 +12,10 @@ pub trait ThreatDetectionPort: Send + Sync {
 
     /// Checks if an action requires Human-in-the-Loop approval
     async fn requires_hitl(&self, action: &str, target: &str) -> anyhow::Result<bool> {
-        // Default implementation: assume no HITL required
+        // Fail-closed default implementation (CWE-636 mitigation): assume HITL approval
+        // is required unless an implementing security adapter explicitly overrides it.
         let _ = action;
         let _ = target;
-        Ok(false)
+        Ok(true)
     }
 }

@@ -175,50 +175,73 @@ async fn maloca_wiring_e2e() {
         "WS feed must reach the upgrade extractor, got {ws_status}"
     );
 
-    // Write request without token
+    // Challenge routes are compiled behind `experimental-humanchallenge`.
     let body_json = r#"{"session_id": "test_session"}"#;
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/v1/maloca/challenges/generate")
-        .header("content-type", "application/json")
-        .body(Body::from(body_json))
-        .unwrap();
-    let resp = app_router.clone().oneshot(req).await.unwrap();
-    assert_eq!(
-        resp.status(),
-        StatusCode::UNAUTHORIZED,
-        "Mutating endpoint without token must return 401"
-    );
+    #[cfg(not(feature = "experimental-humanchallenge"))]
+    {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/maloca/challenges/generate")
+            .header(
+                "Authorization",
+                format!("Bearer {}", router_harness::ROOT_TOKEN),
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(body_json))
+            .unwrap();
+        let resp = app_router.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "Experimental humanchallenge route must remain unmounted without feature"
+        );
+    }
+    #[cfg(feature = "experimental-humanchallenge")]
+    {
+        // Write request without token
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/maloca/challenges/generate")
+            .header("content-type", "application/json")
+            .body(Body::from(body_json))
+            .unwrap();
+        let resp = app_router.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "Mutating endpoint without token must return 401"
+        );
 
-    // Write request with token
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/v1/maloca/challenges/generate")
-        .header(
-            "Authorization",
-            format!("Bearer {}", router_harness::ROOT_TOKEN),
-        )
-        .header("content-type", "application/json")
-        .body(Body::from(body_json))
-        .unwrap();
-    let resp = app_router.clone().oneshot(req).await.unwrap();
-    assert_eq!(
-        resp.status(),
-        StatusCode::OK,
-        "Mutating endpoint with token must return OK"
-    );
-    let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let resp_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-    assert_eq!(
-        resp_json["count"], 5,
-        "generate returns the five default challenge types"
-    );
-    assert!(
-        resp_json.get("challenges").is_some(),
-        "Response JSON must have a 'challenges' field"
-    );
+        // Write request with token
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/maloca/challenges/generate")
+            .header(
+                "Authorization",
+                format!("Bearer {}", router_harness::ROOT_TOKEN),
+            )
+            .header("content-type", "application/json")
+            .body(Body::from(body_json))
+            .unwrap();
+        let resp = app_router.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "Mutating endpoint with token must return OK"
+        );
+        let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let resp_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(
+            resp_json["count"], 5,
+            "generate returns the five default challenge types"
+        );
+        assert!(
+            resp_json.get("challenges").is_some(),
+            "Response JSON must have a 'challenges' field"
+        );
+    }
 
     shutdown.cancel();
 }

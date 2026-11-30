@@ -865,7 +865,7 @@ Generate a random token for `XAVIER_TOKEN`.
 Generate a signed HMAC token for a user. Requires `XAVIER_TOKEN_SECRET`.
 
 ```bash
-xavier token gen belal
+xavier token gen user_admin
 ```
 
 ## Usage

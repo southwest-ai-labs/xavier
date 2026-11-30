@@ -444,21 +444,13 @@ pub struct MemorySearchRequest {
 }
 
 /// Headless memory search.
-pub async fn headless_memory_search(Json(req): Json<MemorySearchRequest>) -> impl IntoResponse {
-    AxumJson(json!({
-        "query": req.query,
-        "hits": [
-            {
-                "id": "mem-001",
-                "title": "Rust best practices",
-                "content": "Use Result<T,E> for error handling...",
-                "score": 0.94,
-                "cluster": "rust",
-                "level": "expert",
-            }
-        ],
-        "total": 1,
-    }))
+pub async fn headless_memory_search(Json(_req): Json<MemorySearchRequest>) -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        AxumJson(json!({
+            "error": "Use POST /memory/search or POST /v1/memories/search"
+        })),
+    )
 }
 
 #[allow(dead_code)] // Usado via serde deserialization
@@ -471,25 +463,23 @@ pub struct MemoryAddRequest {
 }
 
 /// Headless memory add.
-pub async fn headless_memory_add(Json(req): Json<MemoryAddRequest>) -> impl IntoResponse {
-    AxumJson(json!({
-        "id": ulid::Ulid::new().to_string(),
-        "title": req.title.unwrap_or_else(|| "Untitled".to_string()),
-        "status": "indexed",
-        "created_at": jiff::Timestamp::now().to_string(),
-    }))
+pub async fn headless_memory_add(Json(_req): Json<MemoryAddRequest>) -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        AxumJson(json!({
+            "error": "Use POST /memory/add or POST /v1/memories"
+        })),
+    )
 }
 
 /// Headless memory export.
 pub async fn headless_memory_export() -> impl IntoResponse {
-    AxumJson(json!({
-        "format": "json",
-        "pack": {
-            "context": "Generated context pack...",
-            "sources": ["mem-001", "mem-002"],
-            "tokens": 1024,
-        },
-    }))
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        AxumJson(json!({
+            "error": "Use GET /v1/memories/export"
+        })),
+    )
 }
 
 /// Headless system update check.

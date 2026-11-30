@@ -205,10 +205,10 @@ pub fn wrap_key_for_buyer(
     // Authenticated encryption
     let cipher = ChaCha20Poly1305::new_from_slice(&derived_key)
         .map_err(|_| GrantError::InvalidKey("invalid derived key length".to_string()))?;
-    let chacha_nonce = Nonce::from_slice(nonce);
+    let chacha_nonce = Nonce::from(*nonce);
 
     let ciphertext = cipher
-        .encrypt(chacha_nonce, plaintext_package_key)
+        .encrypt(&chacha_nonce, plaintext_package_key)
         .map_err(|_| GrantError::DecryptionFailed)?;
 
     Ok((
@@ -276,10 +276,11 @@ pub fn unwrap_key_as_buyer(
 
     let cipher = ChaCha20Poly1305::new_from_slice(&derived_key)
         .map_err(|_| GrantError::InvalidKey("invalid derived key length".to_string()))?;
-    let chacha_nonce = Nonce::from_slice(&nonce_bytes);
+    let chacha_nonce = Nonce::try_from(nonce_bytes.as_slice())
+        .map_err(|_| GrantError::InvalidInput("nonce must be 12 bytes".to_string()))?;
 
     let plaintext = cipher
-        .decrypt(chacha_nonce, ciphertext.as_ref())
+        .decrypt(&chacha_nonce, ciphertext.as_ref())
         .map_err(|_| GrantError::DecryptionFailed)?;
 
     Ok(plaintext)
@@ -297,6 +298,7 @@ impl MarketStore {
     /// - The seller's signature over the grant signing bytes verifies against `actor.id()`.
     ///
     /// If the listing was revoked, new grants fail immediately with `ListingRevoked`.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_access_grant(
         &self,
         actor: &Actor,

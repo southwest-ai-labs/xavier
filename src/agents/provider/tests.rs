@@ -105,8 +105,8 @@ fn test_config_from_label_parsing() {
     assert_eq!(config.provider_mode, ProviderMode::Local);
 
     let config = ModelProviderConfig::from_label("nonexistent");
-    // Should default to local
-    assert_eq!(config.provider_label, "local");
+    // Unknown labels fail closed instead of silently falling back to local
+    assert_eq!(config.provider_label, "disabled");
 }
 
 #[test]

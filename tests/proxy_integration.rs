@@ -9,36 +9,13 @@ use xavier::secrets::audit::QmdAuditLogger;
 
 #[tokio::test]
 async fn test_proxy_use_case_rate_limited() {
-    // The product contract: when every provider the use case knows about is
-    // currently rate-limited, `execute_secured` MUST return
-    // `Err(ProxyError::RateLimited)` without ever opening an outbound LLM
-    // call. The use case iterates
-    //   opencode-go, deepseek, groq, openrouter, google, openai, anthropic,
-    //   managed-local, local, ollama
-    // and falls through to `RateLimited` only when the loop exhausts them
-    // all. We mark every one of those (including `managed-local`, which the
-    // previous version of this test silently omitted) as rate-limited and
-    // then assert the contract.
-    //
-    // IMPORTANT: `RateLimitManager` is built on the global `ConnectionManager`
-    // keyed by `project_id`. The default `RateLimitManager::new()` uses the
-    // shared `metrics` pool — that pool is a singleton, so any other test in
-    // the same process that wrote to it (or any pre-existing entry left over
-    // on disk) would be observable here. We use a unique `project_id` so this
-    // test gets a private DB file under the worktree and is hermetic.
-    // `XAVIER_DATA_DIR` is not consumed by `ConnectionManager`/`RateLimitManager`
-    // (only by `notifications::db` and `storage::multi_db`), so it is not the
-    // right knob to turn here.
+    // Use a private metrics pool so other tests cannot affect provider cooldowns.
     let rate_manager = std::sync::Arc::new(RateLimitManager::new_with_project(
-        "proxy_integration_test_rate_limited",
+        "test_proxy_integration_rate_limited",
     ));
     rate_manager.init_schema_async().await.unwrap();
     let prompt_cache = Arc::new(Mutex::new(HashMap::new()));
 
-    // Mark every provider the use case may pick as rate limited.
-    // `managed-local` was missing from earlier versions of this list, which
-    // let the loop reach a real outbound LLM call and fail with
-    // `ProviderError` instead of the expected `RateLimited`.
     let providers = [
         "opencode-go",
         "deepseek",
@@ -68,9 +45,24 @@ async fn test_proxy_use_case_rate_limited() {
         lease_token: None,
     };
 
+    let provider_env = [
+        ("OPENAI_API_KEY", "test-key"),
+        ("OPENAI_BASE_URL", "http://127.0.0.1:9/v1"),
+    ];
+    let saved_env = provider_env.map(|(key, _)| std::env::var_os(key));
+    for (key, value) in provider_env {
+        std::env::set_var(key, value);
+    }
     let result = use_case
         .execute_secured(cmd, false, secrets_engine, event_bus)
         .await;
+    for ((key, _), saved) in provider_env.into_iter().zip(saved_env) {
+        match saved {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+
     assert!(
         matches!(result, Err(ProxyError::RateLimited)),
         "Expected RateLimited, got {:?}",

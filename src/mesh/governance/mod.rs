@@ -26,6 +26,7 @@ pub struct DaoGovernanceSystem {
     pub required_approval_threshold: f64, // 0.0 to 1.0 (e.g., 0.8 = 80% approval)
     pub minimum_quorum: u64,              // Minimum total votes required
     pub maintainer_registry: HashMap<String, u64>, // Maps NodeID/Wallet to their Trust Score
+    #[cfg(feature = "experimental-tokenomics")]
     pub wallets: HashMap<String, crate::mesh::tokenomics::wallet::Wallet>, // Maps NodeID/Wallet to Wallet
     /// Optional EVM on-chain config. When Some, votes go on-chain via alloy.
     #[cfg(feature = "dao-evm")]
@@ -46,6 +47,7 @@ impl DaoGovernanceSystem {
             required_approval_threshold: 0.80, // 80% consensus required
             minimum_quorum: 5,                 // At least 5 maintainers must vote
             maintainer_registry: registry,
+            #[cfg(feature = "experimental-tokenomics")]
             wallets: HashMap::new(),
             #[cfg(feature = "dao-evm")]
             evm_config: None,
@@ -109,9 +111,15 @@ impl DaoGovernanceSystem {
         approve: bool,
         is_council: bool,
     ) -> Result<(), String> {
+        #[cfg(feature = "experimental-tokenomics")]
         let voting_power = if let Some(wallet) = self.wallets.get(voter) {
             wallet.get_effective_balance()
         } else {
+            1
+        };
+        #[cfg(not(feature = "experimental-tokenomics"))]
+        let voting_power = {
+            let _ = voter;
             1
         };
 
@@ -373,6 +381,7 @@ mod tests {
         assert!(err3.is_err());
     }
 
+    #[cfg(feature = "experimental-tokenomics")]
     #[tokio::test]
     async fn test_dao_governance_wallet_integration() {
         use crate::mesh::node::NodeId;
