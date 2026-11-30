@@ -111,7 +111,6 @@ export default React.memo(function InputArea({
       <input
         type="file"
         ref={fileInputRef}
-        // @ts-expect-error webkitdirectory is non-standard but supported by Chrome/Edge
         webkitdirectory=""
         style={{ display: "none" }}
         onChange={handleFileChange}
