@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main, 'sprint/**', 'integration/**']
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -23,15 +25,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Classify change (report-only)
-        continue-on-error: true
+      - name: Classify change
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
-          echo "::notice::classify=$(python3 scripts/classify-change.py --base "$BASE_SHA" --head "$HEAD_SHA" || true)"
+          classification=$(python3 scripts/classify-change.py --base "$BASE_SHA" --head "$HEAD_SHA")
+          echo "::notice::classify=$classification"
           echo "::notice::rust-impact=$(python3 scripts/rust-impact.py --base "$BASE_SHA" --head "$HEAD_SHA" || true)"
 
       - name: Summary Check
-        if: always()
-        run: echo "Always-present summary check completed"
+        run: echo "Change classification completed"
