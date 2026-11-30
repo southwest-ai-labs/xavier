@@ -163,6 +163,7 @@ impl Drop for RestoreEnv {
 /// The production router plus the guards that must outlive it.
 pub struct TestApp {
     pub app: Router,
+    pub store: Arc<dyn xavier::memory::store::MemoryStore>,
     _env: RestoreEnv,
     _env_str: RestoreEnv,
     _temp: TempDir,
@@ -198,6 +199,7 @@ pub async fn test_app() -> TestApp {
         no_ui: true,
     };
     TestApp {
+        store: Arc::clone(&state.store),
         app: build_app(state, deps),
         _env: env,
         _env_str: env_str,

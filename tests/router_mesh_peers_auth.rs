@@ -144,11 +144,11 @@ async fn mutating_mesh_peer_config_with_user_token_returns_403() {
 /// it is the federated-read surface a remote peer calls during sync, and peers
 /// never hold this node's root/API token. `auth_middleware`
 /// (`src/cli/http_setup.rs`) therefore lets it through without credentials, and
-/// authorization is the Ed25519-signed SWAL capability token in the body.
+/// authorization uses a local workspace grant and a signed request.
 ///
 /// So the matrix asserts THAT contract instead of a 401 the production router
 /// cannot return: no token is rejected before any memory is read, a tampered
-/// signature is a 401, and a correctly signed token clears the gate.
+/// signature is a 401, and a signed token requires a bound local grant.
 #[tokio::test]
 async fn mesh_workspace_query_requires_a_signed_capability_token() {
     let t = test_app().await;
@@ -193,7 +193,7 @@ async fn mesh_workspace_query_requires_a_signed_capability_token() {
         "A forged capability token must be rejected with 401",
     );
 
-    // A correctly signed host token clears the signature gate and enforces clearance ceiling.
+    // A host signature alone is insufficient.
     assert_eq!(
         post_json(
             &t.app,
@@ -202,7 +202,7 @@ async fn mesh_workspace_query_requires_a_signed_capability_token() {
             None,
         )
         .await,
-        StatusCode::OK,
-        "A genuine host-signed capability token must be accepted without a bearer token",
+        StatusCode::UNAUTHORIZED,
+        "A host-signed token without a bound grant must be rejected",
     );
 }

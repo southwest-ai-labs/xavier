@@ -273,6 +273,7 @@ async fn test_data_consent_token_revocation() {
         workspace_id: "workspace-alpha".to_string(),
         expires_at: (jiff::Timestamp::now().as_second() + 3600) as u64, // active
         token: "mock-base64-token-string".to_string(),
+        grant: None,
     };
 
     xavier::mesh::DataConsentManager::register_active_consent(consent).unwrap();
