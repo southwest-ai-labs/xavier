@@ -54,7 +54,7 @@ At the top of Xavier's primary chat canvas, a dual-mode tab switcher allows swit
 │ [ All Projects] │ [Rank #2 | 87.1% Match]                      │ 🕒 Created: 2026-10-14 08:32:10 UTC            │
 │                 │ Path: src/search/rrf.rs#L112                 │ 👤 Author: iberi22 (Agent: Jules / GitCore)   │
 │ Shared User:    │ "...fn compute_rrf_score calculates..."      │ 🔐 Clearance: Internal (L2)                    │
-│ [ @belal      ] │ ──────────────────────────────────────────── │ 🏷️ Kind: doc / technical-spec                  │
+│ [ @architect  ] │ ──────────────────────────────────────────── │ 🏷️ Kind: doc / technical-spec                  │
 │                 │ [Rank #3 | 74.5% Match]                      │ ────────────────────────────────────────────── │
 │ Kind:           │ Path: .gitcore/features.json                 │ 🔗 Connected Relationships:                    │
 │ [☑ doc ☑ code ] │ "...feat-hybrid-search: stable..."           │ ├─ Parent: REQ-083 (Page-Index Arm)            │

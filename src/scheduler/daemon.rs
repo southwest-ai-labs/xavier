@@ -290,10 +290,9 @@ impl MemoryDaemon {
             }
         });
 
-        // Autonomous Silent Auto-Update from main branch
-        let update_enabled = std::env::var("XAVIER_AUTO_UPDATE")
-            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-            .unwrap_or(true);
+        // Autonomous Silent Auto-Update from main branch / GitHub Releases (opt-in)
+        let update_enabled =
+            auto_update_enabled(std::env::var("XAVIER_AUTO_UPDATE").ok().as_deref());
 
         if update_enabled {
             tokio::spawn(async move {
@@ -305,7 +304,8 @@ impl MemoryDaemon {
                     "MemoryDaemon: Resilient auto-updater service started (immediate startup check enabled, {}s interval)",
                     interval_secs
                 );
-                let updater = crate::mesh::auto_update::AutoUpdateService::new();
+                let updater =
+                    crate::mesh::auto_update::AutoUpdateService::new().with_node_resilience();
 
                 // 1. Immediate trigger on startup (with 500ms settle delay for listener initialization)
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -588,6 +588,16 @@ fn gc_destructive_enabled(env: Option<&str>) -> bool {
     )
 }
 
+/// Autonomous auto-update runs only when `XAVIER_AUTO_UPDATE` is explicitly enabled
+/// (`1`, `true`, `yes`, or `on`, case-insensitive). Unset defaults to `false`, matching
+/// `docs/reference/env_vars.toml` and `docs/reference/ENV_VARS.md`.
+pub fn auto_update_enabled(env: Option<&str>) -> bool {
+    matches!(
+        env.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,6 +661,29 @@ mod gc_destructive_tests {
         assert!(gc_destructive_enabled(Some("1")));
         assert!(gc_destructive_enabled(Some("TRUE")));
         assert!(gc_destructive_enabled(Some(" yes ")));
+    }
+}
+
+#[cfg(test)]
+mod auto_update_tests {
+    use super::*;
+
+    #[test]
+    fn auto_update_enabled_defaults_to_false_and_accepts_truthy_values() {
+        assert!(!auto_update_enabled(None));
+        assert!(!auto_update_enabled(Some("")));
+        assert!(!auto_update_enabled(Some("0")));
+        assert!(!auto_update_enabled(Some("false")));
+        assert!(!auto_update_enabled(Some("no")));
+        assert!(!auto_update_enabled(Some("off")));
+        assert!(!auto_update_enabled(Some("maybe")));
+        assert!(auto_update_enabled(Some("1")));
+        assert!(auto_update_enabled(Some("true")));
+        assert!(auto_update_enabled(Some(" TRUE ")));
+        assert!(auto_update_enabled(Some("yes")));
+        assert!(auto_update_enabled(Some("YES")));
+        assert!(auto_update_enabled(Some("on")));
+        assert!(auto_update_enabled(Some("ON")));
     }
 }
 

@@ -7,7 +7,7 @@ name: Windows Installers (verify only)
 # `workflow_dispatch`, and its `publish-release` job fires on
 # `github.event_name == 'workflow_dispatch'`. Dispatching it from a plain branch
 # would therefore create a public GitHub Release. Building the installers is a
-# verification step; publishing is Belal's decision, so they are separated here.
+# verification step; publishing is the owner's decision, so they are separated here.
 #
 # Reuses `installer/build-installer.ps1`, the same script `release.yml` calls, so
 # what this produces is what a release would ship.
@@ -36,6 +36,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -52,11 +54,11 @@ jobs:
           cache: 'pnpm'
 
       - name: Install JS dependencies
-        run: pnpm install --no-frozen-lockfile --config.dangerouslyAllowAllBuilds=true
+        run: pnpm install --no-frozen-lockfile
 
       - name: Build Panel UI
         run: |
-          pnpm --prefix panel-ui install --config.dangerouslyAllowAllBuilds=true
+          pnpm --prefix panel-ui install
           pnpm --prefix panel-ui build
         shell: pwsh
 

@@ -365,7 +365,6 @@ async fn test_bidirectional_memory_replication() {
 #[cfg(feature = "mesh")]
 #[tokio::test]
 #[serial]
-#[ignore = "bug: vectors are dropped from PrivateSyncApiRequest"]
 async fn test_private_vector_delta_replication() {
     let owner = Arc::new(NodeIdentity::generate());
     let wallet = xavier::mesh::derive_wallet_id(&owner.public_key);
@@ -493,17 +492,20 @@ async fn test_private_vector_delta_replication() {
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
+    let applied_vec = store_b
+        .get("mesh-sync", "vector/node1_entry")
+        .await
+        .unwrap()
+        .expect("vector record persisted on node B");
+    assert_eq!(applied_vec.embedding, vec![0.1_f32, 0.2, 0.3]);
+
     server_a.abort();
     server_b.abort();
-
-    // Test fails because vectors isn't parsed into PrivateSyncApiRequest and passed on.
-    panic!("Vectors are dropped and not synced!");
 }
 
 #[cfg(feature = "mesh")]
 #[tokio::test]
 #[serial]
-#[ignore = "bug: no offline replay queue drain mechanism"]
 async fn test_offline_disconnect_replay_queue() {
     let owner = Arc::new(NodeIdentity::generate());
     let wallet = xavier::mesh::derive_wallet_id(&owner.public_key);
@@ -641,10 +643,20 @@ async fn test_offline_disconnect_replay_queue() {
         Some(identity_b.clone()),
         store_b.clone(),
     );
-    let (_url_b_new, server_b_new) = serve(state_b_restarted).await;
+    let (url_b_new, server_b_new) = serve(state_b_restarted).await;
+    let receiver_b_new: serde_json::Value = client
+        .get(format!("{}/v1/f12/private-mesh/receiver", url_b_new))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let addr_b_new = receiver_b_new["iroh_addr"].as_str().unwrap().to_string();
+    register(url_a.clone(), identity_b.clone(), Some(addr_b_new)).await;
 
-    // We should assert that Node 1 drained the offline queue and Node 2 applied the memory.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // Wait for Node A's offline queue drain loop to deliver the queued memory to Node B.
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
 
     let applied_b = store_b
         .get("mesh-sync", "doc/queued_entry")
@@ -655,6 +667,4 @@ async fn test_offline_disconnect_replay_queue() {
 
     server_a.abort();
     server_b_new.abort();
-
-    panic!("Offline replay queue drain is unimplemented!");
 }

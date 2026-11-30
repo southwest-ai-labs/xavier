@@ -282,9 +282,8 @@ export function parseAndCleanMemory(
   }
 
   // Acortar cleanPath para que sea legible y conciso
-  if (cleanPath.startsWith("/home/belal/")) {
-    cleanPath = cleanPath.replace("/home/belal/", "~/");
-  }
+  cleanPath = cleanPath.replace(/^\/home\/[^/]+\//, "~/");
+  cleanPath = cleanPath.replace(/^C:\\Users\\[^\\]+\\/i, "~\\");
 
   // Generar título conciso para humanos
   let cleanTitle = rawDoc.metadata?.title || rawDoc.title || "";

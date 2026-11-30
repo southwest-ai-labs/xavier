@@ -6,8 +6,8 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$AgyBin = "C:\Users\belal\AppData\Local\agy\bin\agy.exe"
-$XavierBin = "e:\proyectosSWAL\xavier\target\release\xavier.exe"
+$AgyBin = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe" } else { "agy.exe" }
+$XavierBin = Join-Path $PSScriptRoot "..\target\release\xavier.exe"
 
 Write-Host "================================================================================" -ForegroundColor Cyan
 Write-Host "  MULTI-AGENT WORKFLOW: AGY -> Gestalt -> Xavier Memory -> Xavier Chat" -ForegroundColor Cyan

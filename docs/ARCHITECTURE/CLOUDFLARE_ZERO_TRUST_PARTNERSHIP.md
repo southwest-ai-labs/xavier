@@ -82,18 +82,9 @@ Audited on November 2, 2026 across the active SWAL deployment:
 * **Cloudflare Workers Invocations:** <1,000 / day (out of 100,000 free requests/day).
 * **Egress Cost:** **\$0.00** (Cloudflare R2 has zero egress bandwidth charges).
 
-### 4.2 SaaS Profitability Model (Breakeven at $\le 4$ Subscribers)
+### 4.2 Edge-Native Cost Efficiency
 
-| Tier | Price / Month | Storage Included | Cost to Serve (Cloudflare) | Gross Margin |
-|---|---|---|---|---|
-| **Individual Agent** | \$10 / mo | 2 GB (~100,000 memories) | \$0.03 (R2 overage: \$0.015/GB) | **99.7%** |
-| **Pro Multi-Agent** | \$25 / mo | 10 GB (~500,000 memories) | \$0.15 (R2) + \$0.05 (Workers) | **99.2%** |
-| **Team / Swarm** | \$75 / mo | 50 GB (~2,500,000 memories) | \$0.75 (R2) + \$0.20 (Workers) | **98.7%** |
-
-#### Breakeven Analysis:
-- Even on the paid Cloudflare Workers plan (**\$5.00/month flat**), **a single subscriber at \$10/month covers 200% of the entire infrastructure cost**.
-- With **4 subscribers**, monthly revenue is \$40.00 against \$5.00 in Cloudflare base cost = **\$35.00 net monthly operating profit (87.5% margin)**.
-- Unlike traditional SaaS running AWS RDS and EC2 instances costing \$150–\$300/mo minimum, the Cloudflare-native Xavier architecture scales from 0 to 1,000 users with zero idle compute waste.
+The Cloudflare-native Xavier architecture scales from 0 to 1,000+ active nodes with zero idle compute waste using Cloudflare Workers, R2 zero-egress object storage, and D1. Detailed unit-economics and commercial tier modeling are maintained in the private strategy repository.
 
 ---
 

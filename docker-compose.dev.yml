@@ -7,7 +7,7 @@ services:
   xavier:
     environment:
       - XAVIER_DEV_MODE=true
-      - XAVIER_TOKEN=${XAVIER_TOKEN:-dummy-dev-token}
+      - XAVIER_TOKEN=${XAVIER_TOKEN:?XAVIER_TOKEN must be set in development environment}
       - RUST_LOG=${RUST_LOG:-debug}
       - XAVIER_PANEL_UI_DIR=/app/panel-ui/build
       - XAVIER_LOG_LEVEL=${XAVIER_LOG_LEVEL:-debug}
@@ -17,5 +17,5 @@ services:
       - xavier_logs:/logs
     command: cargo run -- http --mcp-port 0
     ports:
-      - "8006:8006"
-      - "5173:5173" # Vite dev if running separately
+      - "127.0.0.1:8006:8006"
+      - "127.0.0.1:5173:5173" # Localhost only

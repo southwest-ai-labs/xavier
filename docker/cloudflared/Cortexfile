@@ -6,15 +6,15 @@ credentials-file: /etc/cloudflared/credentials.json
 
 ingress:
   # Xavier HTTP API
-  - hostname: xavier.swallowai.com
-    service: http://xavier:8003
+  - hostname: xavier.swal.dev
+    service: http://xavier:8006
     originRequest:
       noTLSVerify: false
       connectTimeout: 30s
 
   # Health check
-  - hostname: xavier-health.swallowai.com
-    service: http://xavier:8003/health
+  - hostname: xavier-health.swal.dev
+    service: http://xavier:8006/health
 
   # Catch-all - don't route anything else
   - service: http_status:404

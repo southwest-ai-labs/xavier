@@ -269,7 +269,18 @@ impl NodeIdentity {
             .context("Invalid public key hex in identity file")?;
         let private_key = crate::crypto::hex_decode(&stored.private_key_hex)
             .context("Invalid private key hex in identity file")?;
-        let node_id = NodeId(stored.node_id);
+        if public_key.len() != 32 || private_key.len() != 32 {
+            anyhow::bail!("Invalid key length in stored identity");
+        }
+        let node_id = NodeId::parse(&stored.node_id).context("Invalid node_id in identity file")?;
+        let expected_node_id = NodeId::from_public_key_bytes(&public_key);
+        if node_id != expected_node_id {
+            anyhow::bail!(
+                "Stored node_id '{}' does not match public key derived '{}'",
+                node_id,
+                expected_node_id
+            );
+        }
 
         Ok(NodeIdentity {
             node_id,

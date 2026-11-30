@@ -33,10 +33,10 @@ fn sever_dbus() {
 fn setup_isolated_vault(service_name: &str) -> (HardwareVault, tempfile::TempDir) {
     sever_dbus();
     let dir = tempdir().expect("failed to create temp directory");
-    std::env::set_var("HOME", dir.path());
-    std::env::set_var("XAVIER_DATA_DIR", dir.path());
     let nonce = rand::random::<u64>();
-    let vault = HardwareVault::new(&format!("{service_name}-{nonce:016x}"));
+    let key = rand::random::<[u8; 32]>();
+    let vault = HardwareVault::new(&format!("{service_name}-{nonce:016x}"))
+        .isolated(dir.path().to_path_buf(), key);
     (vault, dir)
 }
 
@@ -168,15 +168,8 @@ fn test_adversarial_keygen_nonexistent_keys() {
 #[tokio::test]
 #[serial_test::serial]
 async fn test_adversarial_http_vault_boundary_conditions() {
-    let (_temp_dir, _vault) = {
-        let temp_dir = tempdir().expect("tempdir");
-        std::env::set_var("HOME", temp_dir.path());
-        std::env::set_var("XAVIER_DATA_DIR", temp_dir.path());
-        (
-            temp_dir,
-            xavier::adapters::inbound::http::handlers::clavis::clavis_vault(),
-        )
-    };
+    sever_dbus();
+    let _vault = xavier::adapters::inbound::http::handlers::clavis::clavis_vault();
 
     // 1. Missing auth token (unauthenticated GET) -> 403
     let unauth_req =
@@ -300,7 +293,9 @@ fn test_adversarial_concurrency_isolation_multi_vaults() {
                 sever_dbus();
                 let dir = tempdir().expect("tempdir");
                 let nonce = rand::random::<u64>();
-                let vault = HardwareVault::new(&format!("concurrent-worker-{i}-{nonce:016x}"));
+                let key = rand::random::<[u8; 32]>();
+                let vault = HardwareVault::new(&format!("concurrent-worker-{i}-{nonce:016x}"))
+                    .isolated(dir.path().to_path_buf(), key);
                 let now = test_now();
                 let key_name = "concurrent_key_shared_name";
 

@@ -1,9 +1,8 @@
 function Get-XavierToken {
     $token = $env:XAVIER_TOKEN
     if (-not $token) { $token = $env:XAVIER_API_KEY }
-    if (-not $token) { $token = $env:XAVIER_TOKEN }
     if (-not $token) {
-        throw "Missing Xavier token. Set XAVIER_TOKEN, XAVIER_API_KEY, or XAVIER_TOKEN."
+        throw "Missing Xavier token. Set XAVIER_TOKEN or XAVIER_API_KEY."
     }
     return $token
 }

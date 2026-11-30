@@ -99,7 +99,9 @@ fn record(id: &str, path: &str, content: &str) -> MemoryRecord {
 /// to avoid races between parallel tests sharing the module singleton.
 #[tokio::test]
 async fn memory_sync_endpoints_full_scenario() {
-    let router = create_router();
+    let router = create_router().layer(axum::Extension(
+        xavier::security::clearance::ClearanceLevel::Confidential,
+    ));
 
     // ── status: not initialised yet ──────────────────────────────────────────
     let status = send_json(&router, Method::GET, "/api/v1/memory/sync/status", None).await;
@@ -266,7 +268,9 @@ async fn memory_sync_endpoints_full_scenario() {
 /// (Parallel-safe: this path returns before reading any singleton.)
 #[tokio::test]
 async fn resolve_rejects_invalid_resolution() {
-    let router = create_router();
+    let router = create_router().layer(axum::Extension(
+        xavier::security::clearance::ClearanceLevel::Confidential,
+    ));
 
     let body = serde_json::json!({ "resolution": "bogus" }).to_string();
     let result = send_json(

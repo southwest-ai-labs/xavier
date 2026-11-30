@@ -41,8 +41,26 @@ impl LocalSecretsVault {
         Ok(Self::new(storage_dir, vault_key))
     }
 
+    fn validate_secret_name(name: &str) -> Result<()> {
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || name.contains('\0')
+        {
+            return Err(anyhow!(
+                "Invalid secret name '{}': path traversal / separators not allowed",
+                name
+            ));
+        }
+        Ok(())
+    }
+
     /// Store a secret by name
     pub fn set(&self, name: &str, value: &str) -> Result<()> {
+        Self::validate_secret_name(name)?;
         ensure_private_dir(&self.storage_dir)?;
 
         let path = self.storage_dir.join(format!("{}.enc", name));
@@ -56,6 +74,7 @@ impl LocalSecretsVault {
 
     /// Retrieve a secret by name
     pub fn get(&self, name: &str) -> Result<String> {
+        Self::validate_secret_name(name)?;
         let path = self.storage_dir.join(format!("{}.enc", name));
         if !path.exists() {
             return Err(anyhow!("Secret '{}' not found", name));
@@ -73,6 +92,7 @@ impl LocalSecretsVault {
 
     /// Delete a secret by name
     pub fn delete(&self, name: &str) -> Result<()> {
+        Self::validate_secret_name(name)?;
         let path = self.storage_dir.join(format!("{}.enc", name));
         if path.exists() {
             fs::remove_file(path)?;

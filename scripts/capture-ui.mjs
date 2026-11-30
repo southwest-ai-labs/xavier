@@ -6,9 +6,15 @@ async function capture() {
   const page = await context.newPage();
 
   const token = process.env.XAVIER_TOKEN || "";
-  const url = `http://127.0.0.1:5173/#/session?token=${token}`;
+  if (token) {
+    await context.addInitScript((authToken) => {
+      localStorage.setItem("xavier_token", authToken);
+      sessionStorage.setItem("xavier_token", authToken);
+    }, token);
+  }
+  const url = `http://127.0.0.1:5173/#/session`;
 
-  console.log("Navigating to:", url);
+  console.log("Navigating to session page (token passed via storage, not URL)");
   await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
 
   await page.waitForTimeout(1000);

@@ -78,3 +78,7 @@ mod space_tenant_cli_e2e;
 #[path = "private_mesh_p2p_e2e.rs"]
 #[cfg(feature = "mesh")]
 mod private_mesh_p2p_e2e;
+
+#[path = "mesh_multi_owner_e2e.rs"]
+#[cfg(feature = "mesh")]
+mod mesh_multi_owner_e2e;

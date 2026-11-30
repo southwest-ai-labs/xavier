@@ -27,7 +27,7 @@ A single architectural gap was diagnosed in the HTTP daemon: while `mesh_network
 - **Daemon Uptime:** `101,282 seconds` (~28.1 hours continuous)
 - **Vector DB Store:**
   - Backend: `vec` (`sqlite-vec`)
-  - Database Path: `/home/belal/proyectosSWAL/apps/xavier/data/vec-store.sqlite3`
+  - Database Path: `$XAVIER_DATA_DIR/vec-store.sqlite3`
   - Status: `healthy`
 - **Embedding Cache:**
   - Model: `nomic-embed-text`

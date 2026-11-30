@@ -189,10 +189,13 @@ pub async fn handle_cleanup(dry_run: bool, apply: bool, days: u64) -> Result<()>
                 drop(stmt);
 
                 for table in tables {
+                    let escaped_table = table.replace('"', "\"\"");
                     let count: i64 = conn
-                        .query_row(&format!("SELECT COUNT(*) FROM \"{}\"", table), [], |r| {
-                            r.get(0)
-                        })
+                        .query_row(
+                            &format!("SELECT COUNT(*) FROM \"{}\"", escaped_table),
+                            [],
+                            |r| r.get(0),
+                        )
                         .unwrap_or(0);
                     total_rows += count;
                     table_reports.push(format!("     - {}: {} rows", table, count));

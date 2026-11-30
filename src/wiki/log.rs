@@ -120,7 +120,7 @@ mod tests {
         let mut entry1 = WikiLogEntry::new("agent-karpathy", "compile", "Initial AST compilation");
         entry1.touched_entities = vec!["calculate_tax".to_string(), "billing_service".to_string()];
 
-        let entry2 = WikiLogEntry::new("belal", "edit", "Updated architecture note");
+        let entry2 = WikiLogEntry::new("maintainer", "edit", "Updated architecture note");
 
         log_mgr.append_entry(&entry1).await.expect("append 1");
         log_mgr.append_entry(&entry2).await.expect("append 2");
@@ -130,6 +130,6 @@ mod tests {
         assert!(content.contains("`agent-karpathy`"));
         assert!(content.contains("[[calculate_tax]]"));
         assert!(content.contains("[edit] Updated architecture note"));
-        assert!(content.contains("`belal`"));
+        assert!(content.contains("`maintainer`"));
     }
 }

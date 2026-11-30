@@ -135,11 +135,8 @@ pub struct ProviderRouter {
 
 impl ProviderRouter {
     fn update_local_env(&self) {
-        if self.current_provider == ProviderKind::Local {
-            if let Some(endpoint) = self.current_local_endpoint() {
-                std::env::set_var("XAVIER_LOCAL_LLM_URL", endpoint);
-            }
-        }
+        // Selected local endpoint is held per-instance in `self.local_endpoints`
+        // (via `current_local_endpoint()`) rather than mutating process-global env.
     }
 
     /// Checks if Ollama is reachable on the default local port.
@@ -575,8 +572,6 @@ mod tests {
 
     #[test]
     fn test_local_endpoints_initialization_and_getters() {
-        let orig_env = std::env::var("XAVIER_LOCAL_LLM_URL").ok();
-
         let mut router = ProviderRouter::new(ProviderKind::Local);
         router.set_local_endpoints(vec![
             "http://local-1".to_string(),
@@ -592,23 +587,10 @@ mod tests {
             router.current_local_endpoint(),
             Some("http://local-1".to_string())
         );
-        assert_eq!(
-            std::env::var("XAVIER_LOCAL_LLM_URL").unwrap(),
-            "http://local-1"
-        );
-
-        if let Some(val) = orig_env {
-            std::env::set_var("XAVIER_LOCAL_LLM_URL", val);
-        } else {
-            std::env::remove_var("XAVIER_LOCAL_LLM_URL");
-        }
     }
 
     #[test]
     fn test_local_endpoints_fallback_cycling() {
-        let orig_env = std::env::var("XAVIER_LOCAL_LLM_URL").ok();
-        std::env::remove_var("XAVIER_LOCAL_LLM_URL");
-
         let mut router = ProviderRouter::new(ProviderKind::OpenAI);
         router.set_fallback_chain(vec![
             ProviderKind::OpenAI,
@@ -629,10 +611,6 @@ mod tests {
             router.current_local_endpoint(),
             Some("http://local-1".to_string())
         );
-        assert_eq!(
-            std::env::var("XAVIER_LOCAL_LLM_URL").unwrap(),
-            "http://local-1"
-        );
 
         // Local fails -> fallback to Local (second endpoint)
         let next = router.on_provider_failure();
@@ -643,22 +621,12 @@ mod tests {
             router.current_local_endpoint(),
             Some("http://local-2".to_string())
         );
-        assert_eq!(
-            std::env::var("XAVIER_LOCAL_LLM_URL").unwrap(),
-            "http://local-2"
-        );
 
         // Local fails (no more endpoints) -> fallback to Anthropic
         let next = router.on_provider_failure();
         assert_eq!(next, Some(ProviderKind::Anthropic));
         assert_eq!(router.current_provider(), ProviderKind::Anthropic);
         assert_eq!(router.current_local_endpoint(), None);
-
-        if let Some(val) = orig_env {
-            std::env::set_var("XAVIER_LOCAL_LLM_URL", val);
-        } else {
-            std::env::remove_var("XAVIER_LOCAL_LLM_URL");
-        }
     }
 
     #[test]

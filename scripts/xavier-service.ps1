@@ -34,7 +34,7 @@ $env:XAVIER_TOKEN = if ($env:XAVIER_TOKEN) { $env:XAVIER_TOKEN } else {
 }
 $env:XAVIER_WORKSPACE_DIR = "$PROJECT_ROOT\data"
 $env:XAVIER_DATA_DIR = "$PROJECT_ROOT\data"
-$BINARY = "C:\Users\belal\.cargo\target_global\release\xavier.exe"
+$BINARY = if ($env:XAVIER_BIN) { $env:XAVIER_BIN } elseif ($env:USERPROFILE) { "$env:USERPROFILE\.cargo\target_global\release\xavier.exe" } else { "xavier.exe" }
 $PID_FILE = "$PROJECT_ROOT\data\xavier.pid"
 $LOG_DIR = "$PROJECT_ROOT\logs"
 $LOG_FILE = "$LOG_DIR\xavier.log"

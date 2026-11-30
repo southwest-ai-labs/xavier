@@ -6,7 +6,38 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use xavier::adapters::inbound::http::handlers::marketplace::{
+    compute_dataset_fingerprint, derive_address_from_pk,
+};
 use xavier::adapters::inbound::http::routes::create_router;
+use xavier::crypto::hex_encode;
+use xavier::mesh::node::NodeIdentity;
+
+fn signed_dataset_payload(
+    name: &str,
+    description: &str,
+    category: &str,
+    tier: &str,
+    rows: Value,
+) -> (Value, String) {
+    let signer = NodeIdentity::generate();
+    let publisher = derive_address_from_pk(&signer.public_key);
+    let fp = compute_dataset_fingerprint(name, category, &publisher, description);
+    let sig = signer.sign(fp.as_bytes());
+    let payload = json!({
+        "name": name,
+        "description": description,
+        "category": category,
+        "publisher": publisher,
+        "tier": tier,
+        "reputation": 0.0,
+        "rows": rows,
+        "public_key": hex_encode(&signer.public_key),
+        "signature": hex_encode(sig),
+        "fingerprint": fp
+    });
+    (payload, publisher)
+}
 
 #[tokio::test]
 async fn test_list_datasets_returns_available_datasets() {
@@ -17,18 +48,16 @@ async fn test_list_datasets_returns_available_datasets() {
         jiff::Span::new().hours(1),
     )));
 
-    let list_payload = json!({
-        "name": "Marketplace List Test Dataset",
-        "description": "Dataset for list testing",
-        "category": "Analytics",
-        "publisher": "xv1_publisher_list_test",
-        "tier": "Free",
-        "reputation": 0.0,
-        "rows": [
+    let (list_payload, _pub) = signed_dataset_payload(
+        "Marketplace List Test Dataset",
+        "Dataset for list testing",
+        "Analytics",
+        "Free",
+        json!([
             { "id": 1, "data": "alpha" },
             { "id": 2, "data": "beta" }
-        ]
-    });
+        ]),
+    );
 
     let list_req = Request::builder()
         .uri("/v1/marketplace/datasets")
@@ -75,18 +104,16 @@ async fn test_query_dataset_valid_and_invalid_id() {
         jiff::Span::new().hours(1),
     )));
 
-    let list_payload = json!({
-        "name": "Query Test Dataset",
-        "description": "Dataset for query testing",
-        "category": "Logs",
-        "publisher": "xv1_publisher_query_test",
-        "tier": "Free",
-        "reputation": 0.0,
-        "rows": [
+    let (list_payload, _pub) = signed_dataset_payload(
+        "Query Test Dataset",
+        "Dataset for query testing",
+        "Logs",
+        "Free",
+        json!([
             { "metric": "cpu", "value": 85 },
             { "metric": "memory", "value": 60 }
-        ]
-    });
+        ]),
+    );
 
     let list_req = Request::builder()
         .uri("/v1/marketplace/datasets")
@@ -152,17 +179,15 @@ async fn test_revoke_dataset_removes_access() {
         jiff::Span::new().hours(1),
     )));
 
-    let list_payload = json!({
-        "name": "Revoke Test Dataset",
-        "description": "Dataset to test revocation",
-        "category": "Telemetry",
-        "publisher": "xv1_publisher_revoke_test",
-        "tier": "Free",
-        "reputation": 0.0,
-        "rows": [
+    let (list_payload, _pub) = signed_dataset_payload(
+        "Revoke Test Dataset",
+        "Dataset to test revocation",
+        "Telemetry",
+        "Free",
+        json!([
             { "event": "login", "user": "alice" }
-        ]
-    });
+        ]),
+    );
 
     let list_req = Request::builder()
         .uri("/v1/marketplace/datasets")
@@ -310,19 +335,17 @@ async fn test_marketplace_full_lifecycle() {
     );
 
     // 2. POST /v1/marketplace/datasets list dataset
-    let list_payload = json!({
-        "name": "Integration Test Telemetry",
-        "description": "Realtime logs from node cluster",
-        "category": "Telemetry",
-        "publisher": "xv1_publisher_wallet_test_1234567890",
-        "tier": "Colaborador",
-        "reputation": 0.0,
-        "rows": [
+    let (list_payload, _pub) = signed_dataset_payload(
+        "Integration Test Telemetry",
+        "Realtime logs from node cluster",
+        "Telemetry",
+        "Colaborador",
+        json!([
             { "node_id": "xv1-node-alpha", "status": "active", "load": 22 },
             { "node_id": "xv1-node-beta", "status": "overloaded", "load": 99 },
             { "node_id": "xv1-node-gamma", "status": "idle", "load": 5 }
-        ]
-    });
+        ]),
+    );
 
     let list_req = Request::builder()
         .uri("/v1/marketplace/datasets")

@@ -58,6 +58,10 @@ pub async fn start_mcp_http_server(
         local_addr
     );
     println!("Press Ctrl+C to stop");
-    axum::serve(listener, app.into_make_service()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

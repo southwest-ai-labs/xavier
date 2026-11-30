@@ -473,7 +473,7 @@ fn validate_memory_write_clearance(
 }
 
 /// Roots permitted for codebase and file sync access.
-fn allowed_project_roots(workspace: &WorkspaceContext) -> Vec<std::path::PathBuf> {
+pub(crate) fn allowed_project_roots(workspace: &WorkspaceContext) -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
 
     if let Some(parent) = workspace.workspace.usage_state_path.parent() {
@@ -673,6 +673,13 @@ pub async fn handle_core_tool(
                     fetch_limit,
                 )
                 .await?;
+            let caller_clearance = crate::server::mcp::tools_memory::caller_clearance();
+            let (all_records, _hidden_by_clearance) =
+                crate::security::clearance::split_by_clearance(
+                    caller_clearance,
+                    all_records,
+                    |r| crate::security::clearance::level_from_metadata(&r.metadata),
+                );
 
             let offset = page.saturating_sub(1).saturating_mul(max_records);
             let total_fetched = all_records.len();
@@ -1072,7 +1079,7 @@ pub async fn handle_core_tool(
         }
         "health_check" => {
             let health = collect_health_blocking().await;
-            let tools_count = served_tools_count(state.telecom.is_some());
+            let tools_count = served_tools_count(state.has_telecom());
 
             // The store is OK when it actually answers a query; a measured SQLite
             // integrity failure overrides that.

@@ -533,6 +533,7 @@ export function MarketplaceView() {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         setActiveConsentNodeId(consentNodeId.trim());
                       }
                     }}

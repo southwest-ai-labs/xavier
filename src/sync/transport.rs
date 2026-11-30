@@ -205,7 +205,41 @@ impl SyncTransport {
         chunks: &[(String, Vec<u8>)],
     ) -> Result<Vec<String>> {
         match self {
-            Self::P2P(t) => t.push_chunks(peer, token, chunks).await,
+            Self::P2P(t) => {
+                if let Ok(identity) = NodeIdentity::load_or_create() {
+                    let url = format!(
+                        "{}/v1/mesh/chunks/push",
+                        peer.endpoint_url.trim_end_matches('/')
+                    );
+                    let chunk_map: HashMap<String, Vec<u8>> = chunks.iter().cloned().collect();
+                    let ts = jiff::Timestamp::now().as_second().to_string();
+                    let nonce = uuid::Uuid::new_v4().to_string();
+                    let msg = format!("{}:{}", ts, nonce);
+                    let sig = crate::crypto::hex_encode(identity.sign(msg.as_bytes()));
+                    let client = reqwest::Client::builder()
+                        .timeout(Duration::from_secs(30))
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()
+                        .unwrap_or_else(|_| reqwest::Client::new());
+                    let resp = client
+                        .post(&url)
+                        .header("X-Xavier-Token", token)
+                        .header("X-Xavier-Node-Id", identity.node_id.as_str())
+                        .header("X-Xavier-Timestamp", &ts)
+                        .header("X-Xavier-Nonce", &nonce)
+                        .header("X-Xavier-Signature", &sig)
+                        .json(&chunk_map)
+                        .send()
+                        .await?;
+                    if !resp.status().is_success() {
+                        anyhow::bail!("Chunk push failed: {}", resp.status());
+                    }
+                    let result: Vec<String> = resp.json().await?;
+                    Ok(result)
+                } else {
+                    t.push_chunks(peer, token, chunks).await
+                }
+            }
             Self::Cloud(t) => t.push_chunks(peer, token, chunks).await,
             #[cfg(feature = "mesh")]
             Self::P2pIroh(t) => t.push_chunks(peer, token, chunks).await,

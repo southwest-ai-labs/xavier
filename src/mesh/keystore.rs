@@ -56,8 +56,28 @@ impl MeshKeyringStore {
         self.save_key(identity.node_id.as_str(), identity.private_key_bytes())
     }
 
+    /// Validate that `node_id` is a safe single path component (no traversal or separators).
+    fn validate_node_id(node_id: &str) -> Result<()> {
+        if node_id.is_empty()
+            || node_id.len() > 128
+            || node_id.contains("..")
+            || !node_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            anyhow::bail!("Invalid node_id for keystore path: {}", node_id);
+        }
+        Ok(())
+    }
+
+    fn fallback_file_path(&self, node_id: &str) -> Result<PathBuf> {
+        Self::validate_node_id(node_id)?;
+        Ok(self.fallback_dir.join(format!("{}.enc", node_id)))
+    }
+
     /// Save Ed25519 private key seed bytes for `node_id`.
     pub fn save_key(&self, node_id: &str, private_key_bytes: &[u8]) -> Result<()> {
+        Self::validate_node_id(node_id)?;
         if private_key_bytes.len() != 32 {
             anyhow::bail!("Ed25519 private key must be exactly 32 bytes");
         }
@@ -106,6 +126,7 @@ impl MeshKeyringStore {
 
     /// Delete stored key for `node_id` from both keyring and local store.
     pub fn delete_key(&self, node_id: &str) -> Result<()> {
+        Self::validate_node_id(node_id)?;
         let mut deleted = false;
 
         // Try deleting from OS keyring
@@ -116,7 +137,7 @@ impl MeshKeyringStore {
         }
 
         // Try deleting from fallback file store
-        let file_path = self.fallback_dir.join(format!("{}.enc", node_id));
+        let file_path = self.fallback_file_path(node_id)?;
         if file_path.exists() {
             std::fs::remove_file(&file_path)?;
             deleted = true;
@@ -196,7 +217,7 @@ impl MeshKeyringStore {
             .map_err(|e| anyhow::anyhow!("Encryption failed: {e:?}"))?;
 
         let file_bytes = blob.to_bytes();
-        let file_path = self.fallback_dir.join(format!("{}.enc", node_id));
+        let file_path = self.fallback_file_path(node_id)?;
 
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -220,7 +241,7 @@ impl MeshKeyringStore {
     }
 
     fn load_key_fallback(&self, node_id: &str) -> Result<Vec<u8>> {
-        let file_path = self.fallback_dir.join(format!("{}.enc", node_id));
+        let file_path = self.fallback_file_path(node_id)?;
         if !file_path.exists() {
             anyhow::bail!("Key file not found for node_id: {}", node_id);
         }

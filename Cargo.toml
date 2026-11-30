@@ -1,6 +1,6 @@
 [package]
 name = "xavier"
-version = "0.2.24"
+version = "0.2.25"
 rust-version = "1.95"
 authors = ["BELA <bela@swal.dev>", "Xavier <xavier@swal.dev>"]
 edition = "2021"
@@ -99,7 +99,21 @@ members = [
 ]
 
 [features]
-default = ["headless", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "panel-ui"]
+# V1.0 Core (Lean, Audited, Cross-Platform)
+default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email"]
+
+# Core feature aliases
+sqlite-vec = []
+code-graph = []
+mcp = []
+panel = ["panel-ui"]
+
+# Opt-in experimental flags (disabled by default in V1.0 Core)
+experimental-tokenomics = []
+experimental-telecom = []
+experimental-humanchallenge = []
+experimental-training = []
+experimental-wiki-vram = []
 # Server build: HTTP + MCP + CLI only, no TUI and no panel routes. Build it with
 # `--no-default-features --features headless` (see docs/DEPLOY/LINUX_SERVER.md).
 embed-native = ["dep:xavier-embed-ort"]
@@ -126,7 +140,7 @@ self-manage = []
 # nothing in src/tests/benches/crates referenced it. Re-add only with a caller.
 test-utils = []
 bench-runners = []
-tauri = ["dep:tauri"]
+tauri = ["dep:tauri", "tauri/wry"]
 telegram = ["teloxide/macros", "teloxide/webhooks-axum", "teloxide/ctrlc_handler"]
 local-gllm = ["dep:gllm", "gllm/wgpu"]
 local-gllm-cuda = ["dep:gllm", "gllm/cuda"]

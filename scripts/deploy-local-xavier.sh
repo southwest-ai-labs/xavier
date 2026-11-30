@@ -152,6 +152,80 @@ for i in $(seq 1 100); do
         TIME="$(curl -s -o /dev/null -w '%{time_total}' --max-time 5 "$HEALTH_URL" || echo timeout)"
         log "health gate PASS: 200 in ${TIME}s (attempt $i)"
         echo "DEPLOY_OK binary=$BIN_DST stamp=$STAMP log=$LOG"
+
+        # 6. User update notification & broadcast
+        COMMIT_TITLE="$(git -C "$REPO" log -1 --format=%s HEAD 2>/dev/null || echo "Update")"
+        SHORT_SHA="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+        FULL_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+
+        # Extract bullet improvements from commit body (e.g. lines starting with - or *)
+        IMPROVEMENTS=""
+        TOAST_IMPROVEMENTS=""
+        BULLET_COUNT=0
+        while IFS= read -r line; do
+            line="$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [[ "$line" =~ ^[-*][[:space:]]*(.+) ]]; then
+                bullet="${BASH_REMATCH[1]}"
+                BULLET_COUNT=$((BULLET_COUNT + 1))
+                IMPROVEMENTS="${IMPROVEMENTS}• ${bullet}\n"
+                if [ "$BULLET_COUNT" -le 5 ]; then
+                    TOAST_IMPROVEMENTS="${TOAST_IMPROVEMENTS}• ${bullet}\n"
+                fi
+            fi
+        done < <(git -C "$REPO" log -1 --format=%b HEAD 2>/dev/null || true)
+
+        if [ "$BULLET_COUNT" -gt 5 ]; then
+            REMAINING=$((BULLET_COUNT - 5))
+            TOAST_IMPROVEMENTS="${TOAST_IMPROVEMENTS}• ... y ${REMAINING} mejoras más\n"
+        elif [ -z "$TOAST_IMPROVEMENTS" ]; then
+            TOAST_IMPROVEMENTS="• ${COMMIT_TITLE}\n"
+        fi
+
+        if [ -z "$IMPROVEMENTS" ]; then
+            IMPROVEMENTS="• ${COMMIT_TITLE}\n"
+        fi
+
+        DOC_URL="https://github.com/southwest-ai-labs/xavier/commit/${FULL_SHA}"
+        NOTIF_TITLE="Xavier Actualizado (${SHORT_SHA})"
+        NOTIF_BODY="Mejoras aplicadas:\n${IMPROVEMENTS}\nDocs / Detalles:\n${DOC_URL}"
+        TOAST_BODY="Mejoras aplicadas:\n${TOAST_IMPROVEMENTS}\nDetalles:\n${DOC_URL}"
+
+        # Send native desktop notification (Hyprland / Niri / GNOME toast)
+        log "sending desktop notification..."
+        if command -v notify-send >/dev/null 2>&1; then
+            notify-send -i system-software-update -a "Xavier Memory" "$NOTIF_TITLE" "$(printf "%b" "$TOAST_BODY")" 2>/dev/null || true
+        fi
+
+        # Dispatch in-app notification to Xavier HTTP API if reachable
+        log "dispatching in-app notification to Xavier HTTP API..."
+        TOKEN="${XAVIER_TOKEN:-}"
+        if [ -z "$TOKEN" ] && [ -f "$REPO/.env" ]; then
+            TOKEN="$(grep -E "^XAVIER_TOKEN=" "$REPO/.env" 2>/dev/null | cut -d= -f2- | tr -d '\r\n"' || true)"
+        fi
+
+        HTTP_HEADERS=(-H "Content-Type: application/json")
+        if [ -n "$TOKEN" ]; then
+            HTTP_HEADERS+=(-H "X-Xavier-Token: $TOKEN" -H "Authorization: Bearer $TOKEN")
+        fi
+
+        if command -v jq >/dev/null 2>&1; then
+            JSON_PAYLOAD="$(jq -n \
+                --arg title "$NOTIF_TITLE" \
+                --arg body "$(printf "%b" "$NOTIF_BODY")" \
+                --arg island_id "system" \
+                --arg severity "info" \
+                --arg sha "$SHORT_SHA" \
+                --arg url "$DOC_URL" \
+                '{title: $title, body: $body, island_id: $island_id, severity: $severity, short_sha: $sha, commit_url: $url}')"
+        else
+            ESCAPED_BODY="$(printf "%b" "$NOTIF_BODY" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk '{printf "%s\\n", $0}' | sed 's/\\n$//')"
+            JSON_PAYLOAD="{\"title\":\"$NOTIF_TITLE\",\"body\":\"$ESCAPED_BODY\",\"island_id\":\"system\",\"severity\":\"info\",\"short_sha\":\"$SHORT_SHA\",\"commit_url\":\"$DOC_URL\"}"
+        fi
+
+        curl -s -X POST "http://127.0.0.1:8006/api/v1/notifications" \
+            "${HTTP_HEADERS[@]}" \
+            -d "$JSON_PAYLOAD" >/dev/null 2>&1 || true
+
         exit 0
     fi
     sleep 3

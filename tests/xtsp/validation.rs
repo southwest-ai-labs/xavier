@@ -230,6 +230,9 @@ pub fn v1_router(state: AppState, workspace: WorkspaceContext) -> Router {
         .route("/v1/memories/search", post(v1_memories_search))
         .route("/v1/memories/prune", post(v1_memories_prune))
         .layer(Extension(workspace))
+        .layer(Extension(
+            xavier::security::clearance::ClearanceLevel::Confidential,
+        ))
         .with_state(state)
 }
 
@@ -1087,6 +1090,9 @@ async fn xtsp_context_assemble_ssp() {
             post(xavier::server::v1_api::v1_context_assemble),
         )
         .layer(Extension(workspace))
+        .layer(Extension(
+            xavier::security::clearance::ClearanceLevel::Confidential,
+        ))
         .with_state(state);
 
     let req = Request::builder()

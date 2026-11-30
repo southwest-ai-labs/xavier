@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # xavier-brain.ps1 — Xavier como Cerebro Central
 # Activa todo el ecosistema: HTTP server + hooks + MCP + dashboard
 # Modo: Zero-Token Context Recovery
@@ -221,5 +221,5 @@ if ($ready) {
     }
 } else {
     Write-Host "⚠️ Xavier no respondio en 30 segundos. Revisa los logs." -ForegroundColor Red
-    Write-Host "   Logs en: C:\Users\belal\.xavier\logs\" -ForegroundColor Gray
+    Write-Host "   Logs en: ~\.xavier\logs\" -ForegroundColor Gray
 }

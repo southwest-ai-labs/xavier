@@ -96,7 +96,7 @@ pub fn read_pack_info(bytes: &[u8]) -> Result<(Vec<PackEntry>, Option<String>), 
     len_bytes.copy_from_slice(&bytes[off..off + 8]);
     let m_len = u64::from_be_bytes(len_bytes) as usize;
     off += 8;
-    if off.checked_add(m_len).map_or(true, |end| bytes.len() < end) {
+    if off.checked_add(m_len).is_none_or(|end| bytes.len() < end) {
         return Err(PackError::Truncated);
     }
     let m: Manifest = serde_json::from_slice(&bytes[off..off + m_len])
@@ -106,10 +106,7 @@ pub fn read_pack_info(bytes: &[u8]) -> Result<(Vec<PackEntry>, Option<String>), 
     let mut result = Vec::new();
     let mut names = std::collections::HashSet::new();
     for me in m.entries {
-        if off
-            .checked_add(me.len)
-            .map_or(true, |end| bytes.len() < end)
-        {
+        if off.checked_add(me.len).is_none_or(|end| bytes.len() < end) {
             return Err(PackError::Truncated);
         }
         let e_bytes = &bytes[off..off + me.len];
@@ -159,15 +156,16 @@ pub fn export_namespace_pack(pack: &NamespacePack) -> Result<Vec<u8>, PackError>
             "namespace must not be empty".into(),
         ));
     }
-    let mut entries = Vec::new();
-    entries.push(PackEntry {
-        name: "memories.jsonl".into(),
-        bytes: pack.memories_jsonl.clone(),
-    });
-    entries.push(PackEntry {
-        name: "vectors.sqlite".into(),
-        bytes: pack.vectors_sqlite.clone(),
-    });
+    let mut entries = vec![
+        PackEntry {
+            name: "memories.jsonl".into(),
+            bytes: pack.memories_jsonl.clone(),
+        },
+        PackEntry {
+            name: "vectors.sqlite".into(),
+            bytes: pack.vectors_sqlite.clone(),
+        },
+    ];
     if let Some(ref cg) = pack.code_graph_jsonl {
         entries.push(PackEntry {
             name: "code_graph.jsonl".into(),

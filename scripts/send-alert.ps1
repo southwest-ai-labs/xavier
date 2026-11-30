@@ -17,4 +17,12 @@ $body = @{
     text    = $alertText
 }
 
-Invoke-RestMethod -Uri "https://api.telegram.org/bot$botToken/sendMessage" -Method Post -Body $body
+try {
+    $uri = "https://api.telegram.org/bot$botToken/sendMessage"
+    Invoke-RestMethod -Uri $uri -Method Post -Body $body | Out-Null
+} catch {
+    # Sanitize exception message to prevent bot token leakage in logs
+    $redactedMessage = $_.Exception.Message -replace [regex]::Escape($botToken), "[REDACTED_BOT_TOKEN]"
+    Write-Error "Failed to send Telegram alert: $redactedMessage"
+    exit 1
+}

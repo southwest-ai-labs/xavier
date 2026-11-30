@@ -66,12 +66,11 @@ impl CodeGraphUdsClient {
         &self.socket_path
     }
 
-    /// Resolves the socket path according to environment or common locations.
+    /// Resolves the socket path according to environment or user-private runtime locations.
     /// Priority order:
     /// 1. `XAVIER_CODEGRAPH_UDS_PATH` env var if non-empty
-    /// 2. `/tmp/codegraph.sock` if it exists
-    /// 3. `~/.xavier/run/codegraph.sock` if it exists
-    /// 4. Default fallback: `/tmp/codegraph.sock`
+    /// 2. `$XDG_RUNTIME_DIR/xavier/codegraph.sock` if set (or exists)
+    /// 3. `~/.xavier/run/codegraph.sock`
     pub fn resolve_socket_path() -> PathBuf {
         if let Ok(env_path) = std::env::var("XAVIER_CODEGRAPH_UDS_PATH") {
             let trimmed = env_path.trim();
@@ -80,13 +79,14 @@ impl CodeGraphUdsClient {
             }
         }
 
-        #[cfg(unix)]
-        let default_tmp = PathBuf::from("/tmp/codegraph.sock");
-        #[cfg(not(unix))]
-        let default_tmp = std::env::temp_dir().join("codegraph.sock");
-
-        if default_tmp.exists() {
-            return default_tmp;
+        if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+            let trimmed = runtime_dir.trim();
+            if !trimmed.is_empty() {
+                let runtime_sock = PathBuf::from(trimmed).join("xavier").join("codegraph.sock");
+                if runtime_sock.exists() {
+                    return runtime_sock;
+                }
+            }
         }
 
         if let Some(home) = dirs::home_dir() {
@@ -94,9 +94,19 @@ impl CodeGraphUdsClient {
             if user_sock.exists() {
                 return user_sock;
             }
+            if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+                return user_sock;
+            }
         }
 
-        default_tmp
+        if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+            let trimmed = runtime_dir.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("xavier").join("codegraph.sock");
+            }
+        }
+
+        std::env::temp_dir().join("xavier").join("codegraph.sock")
     }
 
     /// Checks whether the socket exists on the filesystem and is accessible.

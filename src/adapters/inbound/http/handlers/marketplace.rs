@@ -115,8 +115,8 @@ pub fn compute_dataset_fingerprint(
     crate::crypto::hex_encode(hasher.finalize())
 }
 
-/// Derive `xv1` address from ML-DSA public key bytes.
-fn derive_address_from_pk(pk: &[u8]) -> String {
+/// Derive `xv1` address from ML-DSA or Ed25519 public key bytes.
+pub fn derive_address_from_pk(pk: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(pk);
     let hash = hasher.finalize();
@@ -143,11 +143,6 @@ fn derive_address_from_pk(pk: &[u8]) -> String {
 /// Verify ML-DSA-65 wallet signature and payload fingerprint for dataset listing request.
 #[cfg(feature = "post-quantum")]
 pub fn verify_mldsa65_signature(req: &ListDatasetRequest) -> Result<(), &'static str> {
-    if req.signature.is_none() && req.public_key.is_none() {
-        // Backward compatibility mode when auth fields are omitted
-        return Ok(());
-    }
-
     let pk_hex = req
         .public_key
         .as_deref()
@@ -181,31 +176,34 @@ pub fn verify_mldsa65_signature(req: &ListDatasetRequest) -> Result<(), &'static
         .ok_or("Invalid signature bytes for ML-DSA-65")?;
 
     if sig_alg
-        .verify(computed_fp.as_bytes(), &signature, &pk)
+        .verify(computed_fp.as_bytes(), signature, pk)
         .is_err()
     {
         return Err("Invalid ML-DSA-65 signature");
     }
 
-    // Validate publisher against public key / derived address if publisher is an xv1 address
+    // Validate publisher against public key / derived address
     let derived_address = derive_address_from_pk(&pk_bytes);
-    if req.publisher.starts_with("xv1") && req.publisher.contains("1") {
-        if req.publisher != derived_address && req.publisher != pk_hex {
-            if req.publisher.len() > 20 && req.publisher != derived_address {
-                return Err("Publisher address does not match public key");
-            }
-        }
+    if req.publisher != derived_address && req.publisher != pk_hex {
+        return Err("Publisher address does not match public key");
     }
 
     Ok(())
 }
 
-/// Verify ML-DSA-65 wallet signature and payload fingerprint for dataset listing request.
+/// Verify Ed25519 dataset signature when `post-quantum` is not enabled.
 #[cfg(not(feature = "post-quantum"))]
 pub fn verify_mldsa65_signature(req: &ListDatasetRequest) -> Result<(), &'static str> {
-    if req.signature.is_none() && req.public_key.is_none() {
-        return Ok(());
-    }
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    let pk_hex = req
+        .public_key
+        .as_deref()
+        .ok_or("Missing public key for signature verification")?;
+    let sig_hex = req
+        .signature
+        .as_deref()
+        .ok_or("Missing signature for signature verification")?;
 
     let computed_fp =
         compute_dataset_fingerprint(&req.name, &req.category, &req.publisher, &req.description);
@@ -214,6 +212,34 @@ pub fn verify_mldsa65_signature(req: &ListDatasetRequest) -> Result<(), &'static
         if provided_fp.trim() != computed_fp {
             return Err("Payload fingerprint mismatch");
         }
+    }
+
+    let pk_bytes = crate::crypto::hex_decode(pk_hex)
+        .map_err(|_| "Invalid public key hex for signature verification")?;
+    let sig_bytes = crate::crypto::hex_decode(sig_hex)
+        .map_err(|_| "Invalid signature hex for signature verification")?;
+
+    if pk_bytes.len() == 32 && sig_bytes.len() == 64 {
+        let pk_arr: [u8; 32] = pk_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Invalid Ed25519 public key length")?;
+        let sig_arr: [u8; 64] = sig_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Invalid Ed25519 signature length")?;
+        let verifying_key =
+            VerifyingKey::from_bytes(&pk_arr).map_err(|_| "Invalid Ed25519 public key")?;
+        let signature = Signature::from_bytes(&sig_arr);
+        verifying_key
+            .verify(computed_fp.as_bytes(), &signature)
+            .map_err(|_| "Invalid Ed25519 signature")?;
+
+        let derived_address = derive_address_from_pk(&pk_bytes);
+        if req.publisher != derived_address && req.publisher != pk_hex {
+            return Err("Publisher address does not match public key");
+        }
+        return Ok(());
     }
 
     Err("ML-DSA-65 signature verification requires post-quantum feature")
@@ -433,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn test_verify_signature_omitted_backward_compatibility() {
+    fn test_verify_signature_omitted_rejected() {
         let req = ListDatasetRequest {
             name: "Test DS".into(),
             description: "Test Desc".into(),
@@ -447,7 +473,7 @@ mod tests {
             fingerprint: None,
         };
 
-        assert!(verify_mldsa65_signature(&req).is_ok());
+        assert!(verify_mldsa65_signature(&req).is_err());
     }
 
     #[test]

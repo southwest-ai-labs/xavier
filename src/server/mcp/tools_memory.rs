@@ -740,6 +740,19 @@ async fn handle_mem_search_inner(
             }
 
             let merged = crate::memory::store::merge_federated(&legs, 60, fetch_limit);
+            let caller = caller_clearance();
+            let (merged, hidden_by_clearance) =
+                crate::security::clearance::split_by_clearance(caller, merged, |hit| {
+                    legs.iter()
+                        .find(|l| l.store == hit.store)
+                        .and_then(|l| l.vector.iter().find(|v| v.record.id == hit.record_id))
+                        .map(|item| {
+                            crate::security::clearance::level_from_metadata(&item.record.metadata)
+                        })
+                        .unwrap_or(crate::security::clearance::ClearanceLevel::TopSecret)
+                });
+            let _ = hidden_by_clearance;
+
             let offset = page.saturating_sub(1).saturating_mul(limit);
             let total_matched = merged.len();
             let has_more = total_matched > page.saturating_mul(limit);
@@ -833,6 +846,11 @@ async fn handle_mem_search_inner(
         .await
         .map_err(|e| anyhow::anyhow!("search task failed: {e}"))??
     };
+
+    let (results, hidden_by_clearance) =
+        crate::security::clearance::split_by_clearance(caller_clearance(), results, |d| {
+            crate::security::clearance::level_from_metadata(&d.metadata)
+        });
 
     let offset = page.saturating_sub(1).saturating_mul(limit);
     let total_matched = results.len();
@@ -1011,6 +1029,7 @@ async fn handle_mem_search_inner(
         "count": candidates.len(),
         "candidates": candidates,
         "linked_skipped": linked_skipped,
+        "hidden_by_clearance": hidden_by_clearance,
         "linked_hidden_by_clearance": linked_hidden_by_clearance,
         // "hybrid" when the embedding/vector signal contributed, "lexical" when
         // results are FTS/BM25-only (no embedder configured, or it timed out /
@@ -1204,16 +1223,17 @@ pub async fn handle_memory_create(
     arguments: &Value,
 ) -> anyhow::Result<Value> {
     match name {
-        "create_memory" => handle_create_memory(workspace, arguments).await,
+        "create_memory" => handle_create_memory(state, workspace, arguments).await,
         "save_fragment" | "memoryfragment_save" => {
             handle_save_fragment(state, workspace, arguments).await
         }
-        "memory_save" => handle_memory_save(workspace, arguments).await,
+        "memory_save" => handle_memory_save(state, workspace, arguments).await,
         _ => Err(anyhow::anyhow!("Tool not implemented: {}", name)),
     }
 }
 
 async fn handle_create_memory(
+    state: &AppState,
     workspace: &WorkspaceContext,
     arguments: &Value,
 ) -> anyhow::Result<Value> {
@@ -1225,6 +1245,10 @@ async fn handle_create_memory(
             "content cannot be empty",
         )));
     }
+    let content = match secure_mcp_external_input(state, "memory content", content).await? {
+        Ok(content) => content,
+        Err(blocked) => return Ok(blocked),
+    };
     let metadata = arguments
         .get("metadata")
         .cloned()
@@ -1435,10 +1459,15 @@ async fn handle_save_fragment(
 }
 
 async fn handle_memory_save(
+    state: &AppState,
     workspace: &WorkspaceContext,
     arguments: &Value,
 ) -> anyhow::Result<Value> {
     let text = require_str_arg(arguments, "text")?;
+    let text = match secure_mcp_external_input(state, "memory_save text", text).await? {
+        Ok(text) => text,
+        Err(blocked) => return Ok(blocked),
+    };
     let metadata = arguments
         .get("metadata")
         .cloned()
@@ -1482,7 +1511,7 @@ async fn handle_memory_save(
             crate::memory::repo_store_registry::repo_stores(),
             std::path::Path::new(repo_arg),
             &path,
-            text,
+            &text,
             metadata,
             typed,
         )
@@ -1490,9 +1519,7 @@ async fn handle_memory_save(
         return super::server::mcp_text_result(format!("Memory saved. id={doc_id}"), false);
     }
 
-    let doc_id =
-        ingest_with_background_embedding(workspace, path, text.to_string(), metadata, typed)
-            .await?;
+    let doc_id = ingest_with_background_embedding(workspace, path, text, metadata, typed).await?;
     super::server::mcp_text_result(format!("Memory saved. id={doc_id}"), false)
 }
 
@@ -1613,6 +1640,9 @@ pub async fn handle_memory_update(
                     ))));
                 };
 
+            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
+                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
+            }
             let public_meta = public_metadata(&metadata);
             Ok(serde_json::to_value(MCPToolResult {
                 content: vec![MCPContent::Text(MCPTextContent {
@@ -1664,6 +1694,9 @@ pub async fn handle_memory_update(
                     ))));
                 };
 
+            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
+                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
+            }
             let public_meta = public_metadata(&metadata);
             Ok(serde_json::to_value(MCPToolResult {
                 content: vec![MCPContent::Text(MCPTextContent {
@@ -1908,6 +1941,11 @@ pub async fn handle_memory_context(
                 }
             }
 
+            let (results, _) =
+                crate::security::clearance::split_by_clearance(caller_clearance(), results, |d| {
+                    crate::security::clearance::level_from_metadata(&d.metadata)
+                });
+
             if results.is_empty() {
                 let payload = MCPContextResult {
                     total_chars: 0,
@@ -1941,6 +1979,10 @@ pub async fn handle_memory_context(
             } else {
                 results.to_vec()
             };
+            let (expanded, _) =
+                crate::security::clearance::split_by_clearance(caller_clearance(), expanded, |d| {
+                    crate::security::clearance::level_from_metadata(&d.metadata)
+                });
 
             let mem_ctx = crate::memory::query_engine::render_budgeted(
                 &expanded,
@@ -2149,10 +2191,12 @@ mod tests {
 
     #[tokio::test]
     async fn create_memory_same_path_updates_content() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
         let (state, workspace) = crate::server::mcp::tests::test_state().await;
         let args =
             |c: &str| json!({"path": "notes/same-path", "content": c, "clearance": "Unclassified"});
-        handle_create_memory(&workspace, &args("first"))
+        handle_create_memory(&state, &workspace, &args("first"))
             .await
             .expect("first");
         let first = workspace
@@ -2161,7 +2205,7 @@ mod tests {
             .await
             .unwrap()
             .expect("first record");
-        handle_create_memory(&workspace, &args("second"))
+        handle_create_memory(&state, &workspace, &args("second"))
             .await
             .expect("second");
         let got = handle_memory_update(&state, &workspace, "get_memory", &json!({"id": first.id}))
@@ -2233,9 +2277,15 @@ mod tests {
             .await
             .expect("ingest record");
 
-        let result = handle_memory_update(&state, &workspace, "get_memory", &json!({ "id": id }))
-            .await
-            .expect("handle get_memory");
+        let result = with_mcp_caller(
+            McpCaller {
+                space: None,
+                clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+            },
+            handle_memory_update(&state, &workspace, "get_memory", &json!({ "id": id })),
+        )
+        .await
+        .expect("handle get_memory");
 
         let text = result["content"][0]["text"].as_str().expect("text result");
         assert!(text.contains("public note"));
@@ -2710,11 +2760,17 @@ mod tests {
             let started = std::time::Instant::now();
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
-                handle_memory_context(
-                    &state,
-                    &workspace,
-                    tool,
-                    &json!({ "query": "quartz ledger reconciliation" }),
+                with_mcp_caller(
+                    McpCaller {
+                        space: None,
+                        clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+                    },
+                    handle_memory_context(
+                        &state,
+                        &workspace,
+                        tool,
+                        &json!({ "query": "quartz ledger reconciliation" }),
+                    ),
                 ),
             )
             .await
@@ -2761,9 +2817,15 @@ mod tests {
                 json!({ "query": "zirconium ledger" }),
                 json!({ "ids": [id.clone()] }),
             ] {
-                let out = handle_memory_context(&state, &workspace, tool, &args)
-                    .await
-                    .unwrap();
+                let out = with_mcp_caller(
+                    McpCaller {
+                        space: None,
+                        clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+                    },
+                    handle_memory_context(&state, &workspace, tool, &args),
+                )
+                .await
+                .unwrap();
                 let text = serde_json::to_string(&out).unwrap();
                 assert!(text.contains("public note"), "{tool}: {text}");
                 for bad in ["encrypted_dek", "content_iv", "super-secret"] {
@@ -2772,11 +2834,17 @@ mod tests {
             }
         }
 
-        let tiny = handle_memory_context(
-            &state,
-            &workspace,
-            "mem_context",
-            &json!({ "ids": [id.clone()], "max_chars": 0 }),
+        let tiny = with_mcp_caller(
+            McpCaller {
+                space: None,
+                clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+            },
+            handle_memory_context(
+                &state,
+                &workspace,
+                "mem_context",
+                &json!({ "ids": [id.clone()], "max_chars": 0 }),
+            ),
         )
         .await
         .unwrap();
@@ -2879,11 +2947,17 @@ mod tests {
         let docs = seed_budget_docs(&workspace).await;
         let ids: Vec<String> = docs.iter().map(|d| d.0.clone()).collect();
         for tool in ["memory_context", "mem_context"] {
-            let full = handle_memory_tool(
-                state.clone(),
-                workspace.clone(),
-                tool,
-                json!({ "ids": ids.clone(), "max_chars": 16000, "max_chars_per_doc": 800 }),
+            let full = with_mcp_caller(
+                McpCaller {
+                    space: None,
+                    clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+                },
+                handle_memory_tool(
+                    state.clone(),
+                    workspace.clone(),
+                    tool,
+                    json!({ "ids": ids.clone(), "max_chars": 16000, "max_chars_per_doc": 800 }),
+                ),
             )
             .await
             .unwrap();
@@ -2897,11 +2971,17 @@ mod tests {
             let one_block_chars = full_content[..second_header].chars().count();
             // Budget that fits exactly one block once the truncation marker (20 chars) is reserved.
             let max_chars = one_block_chars + "\n[... truncated ...]".chars().count();
-            let out = handle_memory_tool(
-                state.clone(),
-                workspace.clone(),
-                tool,
-                json!({ "ids": ids.clone(), "max_chars": max_chars, "max_chars_per_doc": 800 }),
+            let out = with_mcp_caller(
+                McpCaller {
+                    space: None,
+                    clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+                },
+                handle_memory_tool(
+                    state.clone(),
+                    workspace.clone(),
+                    tool,
+                    json!({ "ids": ids.clone(), "max_chars": max_chars, "max_chars_per_doc": 800 }),
+                ),
             )
             .await
             .unwrap();
@@ -3271,7 +3351,9 @@ mod tests {
             workspace: ws.clone(),
         };
 
+        let (state, _) = crate::server::mcp::tests::test_state().await;
         handle_create_memory(
+            &state,
             &ctx,
             &json!({"path": "notes/bg-embed", "content": "background fill", "clearance": "Unclassified"}),
         )

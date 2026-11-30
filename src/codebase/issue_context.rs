@@ -279,6 +279,26 @@ pub fn parse_issue_entities(title: &str, body: &str) -> Vec<ExtractedEntity> {
     entities
 }
 
+/// Resolves `rel` inside `repo_root`, rejecting absolute paths, `..` traversal,
+/// and symlinks escaping `repo_root`.
+fn resolve_contained_path(repo_root: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let canon_root = repo_root.canonicalize().ok()?;
+    let canon_target = repo_root.join(rel_path).canonicalize().ok()?;
+    if canon_target.starts_with(&canon_root) {
+        Some(canon_target)
+    } else {
+        None
+    }
+}
+
 /// Map extracted entities to the CodeGraph.
 ///
 /// For symbols: uses `find_symbols` to locate in the code graph.
@@ -336,9 +356,10 @@ pub fn map_entities_to_codegraph(
                 }
             },
             "file" => {
-                // Check if file exists in the repo
-                let file_path = repo_root.join(&entity.value);
-                let found = file_path.exists();
+                // Check if file exists inside the repo
+                let found = resolve_contained_path(repo_root, &entity.value)
+                    .map(|p| p.exists())
+                    .unwrap_or(false);
                 let file = if found {
                     Some(entity.value.clone())
                 } else {
@@ -404,13 +425,14 @@ pub fn generate_changes(
         if let (Some(file), Some(sym), Some(start), Some(end)) =
             (&m.file, &m.symbol_name, m.start_line, m.end_line)
         {
-            let abs_path = repo_root.join(file);
-            if let Ok(source) = std::fs::read_to_string(&abs_path) {
-                let change = snapshot_manager.build_precise_change(
-                    repo, file, sym, start, end, &source,
-                    "", // after_snippet: placeholder for executor
-                );
-                changes.push(change);
+            if let Some(abs_path) = resolve_contained_path(repo_root, file) {
+                if let Ok(source) = std::fs::read_to_string(&abs_path) {
+                    let change = snapshot_manager.build_precise_change(
+                        repo, file, sym, start, end, &source,
+                        "", // after_snippet: placeholder for executor
+                    );
+                    changes.push(change);
+                }
             }
         }
     }
@@ -695,16 +717,17 @@ pub async fn pack_issue(issue_id: &str, repo: &str) -> Result<IssueContextPack> 
     if code_snippets.is_empty() {
         for entity in &entities {
             if entity.kind == "file" {
-                let p = repo_root.join(&entity.value);
-                if p.exists() {
-                    if let Ok(content) = std::fs::read_to_string(&p) {
-                        let lines: Vec<&str> = content.lines().take(50).collect();
-                        code_snippets.push(format!(
-                            "{}:1-{}\n{}",
-                            entity.value,
-                            lines.len(),
-                            lines.join("\n")
-                        ));
+                if let Some(p) = resolve_contained_path(repo_root, &entity.value) {
+                    if p.exists() {
+                        if let Ok(content) = std::fs::read_to_string(&p) {
+                            let lines: Vec<&str> = content.lines().take(50).collect();
+                            code_snippets.push(format!(
+                                "{}:1-{}\n{}",
+                                entity.value,
+                                lines.len(),
+                                lines.join("\n")
+                            ));
+                        }
                     }
                 }
             }

@@ -41,6 +41,7 @@ use crate::mesh::wallet_ownership::{
     issue_wallet_challenge, verify_wallet_action, verify_wallet_registration,
     WalletRegistrationProof,
 };
+use crate::security::auth::Permission;
 use crate::security::groups::GroupRegistry;
 use crate::sync::transport::SyncTransport;
 
@@ -53,6 +54,8 @@ pub struct F12State {
     pub private_sync: Option<Arc<SyncTransport>>,
     /// This node, when the server runs with a node identity.
     pub local_node: Option<LocalNode>,
+    /// Persistent offline queue for failed private sync deliveries.
+    pub offline_queue: Arc<crate::mesh::p2p::fallback::OfflineQueue>,
     receiver: tokio::sync::watch::Receiver<ReceiverStatus>,
 }
 
@@ -86,11 +89,26 @@ pub struct F12Registries {
 
 impl F12State {
     pub fn new(data_dir: PathBuf) -> Self {
+        let queue_dir = data_dir.join("mesh");
+        let _ = std::fs::create_dir_all(&queue_dir);
+        let offline_queue = Arc::new(
+            crate::mesh::p2p::fallback::OfflineQueue::new(
+                &queue_dir.join("offline_queue.db"),
+                crate::mesh::p2p::fallback::OfflineQueueConfig::default(),
+            )
+            .unwrap_or_else(|_| {
+                crate::mesh::p2p::fallback::OfflineQueue::new_memory(
+                    crate::mesh::p2p::fallback::OfflineQueueConfig::default(),
+                )
+                .expect("in-memory offline queue")
+            }),
+        );
         Self {
             data_dir,
             registry: Arc::new(Mutex::new(F12Registries::default())),
             private_sync: None,
             local_node: None,
+            offline_queue,
             receiver: tokio::sync::watch::channel(ReceiverStatus::Disabled).1,
         }
     }
@@ -221,12 +239,27 @@ impl SameWalletSenderPolicy {
                 .find(|n| n.node_id.as_str() == id)
                 .map(|n| n.wallet_id.clone())
         };
-        match (wallet_of(self.local_node.as_str()), wallet_of(sender)) {
-            (Some(local), Some(remote)) => {
-                crate::mesh::private_mesh::is_same_wallet(&local, &remote)
+        if let (Some(local), Some(remote)) =
+            (wallet_of(self.local_node.as_str()), wallet_of(sender))
+        {
+            if crate::mesh::private_mesh::is_same_wallet(&local, &remote) {
+                return true;
             }
-            _ => false,
         }
+        // Cross-owner federation: allow if an active CrossGrant authorizes `sender`.
+        mesh.all_networks().iter().any(|net| {
+            net.acl
+                .has_permission(sender, "*", &crate::enterprise::rbac::Permission::Write)
+                || net.acl.grants.iter().any(|g| {
+                    g.target_node == sender
+                        && g.is_active()
+                        && matches!(
+                            g.permission,
+                            crate::enterprise::rbac::Permission::Write
+                                | crate::enterprise::rbac::Permission::Manage
+                        )
+                })
+        })
     }
 
     /// Whether sealed sync may write into `workspace` on this receiver.
@@ -243,6 +276,31 @@ impl crate::mesh::iroh_transport::SenderPolicy for SameWalletSenderPolicy {
 
     fn allows_workspace(&self, _node_id: &str, workspace: &str) -> bool {
         self.allows_workspace_for(workspace)
+    }
+
+    fn clearance_for(&self, node_id: &str) -> crate::security::clearance::ClearanceLevel {
+        if let Ok(acl) = crate::mesh::acl::MeshAcl::load() {
+            if let Some(entry) = acl.get_entry(&NodeId(node_id.to_string())) {
+                return entry.clearance;
+            }
+        }
+        let reg = private_mesh_locked(&self.registry, &self.data_dir);
+        if let Some(mesh) = reg.private_mesh.as_ref() {
+            let wallet_of = |id: &str| {
+                mesh.all_nodes()
+                    .iter()
+                    .find(|n| n.node_id.as_str() == id)
+                    .map(|n| n.wallet_id.clone())
+            };
+            if let (Some(local), Some(remote)) =
+                (wallet_of(self.local_node.as_str()), wallet_of(node_id))
+            {
+                if crate::mesh::private_mesh::is_same_wallet(&local, &remote) {
+                    return crate::security::clearance::ClearanceLevel::Internal;
+                }
+            }
+        }
+        crate::security::clearance::ClearanceLevel::Unclassified
     }
 }
 
@@ -307,6 +365,57 @@ fn start_private_sync(
     state.receiver = rx;
     let registry = state.registry.clone();
     let data_dir = state.data_dir.clone();
+    let registry_drain = registry.clone();
+    let data_dir_drain = data_dir.clone();
+    let offline_queue = state.offline_queue.clone();
+    let drain_transport = transport.clone();
+    runtime.spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+        loop {
+            interval.tick().await;
+            let Ok(pending) = offline_queue.dequeue_retryable(16) else {
+                continue;
+            };
+            for msg in pending {
+                #[derive(Deserialize)]
+                struct QueuedSync {
+                    peer: crate::mesh::peer::PeerInfo,
+                    recipient_public_key: Vec<u8>,
+                    payload: PrivateSyncPayload,
+                }
+                let Ok(mut item) = serde_json::from_slice::<QueuedSync>(&msg.payload) else {
+                    let _ = offline_queue.mark_delivered(&msg.id);
+                    continue;
+                };
+                // Refresh peer's iroh_addr from registry in case the peer restarted on a new port.
+                {
+                    let reg = private_mesh_locked(&registry_drain, &data_dir_drain);
+                    if let Some(mesh) = reg.private_mesh.as_ref() {
+                        if let Some(latest) = mesh
+                            .all_nodes()
+                            .iter()
+                            .find(|n| n.node_id == item.peer.node_id)
+                        {
+                            if !latest.iroh_addr.trim().is_empty() {
+                                item.peer.iroh_addr = Some(latest.iroh_addr.clone());
+                            }
+                        }
+                    }
+                }
+                match drain_transport
+                    .send_private_sync(&item.peer, &item.recipient_public_key, &item.payload)
+                    .await
+                {
+                    Ok(ack) if ack.accepted => {
+                        let _ = offline_queue.mark_delivered(&msg.id);
+                    }
+                    _ => {
+                        let _ = offline_queue.mark_retry_failed(&msg.id);
+                    }
+                }
+            }
+        }
+    });
     runtime.spawn(async move {
         let SyncTransport::P2pIroh(iroh) = &*transport else {
             return;
@@ -464,6 +573,8 @@ pub struct PrivateSyncApiRequest {
     pub target_node: String,
     pub source_node: Option<String>,
     pub memories: Option<Vec<PrivateMemoryDelta>>,
+    #[serde(default)]
+    pub vectors: Option<Vec<crate::mesh::private_mesh::PrivateVectorDelta>>,
     pub snapshots: Option<Vec<String>>,
     /// Signed challenge response proving ownership of `wallet_id` for this target.
     pub proof: Option<WalletRegistrationProof>,
@@ -749,7 +860,50 @@ pub async fn private_mesh_sync(
     let target = {
         let reg = state.private_mesh_mut();
         let mesh = reg.private_mesh.as_ref().expect("mesh");
-        mesh.sync_target(&req.wallet_id, &req.target_node)
+        match mesh.sync_target(&req.wallet_id, &req.target_node) {
+            Ok(t) => Ok(t),
+            Err(PrivateSyncError::CrossWallet {
+                source_wallet,
+                target_wallet,
+            }) => {
+                let has_cross_grant = mesh.all_networks().iter().any(|net| {
+                    net.acl.grants.iter().any(|g| {
+                        g.target_node == req.target_node
+                            && g.is_active()
+                            && matches!(
+                                g.permission,
+                                crate::enterprise::rbac::Permission::Write
+                                    | crate::enterprise::rbac::Permission::Manage
+                            )
+                    })
+                });
+                if has_cross_grant {
+                    if let Some(node) = mesh
+                        .all_nodes()
+                        .iter()
+                        .find(|n| n.node_id.as_str() == req.target_node)
+                        .cloned()
+                    {
+                        if let Some(pk) = mesh.node_public_key(&req.target_node) {
+                            Ok(crate::mesh::private_mesh::PrivateSyncTarget {
+                                node,
+                                public_key: pk,
+                            })
+                        } else {
+                            Err(PrivateSyncError::MissingPublicKey(req.target_node.clone()))
+                        }
+                    } else {
+                        Err(PrivateSyncError::NodeNotFound(req.target_node.clone()))
+                    }
+                } else {
+                    Err(PrivateSyncError::CrossWallet {
+                        source_wallet,
+                        target_wallet,
+                    })
+                }
+            }
+            Err(e) => Err(e),
+        }
     };
     let target = match target {
         Ok(target) => target,
@@ -770,9 +924,34 @@ pub async fn private_mesh_sync(
             .into_response();
     };
 
+    let mut sanitizer = crate::mesh::data_sanitizer::DataSanitizer::new();
+    sanitizer.add_default_rules();
+    let sanitized_memories: Vec<_> = req
+        .memories
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut m| {
+            if let Ok(val) = sanitizer.sanitize(&m.metadata) {
+                m.metadata = val;
+            }
+            m
+        })
+        .collect();
+    let sanitized_vectors: Vec<_> = req
+        .vectors
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut v| {
+            if let Ok(val) = sanitizer.sanitize(&v.metadata) {
+                v.metadata = val;
+            }
+            v
+        })
+        .collect();
+
     let payload = PrivateSyncPayload {
-        memories: req.memories.unwrap_or_default(),
-        vectors: Vec::new(),
+        memories: sanitized_memories,
+        vectors: sanitized_vectors,
         snapshots: req.snapshots.unwrap_or_default(),
     };
     let peer = crate::mesh::peer::PeerInfo {
@@ -792,7 +971,7 @@ pub async fn private_mesh_sync(
             Json(PrivateSyncApiResponse {
                 status: "success".to_string(),
                 synced_memories: delivery.applied,
-                // The receiver applies memory deltas only; snapshots are not synced.
+                // The receiver applies memory/vector deltas only; snapshots are not synced.
                 synced_snapshots: 0,
                 target_node: req.target_node,
             }),
@@ -806,11 +985,41 @@ pub async fn private_mesh_sync(
             ),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            format!("private sync delivery failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => {
+            #[derive(Serialize)]
+            struct QueuedSync<'a> {
+                peer: &'a crate::mesh::peer::PeerInfo,
+                recipient_public_key: &'a [u8],
+                payload: &'a PrivateSyncPayload,
+            }
+            if let Ok(serialized) = serde_json::to_vec(&QueuedSync {
+                peer: &peer,
+                recipient_public_key: &target.public_key,
+                payload: &payload,
+            }) {
+                if state
+                    .offline_queue
+                    .enqueue(&peer.node_id.0, serialized, None)
+                    .is_ok()
+                {
+                    return (
+                        StatusCode::ACCEPTED,
+                        Json(PrivateSyncApiResponse {
+                            status: "queued".to_string(),
+                            synced_memories: 0,
+                            synced_snapshots: 0,
+                            target_node: req.target_node,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("private sync delivery failed: {e}"),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1239,19 +1448,24 @@ pub async fn join_network(
 
     // Load pairing secret registry
     let mut pairing_reg =
-        PairingSecretRegistry::load_from(state.data_dir.join("mesh/pairing-secrets.json"))
-            .unwrap_or_else(|_| {
-                PairingSecretRegistry::load().unwrap_or_else(|_| {
-                    PairingSecretRegistry::load_from(
-                        state.data_dir.join("mesh_pairing_secrets.json"),
-                    )
-                    .unwrap()
-                })
-            });
+        match PairingSecretRegistry::load_from(state.data_dir.join("mesh/pairing-secrets.json"))
+            .or_else(|_| PairingSecretRegistry::load())
+            .or_else(|_| {
+                PairingSecretRegistry::load_from(state.data_dir.join("mesh_pairing_secrets.json"))
+            }) {
+            Ok(reg) => reg,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("pairing registry unavailable: {e}"),
+                )
+                    .into_response()
+            }
+        };
 
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs();
 
     let decision = JoinDecision {
@@ -1269,10 +1483,10 @@ pub async fn join_network(
     let mut reg = state.private_mesh_mut();
     let mesh = reg.private_mesh.as_mut().expect("mesh");
     match mesh.add_member(&id, req.node_id) {
-        Ok(_) => {
-            let net = mesh.get_network(&id).unwrap();
-            (StatusCode::OK, Json(net)).into_response()
-        }
+        Ok(_) => match mesh.get_network(&id) {
+            Some(net) => (StatusCode::OK, Json(net)).into_response(),
+            None => (StatusCode::NOT_FOUND, "network not found").into_response(),
+        },
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("not found") {
@@ -1286,19 +1500,25 @@ pub async fn join_network(
 
 pub async fn add_network_member(
     State(state): State<F12State>,
+    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<AddMemberRequest>,
 ) -> impl IntoResponse {
+    if let Some(axum::extract::Extension(role)) = requester {
+        if !role.can_edit_config() {
+            return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
+        }
+    }
     if req.node_id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "node_id required").into_response();
     }
     let mut reg = state.private_mesh_mut();
     let mesh = reg.private_mesh.as_mut().expect("mesh");
     match mesh.add_member(&id, req.node_id) {
-        Ok(_) => {
-            let net = mesh.get_network(&id).unwrap();
-            (StatusCode::OK, Json(net)).into_response()
-        }
+        Ok(_) => match mesh.get_network(&id) {
+            Some(net) => (StatusCode::OK, Json(net)).into_response(),
+            None => (StatusCode::NOT_FOUND, "network not found").into_response(),
+        },
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("not found") {
@@ -1312,9 +1532,15 @@ pub async fn add_network_member(
 
 pub async fn create_grant(
     State(state): State<F12State>,
+    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<CreateGrantRequest>,
 ) -> impl IntoResponse {
+    if let Some(axum::extract::Extension(role)) = requester {
+        if !role.can_edit_config() {
+            return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
+        }
+    }
     if req.resource_id.trim().is_empty() || req.target_node.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -2452,6 +2678,7 @@ mod tests {
             .private_sync
             .is_none());
 
+        let offline_queue = state.offline_queue.clone();
         let app = router(state);
         let owner = NodeIdentity::generate();
         let wallet = derive_wallet_id(&owner.public_key);
@@ -2467,9 +2694,16 @@ mod tests {
             .await,
             StatusCode::CREATED
         );
-        // The transport is used: an undialable address fails delivery (502), not 503.
+        // The transport is used: an undialable address fails immediate delivery and queues
+        // into the persistent offline queue (202 Accepted), not 503.
         let resp = sync_request(&app, &wallet, &owner, &target_id).await;
-        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["status"], "queued");
+        assert_eq!(offline_queue.count().unwrap(), 1);
     }
 
     /// The production state runs a receiver on the same endpoint as the outbound

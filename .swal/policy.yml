@@ -1,0 +1,133 @@
+# .swal/policy.yml — SWAL Gate Policy for `xavier`
+#
+# Local equivalent of .claude/approvals.yml adapted for our stack.
+# The swal-gate.sh script reads this file. While mode is "observe", the gate
+# records decisions in ~/.cache/swal/atlas-observe/decisions.jsonl without
+# blocking PR merges. Flip to "enforce" after reviewing ~1-2 weeks of data.
+#
+# Updated 2026-11-27 (Phase 3 of xavier-ship-gate-plan).
+
+version: 1
+mode: observe  # → enforce once observe-mode false-positive rate is acceptable
+
+# ── Deterministic gate ─────────────────────────────────────────────────────
+# Always run BEFORE the AI reviewer. Gate fails closed on non-zero exit.
+deterministic_gate:
+  rust:
+    - cargo fmt --all -- --check
+    - cargo check --package xavier --all-targets --features ci-safe
+    - cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings
+    - cargo test --package xavier --lib --features ci-safe -- --test-threads=1
+    - bash scripts/check-test-suites.sh
+    - bash scripts/check-secrets.sh
+  panel_ui:
+    - pnpm run build
+    - pnpm exec vitest run
+
+# ── Path-based rules ──────────────────────────────────────────────────────
+# classification: ship / show / ask (mirror delivery-pipeline.sh classify())
+# ai_review: none / observe / enforce
+# human_required: if true, the AI reviewer never approves alone
+#
+# Rules are evaluated in order; first match wins.
+
+rules:
+  # Rule 1 — Governance files: always require a human, no AI override.
+  - name: "Governance files always need a human"
+    paths:
+      - ".github/**"
+      - ".swal/**"
+      - ".husky/**"
+      - "AGENTS.md"
+      - "REVIEW.md"
+      - "CODEOWNERS"
+      - "scripts/check-secrets.sh"
+      - "scripts/verify-pipeline.sh"
+      - "migrations/**"
+      - "*/migrations/**"
+      - "*.sql"
+    classification: ask
+    ai_review: none
+    human_required: true
+    note: "Nested dirs inherit this rule (no override possible)."
+
+  # Rule 2 — Security / auth / billing: human required, AI may observe only.
+  - name: "Auth, billing and security take a human"
+    paths:
+      - "src/auth2/**"
+      - "src/security/**"
+      - "src/billing/**"
+      - "src/clavis/**"
+      - "src/node_identity/**"
+      - "src/crypto/**"
+    classification: ask
+    ai_review: observe
+    human_required: true
+
+  # Rule 3 — Core Rust src + tests: AI review in observe mode.
+  - name: "Core Rust changes reviewed by AI (observe)"
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "code-graph/**"
+      - "tests/**"
+    classification: show
+    ai_review: observe
+    human_required: false
+    max_files: 4         # > 4 files escalates to 'ask'
+    max_lines: 400       # > 400 lines escalates to 'ask'
+
+  # Rule 4 — panel-ui: AI review in observe mode.
+  - name: "panel-ui changes reviewed by AI (observe)"
+    paths:
+      - "panel-ui/**"
+    classification: show
+    ai_review: observe
+    human_required: false
+
+  # Rule 5 — Docs-only (*.md except governance): ship, no AI review needed.
+  - name: "Doc-only changes are ship"
+    paths:
+      - "docs/**"
+      - "*.md"
+    classification: ship
+    ai_review: none
+    human_required: false
+    exclude_paths:
+      - "AGENTS.md"
+      - "REVIEW.md"
+
+# ── AI reviewer config ─────────────────────────────────────────────────────
+ai_reviewer:
+  script: "~/.hermes/scripts/co-agent-review.sh"
+  adapter: "scripts/atlas-review-adapter.sh"
+  # Model routing: free-first; override with REVIEWER_MODEL env var.
+  # 'show' class → free pick from llm-preflight.sh (beam-free or equivalent)
+  # 'ask' class  → gemini-3.8-flash-medium via agy (harder review)
+  model_show: "auto"   # resolved by llm-preflight.sh
+  model_ask: "agy/gemini-3.8-flash-medium"
+  max_retries: 3        # hard cap; escalate to owner after 3 consecutive failures on same issue
+  observe_log: "~/.cache/swal/atlas-observe/decisions.jsonl"
+
+# ── Autofix constraints ───────────────────────────────────────────────────
+# Automated commits (swal-pr-watch.py, subagents) are forbidden from touching
+# these paths. Applies even when the agent has write access.
+autofix_forbidden_paths:
+  - ".github/**"
+  - ".swal/**"
+  - ".husky/**"
+  - "AGENTS.md"
+  - "REVIEW.md"
+  - "CODEOWNERS"
+  - "scripts/check-secrets.sh"
+  - "scripts/verify-pipeline.sh"
+  - "**/.env"
+  - "**/.env.*"
+  - "wrangler.toml"
+  - "wrangler.jsonc"
+
+# ── Merge guard (manual only) ────────────────────────────────────────────
+# No auto-merge without explicit owner OK in chat.
+# Mirror of the standing rule in swal-t3-pr-babysitter:
+# "Never merge or enable auto-merge without the owner's explicit OK in chat."
+merge_requires_owner_ok: true

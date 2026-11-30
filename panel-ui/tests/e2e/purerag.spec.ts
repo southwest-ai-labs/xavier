@@ -86,7 +86,7 @@ test.describe("PureRAG Inverted Real-Time Explorer E2E", () => {
               title: "ARCHITECTURE.md",
               snippet: "Reciprocal Rank Fusion (RRF) merges BM25 lexical matches and vector embeddings with zero LLM generation overhead.",
               score: 0.984,
-              author: "@belal (Jules)",
+              author: "@architect (Jules)",
               workspace_id: "swal/xavier",
               kind: "doc",
               clearance: "Internal (L2)",
@@ -198,7 +198,7 @@ test.describe("PureRAG Inverted Real-Time Explorer E2E", () => {
     const detailLocation = page.locator('span:has-text("docs/SRS/ARCHITECTURE.md#L45")').first();
     await expect(detailLocation).toBeVisible();
     await expect(page.locator("text=98.4% Match")).toBeVisible();
-    await expect(page.getByText("@belal (Jules)", { exact: true })).toBeVisible();
+    await expect(page.getByText("@architect (Jules)", { exact: true })).toBeVisible();
 
     // 7. Take full Desktop Screenshot
     await page.waitForTimeout(400); // allow transitions to settle

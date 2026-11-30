@@ -309,11 +309,26 @@ pub fn extract_source_namespace(path: &str, metadata: &serde_json::Value) -> Str
 /// V1 memories export.
 pub async fn v1_memories_export(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Query(params): Query<V1ExportParams>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let public_only = params.public.unwrap_or(false);
     match workspace.workspace.memory.export(public_only).await {
-        Ok(docs) => Json(docs).into_response(),
+        Ok(docs) => {
+            let filtered: Vec<_> = docs
+                .into_iter()
+                .filter(|doc| {
+                    crate::security::clearance::can_access(
+                        caller_clearance,
+                        crate::security::clearance::level_from_metadata(&doc.metadata),
+                    )
+                })
+                .collect();
+            Json(filtered).into_response()
+        }
         Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
@@ -671,17 +686,29 @@ pub async fn v1_mesh_handshake(
 
     match NodeIdentity::load_or_create() {
         Ok(identity) => {
-            // Register or update peer in registry on valid handshake
+            // Only register new peers when a pairing secret was verified; never overwrite an existing peer's public key.
             if let Ok(mut peers) = crate::mesh::PeerRegistry::load() {
-                let existing = peers.get_peer(&payload.node_id).cloned();
-                let peer_info = if let Some(mut existing_peer) = existing {
+                if let Some(mut existing_peer) = peers.get_peer(&payload.node_id).cloned() {
+                    if !existing_peer.public_key_hex.is_empty()
+                        && existing_peer.public_key_hex != payload.public_key_hex
+                    {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({
+                                "accepted": false,
+                                "reason": "Public key mismatch for registered peer"
+                            })),
+                        )
+                            .into_response();
+                    }
                     existing_peer.last_seen_at = Some(jiff::Timestamp::now().as_second());
-                    if !payload.public_key_hex.is_empty() {
+                    if existing_peer.public_key_hex.is_empty() && !payload.public_key_hex.is_empty()
+                    {
                         existing_peer.public_key_hex = payload.public_key_hex.clone();
                     }
-                    existing_peer
-                } else {
-                    crate::mesh::PeerInfo {
+                    let _ = peers.add_peer(existing_peer);
+                } else if auto_register {
+                    let peer_info = crate::mesh::PeerInfo {
                         node_id: payload.node_id.clone(),
                         alias: None,
                         endpoint_url: String::new(),
@@ -694,14 +721,10 @@ pub async fn v1_mesh_handshake(
                         shared_workspace_ids: Vec::new(),
                         shared_workspace_tokens: std::collections::HashMap::new(),
                         capabilities: Vec::new(),
-                    }
-                };
-
-                let _ = peers.add_peer(peer_info);
-                info!(
-                    "Registered/updated peer {} in PeerRegistry",
-                    payload.node_id
-                );
+                    };
+                    let _ = peers.add_peer(peer_info);
+                    info!("Registered paired peer {} in PeerRegistry", payload.node_id);
+                }
             }
 
             if auto_register {
@@ -739,6 +762,41 @@ pub async fn v1_mesh_handshake(
 }
 
 /// V1 mesh manifest.
+fn is_valid_chunk_hash(hash: &str) -> bool {
+    (8..=64).contains(&hash.len())
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn check_mesh_replay(
+    sync_dir: &std::path::Path,
+    sender: &str,
+    nonce: &str,
+    ts: i64,
+) -> Result<(), (StatusCode, &'static str)> {
+    use crate::mesh::replay_store::{Claim, ReplayStore, SqliteReplayStore};
+    let _ = std::fs::create_dir_all(sync_dir);
+    let db_path = sync_dir.join("mesh_replay.db");
+    let store = SqliteReplayStore::open(&db_path).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Replay store unavailable",
+        )
+    })?;
+    let now = jiff::Timestamp::now().as_second();
+    match store.claim(sender, nonce, ts, now) {
+        Ok(Claim::Fresh) => Ok(()),
+        Ok(Claim::Replayed) => Err((StatusCode::UNAUTHORIZED, "Replayed nonce rejected")),
+        Ok(Claim::Stale) => Err((StatusCode::UNAUTHORIZED, "Stale timestamp rejected")),
+        Ok(Claim::Full) => Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "Replay store capacity reached",
+        )),
+        Err(_) => Err((StatusCode::BAD_REQUEST, "Invalid replay parameters")),
+    }
+}
+
 pub async fn v1_mesh_manifest(
     Extension(workspace): Extension<WorkspaceContext>,
     Query(payload): Query<std::collections::HashMap<String, String>>,
@@ -770,6 +828,14 @@ pub async fn v1_mesh_manifest(
         }
     };
 
+    let sync_dir = workspace
+        .workspace
+        .usage_state_path
+        .parent()
+        .unwrap_or(&workspace.workspace.usage_state_path)
+        .join("sync");
+    let _ = std::fs::create_dir_all(&sync_dir);
+
     let (clearance, namespaces) = if let Some(id) = node_id_str {
         if let Some(entry) = acl.get_entry(&crate::mesh::node::NodeId(id.clone())) {
             // VERIFY SIGNATURE
@@ -783,6 +849,16 @@ pub async fn v1_mesh_manifest(
                         Json(serde_json::json!({ "error": "Invalid signature" })),
                     )
                         .into_response();
+                }
+                let Ok(ts_i64) = ts.parse::<i64>() else {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": "Invalid timestamp" })),
+                    )
+                        .into_response();
+                };
+                if let Err((status, msg)) = check_mesh_replay(&sync_dir, id, n, ts_i64) {
+                    return (status, Json(serde_json::json!({ "error": msg }))).into_response();
                 }
             } else {
                 return (
@@ -917,6 +993,13 @@ pub async fn v1_mesh_chunks_request(
         }
     };
 
+    let sync_dir = workspace
+        .workspace
+        .usage_state_path
+        .parent()
+        .unwrap_or(&workspace.workspace.usage_state_path)
+        .join("sync");
+
     let (clearance, namespaces) = if let Some(entry) = acl.get_entry(&payload.requesting_node_id) {
         // VERIFY SIGNATURE
         let message = format!("{}:{}", payload.timestamp, payload.nonce);
@@ -929,6 +1012,14 @@ pub async fn v1_mesh_chunks_request(
             )
                 .into_response();
         }
+        if let Err((status, msg)) = check_mesh_replay(
+            &sync_dir,
+            payload.requesting_node_id.as_str(),
+            &payload.nonce,
+            payload.timestamp,
+        ) {
+            return (status, Json(serde_json::json!({ "error": msg }))).into_response();
+        }
 
         (entry.clearance, entry.namespaces.clone())
     } else {
@@ -939,14 +1030,15 @@ pub async fn v1_mesh_chunks_request(
     };
 
     let mut response_chunks = HashMap::new();
-    let sync_dir = workspace
-        .workspace
-        .usage_state_path
-        .parent()
-        .unwrap_or(&workspace.workspace.usage_state_path)
-        .join("sync");
 
     for hash in payload.wanted_hashes {
+        if !is_valid_chunk_hash(&hash) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "Invalid chunk hash" })),
+            )
+                .into_response();
+        }
         if let Ok(docs) = crate::sync::chunks::import_from_chunk(&sync_dir, &hash) {
             let all_authorized = docs.iter().all(|doc| {
                 let clearance_ok = doc.clearance <= clearance;
@@ -981,6 +1073,7 @@ pub async fn v1_mesh_chunks_request(
 /// V1 mesh chunks push.
 pub async fn v1_mesh_chunks_push(
     Extension(workspace): Extension<WorkspaceContext>,
+    headers: axum::http::HeaderMap,
     Json(chunks): Json<std::collections::HashMap<String, Vec<u8>>>,
 ) -> impl IntoResponse {
     // License check
@@ -993,6 +1086,73 @@ pub async fn v1_mesh_chunks_push(
             .into_response();
     }
 
+    let hdr = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let (Some(node_id_str), Some(ts_str), Some(nonce), Some(sig_hex)) = (
+        hdr("X-Xavier-Node-Id"),
+        hdr("X-Xavier-Timestamp"),
+        hdr("X-Xavier-Nonce"),
+        hdr("X-Xavier-Signature"),
+    ) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Missing peer signature headers" })),
+        )
+            .into_response();
+    };
+    let Ok(ts_i64) = ts_str.parse::<i64>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid X-Xavier-Timestamp header" })),
+        )
+            .into_response();
+    };
+
+    let acl = match crate::mesh::acl::MeshAcl::load() {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::error!("Failed to load mesh ACL: {}", e);
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "Mesh ACL access denied" })),
+            )
+                .into_response();
+        }
+    };
+    let Some(entry) = acl.get_entry(&crate::mesh::node::NodeId(node_id_str.clone())) else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Peer not authorized in MeshAcl" })),
+        )
+            .into_response();
+    };
+    if !entry
+        .role
+        .has_permission(&crate::enterprise::rbac::Permission::Write)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Peer lacks write/sync permission" })),
+        )
+            .into_response();
+    }
+    let message = format!("{}:{}", ts_str, nonce);
+    let pubkey = crate::crypto::hex_decode(&entry.public_key_hex).unwrap_or_default();
+    let signature = crate::crypto::hex_decode(&sig_hex).unwrap_or_default();
+    if !NodeIdentity::verify(&pubkey, message.as_bytes(), &signature) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid peer signature" })),
+        )
+            .into_response();
+    }
+
     let mut synced_hashes = Vec::new();
     let sync_dir = workspace
         .workspace
@@ -1000,20 +1160,53 @@ pub async fn v1_mesh_chunks_push(
         .parent()
         .unwrap_or(&workspace.workspace.usage_state_path)
         .join("sync");
+    if let Err((status, msg)) = check_mesh_replay(&sync_dir, &node_id_str, &nonce, ts_i64) {
+        return (status, Json(serde_json::json!({ "error": msg }))).into_response();
+    }
     let chunks_dir = sync_dir.join("chunks");
     let _ = std::fs::create_dir_all(&chunks_dir);
 
     for (hash, data) in chunks {
+        if !is_valid_chunk_hash(&hash) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "Invalid chunk hash" })),
+            )
+                .into_response();
+        }
         let chunk_path = chunks_dir.join(format!("{}.jsonl.gz", hash));
         if std::fs::write(&chunk_path, &data).is_ok() {
             // Import documents from chunk into local memory
             if let Ok(docs) = crate::sync::chunks::import_from_chunk(&sync_dir, &hash) {
                 for doc in docs {
-                    let _ = workspace
-                        .workspace
-                        .memory
-                        .add_document_typed(doc.path, doc.content, doc.metadata, None)
-                        .await;
+                    let doc_clearance =
+                        doc.clearance
+                            .max(crate::security::clearance::level_from_metadata(
+                                &doc.metadata,
+                            ));
+                    if !crate::security::clearance::can_access(entry.clearance, doc_clearance) {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(serde_json::json!({
+                                "error": "Document clearance exceeds peer ACL ceiling"
+                            })),
+                        )
+                            .into_response();
+                    }
+                    let typed = crate::memory::schema::TypedMemoryPayload {
+                        clearance: Some(doc_clearance),
+                        ..Default::default()
+                    };
+                    let embedding = (!doc.embedding.is_empty()).then_some(doc.embedding);
+                    let _ = crate::memory::qmd::writer::add_document_typed_with_embedding(
+                        &workspace.workspace.memory,
+                        doc.path,
+                        doc.content,
+                        doc.metadata,
+                        Some(typed),
+                        embedding,
+                    )
+                    .await;
                 }
                 synced_hashes.push(hash);
             }
@@ -1252,6 +1445,16 @@ pub async fn v1_mesh_session_share(
         }
     };
 
+    if let Err(msg) =
+        crate::adapters::inbound::http::handlers::sync::validate_peer_url(&peer.endpoint_url)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response();
+    }
+
     let transport =
         match SyncTransport::for_peer(peer, identity.clone(), crate::mesh::dummy_store()) {
             Ok(t) => t,
@@ -1264,9 +1467,13 @@ pub async fn v1_mesh_session_share(
             }
         };
 
-    // Note: We need a token to talk to the peer. For now, assume we use the local token
-    // or a specialized mesh token if available in PeerInfo.
-    let token = std::env::var("XAVIER_TOKEN").unwrap_or_default();
+    // Never forward local XAVIER_TOKEN to remote peers; use peer-scoped token if present.
+    let token = peer
+        .shared_workspace_tokens
+        .values()
+        .next()
+        .cloned()
+        .unwrap_or_default();
 
     match transport.share_session(peer, &token, bundle).await {
         Ok(_) => Json(serde_json::json!({ "status": "ok" })).into_response(),
@@ -1529,8 +1736,12 @@ pub struct V1ContextSnippet {
 /// any decision memories, and return the top hits as a small JSON payload.
 pub async fn v1_context_assemble(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<V1ContextAssembleRequest>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let task = payload.task.trim();
     if task.is_empty() {
         return crate::error::ApiError::validation("task is required").into_ok_response();
@@ -1551,6 +1762,12 @@ pub async fn v1_context_assemble(
             .unwrap_or_default()
             .into_iter()
             .filter(|doc| is_primary_memory(&doc.metadata))
+            .filter(|doc| {
+                crate::security::clearance::can_access(
+                    caller_clearance,
+                    crate::security::clearance::level_from_metadata(&doc.metadata),
+                )
+            })
             // Prefer canonical SSP paths (features/*, stability/*, decisions)
             .filter(|doc| {
                 doc.path.starts_with("features/")
@@ -1893,8 +2110,12 @@ pub async fn v1_memory_recall_stats(
 /// V1 memories list.
 pub async fn v1_memories_list(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Query(params): Query<V1PaginationParams>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let limit = params.limit.unwrap_or(100);
     let offset = params.offset.unwrap_or(0);
 
@@ -1905,6 +2126,12 @@ pub async fn v1_memories_list(
         .await
         .into_iter()
         .filter(|doc| is_primary_memory(&doc.metadata))
+        .filter(|doc| {
+            crate::security::clearance::can_access(
+                caller_clearance,
+                crate::security::clearance::level_from_metadata(&doc.metadata),
+            )
+        })
         .collect();
     let total = all_docs.len();
 
@@ -2097,8 +2324,12 @@ pub struct V1OutlineItem {
 /// V1 memories outline.
 pub async fn v1_memories_outline(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -2107,7 +2338,13 @@ pub async fn v1_memories_outline(
     }
 
     match workspace.workspace.memory.get(&id).await {
-        Ok(Some(doc)) if is_primary_memory(&doc.metadata) => {
+        Ok(Some(doc))
+            if is_primary_memory(&doc.metadata)
+                && crate::security::clearance::can_access(
+                    caller_clearance,
+                    crate::security::clearance::level_from_metadata(&doc.metadata),
+                ) =>
+        {
             let sections = split_markdown_by_sections_with_levels(&doc.content);
             let outline: Vec<V1OutlineItem> = sections
                 .into_iter()
@@ -2354,7 +2591,7 @@ pub struct CloudNodeRequest {
 /// V1 mesh cloud get.
 pub async fn v1_mesh_cloud_get() -> impl IntoResponse {
     // License check
-    let settings = crate::settings::XavierSettings::current();
+    let mut settings = crate::settings::XavierSettings::current();
     if let Err(e) = crate::security::license::require_mesh_license(&settings) {
         return (
             StatusCode::FORBIDDEN,
@@ -2363,6 +2600,9 @@ pub async fn v1_mesh_cloud_get() -> impl IntoResponse {
             .into_response();
     }
 
+    if settings.pgheart.token.is_some() {
+        settings.pgheart.token = Some("***".to_string());
+    }
     Json(settings.pgheart).into_response()
 }
 
@@ -2449,8 +2689,21 @@ pub async fn v1_mesh_data_commons_opt_in(
 /// Helper function to build nodes, links, and stats from workspace memories
 async fn build_memory_graph(
     workspace: &WorkspaceContext,
+    caller_clearance: crate::security::clearance::ClearanceLevel,
 ) -> (Vec<GraphViewNode>, Vec<GraphViewLink>, GraphViewStats) {
-    let all_docs = workspace.workspace.memory.all_documents().await;
+    let all_docs: Vec<_> = workspace
+        .workspace
+        .memory
+        .all_documents()
+        .await
+        .into_iter()
+        .filter(|doc| {
+            crate::security::clearance::can_access(
+                caller_clearance,
+                crate::security::clearance::level_from_metadata(&doc.metadata),
+            )
+        })
+        .collect();
     let mut nodes = Vec::new();
     let mut links = Vec::new();
     let mut seen_nodes = std::collections::HashSet::new();
@@ -2585,8 +2838,12 @@ async fn build_memory_graph(
 /// Returns nodes and links formatted for GraphCanvas / ForceGraph2D
 pub async fn v1_memories_graph(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
 ) -> impl IntoResponse {
-    let (nodes, links, stats) = build_memory_graph(&workspace).await;
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
+    let (nodes, links, stats) = build_memory_graph(&workspace, caller_clearance).await;
 
     Json(GraphViewResponse {
         status: "ok".to_string(),
@@ -2603,14 +2860,18 @@ pub async fn v1_memories_graph(
 /// Exports the memory semantic graph in GraphML XML or Cytoscape JSON formats.
 pub async fn v1_graph_export(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Query(query): Query<GraphExportQuery>,
 ) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let format = query
         .format
         .as_deref()
         .unwrap_or("cytoscape")
         .to_lowercase();
-    let (nodes, links, _) = build_memory_graph(&workspace).await;
+    let (nodes, links, _) = build_memory_graph(&workspace, caller_clearance).await;
 
     match format.as_str() {
         "graphml" => {
@@ -3240,7 +3501,23 @@ mod tests {
     }
 
     fn test_router(state: AppState, workspace: WorkspaceContext) -> Router {
-        Router::new()
+        test_router_with_optional_clearance(state, workspace, None)
+    }
+
+    fn test_router_with_clearance(
+        state: AppState,
+        workspace: WorkspaceContext,
+        clearance: crate::security::clearance::ClearanceLevel,
+    ) -> Router {
+        test_router_with_optional_clearance(state, workspace, Some(clearance))
+    }
+
+    fn test_router_with_optional_clearance(
+        state: AppState,
+        workspace: WorkspaceContext,
+        clearance: Option<crate::security::clearance::ClearanceLevel>,
+    ) -> Router {
+        let mut router = Router::new()
             .route("/v1/memories", post(v1_memories_add).get(v1_memories_list))
             .route(
                 "/v1/memories/{id}",
@@ -3259,9 +3536,11 @@ mod tests {
             .route("/v1/memory/recall/stats", get(v1_memory_recall_stats))
             .route("/v1/memories/graph", get(v1_memories_graph))
             .route("/v1/graph/export", get(v1_graph_export))
-            .route("/v1/mesh/health", get(v1_mesh_health))
-            .layer(Extension(workspace))
-            .with_state(state)
+            .route("/v1/mesh/health", get(v1_mesh_health));
+        if let Some(level) = clearance {
+            router = router.layer(Extension(level));
+        }
+        router.layer(Extension(workspace)).with_state(state)
     }
 
     #[tokio::test]
@@ -3429,7 +3708,11 @@ mod tests {
     #[tokio::test]
     async fn test_v1_memories_crud() {
         let (state, workspace) = test_state().await;
-        let app = test_router(state, workspace);
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
 
         // 1. Add Memory
         let add_req = Request::builder()
@@ -3564,7 +3847,11 @@ mod tests {
     #[tokio::test]
     async fn test_v1_memories_pagination() {
         let (state, workspace) = test_state().await;
-        let app = test_router(state, workspace);
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
 
         // Add 5 memories
         for i in 0..5 {
@@ -3644,7 +3931,7 @@ mod tests {
         for payload in [
             serde_json::json!({
                 "text": "Decision: use typed provenance for OpenClaw bridge.",
-                "user_id": "belal",
+                "user_id": "test-operator",
                 "kind": "decision",
                 "namespace": {
                     "project": "xavier",
@@ -3709,7 +3996,7 @@ mod tests {
                     "filters": {
                         "kinds": ["decision"],
                         "project": "xavier",
-                        "user_id": "belal",
+                        "user_id": "test-operator",
                         "source_app": "openclaw"
                     }
                 })
@@ -3731,7 +4018,7 @@ mod tests {
             .expect("search response 'results' should be an array");
 
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0]["user_id"], "belal");
+        assert_eq!(results[0]["user_id"], "test-operator");
         assert_eq!(results[0]["metadata"]["kind"], "decision");
         assert_eq!(results[0]["metadata"]["namespace"]["project"], "xavier");
         assert_eq!(
@@ -3754,7 +4041,7 @@ mod tests {
             .body(Body::from(
                 serde_json::json!({
                     "text": long_content,
-                    "user_id": "belal",
+                    "user_id": "test-operator",
                     "kind": "decision",
                 })
                 .to_string(),
@@ -3808,7 +4095,7 @@ mod tests {
 
         let item = &results[0];
         assert!(item.get("id").is_some());
-        assert_eq!(item["path"], "belal");
+        assert_eq!(item["path"], "test-operator");
         assert_eq!(item["kind"], "decision");
         assert!(item.get("score").is_some());
 
@@ -3862,7 +4149,11 @@ mod tests {
     #[tokio::test]
     async fn test_v1_context_assemble_returns_ssp_snippets() {
         let (state, workspace) = test_state().await;
-        let app = test_router(state, workspace);
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
 
         // Seed a canonical SSP memory: feature snippet for shelf under features/shelf/...
         let add_req = Request::builder()
@@ -4118,7 +4409,11 @@ mod tests {
     #[tokio::test]
     async fn test_v1_memories_prune() {
         let (state, workspace) = test_state().await;
-        let app = test_router(state, workspace);
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
 
         // 1. Try pruning with empty filters -> should return validation error (400)
         let prune_req_empty = Request::builder()
@@ -4343,7 +4638,11 @@ mod tests {
     #[tokio::test]
     async fn test_v1_memories_search_modes_and_hard_cap() {
         let (state, workspace) = test_state().await;
-        let app = test_router(state, workspace);
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
 
         // Add some test memories
         // Memory 1: Simple markdown document
@@ -4680,7 +4979,11 @@ mod tests {
     #[tokio::test]
     async fn test_v1_memories_graph_and_export() {
         let (state, workspace) = test_state().await;
-        let app = test_router(state, workspace);
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
 
         // 1. Insert two connected memories with wikilinks and tags
         let add_req1 = Request::builder()

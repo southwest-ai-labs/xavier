@@ -125,20 +125,70 @@ pub fn is_wiki_tool(name: &str) -> bool {
     )
 }
 
+fn validate_wiki_page_id(page_id: &str) -> Result<()> {
+    if page_id.is_empty()
+        || page_id.contains('/')
+        || page_id.contains('\\')
+        || page_id.contains("..")
+        || page_id.contains('\0')
+        || Path::new(page_id).is_absolute()
+    {
+        return Err(anyhow!(
+            "Invalid wiki page_id rejected (path traversal / separator / absolute path not allowed)"
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_wiki_ws_path(workspace: &WorkspaceContext, arguments: &Value) -> Result<PathBuf> {
+    if let Some(repo_arg) = arguments
+        .get("repo_path")
+        .or_else(|| arguments.get("path"))
+        .and_then(|v| v.as_str())
+    {
+        let p = PathBuf::from(repo_arg);
+        let canon = p
+            .canonicalize()
+            .map_err(|e| anyhow!("Cannot resolve repo_path '{}': {}", repo_arg, e))?;
+        let allowed_roots = super::tools_core::allowed_project_roots(workspace);
+        if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+            return Err(anyhow!(
+                "repo_path outside allowed project roots rejected: {}",
+                repo_arg
+            ));
+        }
+        return Ok(canon);
+    }
+
+    let candidate_ws = PathBuf::from(&workspace.workspace_id);
+    if candidate_ws.join(".xavier").join("wiki").exists()
+        || candidate_ws.join(".xavier").join(WIKI_SQLITE_FILE).exists()
+    {
+        Ok(candidate_ws)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join(".xavier").join("wiki").exists()
+            || cwd.join(".xavier").join(WIKI_SQLITE_FILE).exists()
+        {
+            Ok(cwd)
+        } else if candidate_ws.exists() {
+            Ok(candidate_ws)
+        } else {
+            Ok(cwd)
+        }
+    } else if candidate_ws.exists() {
+        Ok(candidate_ws)
+    } else {
+        Ok(PathBuf::from("."))
+    }
+}
+
 /// Dispatches wiki tool execution.
 pub async fn handle_wiki_tool(
     workspace: &WorkspaceContext,
     name: &str,
     arguments: Value,
 ) -> Result<Value> {
-    let ws_path = {
-        let p = PathBuf::from(&workspace.workspace_id);
-        if p.exists() {
-            p
-        } else {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        }
-    };
+    let ws_path = resolve_wiki_ws_path(workspace, &arguments)?;
 
     let wiki_dir = ws_path.join(".xavier").join("wiki");
     let sqlite_path = ws_path.join(".xavier").join(WIKI_SQLITE_FILE);
@@ -149,6 +199,7 @@ pub async fn handle_wiki_tool(
                 .get("page_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("Missing required 'page_id' argument"))?;
+            validate_wiki_page_id(page_id)?;
 
             // Try SQLite container first
             if sqlite_path.exists() {
@@ -166,25 +217,33 @@ pub async fn handle_wiki_tool(
                 }
             }
 
-            // Fallback to disk .md file
-            let candidates = [
-                wiki_dir.join(page_id),
-                wiki_dir.join(format!("{page_id}.md")),
-                wiki_dir.join("entities").join(page_id),
-                wiki_dir.join("entities").join(format!("{page_id}.md")),
-                wiki_dir.join("concepts").join(page_id),
-                wiki_dir.join("concepts").join(format!("{page_id}.md")),
-            ];
+            // Fallback to disk .md file (strictly contained inside canonicalized wiki_dir)
+            if let Ok(canon_wiki_dir) = wiki_dir.canonicalize() {
+                let candidates = [
+                    canon_wiki_dir.join(page_id),
+                    canon_wiki_dir.join(format!("{page_id}.md")),
+                    canon_wiki_dir.join("entities").join(page_id),
+                    canon_wiki_dir
+                        .join("entities")
+                        .join(format!("{page_id}.md")),
+                    canon_wiki_dir.join("concepts").join(page_id),
+                    canon_wiki_dir
+                        .join("concepts")
+                        .join(format!("{page_id}.md")),
+                ];
 
-            for cand in &candidates {
-                if cand.is_file() {
-                    let content = std::fs::read_to_string(cand)?;
-                    return format_mcp_result(json!({
-                        "found": true,
-                        "source": "filesystem",
-                        "file_path": cand.display().to_string(),
-                        "content": content
-                    }));
+                for cand in &candidates {
+                    if let Ok(canon_cand) = cand.canonicalize() {
+                        if canon_cand.starts_with(&canon_wiki_dir) && canon_cand.is_file() {
+                            let content = tokio::fs::read_to_string(&canon_cand).await?;
+                            return format_mcp_result(json!({
+                                "found": true,
+                                "source": "filesystem",
+                                "file_path": canon_cand.display().to_string(),
+                                "content": content
+                            }));
+                        }
+                    }
                 }
             }
 
@@ -357,4 +416,147 @@ fn format_mcp_result(val: Value) -> Result<Value> {
         structured_content: Some(val),
         is_error: Some(false),
     })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::RuntimeConfig;
+    use crate::workspace::{WorkspaceConfig, WorkspaceState};
+    use tempfile::TempDir;
+
+    async fn mock_workspace(dir: &Path) -> WorkspaceContext {
+        let state = WorkspaceState::new(
+            WorkspaceConfig {
+                id: format!("test-ws-{}", ulid::Ulid::new()),
+                token: "test".to_string(),
+                plan: crate::workspace::PlanTier::Personal,
+                memory_backend: crate::memory::store::MemoryBackend::File,
+                storage_limit_bytes: None,
+                request_limit: None,
+                request_unit_limit: None,
+                embedding_provider_mode: crate::workspace::EmbeddingProviderMode::BringYourOwn,
+                managed_google_embeddings: false,
+                sync_policy: crate::workspace::SyncPolicy::LocalOnly,
+                protocol: Default::default(),
+                dedup: Default::default(),
+            },
+            RuntimeConfig::default(),
+            dir.join("threads"),
+        )
+        .await
+        .expect("WorkspaceState");
+
+        WorkspaceContext {
+            workspace_id: dir.display().to_string(),
+            workspace: Arc::new(state),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_handle_wiki_tool_vram_status() {
+        let temp = TempDir::new().unwrap();
+        let ws = mock_workspace(temp.path()).await;
+
+        let res = handle_wiki_tool(&ws, "wiki_vram_status", json!({})).await;
+        assert!(res.is_ok());
+        let val = res.unwrap();
+        let structured = &val["structuredContent"];
+        assert_eq!(structured["node_count"], 0);
+        assert_eq!(structured["active"], false);
+    }
+
+    #[tokio::test]
+    async fn test_handle_wiki_tool_read_page_sqlite_and_fallback() {
+        let temp = TempDir::new().unwrap();
+        let wiki_dir = temp.path().join(".xavier").join("wiki");
+        std::fs::create_dir_all(&wiki_dir).unwrap();
+        let entities_dir = wiki_dir.join("entities");
+        std::fs::create_dir_all(&entities_dir).unwrap();
+
+        std::fs::write(
+            entities_dir.join("test_entity.md"),
+            "# Test Entity\nContent here",
+        )
+        .unwrap();
+
+        let ws = mock_workspace(temp.path()).await;
+
+        // 1. Read existing page on filesystem
+        let res = handle_wiki_tool(&ws, "wiki_read_page", json!({ "page_id": "test_entity" }))
+            .await
+            .unwrap();
+        assert_eq!(res["structuredContent"]["found"], true);
+        assert_eq!(res["structuredContent"]["source"], "filesystem");
+
+        // 2. Read missing page
+        let res_missing =
+            handle_wiki_tool(&ws, "wiki_read_page", json!({ "page_id": "nonexistent" }))
+                .await
+                .unwrap();
+        assert_eq!(res_missing["structuredContent"]["found"], false);
+    }
+
+    #[tokio::test]
+    async fn test_handle_wiki_tool_repo_path_override() {
+        let ws_root = TempDir::new().unwrap();
+        std::fs::create_dir(ws_root.path().join(".git")).unwrap();
+        let sub_repo = ws_root.path().join("sub_repo");
+        let wiki_dir = sub_repo.join(".xavier").join("wiki");
+        std::fs::create_dir_all(&wiki_dir).unwrap();
+        std::fs::write(wiki_dir.join("index.md"), "# Index").unwrap();
+
+        let ws = mock_workspace(ws_root.path()).await;
+
+        // When passing an allowed repo_path, it finds the index
+        let res = handle_wiki_tool(
+            &ws,
+            "wiki_read_page",
+            json!({
+                "page_id": "index",
+                "repo_path": sub_repo.display().to_string()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["structuredContent"]["found"], true);
+
+        // Passing an unallowed repo_path outside allowed_project_roots must be rejected
+        let outside_temp = TempDir::new().unwrap();
+        let err = handle_wiki_tool(
+            &ws,
+            "wiki_read_page",
+            json!({
+                "page_id": "index",
+                "repo_path": outside_temp.path().display().to_string()
+            }),
+        )
+        .await
+        .expect_err("outside repo_path must be rejected");
+        assert!(err.to_string().contains("outside allowed project roots"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_wiki_tool_rejects_path_traversal() {
+        let temp = TempDir::new().unwrap();
+        let wiki_dir = temp.path().join(".xavier").join("wiki");
+        std::fs::create_dir_all(&wiki_dir).unwrap();
+        let ws = mock_workspace(temp.path()).await;
+
+        for bad_id in [
+            "/etc/passwd",
+            "../../etc/passwd",
+            "..\\..\\etc\\passwd",
+            "entities/foo",
+            "foo\0bar",
+        ] {
+            let err = handle_wiki_tool(&ws, "wiki_read_page", json!({ "page_id": bad_id }))
+                .await
+                .expect_err(&format!("must reject page_id={bad_id:?}"));
+            assert!(
+                err.to_string().contains("Invalid wiki page_id"),
+                "unexpected error for {bad_id:?}: {err}"
+            );
+        }
+    }
 }

@@ -874,6 +874,7 @@ mod tests {
         assert_eq!(r["metadata"]["workspace"], "ws1");
     }
 
+    #[cfg(feature = "experimental-humanchallenge")]
     #[tokio::test]
     async fn test_challenge_source_reads_training_eligible_votes() {
         use crate::humanchallenge::store::HumanChallengeStore;

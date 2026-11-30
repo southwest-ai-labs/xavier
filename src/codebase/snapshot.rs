@@ -170,7 +170,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 /// Discover repository roots under SWAL projects workspace.
 ///
-/// Looks under `base_dir` (or `SWAL_REPOS_DIR` env var, or `~/proyectosSWAL`, or `/home/belal/proyectosSWAL`).
+/// Looks under `base_dir` (or `SWAL_REPOS_DIR` env var, or `~/proyectosSWAL`).
 /// Checks direct child directories as well as subcategory directories (`cores/`, `apps/`, `synapse/`, `periferia/`).
 /// A directory is considered a repo root if it contains `.git` or `.gitcore`.
 pub fn discover_swal_repo_roots(base_dir: Option<&Path>) -> HashMap<String, PathBuf> {

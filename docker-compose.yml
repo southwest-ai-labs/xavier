@@ -8,7 +8,7 @@ services:
     container_name: xavier
     restart: unless-stopped
     ports:
-      - "8006:8006"
+      - "127.0.0.1:8006:8006"
     environment:
       - XAVIER_PORT=8006
       - XAVIER_HOST=0.0.0.0
@@ -24,22 +24,21 @@ services:
       - XAVIER_MEMORY_VEC_PATH=/data/vec-store.sqlite3
       # Embeddings: Use local Ollama (no Docker network dependency)
       # For Mac/Windows: host.docker.internal. For Linux: set OLLAMA_HOST to host IP
-      - XAVIER_EMBEDDING_URL=${XAVIER_EMBEDDING_URL:-http://host.docker.internal:11434/v1}
+      - XAVIER_EMBEDDING_URL=${XAVIER_EMBEDDING_URL:-http://host.docker.internal:11434/api/embed}
       - XAVIER_EMBEDDING_MODEL=${XAVIER_EMBEDDING_MODEL:-nomic-embed-text}
       # LLM: Use local Ollama fallback
       - XAVIER_LOCAL_LLM_URL=${XAVIER_LOCAL_LLM_URL:-http://host.docker.internal:11434/v1}
       - XAVIER_LOCAL_LLM_MODEL=${XAVIER_LOCAL_LLM_MODEL:-}
       # Model Provider (local, gemini, openai, minimax, anthropic)
       - XAVIER_MODEL_PROVIDER=${XAVIER_MODEL_PROVIDER:-local}
-      # GLLM (Local Embeddings) support
-      - XAVIER_EMBEDDING_PROVIDER_MODE=${XAVIER_EMBEDDING_PROVIDER_MODE:-local-gllm}
+      # Embedding provider mode (local Ollama by default; set local-gllm for in-process ONNX)
+      - XAVIER_EMBEDDING_PROVIDER_MODE=${XAVIER_EMBEDDING_PROVIDER_MODE:-local}
       - XAVIER_GLLM_MODEL=${XAVIER_GLLM_MODEL:-all-mpnet-base-v2}
       # Model routing (optional overrides)
       - XAVIER_ROUTER_RETRIEVED_MODEL=${XAVIER_ROUTER_RETRIEVED_MODEL:-}
       - XAVIER_ROUTER_COMPLEX_MODEL=${XAVIER_ROUTER_COMPLEX_MODEL:-}
       # CRITICAL: Disable HyDE (avoids extra embedding calls)
       - XAVIER_DISABLE_HYDE=${XAVIER_DISABLE_HYDE:-1}
-      - X-CORTEX-TOKEN=${X_CORTEX_TOKEN}
       # Xavier sync check settings
       - XAVIER_SYNC_INTERVAL_MS=${XAVIER_SYNC_INTERVAL_MS:-300000}
       - XAVIER_SYNC_LAG_THRESHOLD_MS=${XAVIER_SYNC_LAG_THRESHOLD_MS:-30000}

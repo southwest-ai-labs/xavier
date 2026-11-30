@@ -60,6 +60,8 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - id: v
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -85,6 +87,8 @@ jobs:
       CARGO_TARGET_DIR: target
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -149,6 +153,8 @@ jobs:
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: server-${{ matrix.target }}
@@ -167,6 +173,9 @@ jobs:
           mkdir -p dist
           cargo deb -p xavier --no-build --no-strip --target ${{ matrix.target }} --output dist/
           cargo generate-rpm --target ${{ matrix.target }} --output dist/
+          for f in dist/*.deb dist/*.rpm; do
+            [ -f "$f" ] && (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256")
+          done
           ls -la dist
       - name: Install and start the .deb on Debian 12
         run: |
@@ -207,6 +216,8 @@ jobs:
         image: ['debian:bookworm', 'ubuntu:24.04']
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: server-x86_64-unknown-linux-gnu
@@ -239,6 +250,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v4
       - name: Build
         uses: docker/build-push-action@v7
@@ -314,6 +327,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: experimental-features = nix-command flakes

@@ -70,21 +70,30 @@ mod tests {
         let use_case = ProxyUseCase::new(rate_manager, prompt_cache)
             .with_provider_router(router_shared.clone());
 
-        let mut fallback_attempted = false;
+        let mut fallback_hops = 0usize;
         let result = use_case
-            .handle_provider_fallback("openai", "gpt-4o", &mut fallback_attempted)
+            .handle_provider_fallback("openai", "gpt-4o", &mut fallback_hops)
             .await;
 
         assert!(result.is_some());
         let (next_name, config) = result.unwrap();
         assert_eq!(next_name, "anthropic");
         assert_eq!(config.model, "gpt-4o");
-        assert!(fallback_attempted);
+        assert!(fallback_hops >= 1);
 
-        // A second fallback attempt should fail because fallback_attempted is now true (preventing recursion)
+        // Full fallback chain traversal advances to the next provider in the chain.
         let result_second = use_case
-            .handle_provider_fallback("anthropic", "gpt-4o", &mut fallback_attempted)
+            .handle_provider_fallback("anthropic", "gpt-4o", &mut fallback_hops)
             .await;
-        assert!(result_second.is_none());
+        assert!(result_second.is_some());
+        let (second_name, _) = result_second.unwrap();
+        assert_eq!(second_name, "local");
+        assert_eq!(fallback_hops, 2);
+
+        // Once the chain is exhausted, further fallback returns None.
+        let result_third = use_case
+            .handle_provider_fallback("local", "gpt-4o", &mut fallback_hops)
+            .await;
+        assert!(result_third.is_none());
     }
 }

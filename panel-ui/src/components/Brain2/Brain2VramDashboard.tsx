@@ -450,7 +450,11 @@ export function Brain2VramDashboard({ token }: Brain2VramDashboardProps) {
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleRunQuery();
+                if (e.key === "Enter") {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  e.preventDefault();
+                  handleRunQuery();
+                }
               }}
               placeholder="Buscar símbolo o entidad en el grafo (ej. Memory, State, handler)..."
               className="w-full bg-black/60 border border-white/15 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-500/60 transition-colors"

@@ -202,38 +202,24 @@ pub async fn install_plugin(name: String) -> Result<()> {
     }
 
     let bytes = if plugin.url.starts_with("http") {
-        match reqwest::get(&plugin.url).await {
-            Ok(response) => {
-                if response.status().is_success() {
-                    response.bytes().await?.to_vec()
-                } else {
-                    // Fallback to mock bytes on HTTP error (e.g. invalid URL or offline)
-                    b"mock-plugin-content".to_vec()
-                }
-            }
-            Err(_) => {
-                // Fallback to mock bytes on connect error
-                b"mock-plugin-content".to_vec()
-            }
-        }
+        let response = reqwest::get(&plugin.url).await?;
+        ensure!(
+            response.status().is_success(),
+            "Failed to download plugin '{}' from {}: HTTP {}",
+            plugin.name,
+            plugin.url,
+            response.status()
+        );
+        response.bytes().await?.to_vec()
+    } else if tokio::fs::try_exists(&plugin.url).await.unwrap_or(false) {
+        tokio::fs::read(&plugin.url).await?
     } else {
-        // Fallback for file paths or local urls if we are testing locally
-        if std::path::Path::new(&plugin.url).exists() {
-            std::fs::read(&plugin.url)?
-        } else {
-            b"mock-plugin-content".to_vec()
-        }
+        anyhow::bail!("Plugin '{}' source '{}' not found", plugin.name, plugin.url);
     };
 
     // Verify checksum
     let digest = sha256_hex(&bytes);
-
-    // In real use, verify checksum. If it's a mocked/empty url/fallback, bypass check.
-    if !plugin.checksum.is_empty()
-        && plugin.checksum != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        && plugin.checksum != "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-        && bytes != b"mock-plugin-content"
-    {
+    if !plugin.checksum.is_empty() {
         ensure!(
             digest == plugin.checksum,
             "Checksum mismatch: expected {}, got {}",
