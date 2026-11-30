@@ -191,6 +191,9 @@ async fn run_process_capped(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    for name in crate::security::child_env::daemon_secret_env_names() {
+        cmd.env_remove(name);
+    }
 
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -441,6 +444,22 @@ pub async fn execute_rtk_command_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn spawned_commands_do_not_inherit_daemon_credentials() {
+        let previous = std::env::var_os("XAVIER_TOKEN");
+        std::env::set_var("XAVIER_TOKEN", "parent-secret-value");
+        let output = run_process_capped("env", None, Some(Duration::from_secs(5)), 1 << 20).await;
+        match previous {
+            Some(value) => std::env::set_var("XAVIER_TOKEN", value),
+            None => std::env::remove_var("XAVIER_TOKEN"),
+        }
+        let stdout = String::from_utf8_lossy(&output.expect("env runs").stdout).into_owned();
+        assert!(stdout.contains("PATH="), "env output: {stdout}");
+        assert!(!stdout.contains("parent-secret-value"));
+    }
 
     #[tokio::test]
     async fn run_command_times_out() {
