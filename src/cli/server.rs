@@ -1663,6 +1663,29 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         .layer(middleware::from_fn(
             xavier::adapters::inbound::http::middleware::timeout::timeout_middleware,
         ))
+        .layer(catch_panic_layer())
+}
+
+/// Counted by autometrics as `function_calls_total{function="record_http_panic"}`.
+#[autometrics::autometrics]
+fn record_http_panic() {}
+
+fn panic_response(_panic: Box<dyn std::any::Any + Send + 'static>) -> axum::response::Response {
+    record_http_panic();
+    tracing::error!("HTTP handler panicked");
+    crate::cli::handlers::json_response(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        serde_json::json!({"status": "error", "message": "Internal server error"}),
+    )
+}
+
+/// Outermost layer: a panicking handler becomes a generic 500 response.
+pub(crate) fn catch_panic_layer() -> tower_http::catch_panic::CatchPanicLayer<
+    fn(Box<dyn std::any::Any + Send + 'static>) -> axum::response::Response,
+> {
+    tower_http::catch_panic::CatchPanicLayer::custom(
+        panic_response as fn(Box<dyn std::any::Any + Send + 'static>) -> axum::response::Response,
+    )
 }
 
 /// Start http server.
@@ -4387,5 +4410,29 @@ mod security_headers_tests {
         .await;
         assert!(json.get("content-security-policy").is_none());
         assert!(json.get("x-content-type-options").is_some());
+    }
+}
+
+#[cfg(test)]
+mod catch_panic_tests {
+    use axum::{body::Body, http::Request, routing::get, Router};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn panicking_handler_returns_500() {
+        async fn boom() -> &'static str {
+            panic!("handler failure")
+        }
+        let app = Router::new()
+            .route("/boom", get(boom))
+            .layer(super::catch_panic_layer());
+        let response = app
+            .oneshot(Request::get("/boom").body(Body::empty()).unwrap())
+            .await
+            .expect("a panic must become a response");
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }
