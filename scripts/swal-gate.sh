@@ -98,6 +98,7 @@ GATE_LOG="$LOG_DIR/gate-$(date +%Y%m%d-%H%M%S)-$$.log"
 run_gate() {
     local label="$1"; shift
     note "  → $label"
+    # Gate commands run unattended and must not read from the controlling terminal.
     if "$@" </dev/null >> "$GATE_LOG" 2>&1; then
         ok "    $label"
     else
