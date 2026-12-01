@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # deploy-local-xavier.sh — WAVE-20.01: incremental rebuild + backup + install + restart + health gate.
-# Canonical build (AGENTS.md): cargo build --release --features local-gllm
+# Canonical build (AGENTS.md): cargo build --release --features local-gllm,v1-deferred-routes
 # Usage: [XAVIER_REPO=/path/to/repo] bash scripts/deploy-local-xavier.sh [--skip-build]
 # Defaults REPO to the git checkout this script lives in (override with XAVIER_REPO).
 set -euo pipefail
@@ -103,7 +103,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     # (that disabled the cache and made every deploy cold).
     # CARGO_BUILD_BUILD_DIR is pinned because the global config's build-dir is keyed by
     # workspace path, so each new worktree would otherwise start cold.
-    if ! (cd "$REPO" && CARGO_TARGET_DIR="$TARGET_DIR" CARGO_BUILD_BUILD_DIR="$BUILD_DIR" cargo build --release --features local-gllm --bin xavier >>"$LOG" 2>&1); then
+    if ! (cd "$REPO" && CARGO_TARGET_DIR="$TARGET_DIR" CARGO_BUILD_BUILD_DIR="$BUILD_DIR" cargo build --release --features local-gllm,v1-deferred-routes --bin xavier >>"$LOG" 2>&1); then
         log "build failed — service untouched, see $LOG"
         exit 2
     fi
