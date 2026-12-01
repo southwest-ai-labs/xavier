@@ -154,6 +154,56 @@ pub async fn get_offline_status_handler() -> Response {
     json_response(StatusCode::OK, serde_json::to_value(status).unwrap())
 }
 
+/// Default model fetched when the request names none (ADR-042).
+const DEFAULT_OFFLINE_MODEL: &str = "embeddinggemma-2";
+
+/// Derives the model directory name and the download base URL from the request.
+///
+/// The name becomes a directory under the models folder, so it is limited to a
+/// single safe path segment. Remote URLs must use https; plain http is only
+/// accepted for loopback hosts.
+fn validate_model_download(input: &str) -> Result<(String, Option<String>), String> {
+    let last_segment = input.split('/').next_back().unwrap_or_default();
+    let model_name = if last_segment.is_empty() {
+        DEFAULT_OFFLINE_MODEL.to_string()
+    } else {
+        last_segment
+            .strip_suffix(".gguf")
+            .unwrap_or(last_segment)
+            .to_string()
+    };
+    let valid_name = (1..=128).contains(&model_name.len())
+        && model_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && model_name != "."
+        && model_name != "..";
+    if !valid_name {
+        return Err(format!("Invalid model name: {model_name:?}"));
+    }
+
+    if !input.starts_with("http") {
+        return Ok((model_name, None));
+    }
+    let parsed = url::Url::parse(input).map_err(|e| format!("Invalid model URL: {e}"))?;
+    let loopback = match parsed.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    match parsed.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        scheme => {
+            return Err(format!(
+                "Model downloads require https (got {scheme} for a non-loopback host)"
+            ))
+        }
+    }
+    Ok((model_name, Some(input.to_string())))
+}
+
 /// POST /v1/offline/download
 pub async fn download_offline_model_handler(Json(payload): Json<DownloadModelPayload>) -> Response {
     let url = payload.url.trim();
@@ -172,24 +222,20 @@ pub async fn download_offline_model_handler(Json(payload): Json<DownloadModelPay
         xavier::settings::XavierSettings::resolve_data_dir().join("models")
     };
 
-    // Try to extract model name from URL or payload
-    let mut model_name = "embeddinggemma-2".to_string(); // default per adr-042
-    if let Some(last_segment) = url.split('/').next_back() {
-        if !last_segment.is_empty() {
-            model_name = last_segment.to_string();
-            // Clean extension if present
-            if model_name.ends_with(".gguf") {
-                model_name = model_name.replace(".gguf", "");
-            }
+    let (model_name, download_url) = match validate_model_download(url) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "error", "error": message }),
+            )
         }
-    }
+    };
     let model_target_dir = target_dir.join(&model_name);
 
-    // If url is given and not empty, use it as base url
-    let downloader = if !url.is_empty() && url.starts_with("http") {
-        ModelDownloader::with_base_url(url)
-    } else {
-        ModelDownloader::new()
+    let downloader = match download_url {
+        Some(base) => ModelDownloader::with_base_url(&base),
+        None => ModelDownloader::new(),
     };
     match downloader.fetch_model(&model_name, &model_target_dir).await {
         Ok(report) => json_response(
@@ -251,6 +297,32 @@ pub async fn run_models_fetch_cli(model_name: &str) -> Result<(), Box<dyn std::e
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_download_rejects_traversal_names() {
+        assert!(validate_model_download("https://example.com/models/..").is_err());
+        assert!(validate_model_download("..").is_err());
+        assert!(validate_model_download("https://example.com/models/a%2F..").is_err());
+    }
+
+    #[test]
+    fn model_download_requires_https_for_remote_hosts() {
+        assert!(validate_model_download("http://example.com/x").is_err());
+        let (name, url) = validate_model_download("http://127.0.0.1:9000/x.gguf").unwrap();
+        assert_eq!(name, "x");
+        assert!(url.is_some());
+    }
+
+    #[test]
+    fn model_download_accepts_https_model() {
+        let (name, url) = validate_model_download("https://host/model.gguf").unwrap();
+        assert_eq!(name, "model");
+        assert_eq!(url.as_deref(), Some("https://host/model.gguf"));
+        assert_eq!(
+            validate_model_download("https://host/").unwrap().0,
+            DEFAULT_OFFLINE_MODEL
+        );
+    }
     use axum::body::to_bytes;
     use std::sync::Mutex;
     use tempfile::tempdir;
