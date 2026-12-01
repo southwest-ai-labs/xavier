@@ -294,7 +294,8 @@ static AUTH_IP_RATE_LIMITER: std::sync::LazyLock<IpRateLimiter> = std::sync::Laz
     IpRateLimiter::new(rpm, rpm / 60.0)
 });
 
-fn is_trusted_proxy(peer_ip: std::net::IpAddr) -> bool {
+/// Whether `peer_ip` is listed in `XAVIER_TRUSTED_PROXIES`.
+pub fn is_trusted_proxy(peer_ip: std::net::IpAddr) -> bool {
     let Ok(raw) = std::env::var("XAVIER_TRUSTED_PROXIES") else {
         return false;
     };
