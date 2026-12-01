@@ -10,8 +10,7 @@ autotests = false
 default-run = "xavier"
 description = "Xavier - Cognitive Memory Runtime for AI Agents (AGPL v3 + Commercial)"
 license = "AGPL-3.0"
-repository = "https://github.com/iberi22/xavier"
-homepage = "https://github.com/iberi22/xavier"
+repository = "https://github.com/southwest-ai-labs/xavier"
 keywords = ["memory", "ai-agents", "vector-database", "rag", "embeddings"]
 categories = ["database", "science", "data-structures"]
 
