@@ -315,7 +315,8 @@
         "test_fts5_symbols_search_and_sync",
         "test_extract_call_names",
         "test_find_by_file_propagates_row_errors",
-        "test_find_edges_to_propagates_row_errors"
+        "test_find_edges_to_propagates_row_errors",
+        "tests/codegraph_routes_e2e.rs::scan_route_rejects_viewer_and_paths_outside_workspace"
       ],
       "req_ids": [
         "REQ-011"
@@ -3152,7 +3153,11 @@
         "test_blast_radius_multi_caller_and_transitivity",
         "test_impact_roles_distinguish_call_import_reference",
         "test_testgate_fails_on_untested_radius",
-        "test_gate_tests_carry_real_file_paths"
+        "test_gate_tests_carry_real_file_paths",
+        "tests/codegraph_routes_e2e.rs::blast_radius_route_returns_transitive_callers_with_depth",
+        "tests/codegraph_routes_e2e.rs::blast_radius_route_refuses_unknown_symbol_and_requires_auth",
+        "tests/codegraph_routes_e2e.rs::situ_route_refuses_empty_file_list_and_requires_auth",
+        "tests/codegraph_routes_e2e.rs::situ_route_maps_changed_file_to_symbols_and_covering_tests"
       ],
       "req_ids": [
         "REQ-055"
@@ -3191,7 +3196,8 @@
         "test_default_project_keeps_legacy_ids",
         "tests/codegraph_indexed_symbol_project_root_e2e.rs::test_indexed_symbol_project_root",
         "tests/codegraph_multilang_reindex_e2e.rs::test_codegraph_multilang_reindex_e2e",
-        "tests/suite_06.rs::test_codegraph_reindex_and_index_self_e2e"
+        "tests/code_graph_reindex_e2e.rs::test_codegraph_reindex_and_index_self_e2e",
+        "tests/codegraph_routes_e2e.rs::reindex_route_makes_new_callers_visible_to_blast_radius"
       ],
       "req_ids": [
         "REQ-056"
@@ -3226,7 +3232,10 @@
         "test_compact_to_budget_caps_and_reports",
         "test_budget_gate_triggers_over_limit",
         "test_vocab_expansion_empty_query_stops",
-        "test_traversal_mode_default_depths"
+        "test_traversal_mode_default_depths",
+        "tests/codegraph_routes_e2e.rs::context_route_requires_auth_and_is_empty_for_unknown_query",
+        "tests/codegraph_routes_e2e.rs::context_route_returns_symbol_with_incoming_references",
+        "tests/codegraph_routes_e2e.rs::context_route_kind_filter_spans_languages"
       ],
       "req_ids": [
         "REQ-057"
@@ -3261,7 +3270,9 @@
         "test_pagerank_deterministic_and_fast",
         "test_edge_weight_formula",
         "test_ranking_margin_gap_vs_flat",
-        "test_map_diff_teleport_reranks"
+        "test_map_diff_teleport_reranks",
+        "tests/codegraph_routes_e2e.rs::hubs_route_reports_min_degree_and_requires_auth",
+        "tests/codegraph_routes_e2e.rs::hubs_route_ranks_high_degree_symbol_after_scan"
       ],
       "req_ids": [
         "REQ-058"
@@ -3298,7 +3309,8 @@
         "test_verify_three_valued_with_evidence",
         "test_god_nodes_exclude_builtins",
         "test_call_cycles_found_length_bounded",
-        "test_rationale_note_linked_to_symbol"
+        "test_rationale_note_linked_to_symbol",
+        "tests/codegraph_routes_e2e.rs::call_chain_route_follows_calls_from_entry_point"
       ],
       "req_ids": [
         "REQ-059"
