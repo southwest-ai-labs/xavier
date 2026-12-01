@@ -305,6 +305,8 @@ impl AntigravityImporter {
             path: path.clone(),
             content: full_text,
             metadata: json!({
+                "provenance": "session_import",
+                "source_tool": "antigravity",
                 "source_app": "antigravity",
                 "agent_id": "antigravity",
                 "session_id": session.session_id,
