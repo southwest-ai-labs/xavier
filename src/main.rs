@@ -21,6 +21,9 @@
 // Xavier - Cognitive Memory System
 // Public open-core release
 
+#[cfg(all(feature = "test-utils", not(debug_assertions)))]
+compile_error!("test-utils must not be enabled in release builds");
+
 extern crate xavier as xavier_lib;
 
 // Re-export observability module for CLI access
