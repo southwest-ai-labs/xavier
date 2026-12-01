@@ -160,7 +160,10 @@ pub async fn save_record_handler(
         created_at: now,
     };
 
-    let mut store = state.store.lock().unwrap();
+    let mut store = state
+        .store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     store.records.insert(record_id.clone(), record);
 
     (
@@ -182,7 +185,10 @@ pub async fn create_share_pass_handler(
     Path(id): Path<String>,
     Json(req): Json<CreateSharePassRequest>,
 ) -> impl IntoResponse {
-    let mut store = state.store.lock().unwrap();
+    let mut store = state
+        .store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !store.records.contains_key(&id) {
         return (StatusCode::NOT_FOUND, "Record not found").into_response();
     }
@@ -251,7 +257,10 @@ pub async fn view_record_handler(
         _ => return (StatusCode::UNAUTHORIZED, "Missing share pass token").into_response(),
     };
 
-    let mut store = state.store.lock().unwrap();
+    let mut store = state
+        .store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let record = match store.records.get(&id) {
         Some(r) => r.clone(),
