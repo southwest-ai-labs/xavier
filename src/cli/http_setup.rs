@@ -763,16 +763,65 @@ fn auth_window_allow(
     }
 }
 
+/// Most distinct clients tracked by [`AUTH_LIMITER`] at once.
+const AUTH_LIMITER_MAX_KEYS: usize = 100_000;
+/// Above this size, expired windows are pruned on each new client.
+const AUTH_LIMITER_PRUNE_AT: usize = 10_000;
+
+/// [`auth_window_allow`] with a bounded map: expired windows are pruned once
+/// the map grows, and a new client is refused while the map is full.
+fn auth_window_allow_bounded(
+    ventanas: &mut HashMap<String, (Instant, u32)>,
+    clave: &str,
+    limite: u32,
+    ahora: Instant,
+    ventana: Duration,
+    max_keys: usize,
+    prune_at: usize,
+) -> bool {
+    if !ventanas.contains_key(clave) {
+        if ventanas.len() >= prune_at {
+            ventanas.retain(|_, (inicio, _)| ahora.duration_since(*inicio) < ventana);
+        }
+        if ventanas.len() >= max_keys {
+            return false;
+        }
+    }
+    auth_window_allow(ventanas, clave, limite, ahora, ventana)
+}
+
 /// Registra un intento de `/auth/*` y dice si se permite (ventana real de 60 s).
 fn auth_rate_allow(provider: &str, limite: u32) -> bool {
     let mut m = AUTH_LIMITER.lock().unwrap_or_else(|e| e.into_inner());
-    auth_window_allow(
+    auth_window_allow_bounded(
         &mut m,
         provider,
         limite,
         Instant::now(),
         Duration::from_secs(60),
+        AUTH_LIMITER_MAX_KEYS,
+        AUTH_LIMITER_PRUNE_AT,
     )
+}
+
+/// Client key for the auth limiter. `X-Forwarded-For` is honoured only when
+/// the TCP peer is a trusted proxy (`XAVIER_TRUSTED_PROXIES`), as in the
+/// general rate limiter.
+fn auth_client_key(peer: Option<std::net::IpAddr>, headers: &axum::http::HeaderMap) -> String {
+    let Some(peer) = peer else {
+        return "api_gateway".to_string();
+    };
+    if xavier::adapters::inbound::http::middleware::rate_limit::is_trusted_proxy(peer) {
+        if let Some(client) = headers
+            .get("x-forwarded-for")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok())
+        {
+            return format!("ip:{client}");
+        }
+    }
+    format!("ip:{peer}")
 }
 
 /// Limitador de tasa EXCLUSIVO del nido de autenticacion.
@@ -785,11 +834,11 @@ fn auth_rate_allow(provider: &str, limite: u32) -> bool {
 /// Como todo lo que entra en este nest es autenticacion, se limita todo por igual. El contador es en
 /// memoria (ver AUTH_LIMITER) y el tope por defecto es 20 por minuto (XAVIER_AUTH_RATE_LIMIT).
 pub async fn auth_rate_limit_middleware(req: Request<Body>, next: Next) -> Response {
-    let mut provider = if let Some(addr) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
-        format!("ip:{}", addr.0.ip())
-    } else {
-        "api_gateway".to_string()
-    };
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|addr| addr.0.ip());
+    let mut provider = auth_client_key(peer, req.headers());
     if let Some(session) = req.extensions().get::<SessionInfo>() {
         if let Some(lease) = &session.lease {
             provider = format!("agent:{}", lease.agent_id);
@@ -919,6 +968,58 @@ pub async fn rate_limit_middleware(
 #[cfg(test)]
 mod auth_limit_tests {
     use super::auth_window_allow;
+    use super::{auth_client_key, auth_window_allow_bounded};
+
+    #[test]
+    fn auth_limiter_prunes_expired_windows_and_caps_new_clients() {
+        let mut v = std::collections::HashMap::new();
+        let t0 = std::time::Instant::now();
+        let ventana = std::time::Duration::from_secs(60);
+        assert!(auth_window_allow_bounded(&mut v, "a", 5, t0, ventana, 2, 2));
+        assert!(auth_window_allow_bounded(&mut v, "b", 5, t0, ventana, 2, 2));
+        // Full and nothing expired: a new client is refused, known ones are not.
+        assert!(!auth_window_allow_bounded(
+            &mut v, "c", 5, t0, ventana, 2, 2
+        ));
+        assert!(auth_window_allow_bounded(&mut v, "a", 5, t0, ventana, 2, 2));
+        // After the window, expired entries are pruned to make room.
+        let later = t0 + ventana;
+        assert!(auth_window_allow_bounded(
+            &mut v, "c", 5, later, ventana, 2, 2
+        ));
+        assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn auth_client_key_trusts_forwarded_for_only_from_trusted_proxies() {
+        let mut h1 = axum::http::HeaderMap::new();
+        h1.insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
+        let mut h2 = axum::http::HeaderMap::new();
+        h2.insert("x-forwarded-for", "198.51.100.9".parse().unwrap());
+        let proxy: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+
+        let previous = std::env::var_os("XAVIER_TRUSTED_PROXIES");
+        std::env::remove_var("XAVIER_TRUSTED_PROXIES");
+        let untrusted = (
+            auth_client_key(Some(proxy), &h1),
+            auth_client_key(Some(proxy), &h2),
+        );
+        std::env::set_var("XAVIER_TRUSTED_PROXIES", "127.0.0.1");
+        let trusted = (
+            auth_client_key(Some(proxy), &h1),
+            auth_client_key(Some(proxy), &h2),
+        );
+        match previous {
+            Some(value) => std::env::set_var("XAVIER_TRUSTED_PROXIES", value),
+            None => std::env::remove_var("XAVIER_TRUSTED_PROXIES"),
+        }
+
+        assert_eq!(untrusted.0, "ip:127.0.0.1");
+        assert_eq!(untrusted.0, untrusted.1, "header must be ignored");
+        assert_eq!(trusted.0, "ip:203.0.113.7");
+        assert_ne!(trusted.0, trusted.1);
+    }
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
