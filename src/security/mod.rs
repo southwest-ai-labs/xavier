@@ -8,6 +8,7 @@ pub mod anticipator;
 pub mod audit;
 pub mod auth;
 pub mod auth_store;
+pub mod child_env;
 pub mod clearance;
 pub mod clearance_audit;
 pub mod detections;
