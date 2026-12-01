@@ -10,3 +10,11 @@ ENVIRONMENT = "production"
 DEFAULT_MEMORY_NAMESPACE = "swal/xavier/community"
 XAVIER_CLOUD_ENDPOINT = "https://xaviercloud.swal.network"
 
+# Preview deployments: same vars as production except ENVIRONMENT; no routes or bindings.
+[env.preview]
+
+[env.preview.vars]
+ENVIRONMENT = "preview"
+DEFAULT_MEMORY_NAMESPACE = "swal/xavier/community"
+XAVIER_CLOUD_ENDPOINT = "https://xaviercloud.swal.network"
+
