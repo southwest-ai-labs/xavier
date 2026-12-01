@@ -153,24 +153,26 @@ impl DataConsentManager {
 
     /// Register a newly issued sharing token as an active consent.
     pub fn register_active_consent(consent: ActiveConsent) -> anyhow::Result<()> {
+        let _guard = WORKSPACE_CONSENT_WRITES.lock().expect("consent write lock");
         let path = get_active_consents_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut list = if path.exists() {
             let content = std::fs::read_to_string(&path)?;
-            serde_json::from_str::<Vec<ActiveConsent>>(&content).unwrap_or_default()
+            serde_json::from_str::<Vec<ActiveConsent>>(&content)?
         } else {
             Vec::new()
         };
         list.push(consent);
         let json = serde_json::to_string_pretty(&list)?;
-        std::fs::write(&path, json)?;
+        write_workspace_consent(&path, json.as_bytes())?;
         Ok(())
     }
 
     /// Mark a token_id as revoked under the `mesh_token_revocations` table.
     pub fn revoke_consent(token_id: &str) -> anyhow::Result<()> {
+        let _guard = WORKSPACE_CONSENT_WRITES.lock().expect("consent write lock");
         let path = get_token_revocations_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -184,7 +186,7 @@ impl DataConsentManager {
         if !revocations.contains(&token_id.to_string()) {
             revocations.push(token_id.to_string());
             let json = serde_json::to_string_pretty(&revocations)?;
-            std::fs::write(&path, json)?;
+            write_workspace_consent(&path, json.as_bytes())?;
         }
         Ok(())
     }
@@ -196,7 +198,7 @@ impl DataConsentManager {
             return Ok(false);
         }
         let content = std::fs::read_to_string(&path)?;
-        let revocations: Vec<String> = serde_json::from_str(&content).unwrap_or_default();
+        let revocations: Vec<String> = serde_json::from_str(&content)?;
         Ok(revocations.contains(&token_id.to_string()))
     }
 
@@ -207,13 +209,12 @@ impl DataConsentManager {
             return Ok(Vec::new());
         }
         let content = std::fs::read_to_string(&path)?;
-        let all_consents: Vec<ActiveConsent> = serde_json::from_str(&content).unwrap_or_default();
+        let all_consents: Vec<ActiveConsent> = serde_json::from_str(&content)?;
 
         let revocations_path = get_token_revocations_path();
         let revocations: std::collections::HashSet<String> = if revocations_path.exists() {
             let rev_content = std::fs::read_to_string(&revocations_path)?;
-            serde_json::from_str::<Vec<String>>(&rev_content)
-                .unwrap_or_default()
+            serde_json::from_str::<Vec<String>>(&rev_content)?
                 .into_iter()
                 .collect()
         } else {
@@ -240,6 +241,27 @@ pub struct ActiveConsent {
     pub workspace_id: String,
     pub expires_at: u64,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<WorkspaceQueryGrant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceQueryGrant {
+    pub grantee_node_id: NodeId,
+    pub namespaces: Option<Vec<String>>,
+    pub clearance: crate::memory::schema::ClearanceLevel,
+    #[serde(default)]
+    pub allowed_federation: Vec<NodeId>,
+}
+
+static WORKSPACE_CONSENT_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_workspace_consent(path: &std::path::Path, content: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("consent parent"))?;
+    file.write_all(content)?;
+    file.persist(path)?;
+    Ok(())
 }
 
 fn get_config_dir() -> std::path::PathBuf {
@@ -501,6 +523,7 @@ mod tests {
             workspace_id: "ws-1".to_string(),
             expires_at: (jiff::Timestamp::now().as_second() + 10000) as u64,
             token: "secret".to_string(),
+            grant: None,
         };
         DataConsentManager::register_active_consent(consent).unwrap();
         let active = DataConsentManager::list_active_consents().unwrap();
@@ -539,6 +562,7 @@ mod tests {
             workspace_id: "ws-2".to_string(),
             expires_at: (jiff::Timestamp::now().as_second() - 10000) as u64, // Past
             token: "secret-exp".to_string(),
+            grant: None,
         };
         DataConsentManager::register_active_consent(consent).unwrap();
         let active = DataConsentManager::list_active_consents().unwrap();

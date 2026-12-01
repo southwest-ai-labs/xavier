@@ -1,14 +1,21 @@
 use crate::cli::server::json_response;
 use crate::cli::state::CliState;
 use axum::{
+    body::Bytes,
     extract::{Json, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tracing::info;
+use uuid::Uuid;
 use xavier::enterprise::rbac::Role;
 use xavier::memory::schema::{ClearanceLevel, FederatedSearchRequest};
+use xavier::mesh::data_consent::WorkspaceQueryGrant;
 use xavier::mesh::{
     acl::{MeshAcl, NodeAclEntry},
     MeshMaturityReport, NodeId, NodeIdentity, PeerInfo, PeerRegistry,
@@ -626,6 +633,9 @@ pub async fn delete_bridge_handler(Path(id): Path<String>) -> impl IntoResponse 
 #[derive(Debug, Deserialize)]
 pub struct ShareWorkspaceRequest {
     pub workspace_id: String,
+    pub grantee_node_id: String,
+    #[serde(default)]
+    pub allowed_federation: Vec<String>,
     pub namespaces: Option<Vec<String>>,
     #[serde(default)]
     pub clearance: Option<ClearanceLevel>,
@@ -651,10 +661,121 @@ pub struct JoinWorkspaceResponse {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct QueryWorkspaceRequest {
     pub token: String,
+    pub request_id: Option<Uuid>,
     pub query: String,
     pub limit: Option<usize>,
     #[serde(default)]
     pub federated: Option<FederatedSearchRequest>,
+}
+
+const QUERY_TIMESTAMP_HEADER: &str = "x-xavier-mesh-timestamp";
+const QUERY_SIGNATURE_HEADER: &str = "x-xavier-mesh-signature";
+pub(crate) const MAX_QUERY_HOPS: u8 = 2;
+const QUERY_WINDOW_SECONDS: u64 = 300;
+static WORKSPACE_QUERY_CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|error| tracing::warn!(%error, "Unable to initialize mesh query client"))
+        .ok()
+});
+static SEEN_WORKSPACE_QUERIES: LazyLock<Mutex<VecDeque<(Uuid, Instant)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+fn claim_workspace_query(id: Uuid) -> bool {
+    let mut seen = SEEN_WORKSPACE_QUERIES.lock().expect("query cache lock");
+    let now = Instant::now();
+    seen.retain(|(_, first_seen)| {
+        now.duration_since(*first_seen) < Duration::from_secs(QUERY_WINDOW_SECONDS)
+    });
+    if let Some(index) = seen.iter().position(|(seen_id, _)| *seen_id == id) {
+        let entry = seen.remove(index).expect("matched query id");
+        seen.push_back(entry);
+        return false;
+    }
+    if seen.len() >= 1024 {
+        seen.pop_front();
+    }
+    seen.push_back((id, now));
+    true
+}
+
+fn workspace_query_proof(token_id: &str, body: &[u8], timestamp: i64) -> Vec<u8> {
+    let mut message = b"xavier:mesh-workspace-query:v1\0".to_vec();
+    message.extend_from_slice(token_id.as_bytes());
+    message.extend_from_slice(&Sha256::digest(body));
+    message.extend_from_slice(&timestamp.to_be_bytes());
+    message
+}
+
+fn grant_allows(
+    grant: &WorkspaceQueryGrant,
+    path: &str,
+    clearance: ClearanceLevel,
+    metadata: &serde_json::Value,
+) -> bool {
+    let path = path.trim_end_matches('/');
+    let namespace_allowed = grant.namespaces.as_ref().is_none_or(|namespaces| {
+        namespaces.iter().any(|namespace| {
+            let namespace = namespace.trim_end_matches('/');
+            path == namespace
+                || path
+                    .strip_prefix(namespace)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+    });
+    let clearance = clearance.max(xavier::security::clearance::level_from_metadata(metadata));
+    namespace_allowed && xavier::security::clearance::can_access(grant.clearance, clearance)
+}
+
+fn registered_query_key(node: &NodeId) -> Option<Vec<u8>> {
+    let key_matches = |key: &str| {
+        let key = xavier::crypto::hex_decode(key).ok()?;
+        (key.len() == 32 && NodeId::from_public_key_bytes(&key) == *node).then_some(key)
+    };
+    PeerRegistry::load()
+        .ok()
+        .and_then(|registry| key_matches(&registry.get_peer(node)?.public_key_hex))
+        .or_else(|| key_matches(&MeshAcl::load().ok()?.get_entry(node)?.public_key_hex))
+}
+
+pub(crate) fn signed_workspace_query(
+    peer: &PeerInfo,
+    identity: &NodeIdentity,
+    request: &QueryWorkspaceRequest,
+) -> Option<reqwest::RequestBuilder> {
+    xavier::adapters::inbound::http::handlers::sync::validate_peer_url(&peer.endpoint_url).ok()?;
+    let token: serde_json::Value =
+        serde_json::from_slice(&xavier::crypto::base64_decode(&request.token)?).ok()?;
+    let claims = token.get("payload")?.as_str()?;
+    let signature = xavier::crypto::hex_decode(token.get("signature")?.as_str()?).ok()?;
+    let claims_json: serde_json::Value = serde_json::from_str(claims).ok()?;
+    let key = xavier::crypto::hex_decode(claims_json.get("public_key_hex")?.as_str()?).ok()?;
+    if peer.node_id == identity.node_id
+        || NodeId::from_public_key_bytes(&key) != peer.node_id
+        || claims_json.get("grantee_node_id")?.as_str()? != identity.node_id.as_str()
+        || !NodeIdentity::verify(&key, claims.as_bytes(), &signature)
+    {
+        return None;
+    }
+    let token_id = claims_json.get("token_id")?.as_str()?;
+    let body = serde_json::to_vec(request).ok()?;
+    let timestamp = jiff::Timestamp::now().as_second();
+    let signature = identity.sign(&workspace_query_proof(token_id, &body, timestamp));
+    let url = format!("{}/v1/mesh/workspaces/query", peer.endpoint_url);
+    Some(
+        WORKSPACE_QUERY_CLIENT
+            .as_ref()?
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(QUERY_TIMESTAMP_HEADER, timestamp.to_string())
+            .header(
+                QUERY_SIGNATURE_HEADER,
+                xavier::crypto::hex_encode(signature),
+            )
+            .body(body),
+    )
 }
 
 /// Share workspace handler.
@@ -683,6 +804,27 @@ pub async fn share_workspace_handler(
         }
     };
 
+    let grantee = NodeId::parse(&payload.grantee_node_id)
+        .ok()
+        .filter(|node| registered_query_key(node).is_some());
+    let allowed_federation: Result<Vec<_>, _> = payload
+        .allowed_federation
+        .iter()
+        .map(|node| NodeId::parse(node))
+        .collect();
+    let (Some(grantee_node_id), Ok(allowed_federation)) = (grantee, allowed_federation) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": "Invalid workspace grant peers" }),
+        );
+    };
+    let grant = WorkspaceQueryGrant {
+        grantee_node_id,
+        namespaces: payload.namespaces,
+        clearance: payload.clearance.unwrap_or(ClearanceLevel::Unclassified),
+        allowed_federation,
+    };
+
     let port = std::env::var("XAVIER_PORT").unwrap_or_else(|_| "8006".to_string());
     let endpoint = format!("http://localhost:{}", port);
 
@@ -695,8 +837,9 @@ pub async fn share_workspace_handler(
         "endpoint": endpoint,
         "public_key_hex": xavier::crypto::hex_encode(&identity.public_key),
         "workspace_id": payload.workspace_id,
-        "namespaces": payload.namespaces,
-        "clearance": payload.clearance.unwrap_or(ClearanceLevel::Unclassified),
+        "namespaces": grant.namespaces,
+        "clearance": grant.clearance,
+        "grantee_node_id": grant.grantee_node_id.as_str(),
         "expires_at": expires_at,
     });
 
@@ -736,6 +879,7 @@ pub async fn share_workspace_handler(
         workspace_id: payload.workspace_id.clone(),
         expires_at: expires_at as u64,
         token: token.clone(),
+        grant: Some(grant),
     };
     if let Err(e) = xavier::mesh::DataConsentManager::register_active_consent(consent_entry) {
         return (
@@ -953,6 +1097,26 @@ pub async fn join_workspace_handler(
         );
     }
 
+    let local_identity = match NodeIdentity::load_or_create() {
+        Ok(identity) => identity,
+        Err(e) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error": e.to_string() }),
+            );
+        }
+    };
+    if inner_payload
+        .get("grantee_node_id")
+        .and_then(|v| v.as_str())
+        != Some(local_identity.node_id.as_str())
+    {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "error": "Workspace grant is not bound to this node" }),
+        );
+    }
+
     let mut registry = match PeerRegistry::load() {
         Ok(r) => r,
         Err(e) => {
@@ -1038,8 +1202,15 @@ pub async fn join_workspace_handler(
 /// Query workspace handler.
 pub async fn query_workspace_handler(
     State(state): State<CliState>,
-    Json(payload): Json<QueryWorkspaceRequest>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> impl IntoResponse {
+    let Ok(payload) = serde_json::from_slice::<QueryWorkspaceRequest>(&body) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": "Invalid workspace query" }),
+        );
+    };
     let decoded_bytes = match xavier::crypto::base64_decode(&payload.token) {
         Some(b) => b,
         None => {
@@ -1156,95 +1327,83 @@ pub async fn query_workspace_handler(
         );
     }
 
-    // Verify the token was signed by this host's local identity or an explicitly registered trusted peer key.
-    // (In join_workspace_handler, we are joining a remote host's workspace, so we only verify self-consistency above.)
-
-    // Determine token_id or use fallback hash of payload_str
-    let token_id = inner_payload
-        .get("token_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            use sha2::{Digest, Sha256};
-            let mut hasher = Sha256::new();
-            hasher.update(payload_str.as_bytes());
-            format!(
-                "hash-{}",
-                &xavier::crypto::hex_encode(hasher.finalize())[..16]
-            )
-        });
-
-    match xavier::mesh::DataConsentManager::is_token_revoked(&token_id) {
-        Ok(true) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Token has been revoked" })),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Revocation check failed: {}", e) })),
-            )
-                .into_response();
-        }
-        _ => {}
-    }
-
-    let sender_node_id = expected_node_id.as_str().to_string();
-
-    // Verify the token was signed by this host's local identity or an explicitly registered trusted peer key.
-    let local_identity = match xavier::mesh::NodeIdentity::load_or_create() {
-        Ok(id) => id,
+    let unauthorized = || {
+        json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "error": "Invalid workspace query grant or proof" }),
+        )
+    };
+    let local_identity = match NodeIdentity::load_or_create() {
+        Ok(identity) => identity,
         Err(e) => {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 serde_json::json!({ "error": format!("Failed to load local identity: {}", e) }),
-            );
-        }
-    };
-    let is_local_issuer = public_key_bytes == local_identity.public_key;
-    let is_trusted_acl_issuer = xavier::mesh::MeshAcl::load()
-        .ok()
-        .and_then(|acl| acl.get_entry(&expected_node_id).cloned())
-        .is_some_and(|entry| {
-            !entry.public_key_hex.is_empty() && entry.public_key_hex == public_key_hex
-        });
-    let is_trusted_peer_issuer = xavier::mesh::PeerRegistry::load()
-        .ok()
-        .and_then(|reg| reg.get_peer(&expected_node_id).cloned())
-        .is_some_and(|peer| {
-            !peer.public_key_hex.is_empty() && peer.public_key_hex == public_key_hex
-        });
-    if !is_local_issuer && !is_trusted_acl_issuer && !is_trusted_peer_issuer {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            serde_json::json!({ "error": "Untrusted capability token issuer" }),
-        );
-    }
-
-    let workspace_id = match inner_payload.get("workspace_id").and_then(|v| v.as_str()) {
-        Some(s) => s.to_string(),
-        None => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                serde_json::json!({ "error": "Missing workspace_id in token payload" }),
             )
         }
     };
+    if public_key_bytes != local_identity.public_key {
+        return unauthorized();
+    }
 
-    let expires_at = inner_payload
+    let Some(token_id) = inner_payload.get("token_id").and_then(|v| v.as_str()) else {
+        return unauthorized();
+    };
+    let now = jiff::Timestamp::now().as_second();
+    if inner_payload
         .get("expires_at")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let now = jiff::Timestamp::now().as_second() as u64;
-    if expires_at < now {
+        .and_then(serde_json::Value::as_i64)
+        .is_none_or(|expires_at| expires_at < now)
+    {
+        return unauthorized();
+    }
+    let consent = match xavier::mesh::DataConsentManager::list_active_consents() {
+        Ok(consents) => consents
+            .into_iter()
+            .find(|consent| consent.token_id == token_id),
+        Err(e) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error": format!("Failed to load workspace grants: {}", e) }),
+            )
+        }
+    };
+    let Some(consent) = consent else {
+        return unauthorized();
+    };
+    let Some(grant) = consent.grant else {
+        return unauthorized();
+    };
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let proof_valid = || {
+        let grantee = inner_payload.get("grantee_node_id")?.as_str()?;
+        let timestamp: i64 = header(QUERY_TIMESTAMP_HEADER)?.parse().ok()?;
+        if grantee != grant.grantee_node_id.as_str()
+            || timestamp.abs_diff(now) > QUERY_WINDOW_SECONDS
+        {
+            return Some(false);
+        }
+        let signature = xavier::crypto::hex_decode(header(QUERY_SIGNATURE_HEADER)?).ok()?;
+        let key = registered_query_key(&grant.grantee_node_id)?;
+        Some(NodeIdentity::verify(
+            &key,
+            &workspace_query_proof(token_id, &body, timestamp),
+            &signature,
+        ))
+    };
+    let Some(request_id) = payload.request_id else {
+        return unauthorized();
+    };
+    if proof_valid() != Some(true) {
+        return unauthorized();
+    }
+    if !claim_workspace_query(request_id) {
         return json_response(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({ "error": "Token has expired" }),
+            StatusCode::CONFLICT,
+            serde_json::json!({ "error": "Duplicate workspace query" }),
         );
     }
+    let workspace_id = consent.workspace_id;
 
     // Security check on query input
     let sec_result: xavier::ports::inbound::input_security_port::SecureInputResult = state
@@ -1285,52 +1444,14 @@ pub async fn query_workspace_handler(
         }
     };
 
-    let allowed_namespaces: Option<Vec<String>> = inner_payload
-        .get("namespaces")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-
-    let token_clearance: ClearanceLevel = inner_payload
-        .get("clearance")
-        .and_then(|v| {
-            v.as_str()
-                .map(ClearanceLevel::parse)
-                .or_else(|| serde_json::from_value(v.clone()).ok())
-        })
-        .unwrap_or(ClearanceLevel::Unclassified);
-
-    let filtered_memories: Vec<&xavier::memory::store::MemoryRecord> = durable_state
+    let filtered_memories: Vec<_> = durable_state
         .memories
         .iter()
-        .filter(|r| {
-            let ns_ok = if let Some(ref namespaces) = allowed_namespaces {
-                namespaces.iter().any(|pattern| {
-                    let record_clean = r.path.trim_end_matches('/');
-                    let pattern_clean = pattern.trim_end_matches('/');
-                    if record_clean == pattern_clean {
-                        true
-                    } else {
-                        let prefix = format!("{}/", pattern_clean);
-                        record_clean.starts_with(&prefix)
-                    }
-                })
-            } else {
-                true
-            };
-            let record_clearance =
-                r.clearance
-                    .max(xavier::security::clearance::level_from_metadata(
-                        &r.metadata,
-                    ));
-            ns_ok && xavier::security::clearance::can_access(token_clearance, record_clearance)
-        })
+        .filter(|record| grant_allows(&grant, &record.path, record.clearance, &record.metadata))
+        .map(xavier::memory::store::MemoryRecord::to_document)
         .collect();
 
-    let docs = std::sync::Arc::new(tokio::sync::RwLock::new(
-        filtered_memories
-            .iter()
-            .map(|r: &&xavier::memory::store::MemoryRecord| r.to_document())
-            .collect::<Vec<_>>(),
-    ));
+    let docs = std::sync::Arc::new(tokio::sync::RwLock::new(filtered_memories));
 
     let memory =
         xavier::memory::qmd_memory::QmdMemory::new_with_workspace(docs, workspace_id.clone());
@@ -1349,11 +1470,7 @@ pub async fn query_workspace_handler(
         }
     };
 
-    let local_node_id = if let Ok(identity) = xavier::mesh::NodeIdentity::load_or_create() {
-        identity.node_id.0
-    } else {
-        "local".to_string()
-    };
+    let local_node_id = local_identity.node_id.0.clone();
 
     let mut search_results: Vec<serde_json::Value> = results
         .into_iter()
@@ -1363,6 +1480,7 @@ pub async fn query_workspace_handler(
                 "path": document.path,
                 "content": document.content,
                 "metadata": document.metadata,
+                "clearance": document.clearance,
                 "embedding": document.embedding,
                 "source": format!("remote:{}::{}", local_node_id, workspace_id),
                 "source_node_id": local_node_id.clone(),
@@ -1372,11 +1490,11 @@ pub async fn query_workspace_handler(
         .collect();
 
     let federated = payload.federated.clone().unwrap_or_default();
-    let max_hops = federated.max_hops;
+    let max_hops = federated.max_hops.min(MAX_QUERY_HOPS);
     let propagate_to_mesh = federated.propagate_to_mesh;
     let peer_nodes = federated.peer_nodes.clone();
 
-    if max_hops > 0 {
+    if payload.federated.is_some() && max_hops > 0 && !grant.allowed_federation.is_empty() {
         let next_federated = xavier::memory::schema::FederatedSearchRequest {
             max_hops: max_hops - 1,
             ..federated.clone()
@@ -1386,7 +1504,9 @@ pub async fn query_workspace_handler(
         if let Ok(registry) = xavier::mesh::PeerRegistry::load() {
             let peers = registry.list_peers();
             for peer in peers {
-                if peer.node_id.0 == sender_node_id {
+                if peer.node_id == grant.grantee_node_id
+                    || !grant.allowed_federation.contains(&peer.node_id)
+                {
                     continue;
                 }
 
@@ -1394,37 +1514,25 @@ pub async fn query_workspace_handler(
                     continue;
                 }
 
-                if let Err(msg) = xavier::adapters::inbound::http::handlers::sync::validate_peer_url(
-                    &peer.endpoint_url,
-                ) {
-                    tracing::warn!(
-                        "Skipping federated query to peer {} with unsafe URL: {}",
-                        peer.node_id.0,
-                        msg
-                    );
-                    continue;
-                }
-
                 for peer_ws_id in &peer.shared_workspace_ids {
                     if let Some(peer_token) = peer.shared_workspace_tokens.get(peer_ws_id) {
-                        let client = state.http_client.clone();
-                        let url = format!("{}/v1/mesh/workspaces/query", peer.endpoint_url);
-                        let query_payload = serde_json::json!({
-                            "token": peer_token,
-                            "query": payload.query,
-                            "limit": payload.limit.unwrap_or(10),
-                            "federated": next_federated,
-                        });
+                        let outbound = QueryWorkspaceRequest {
+                            token: peer_token.clone(),
+                            request_id: Some(request_id),
+                            query: payload.query.clone(),
+                            limit: payload.limit,
+                            federated: Some(next_federated.clone()),
+                        };
+                        let Some(request) =
+                            signed_workspace_query(peer, &local_identity, &outbound)
+                        else {
+                            continue;
+                        };
 
                         let peer_ws_id = peer_ws_id.clone();
                         let peer_node_id = peer.node_id.0.clone();
                         remote_futures.push(async move {
-                            let res = client
-                                .post(&url)
-                                .json(&query_payload)
-                                .timeout(std::time::Duration::from_secs(5))
-                                .send()
-                                .await;
+                            let res = request.send().await;
 
                             match res {
                                 Ok(resp) => {
@@ -1485,9 +1593,24 @@ pub async fn query_workspace_handler(
         }
 
         let remote_results = futures_util::future::join_all(remote_futures).await;
-        for mut remote_list in remote_results.into_iter().flatten() {
-            search_results.append(&mut remote_list);
-        }
+        search_results.extend(
+            remote_results
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|record| {
+                    let Some(path) = record.get("path").and_then(serde_json::Value::as_str) else {
+                        return false;
+                    };
+                    let Some(clearance) = record
+                        .get("clearance")
+                        .and_then(|value| ClearanceLevel::deserialize(value).ok())
+                    else {
+                        return false;
+                    };
+                    grant_allows(&grant, path, clearance, &record["metadata"])
+                }),
+        );
     }
 
     Json(serde_json::json!({
