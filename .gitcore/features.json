@@ -573,7 +573,11 @@
         "test_dispatcher_with_telegram",
         "test_dispatcher_routing",
         "test_notification_broadcast",
-        "test_create_subscription_payload_deserialization"
+        "test_create_subscription_payload_deserialization",
+        "tests/server_notifications_routes_e2e.rs::notification_list_requires_auth",
+        "tests/server_notifications_routes_e2e.rs::notification_lifecycle_round_trips_through_every_route",
+        "tests/server_notifications_routes_e2e.rs::notification_stream_pushes_notify_events_as_sse",
+        "tests/server_notifications_routes_e2e.rs::notification_subscriptions_create_list_and_delete"
       ],
       "req_ids": [
         "REQ-013"
@@ -719,7 +723,14 @@
       "tests": [
         "test_get_health_status_ok",
         "test_get_health_status_degraded",
-        "test_get_health_status_empty_alerts"
+        "test_get_health_status_empty_alerts",
+        "tests/server_health_routes_e2e.rs::health_route_is_public_and_reports_health_status",
+        "tests/server_health_routes_e2e.rs::healthz_reports_embedder_and_maps_down_to_503",
+        "tests/server_health_routes_e2e.rs::headless_health_is_public_and_names_the_headless_service",
+        "tests/server_health_routes_e2e.rs::health_history_requires_auth_and_returns_entries_envelope",
+        "tests/server_health_routes_e2e.rs::cloud_health_requires_auth_and_reports_unconfigured_backends",
+        "tests/server_system_usage_e2e.rs::system_health_requires_auth_and_reports_headless_service",
+        "tests/server_system_usage_e2e.rs::system_info_requires_auth_and_reports_host_facts"
       ],
       "req_ids": [
         "REQ-015"
@@ -997,8 +1008,9 @@
       "notes": "Code-graph plugin registry and execution engines are fully active. Verified with live python parsers and native runtime modules. Real operational progress: ~70%.",
       "implemented_in": "code-graph/src/plugin/, code-graph/fixtures/xavier-plugins/, plugins/parser-python/",
       "tests": [
-        "plugin::manager::tests::default_registry_loads_fixture_index",
-        "plugin::manager::tests::chain_prefers_installed_plugin_for_a_language"
+        "test_registry_find_codegraph",
+        "tests/server_plugins_routes_e2e.rs::plugins_health_requires_auth_and_reports_an_empty_registry",
+        "tests/server_plugins_routes_e2e.rs::plugins_sync_requires_write_rights_and_validates_direction"
       ],
       "req_ids": [
         "REQ-011"
@@ -1738,7 +1750,8 @@
         "tests/ready_gate_startup.rs::health_answers_within_one_second_while_init_is_slow",
         "tests/ready_gate_startup.rs::protected_route_answers_503_without_hanging_while_starting",
         "tests/ready_gate_startup.rs::ready_turns_200_once_the_gate_opens",
-        "tests/ready_gate_startup.rs::graceful_shutdown_ends_serving_while_still_starting"
+        "tests/ready_gate_startup.rs::graceful_shutdown_ends_serving_while_still_starting",
+        "tests/server_health_routes_e2e.rs::readiness_routes_answer_ok_for_a_healthy_store_and_graph"
       ],
       "user_stories": [],
       "notes": "promoted planned->beta by ledger promoter on ad7d3dc96f2fb6cb91c6bc419b915616f599ad9a (2026-10-30)\nprogress 100: verified 2026-11-01 by tests server::http::ready_gate::tests::health_reports_starting_with_200_while_closed, server::http::ready_gate::tests::ready_reports_starting_with_503_while_closed, server::http::ready_gate::tests::other_routes_return_503_with_retry_after_while_closed, server::http::ready_gate::tests::requests_pass_through_once_open, tests/ready_gate_startup.rs::health_answers_within_one_second_while_init_is_slow, tests/ready_gate_startup.rs::protected_route_answers_503_without_hanging_while_starting, tests/ready_gate_startup.rs::ready_turns_200_once_the_gate_opens, tests/ready_gate_startup.rs::graceful_shutdown_ends_serving_while_still_starting",
@@ -4088,7 +4101,10 @@
         "tests/health_truth_e2e.rs::unmeasured_subsystems_report_unknown_or_degraded_not_healthy",
         "embedding_coverage_unmeasured_store_is_unknown",
         "degraded_reasons_distinguishes_host_pressure_from_subsystem_failure",
-        "degraded_reasons_empty_when_status_healthy"
+        "degraded_reasons_empty_when_status_healthy",
+        "tests/server_health_routes_e2e.rs::health_route_is_public_and_reports_health_status",
+        "tests/server_health_routes_e2e.rs::healthz_reports_embedder_and_maps_down_to_503",
+        "tests/server_health_routes_e2e.rs::system_alerts_requires_auth_and_returns_alert_list"
       ],
       "req_ids": [
         "REQ-066"
