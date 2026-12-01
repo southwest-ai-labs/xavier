@@ -32,14 +32,14 @@ regexes = [
 id = "xavier-token-placeholder"
 description = "Xavier token placeholder in .env.example"
 regex = '''XAVIER_TOKEN=replace-with-a-long-random-token'''
-secretGroup = 1
+secretGroup = 0
 allowlist = { paths = ['''\.env\.example$'''] }
 
 [[rules]]
 id = "swal-dev-email"
 description = "SWAL dev emails (public identity, but block accidental real creds)"
 regex = '''[a-zA-Z0-9._%+-]+@swal\.dev'''
-secretGroup = 1
+secretGroup = 0
 allowlist = { paths = ['''Cargo\.toml$'''] }
 
 [[rules]]
