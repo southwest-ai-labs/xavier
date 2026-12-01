@@ -20,6 +20,7 @@ vi.mock("../src/theme", () => ({
 }));
 
 import "@testing-library/jest-dom";
+import pkg from "../package.json";
 
 // Global define for Vitest environment
-(globalThis as any).__APP_VERSION__ = "0.10.0";
+(globalThis as any).__APP_VERSION__ = pkg.version;
