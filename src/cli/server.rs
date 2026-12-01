@@ -162,8 +162,37 @@ pub async fn security_headers_middleware(
         HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
+    let is_html = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"));
+    if is_html {
+        headers.insert(
+            HeaderName::from_static("content-security-policy"),
+            HeaderValue::from_static(PANEL_CONTENT_SECURITY_POLICY),
+        );
+        headers.insert(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static(PANEL_PERMISSIONS_POLICY),
+        );
+    }
     response
 }
+
+/// CSP for the panel HTML. Scripts are limited to the panel's own bundle (the
+/// same policy the desktop shell enforces); outbound connections stay open to
+/// https/wss and loopback because the panel talks to user-configured nodes.
+const PANEL_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
+script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; \
+connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*; \
+object-src 'none'; base-uri 'none'; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; form-action 'self'";
+
+/// Browser features the panel may use: microphone/camera for mesh voice
+/// calls and WebAuthn; nothing else.
+const PANEL_PERMISSIONS_POLICY: &str = "camera=(self), microphone=(self), \
+geolocation=(), usb=(), serial=(), payment=(), \
+publickey-credentials-get=(self), publickey-credentials-create=(self)";
 
 /// Handler to list lab segments with clearance levels (WAVE-22.02)
 pub async fn list_segments_handler() -> axum::response::Response {
@@ -4317,5 +4346,46 @@ mod v1_route_scope_tests {
         let expected = cfg!(feature = "v1-deferred-routes");
         assert_eq!(mounted(deferred_marketplace_identity_routes()), expected);
         assert_eq!(mounted(deferred_mesh_federation_routes()), expected);
+    }
+}
+
+#[cfg(test)]
+mod security_headers_tests {
+    use axum::{body::Body, http::Request, routing::get, Router};
+    use tower::ServiceExt;
+
+    async fn headers_for(app: Router) -> axum::http::HeaderMap {
+        app.layer(axum::middleware::from_fn(
+            super::security_headers_middleware,
+        ))
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .headers()
+        .clone()
+    }
+
+    #[tokio::test]
+    async fn security_headers_add_csp_to_html_only() {
+        let html = headers_for(
+            Router::new().route("/", get(|| async { axum::response::Html("<html></html>") })),
+        )
+        .await;
+        let csp = html
+            .get("content-security-policy")
+            .expect("CSP on HTML")
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(html.get("permissions-policy").is_some());
+
+        let json = headers_for(Router::new().route(
+            "/",
+            get(|| async { axum::Json(serde_json::json!({"ok": true})) }),
+        ))
+        .await;
+        assert!(json.get("content-security-policy").is_none());
+        assert!(json.get("x-content-type-options").is_some());
     }
 }
