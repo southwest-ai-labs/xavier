@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 pub async fn handle_backup_command(cmd: BackupCommand) -> Result<()> {
     match cmd {
         BackupCommand::Create { out, json } => handle_backup_create(out, json).await,
-        BackupCommand::Restore { from } => handle_backup_restore(from).await,
+        BackupCommand::Restore { from, force } => handle_backup_restore(from, force).await,
     }
 }
 
@@ -408,14 +408,61 @@ fn reserve_destination(base: &Path, explicit: bool) -> std::io::Result<PathBuf> 
     }
 }
 
-async fn handle_backup_restore(from: PathBuf) -> Result<()> {
+async fn handle_backup_restore(from: PathBuf, force: bool) -> Result<()> {
     let data_dir = XavierSettings::resolve_data_dir();
+    if !force {
+        let port = std::env::var("XAVIER_PORT")
+            .ok()
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(8006);
+        if daemon_listening(port) {
+            anyhow::bail!(
+                "A Xavier daemon is listening on port {port}; stop it before restoring (or pass --force)"
+            );
+        }
+    }
+    let outcome = restore_backup(&from, &data_dir)?;
+    println!("Backup restored successfully from {}", from.display());
+    if let Some(previous) = outcome {
+        println!(
+            "Previous data directory kept for rollback at {}",
+            previous.display()
+        );
+    }
+    Ok(())
+}
 
-    // Validate backup directory
-    if !from.exists() || !from.is_dir() {
+fn daemon_listening(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+}
+
+/// A manifest path must stay inside the directory it is joined to.
+fn validated_relative_path(raw: &str) -> Result<PathBuf> {
+    use std::path::Component;
+    let path = Path::new(raw);
+    if raw.is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
+        anyhow::bail!("Corrupted backup: invalid file path in manifest: {raw}");
+    }
+    Ok(path.to_path_buf())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+/// Restores `from` into `data_dir` through a sibling staging directory.
+///
+/// Nothing under `data_dir` is touched until every file is validated and
+/// copied. The previous directory is renamed, never deleted, and its new
+/// location is returned for rollback.
+fn restore_backup(from: &Path, data_dir: &Path) -> Result<Option<PathBuf>> {
+    if !from.is_dir() {
         anyhow::bail!("Backup directory does not exist: {}", from.display());
     }
-
     let manifest_path = from.join("manifest.json");
     if !manifest_path.exists() {
         anyhow::bail!(
@@ -423,13 +470,10 @@ async fn handle_backup_restore(from: PathBuf) -> Result<()> {
             from.display()
         );
     }
-
-    // Read manifest to ensure it is valid json
     let manifest_content = fs::read_to_string(&manifest_path)
         .map_err(|e| anyhow::anyhow!("Failed to read manifest.json: {}", e))?;
     let manifest: serde_json::Value = serde_json::from_str(&manifest_content)
         .map_err(|e| anyhow::anyhow!("Corrupted backup: invalid manifest.json: {}", e))?;
-
     let files = manifest
         .get("files")
         .and_then(|f| f.as_array())
@@ -437,116 +481,237 @@ async fn handle_backup_restore(from: PathBuf) -> Result<()> {
             anyhow::anyhow!("Corrupted backup: missing or invalid 'files' array in manifest")
         })?;
 
-    // Validate files against manifest
+    let mut entries = Vec::with_capacity(files.len());
     for file_entry in files {
-        let rel_path_str = file_entry
+        let raw = file_entry
             .get("path")
             .and_then(|p| p.as_str())
             .ok_or_else(|| {
                 anyhow::anyhow!("Corrupted backup: missing or invalid file path in manifest")
             })?;
-
-        let expected_hash = file_entry
+        let rel = validated_relative_path(raw)?;
+        let expected = file_entry
             .get("sha256")
             .and_then(|h| h.as_str())
             .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Corrupted backup: missing or invalid sha256 for {}",
-                    rel_path_str
-                )
-            })?;
+                anyhow::anyhow!("Corrupted backup: missing or invalid sha256 for {raw}")
+            })?
+            .to_string();
+        entries.push((rel, expected));
+    }
 
-        let backup_file_path = from.join(rel_path_str);
-        if !backup_file_path.exists() {
+    for (rel, expected) in &entries {
+        let source = from.join(rel);
+        if !source.exists() {
             anyhow::bail!(
                 "Corrupted backup: file {} listed in manifest but missing from backup",
-                rel_path_str
+                rel.display()
             );
         }
-
-        if backup_file_path.is_file() {
-            let file_content = fs::read(&backup_file_path).map_err(|e| {
-                anyhow::anyhow!("Failed to read backup file {}: {}", rel_path_str, e)
+        if source.is_file() {
+            let content = fs::read(&source).map_err(|e| {
+                anyhow::anyhow!("Failed to read backup file {}: {}", rel.display(), e)
             })?;
-
-            let mut hasher = Sha256::new();
-            hasher.update(&file_content);
-            let actual_hash = hasher
-                .finalize()
-                .iter()
-                .map(|b| format!("{:02x}", b))
-                .collect::<String>();
-
-            if actual_hash != expected_hash {
+            let actual = sha256_hex(&content);
+            if &actual != expected {
                 anyhow::bail!(
                     "Corrupted backup: hash mismatch for {}. Expected {}, got {}",
-                    rel_path_str,
-                    expected_hash,
-                    actual_hash
+                    rel.display(),
+                    expected,
+                    actual
                 );
             }
         }
     }
 
-    // Wipe current state
-    if data_dir.exists() {
-        let read_dir = fs::read_dir(&data_dir)
-            .map_err(|e| anyhow::anyhow!("Failed to read data directory: {}", e))?;
+    let parent = data_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Data directory has no parent: {}", data_dir.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| anyhow::anyhow!("Failed to create {}: {}", parent.display(), e))?;
+    let name = data_dir
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("Invalid data directory: {}", data_dir.display()))?
+        .to_string_lossy()
+        .into_owned();
+    let id = ulid::Ulid::new();
+    let staging = parent.join(format!("{name}.restore-{id}"));
+    fs::create_dir(&staging).map_err(|e| {
+        anyhow::anyhow!("Failed to create staging dir {}: {}", staging.display(), e)
+    })?;
 
-        for entry in read_dir {
-            let entry =
-                entry.map_err(|e| anyhow::anyhow!("Failed to read directory entry: {}", e))?;
-            let path = entry.path();
-
-            if path.is_file() {
-                fs::remove_file(&path).map_err(|e| {
-                    anyhow::anyhow!("Failed to remove file {}: {}", path.display(), e)
-                })?;
-            } else if path.is_dir() {
-                if let Err(e) = fs::remove_dir_all(&path) {
-                    anyhow::bail!("Failed to remove directory {}: {}", path.display(), e);
-                }
+    let staged = (|| -> Result<()> {
+        for (rel, expected) in &entries {
+            let source = from.join(rel);
+            if !source.is_file() {
+                continue;
             }
-        }
-    } else {
-        fs::create_dir_all(&data_dir)
-            .map_err(|e| anyhow::anyhow!("Failed to create data dir: {}", e))?;
-    }
-
-    // Restore files
-    for file_entry in files {
-        let rel_path_str = file_entry.get("path").unwrap().as_str().unwrap();
-        let backup_file_path = from.join(rel_path_str);
-        let dest_path = data_dir.join(rel_path_str);
-
-        if let Some(parent) = dest_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                anyhow::anyhow!("Failed to create directory {}: {}", parent.display(), e)
-            })?;
-        }
-
-        // Just copy files back.
-        if backup_file_path.is_file() {
-            fs::copy(&backup_file_path, &dest_path).map_err(|e| {
+            let dest = staging.join(rel);
+            if let Some(dir) = dest.parent() {
+                fs::create_dir_all(dir).map_err(|e| {
+                    anyhow::anyhow!("Failed to create directory {}: {}", dir.display(), e)
+                })?;
+            }
+            fs::copy(&source, &dest).map_err(|e| {
                 anyhow::anyhow!(
                     "Failed to copy file {} to {}: {}",
-                    backup_file_path.display(),
-                    dest_path.display(),
+                    source.display(),
+                    dest.display(),
                     e
                 )
             })?;
+            let copied = fs::read(&dest)
+                .map_err(|e| anyhow::anyhow!("Failed to verify {}: {}", dest.display(), e))?;
+            if &sha256_hex(&copied) != expected {
+                anyhow::bail!("Restored copy of {} does not match its hash", rel.display());
+            }
         }
+        Ok(())
+    })();
+    if let Err(e) = staged {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
     }
 
-    // Copy manifest as well for completeness if we want, or not. The task just says "wipe state -> xavier backup restore"
-
-    println!("Backup restored successfully from {}", from.display());
-    Ok(())
+    let previous = if data_dir.exists() {
+        let previous = parent.join(format!("{name}.pre-restore-{id}"));
+        fs::rename(data_dir, &previous).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to move {} aside (staged restore kept at {}): {}",
+                data_dir.display(),
+                staging.display(),
+                e
+            )
+        })?;
+        Some(previous)
+    } else {
+        None
+    };
+    if let Err(e) = fs::rename(&staging, data_dir) {
+        if let Some(prev) = &previous {
+            let _ = fs::rename(prev, data_dir);
+        }
+        anyhow::bail!(
+            "Failed to move the restored data into place (staged restore kept at {}): {}",
+            staging.display(),
+            e
+        );
+    }
+    Ok(previous)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_backup(dir: &Path, files: &[(&str, &[u8])], manifest_paths: &[&str]) {
+        fs::create_dir_all(dir).unwrap();
+        let mut entries = Vec::new();
+        for (path, content) in files {
+            let target = dir.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(&target, content).unwrap();
+        }
+        for path in manifest_paths {
+            let content = files
+                .iter()
+                .find(|(p, _)| p == path)
+                .map(|(_, c)| *c)
+                .unwrap_or(b"");
+            entries.push(json!({"path": path, "sha256": sha256_hex(content)}));
+        }
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string(&json!({"files": entries})).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn seeded_data_dir(root: &Path) -> PathBuf {
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("keep.txt"), "original").unwrap();
+        data
+    }
+
+    #[test]
+    fn restore_rejects_parent_traversal_without_touching_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = seeded_data_dir(temp.path());
+        let backup = temp.path().join("backup");
+        write_backup(&backup, &[("ok.txt", b"x")], &["ok.txt", "../evil"]);
+        // The traversal target exists and matches its hash, so only path
+        // validation can stop it.
+        fs::write(temp.path().join("evil"), b"").unwrap();
+        assert!(restore_backup(&backup, &data).is_err());
+        assert_eq!(
+            fs::read_to_string(data.join("keep.txt")).unwrap(),
+            "original"
+        );
+        assert!(!data.join("ok.txt").exists());
+    }
+
+    #[test]
+    fn restore_rejects_absolute_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = seeded_data_dir(temp.path());
+        let backup = temp.path().join("backup");
+        write_backup(&backup, &[], &["/etc/x"]);
+        assert!(restore_backup(&backup, &data).is_err());
+        assert_eq!(
+            fs::read_to_string(data.join("keep.txt")).unwrap(),
+            "original"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_failure_keeps_original_data_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = seeded_data_dir(temp.path());
+        let backup = temp.path().join("backup");
+        write_backup(
+            &backup,
+            &[("a.txt", b"a"), ("b.txt", b"b")],
+            &["a.txt", "b.txt"],
+        );
+        let unreadable = backup.join("b.txt");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable_as_owner = fs::read(&unreadable).is_ok();
+        let result = restore_backup(&backup, &data);
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600)).unwrap();
+        if !readable_as_owner {
+            assert!(result.is_err());
+        }
+        if result.is_err() {
+            assert_eq!(
+                fs::read_to_string(data.join("keep.txt")).unwrap(),
+                "original"
+            );
+            let leftovers: Vec<_> = fs::read_dir(temp.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains(".restore-"))
+                .collect();
+            assert!(leftovers.is_empty(), "staging dir must be cleaned up");
+        }
+    }
+
+    #[test]
+    fn restore_swaps_in_backup_and_keeps_previous_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = seeded_data_dir(temp.path());
+        let backup = data.join("backups").join("snap");
+        write_backup(&backup, &[("db/x.sqlite3", b"payload")], &["db/x.sqlite3"]);
+        let previous = restore_backup(&backup, &data).unwrap().unwrap();
+        assert_eq!(fs::read(data.join("db/x.sqlite3")).unwrap(), b"payload");
+        assert!(!data.join("keep.txt").exists());
+        assert_eq!(
+            fs::read_to_string(previous.join("keep.txt")).unwrap(),
+            "original"
+        );
+    }
 
     #[test]
     fn default_destinations_are_exclusive() {
