@@ -2005,17 +2005,17 @@ pub async fn memory_query_handler(
         payload.query, limit
     );
 
-    let local_node_id = if let Ok(identity) = xavier::mesh::NodeIdentity::load_or_create() {
-        identity.node_id.0
-    } else {
-        "local".to_string()
-    };
+    let local_identity = xavier::mesh::NodeIdentity::load_or_create().ok();
+    let local_node_id = local_identity.as_ref().map_or_else(
+        || "local".to_string(),
+        |identity| identity.node_id.0.clone(),
+    );
 
     let federated = payload.federated.clone().unwrap_or_default();
     let local_dbs = federated.local_dbs.clone();
     let peer_nodes = federated.peer_nodes.clone();
     let propagate_to_mesh = federated.propagate_to_mesh;
-    let max_hops = federated.max_hops;
+    let max_hops = federated.max_hops.min(super::mesh::MAX_QUERY_HOPS);
 
     // 1. Local workspace search future
     let local_query = payload.query.clone();
@@ -2063,7 +2063,9 @@ pub async fn memory_query_handler(
             ..federated.clone()
         };
 
-        if let Ok(registry) = xavier::mesh::PeerRegistry::load() {
+        if let (Some(identity), Ok(registry)) =
+            (&local_identity, xavier::mesh::PeerRegistry::load())
+        {
             let peers = registry.list_peers();
 
             for peer in peers {
@@ -2073,24 +2075,23 @@ pub async fn memory_query_handler(
 
                 for ws_id in &peer.shared_workspace_ids {
                     if let Some(token) = peer.shared_workspace_tokens.get(ws_id) {
-                        let client = state.http_client.clone();
-                        let url = format!("{}/v1/mesh/workspaces/query", peer.endpoint_url);
-                        let query_payload = serde_json::json!({
-                            "token": token,
-                            "query": payload.query,
-                            "limit": limit,
-                            "federated": next_federated,
-                        });
+                        let outbound = super::mesh::QueryWorkspaceRequest {
+                            token: token.clone(),
+                            request_id: Some(uuid::Uuid::new_v4()),
+                            query: payload.query.clone(),
+                            limit: Some(limit),
+                            federated: Some(next_federated.clone()),
+                        };
+                        let Some(request) =
+                            super::mesh::signed_workspace_query(peer, identity, &outbound)
+                        else {
+                            continue;
+                        };
 
                         let ws_id = ws_id.clone();
                         let peer_node_id = peer.node_id.0.clone();
                         remote_futures.push(async move {
-                            let res = client
-                                .post(&url)
-                                .json(&query_payload)
-                                .timeout(std::time::Duration::from_secs(5))
-                                .send()
-                                .await;
+                            let res = request.send().await;
 
                             match res {
                                 Ok(resp) => {

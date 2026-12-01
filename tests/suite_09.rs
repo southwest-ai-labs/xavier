@@ -42,6 +42,8 @@ mod regeneration_edge_test;
 #[path = "router_harness_auth.rs"]
 mod router_harness_auth;
 
+#[path = "mesh_query_grant_binding.rs"]
+mod mesh_query_grant_binding;
 #[path = "router_mesh_peers_auth.rs"]
 mod router_mesh_peers_auth;
 
