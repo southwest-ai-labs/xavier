@@ -126,7 +126,9 @@ data-commons = ["post-quantum"]
 post-quantum = ["oqs"]
 cli-interactive = ["ratatui", "crossterm"]
 # All features that are safe to run on host CI (no GUI/Winit issues)
-ci-safe = ["self-manage", "pageindex", "test-utils", "espacio-mesh"]
+ci-safe = ["self-manage", "pageindex", "test-utils", "espacio-mesh", "v1-deferred-routes"]
+# Route groups of features deferred to V1.1 (ADR-052): off in default and release builds.
+v1-deferred-routes = []
 # Tree retrieval (standalone crate); pure Rust, no native libs.
 pageindex = ["dep:xavier-pageindex"]
 pageindex-pdf = ["pageindex", "xavier-pageindex/pdf-outline"]
