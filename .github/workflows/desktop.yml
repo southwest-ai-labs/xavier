@@ -59,9 +59,9 @@ jobs:
         run: pnpm install --no-frozen-lockfile
 
       - name: Build Xavier sidecar
-        # ci-safe = portable release feature set; pageindex-pdfium binds
+        # release-safe = portable release feature set; pageindex-pdfium binds
         # libpdfium at runtime only (no native link dependency).
-        run: cargo build --release --bin xavier --features "ci-safe,pageindex-pdfium"
+        run: cargo build --release --bin xavier --features "release-safe,pageindex-pdfium"
 
       - name: Stage sidecar (Tauri externalBin naming)
         run: |
