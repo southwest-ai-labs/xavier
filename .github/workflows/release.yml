@@ -212,7 +212,7 @@ jobs:
           minisign -V -P RWRBGHxtA7gdtA0Iyo7pJSqKroh5scTi2qrZPJ03GMwt6JWCkE5I+FJd -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
 
       - name: Build provenance attestation
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-checksums: release-assets/SHA256SUMS.txt
 
