@@ -1,7 +1,8 @@
-name: Rust Coverage (tarpaulin)
+name: Rust Coverage
 
-# Report-only tarpaulin run: nightly + manual only (moved off main pushes to free
-# runners for required checks, unblock-1030). Not a required check.
+# Report-only coverage run: nightly + manual only (kept off main pushes to free
+# runners for required checks). Not a required check. Measures the lib unit
+# tests AND every tests/ target (integration + e2e) with cargo-llvm-cov.
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -13,17 +14,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_TARGET_DIR: target
-  TARPAULIN_ENGINE: llvm
 
 jobs:
   rust-coverage:
-    name: cargo-tarpaulin baseline
+    name: cargo-llvm-cov (lib + tests)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Report-only (repo philosophy, cf. pr-gate.yml): the suite itself is proven
-    # green by Parallel Rust Tests. Tarpaulin artifact parsing currently fails on
-    # llvm-profparser skew (nightly llvm-tools vs tarpaulin 0.32 parser:
-    # "consistency check for reading counts failed") — toolchain alignment TBD.
+    timeout-minutes: 120
     continue-on-error: true
     steps:
       - name: Checkout repository
@@ -32,10 +28,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: nightly
-          components: rustfmt, clippy, llvm-tools-preview
+          toolchain: stable
+          components: llvm-tools-preview
 
       - name: Cache cargo registry
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -43,20 +39,36 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-cov-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Install cargo-tarpaulin
+      - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
-          tool: cargo-tarpaulin
+          tool: cargo-llvm-cov
 
-      - name: Run coverage on workspace
-        id: coverage
+      - name: Run tests under coverage
+        id: tests
         continue-on-error: true
-        run: bash scripts/coverage.sh all
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report --package xavier --features ci-safe --lib --tests --no-fail-fast -- --test-threads=1
+
+      - name: Build coverage report
+        if: always()
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov report --package xavier --ignore-filename-regex '(^|/)(tests|benches)/' --json --summary-only --output-path coverage/summary.json
+          cargo llvm-cov report --package xavier --ignore-filename-regex '(^|/)(tests|benches)/' --lcov --output-path coverage/lcov.info
+          jq -r '.data[0].totals | "| lines | \(.lines.percent*100|floor/100)% (\(.lines.covered)/\(.lines.count)) |\n| functions | \(.functions.percent*100|floor/100)% |\n| regions | \(.regions.percent*100|floor/100)% |"' coverage/summary.json > coverage/totals.md
+          {
+            echo "## Rust coverage (lib + tests/, ci-safe)"
+            echo "Tests step outcome: ${{ steps.tests.outcome }}"
+            echo "| metric | value |"
+            echo "|---|---|"
+            cat coverage/totals.md
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage artifact
         if: always()
