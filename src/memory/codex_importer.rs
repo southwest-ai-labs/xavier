@@ -381,6 +381,8 @@ impl CodexImporter {
             path: path.clone(),
             content: full_text.clone(),
             metadata: json!({
+                "provenance": "session_import",
+                "source_tool": "codex",
                 "source_app": "codex",
                 "session_id": session.session_id,
                 "created_at": session.created_at,

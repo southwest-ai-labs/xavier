@@ -360,11 +360,23 @@ pub(crate) fn render_budgeted(
     max_chars: usize,
     max_chars_per_doc: usize,
 ) -> MemoryContext {
+    render_budgeted_with_body(expanded, max_chars, max_chars_per_doc, |_, body, room| {
+        Some(snippet::clip_chars(body, room).to_string())
+    })
+}
+
+pub(crate) fn render_budgeted_with_body(
+    expanded: &[MemoryDocument],
+    max_chars: usize,
+    max_chars_per_doc: usize,
+    render_body: impl Fn(&MemoryDocument, &str, usize) -> Option<String>,
+) -> MemoryContext {
     // Prepare every block (header + body) so the budget can be applied on whole blocks.
     struct Block<'a> {
         record: &'a MemoryDocument,
         header: String,
         body: String,
+        rendered_body: String,
         doc_truncated: bool,
         total_record_chars: usize,
     }
@@ -388,6 +400,8 @@ pub(crate) fn render_budgeted(
                     record.path,
                     record.id.as_deref().unwrap_or("none")
                 ),
+                rendered_body: render_body(record, &body, usize::MAX)
+                    .expect("unlimited context body budget"),
                 body,
                 doc_truncated,
                 total_record_chars,
@@ -399,7 +413,9 @@ pub(crate) fn render_budgeted(
     let full_chars = title_chars
         + blocks
             .iter()
-            .map(|b| b.header.chars().count() + b.body.chars().count() + BLOCK_SEPARATOR_CHARS)
+            .map(|b| {
+                b.header.chars().count() + b.rendered_body.chars().count() + BLOCK_SEPARATOR_CHARS
+            })
             .sum::<usize>();
     let marker_chars = CONTEXT_TRUNCATED_MARKER.chars().count();
     let over_budget = full_chars > max_chars;
@@ -411,7 +427,7 @@ pub(crate) fn render_budgeted(
         context_str.push_str(CONTEXT_TITLE);
         for (i, b) in blocks.iter().enumerate() {
             context_str.push_str(&b.header);
-            context_str.push_str(&b.body);
+            context_str.push_str(&b.rendered_body);
             context_str.push_str("\n\n");
             rendered.push((i, false));
         }
@@ -422,7 +438,7 @@ pub(crate) fn render_budgeted(
             let mut remaining = available - title_chars;
             for (i, b) in blocks.iter().enumerate() {
                 let header_chars = b.header.chars().count();
-                let body_chars = b.body.chars().count();
+                let body_chars = b.rendered_body.chars().count();
                 let min_body = body_chars.min(1);
                 // Never emit a header without at least one body char (when it has one).
                 if header_chars + min_body + BLOCK_SEPARATOR_CHARS > remaining {
@@ -430,8 +446,16 @@ pub(crate) fn render_budgeted(
                 }
                 let room = remaining - header_chars - BLOCK_SEPARATOR_CHARS;
                 let clipped = body_chars > room;
+                let body = if clipped {
+                    let Some(body) = render_body(b.record, &b.body, room) else {
+                        break;
+                    };
+                    body
+                } else {
+                    b.rendered_body.clone()
+                };
                 context_str.push_str(&b.header);
-                context_str.push_str(snippet::clip_chars(&b.body, room));
+                context_str.push_str(&body);
                 context_str.push_str("\n\n");
                 remaining -= header_chars + body_chars.min(room) + BLOCK_SEPARATOR_CHARS;
                 rendered.push((i, clipped));
@@ -474,7 +498,12 @@ pub(crate) fn render_budgeted(
             content: record.content.clone(),
             score: record.score,
             source: "search_filtered".to_string(),
-            snippet: snippet::clip_chars(&record.content, 200).to_string(),
+            snippet: render_body(
+                record,
+                snippet::clip_chars(&record.content, 200),
+                usize::MAX,
+            )
+            .expect("unlimited context snippet budget"),
             kind,
             metadata: meta,
             vector_score: None,

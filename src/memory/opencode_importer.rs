@@ -581,6 +581,8 @@ impl OpenCodeImporter {
             path: path.clone(),
             content: full_text,
             metadata: json!({
+                "provenance": "session_import",
+                "source_tool": "opencode",
                 "source_app": "opencode",
                 "agent_id": "opencode",
                 "session_id": session.session_id,
@@ -650,6 +652,8 @@ impl OpenCodeImporter {
             path: path.clone(),
             content: full_text,
             metadata: json!({
+                "provenance": "session_import",
+                "source_tool": "opencode",
                 "source_app": "opencode",
                 "agent_id": "opencode",
                 "session_id": session.session_id,
