@@ -404,79 +404,50 @@ pub(crate) async fn handle_space_token(
     next.run(with_memory_write_caller(req)).await
 }
 
-/// Maloca read paths that carry personal user content and therefore need a
-/// credential even though the rest of Maloca's GET surface is public.
-/// Aggregate, content-free reads (`challenges/stats`, `challenges/training-gate`)
-/// stay public. Matching is on whole path segments.
-///
-/// The legacy `/maloca/*` ops tree is covered too: support tickets, review
-/// requests, inbox, reward receipts, proposals, votes, decisions,
-/// manager actions and data-node consent carry user/node-attributable content.
-/// Status-style reads (`pack`, `backlog`, `mesh`, `nodes`, `params`,
-/// `feed/status`) stay public. Timeline/commits/beliefs/ws routes are already
-/// behind `auth_middleware` in the main router.
-const MALOCA_PROTECTED_READ_PREFIXES: &[&str] = &[
-    "/v1/maloca/introspection",
-    "/v1/maloca/challenges/list",
-    "/maloca/support",
-    "/v1/maloca/support",
-    "/maloca/reviews",
-    "/maloca/inbox",
-    "/maloca/rewards",
-    "/maloca/proposals",
-    "/maloca/votes",
-    "/maloca/decisions",
-    "/maloca/manager-actions",
-    "/maloca/consent",
+/// Maloca reads are authenticated by default; only the status reads listed in
+/// `MALOCA_PUBLIC_READ_PATHS` are public.
+const MALOCA_PUBLIC_READ_PATHS: &[&str] = &[
+    "pack",
+    "backlog",
+    "mesh",
+    "nodes",
+    "params",
+    "feed/status",
+    "challenges/stats",
+    "challenges/training-gate",
+    "registry",
+    "models/health",
 ];
 
 pub fn maloca_read_requires_auth(path: &str) -> bool {
-    MALOCA_PROTECTED_READ_PREFIXES.iter().any(|p| {
-        path.strip_prefix(p)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    let rest = path
+        .strip_prefix("/v1/maloca/")
+        .or_else(|| path.strip_prefix("/maloca/"));
+    let Some(rest) = rest else {
+        return true;
+    };
+    !MALOCA_PUBLIC_READ_PATHS.iter().any(|public| {
+        rest.strip_prefix(public)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
     })
 }
 
-/// Auth gate for Maloca's mutating endpoints (`/maloca/*`, `/v1/maloca/*`).
+/// Auth gate for Maloca's endpoints (`/maloca/*`, `/v1/maloca/*`).
 ///
-/// Maloca is intentionally public for reads — GET/HEAD requests pass straight
-/// through so the panel and `@swal/maloca-client` dogfood surface keep
-/// working without a token, matching the router's existing design. Every
-/// other verb (POST/PUT/PATCH/DELETE) is routed through the same
-/// [`auth_middleware`] the rest of the API uses, so writes require the root
-/// or API token like everything else. OPTIONS also passes through unchanged
-/// here; CORS preflight is handled by the `CorsLayer` wrapping this
-/// middleware, which short-circuits OPTIONS before it ever reaches us.
-///
-/// Exception: reads that return personal introspection or challenge content
-/// (session turns, insights, votes, challenge text) are NOT public; see
-/// [`maloca_read_requires_auth`]. Those go through [`auth_middleware`] too.
-/// Security policy (fix/maloca-support-auth):
-/// - `/maloca/support` and `/v1/maloca/support` (incidencias internas) require
-///   the same token for ALL verbs — including GET/HEAD — because ticket
-///   contents are internal operational data and must not be readable without
-///   authentication. Both spellings are enforced: the `/v1/maloca/*` tree is
-///   mounted by `v1_maloca_router` and is reachable alongside `/maloca/*`.
-/// - Every other read listed in [`MALOCA_PROTECTED_READ_PREFIXES`] is gated as
-///   well (introspection, reviews, inbox, rewards, proposals, votes, decisions,
-///   manager-actions, consent).
-/// - Every mutating verb (POST/PUT/PATCH/DELETE) on any `/maloca/*` path
-///   always requires auth via [`auth_middleware`].
-/// - OPTIONS passes through unchanged; CORS preflight is handled by the
-///   surrounding `CorsLayer` before it ever reaches this middleware.
+/// Reads are authenticated by default. Only the node/network status reads in
+/// [`MALOCA_PUBLIC_READ_PATHS`] pass without a token (see
+/// [`maloca_read_requires_auth`]); the panel sends its token and prompts for
+/// one on 401. Every mutating verb goes through [`auth_middleware`]. OPTIONS
+/// passes through unchanged; CORS preflight is handled by the `CorsLayer`
+/// wrapping this middleware.
 pub async fn maloca_mutation_auth_middleware(
     state: State<CliState>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    // Reads stay public EXCEPT two gated families, each spelled with and
-    // without the `/v1` prefix because `v1_maloca_router` mounts
-    // `/v1/maloca/*` right next to `/maloca/*`:
-    //   1. support tickets (incidencias internas) — internal operational data;
-    //   2. every prefix in MALOCA_PROTECTED_READ_PREFIXES (introspection and
-    //      other user/node-attributable content).
-    // Everything else that is not a read (POST/PUT/PATCH/DELETE) always needs
-    // the token too, so it falls through to `auth_middleware` below.
+    // Only the status reads in MALOCA_PUBLIC_READ_PATHS stay public (both
+    // `/maloca/*` and `/v1/maloca/*` spellings). Every other read and every
+    // write falls through to `auth_middleware` below.
     // OPTIONS is CORS preflight: it carries no content and must never be
     // turned into a 401 by this gate, on any path.
     let is_read = matches!(*req.method(), Method::GET | Method::HEAD);
@@ -2961,13 +2932,20 @@ name = "demo"
         assert!(maloca_read_requires_auth("/v1/maloca/introspection"));
         assert!(maloca_read_requires_auth("/v1/maloca/introspection/x"));
         assert!(maloca_read_requires_auth("/v1/maloca/challenges/list"));
-        assert!(!maloca_read_requires_auth("/v1/maloca/introspectionx"));
+        assert!(maloca_read_requires_auth("/v1/maloca/introspectionx"));
         assert!(!maloca_read_requires_auth("/v1/maloca/challenges/stats"));
         assert!(!maloca_read_requires_auth("/v1/maloca/registry"));
         assert!(maloca_read_requires_auth("/maloca/consent/node-1"));
         assert!(maloca_read_requires_auth("/maloca/votes"));
-        assert!(!maloca_read_requires_auth("/maloca/votesx"));
+        assert!(maloca_read_requires_auth("/maloca/votesx"));
         assert!(!maloca_read_requires_auth("/maloca/mesh"));
+        assert!(!maloca_read_requires_auth("/maloca/feed/status"));
+        assert!(maloca_read_requires_auth("/maloca/feed"));
+        assert!(maloca_read_requires_auth("/maloca/meshx"));
+        // Unknown and memory-bearing reads need a token by default.
+        assert!(maloca_read_requires_auth("/maloca/new-thing"));
+        assert!(maloca_read_requires_auth("/maloca/beliefs"));
+        assert!(maloca_read_requires_auth("/maloca/timeline"));
     }
 
     const LEGACY_PROTECTED_READS: &[&str] = &[
