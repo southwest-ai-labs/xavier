@@ -48,6 +48,122 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
       expect(data.ok).toBe(false);
     });
 
+    describe("POST /auth/login Turnstile gate", () => {
+      const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+      const UPSTREAM_LOGIN = "https://xaviercloud.swal.network/auth/login";
+      const loginBody = (overrides: Record<string, unknown> = {}) =>
+        JSON.stringify({
+          email: "operator@example.com",
+          password: "correct-horse-battery",
+          totp_code: "123456",
+          ...overrides,
+        });
+      const loginRequest = (body: string) =>
+        new Request("https://xavier.swal.network/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+        });
+
+      // Siteverify answers with `verdict`; every other URL is the upstream and returns 200.
+      const stubFetch = (verdict: boolean) => {
+        const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+          if (String(input) === SITEVERIFY_URL) {
+            return new Response(JSON.stringify({ success: verdict }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ access_token: "jwt" }), { status: 200 });
+        });
+        vi.stubGlobal("fetch", mockFetch);
+        return mockFetch;
+      };
+
+      it("rejects a missing turnstile_token with 403 without calling siteverify or upstream", async () => {
+        const mockFetch = stubFetch(true);
+
+        const response = await onRequest({
+          request: loginRequest(loginBody()),
+          env: { TURNSTILE_SECRET_KEY: "secret", XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+          next: vi.fn(),
+        });
+
+        expect(response.status).toBe(403);
+        const data = await response.json();
+        expect(data.ok).toBe(false);
+        expect(data.error).toContain("CAPTCHA verification failed");
+        expect(mockFetch).not.toHaveBeenCalled();
+      });
+
+      it("fails closed with 403 when no secret is configured outside development", async () => {
+        const mockFetch = stubFetch(true);
+
+        const response = await onRequest({
+          request: loginRequest(loginBody({ turnstile_token: "token_123" })),
+          env: { ENVIRONMENT: "production", XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+          next: vi.fn(),
+        });
+
+        expect(response.status).toBe(403);
+        expect(mockFetch).not.toHaveBeenCalled();
+      });
+
+      it("uses the Cloudflare test secret only in development", async () => {
+        const mockFetch = stubFetch(true);
+
+        const response = await onRequest({
+          request: loginRequest(loginBody({ turnstile_token: "token_dev" })),
+          env: { ENVIRONMENT: "development", XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+          next: vi.fn(),
+        });
+
+        expect(response.status).toBe(200);
+        const verify = mockFetch.mock.calls.find(([u]) => String(u) === SITEVERIFY_URL);
+        expect(verify).toBeDefined();
+        const sent = new URLSearchParams(String((verify![1] as RequestInit).body));
+        expect(sent.get("secret")).toBe("1x0000000000000000000000000000000AA");
+        expect(sent.get("response")).toBe("token_dev");
+      });
+
+      it("returns 403 when siteverify reports success: false and never reaches upstream", async () => {
+        const mockFetch = stubFetch(false);
+
+        const response = await onRequest({
+          request: loginRequest(loginBody({ turnstile_token: "forged" })),
+          env: { TURNSTILE_SECRET_KEY: "secret", XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+          next: vi.fn(),
+        });
+
+        expect(response.status).toBe(403);
+        const data = await response.json();
+        expect(data.error).toContain("CAPTCHA verification failed");
+        const upstreamCalls = mockFetch.mock.calls.filter(([u]) => String(u) === UPSTREAM_LOGIN);
+        expect(upstreamCalls).toHaveLength(0);
+      });
+
+      it("forwards the login upstream with the body intact when siteverify succeeds", async () => {
+        const body = loginBody({ turnstile_token: "good-token" });
+        const mockFetch = stubFetch(true);
+
+        const response = await onRequest({
+          request: loginRequest(body),
+          env: { TURNSTILE_SECRET_KEY: "secret", XAVIER_CLOUD_ENDPOINT: "https://xaviercloud.swal.network" },
+          next: vi.fn(),
+        });
+
+        expect(response.status).toBe(200);
+        const verify = mockFetch.mock.calls.find(([u]) => String(u) === SITEVERIFY_URL);
+        const sent = new URLSearchParams(String((verify![1] as RequestInit).body));
+        expect(sent.get("secret")).toBe("secret");
+        expect(sent.get("response")).toBe("good-token");
+
+        const upstream = mockFetch.mock.calls.find(([u]) => String(u) === UPSTREAM_LOGIN);
+        expect(upstream).toBeDefined();
+        const init = upstream![1] as RequestInit;
+        expect(init.method).toBe("POST");
+        const forwarded = await new Response(init.body as BodyInit).text();
+        expect(forwarded).toBe(body);
+      });
+    });
+
     it("does NOT automatically inject XAVIER_API_TOKEN server-side", async () => {
       const mockFetch = vi.fn().mockResolvedValue(
         new Response(JSON.stringify({ status: "ok" }), { status: 200 }),

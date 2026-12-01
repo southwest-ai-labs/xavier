@@ -103,6 +103,68 @@ function sanitizeCorsResponse(
   });
 }
 
+const TURNSTILE_SITEVERIFY_URL =
+  "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
+/** Routes that must carry a valid Turnstile token in the JSON body (`turnstile_token`). */
+const CAPTCHA_GATED_ROUTES = new Set<string>(["/auth/magic-link", "/auth/login"]);
+
+function captchaFailedResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      error: "CAPTCHA verification failed. Security challenge invalid.",
+    }),
+    {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    },
+  );
+}
+
+/**
+ * Verifies the Turnstile token carried in the JSON body of a gated request.
+ * Returns `null` when the request may continue, or the 403 response to send back.
+ * Fails closed: a missing token, a missing secret outside development, a `success: false`
+ * verdict or any exception (network, malformed body) all yield 403.
+ */
+async function verifyTurnstile(request: Request, env: Env): Promise<Response | null> {
+  try {
+    const cloned = request.clone();
+    const body = (await cloned.json()) as { turnstile_token?: string };
+
+    const turnstileToken = body?.turnstile_token;
+    if (!turnstileToken || typeof turnstileToken !== "string" || turnstileToken.trim() === "") {
+      return captchaFailedResponse();
+    }
+
+    const isDev = env.ENVIRONMENT === "development" || env.NODE_ENV === "development";
+    const secret =
+      env.TURNSTILE_SECRET_KEY || (isDev ? "1x0000000000000000000000000000000AA" : undefined);
+
+    if (!secret) {
+      return captchaFailedResponse();
+    }
+
+    const verifyRes = await fetch(TURNSTILE_SITEVERIFY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        secret,
+        response: turnstileToken,
+        remoteip: request.headers.get("CF-Connecting-IP") || "",
+      }),
+    });
+    const verifyData = (await verifyRes.json()) as { success: boolean };
+    if (!verifyData.success) {
+      return captchaFailedResponse();
+    }
+    return null;
+  } catch {
+    return captchaFailedResponse();
+  }
+}
+
 export const onRequest = async (context: {
   request: Request;
   env: Env;
@@ -118,81 +180,13 @@ export const onRequest = async (context: {
   }
 
   // Security Gate: Cloudflare Turnstile CAPTCHA verification on authentication routes
-  if (url.pathname === "/auth/magic-link" && context.request.method === "POST") {
-    try {
-      const cloned = context.request.clone();
-      const body = (await cloned.json()) as { turnstile_token?: string };
-
-      const turnstileToken = body?.turnstile_token;
-      if (!turnstileToken || typeof turnstileToken !== "string" || turnstileToken.trim() === "") {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "CAPTCHA verification failed. Security challenge invalid.",
-          }),
-          {
-            status: 403,
-            headers: { "Content-Type": "application/json" },
-          },
-        );
-      }
-
-      const isDev =
-        context.env.ENVIRONMENT === "development" ||
-        context.env.NODE_ENV === "development";
-      const secret =
-        context.env.TURNSTILE_SECRET_KEY ||
-        (isDev ? "1x0000000000000000000000000000000AA" : undefined);
-
-      if (!secret) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "CAPTCHA verification failed. Security challenge invalid.",
-          }),
-          {
-            status: 403,
-            headers: { "Content-Type": "application/json" },
-          },
-        );
-      }
-
-      const verifyRes = await fetch(
-        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            secret,
-            response: turnstileToken,
-            remoteip: context.request.headers.get("CF-Connecting-IP") || "",
-          }),
-        },
-      );
-      const verifyData = (await verifyRes.json()) as { success: boolean };
-      if (!verifyData.success) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "CAPTCHA verification failed. Security challenge invalid.",
-          }),
-          {
-            status: 403,
-            headers: { "Content-Type": "application/json" },
-          },
-        );
-      }
-    } catch {
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          error: "CAPTCHA verification failed. Security challenge invalid.",
-        }),
-        {
-          status: 403,
-          headers: { "Content-Type": "application/json" },
-        },
-      );
+  if (
+    context.request.method === "POST" &&
+    CAPTCHA_GATED_ROUTES.has(url.pathname)
+  ) {
+    const denied = await verifyTurnstile(context.request, context.env);
+    if (denied) {
+      return denied;
     }
   }
 
