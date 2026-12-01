@@ -57,6 +57,7 @@ pub struct AutoUpdateService {
     branch: String,
     slot_manager: Option<SlotManager>,
     sentinel: Option<RollbackSentinel>,
+    release_public_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +144,7 @@ impl AutoUpdateService {
             branch,
             slot_manager: None,
             sentinel: None,
+            release_public_key: RELEASE_SIGNING_PUBLIC_KEY.to_string(),
         }
     }
 
@@ -192,6 +194,13 @@ impl AutoUpdateService {
     }
 
     /// Set a custom release URL (e.g. for testing).
+    /// Test-only: trust a different checksum signing key.
+    #[cfg(test)]
+    fn with_release_public_key(mut self, key: impl Into<String>) -> Self {
+        self.release_public_key = key.into();
+        self
+    }
+
     pub fn with_latest_release_url(mut self, url: impl Into<String>) -> Self {
         self.latest_release_url = url.into();
         self
@@ -698,7 +707,23 @@ impl AutoUpdateService {
         }
     }
 
-    /// Apply a GitHub Release update (Modalidad B) with fail-closed SHA-256 verification.
+    async fn download_release_asset(&self, asset: &GitHubReleaseAsset) -> Result<Vec<u8>> {
+        Ok(self
+            .client
+            .get(&asset.browser_download_url)
+            .send()
+            .await
+            .with_context(|| format!("Fail-closed: failed to download '{}'", asset.name))?
+            .error_for_status()
+            .with_context(|| format!("Fail-closed: '{}' returned HTTP error", asset.name))?
+            .bytes()
+            .await
+            .with_context(|| format!("Fail-closed: failed to read '{}'", asset.name))?
+            .to_vec())
+    }
+
+    /// Apply a GitHub Release update (Modalidad B): the signed checksum manifest
+    /// and the archive SHA-256 are both verified, fail-closed.
     ///
     /// Stages and swaps the verified candidate into probation, persisting pending release
     /// metadata so the `"success"` notification and `last_known_sha` are emitted only after
@@ -722,48 +747,22 @@ impl AutoUpdateService {
             )
         })?;
 
-        let (checksum_asset, is_sums_file) = find_checksum_asset(&release.assets, &asset.name)
-            .ok_or_else(|| {
+        let (sums_asset, sig_asset) =
+            find_signed_checksum_assets(&release.assets).ok_or_else(|| {
                 anyhow!(
-                    "Fail-closed: no .sha256 sidecar or SHA256SUMS.txt found for asset '{}'",
-                    asset.name
+                    "Fail-closed: release {} has no signed {} (+ .minisig)",
+                    release.tag_name,
+                    RELEASE_SUMS_ASSET
                 )
             })?;
-
-        let checksum_text = self
-            .client
-            .get(&checksum_asset.browser_download_url)
-            .send()
-            .await
-            .with_context(|| {
-                format!(
-                    "Fail-closed: failed to download checksum asset '{}'",
-                    checksum_asset.name
-                )
-            })?
-            .error_for_status()
-            .with_context(|| {
-                format!(
-                    "Fail-closed: checksum asset '{}' returned HTTP error",
-                    checksum_asset.name
-                )
-            })?
-            .text()
-            .await
-            .context("Fail-closed: failed to read checksum asset body")?;
-
-        let expected_sha256 = if is_sums_file {
-            parse_sha256_for_asset(&checksum_text, &asset.name)?
-        } else {
-            parse_sha256_for_asset(&checksum_text, &asset.name).or_else(|_| {
-                checksum_text
-                    .split_whitespace()
-                    .next()
-                    .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
-                    .map(|s| s.to_ascii_lowercase())
-                    .ok_or_else(|| anyhow!("Fail-closed: invalid .sha256 sidecar format"))
-            })?
-        };
+        let sums_bytes = self.download_release_asset(sums_asset).await?;
+        let signature_bytes = self.download_release_asset(sig_asset).await?;
+        let signature = std::str::from_utf8(&signature_bytes)
+            .map_err(|_| anyhow!("Fail-closed: checksum signature is not UTF-8"))?;
+        verify_signed_checksums(&sums_bytes, signature, &self.release_public_key)?;
+        let sums_text = std::str::from_utf8(&sums_bytes)
+            .map_err(|_| anyhow!("Fail-closed: checksum manifest is not UTF-8"))?;
+        let expected_sha256 = parse_sha256_for_asset(sums_text, &asset.name)?;
 
         let archive_bytes = self
             .client
@@ -1507,19 +1506,35 @@ pub fn select_platform_asset_for_channel<'a>(
     }
 }
 
-/// Finds the `.sha256` sidecar or `SHA256SUMS.txt` asset for a given release archive.
-pub fn find_checksum_asset<'a>(
-    assets: &'a [GitHubReleaseAsset],
-    asset_name: &str,
-) -> Option<(&'a GitHubReleaseAsset, bool)> {
-    let sidecar_name = format!("{}.sha256", asset_name);
-    if let Some(sidecar) = assets.iter().find(|a| a.name == sidecar_name) {
-        return Some((sidecar, false));
-    }
-    assets
-        .iter()
-        .find(|a| a.name == "SHA256SUMS.txt" || a.name == "SHA256SUMS")
-        .map(|sums| (sums, true))
+/// minisign public key that signs `SHA256SUMS.txt` on every GitHub release.
+pub const RELEASE_SIGNING_PUBLIC_KEY: &str =
+    "RWRBGHxtA7gdtA0Iyo7pJSqKroh5scTi2qrZPJ03GMwt6JWCkE5I+FJd";
+
+/// Name of the signed checksum manifest attached to each release.
+pub const RELEASE_SUMS_ASSET: &str = "SHA256SUMS.txt";
+
+/// Finds the signed checksum manifest and its minisign signature.
+///
+/// Per-asset `.sha256` sidecars are for humans only: they come from the same
+/// release as the archive, so they cannot decide an update.
+pub fn find_signed_checksum_assets(
+    assets: &[GitHubReleaseAsset],
+) -> Option<(&GitHubReleaseAsset, &GitHubReleaseAsset)> {
+    let sig_name = format!("{RELEASE_SUMS_ASSET}.minisig");
+    let sums = assets.iter().find(|a| a.name == RELEASE_SUMS_ASSET)?;
+    let sig = assets.iter().find(|a| a.name == sig_name)?;
+    Some((sums, sig))
+}
+
+/// Verifies a minisign signature over the checksum manifest. Fail-closed.
+pub fn verify_signed_checksums(sums: &[u8], signature: &str, public_key: &str) -> Result<()> {
+    let public_key = minisign_verify::PublicKey::from_base64(public_key)
+        .map_err(|e| anyhow!("Fail-closed: invalid release public key: {e}"))?;
+    let signature = minisign_verify::Signature::decode(signature)
+        .map_err(|e| anyhow!("Fail-closed: invalid checksum signature: {e}"))?;
+    public_key
+        .verify(sums, &signature, false)
+        .map_err(|e| anyhow!("Fail-closed: checksum signature verification failed: {e}"))
 }
 
 /// Parses a 64-char hex SHA-256 digest for `asset_name` from a `sha256sum` / `SHA256SUMS.txt` payload.
@@ -2248,20 +2263,66 @@ mod tests {
 
         let linux = select_platform_asset(&assets, "x86_64-unknown-linux-gnu").unwrap();
         assert_eq!(linux.name, "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz");
-        let (sidecar, is_sums) = find_checksum_asset(&assets, &linux.name).unwrap();
-        assert!(!is_sums);
-        assert_eq!(
-            sidecar.name,
-            "xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256"
+        assert!(
+            find_signed_checksum_assets(&assets).is_none(),
+            "an unsigned manifest or a sidecar must not be accepted"
         );
 
         let win = select_platform_asset(&assets, "x86_64-pc-windows-msvc").unwrap();
         assert_eq!(win.name, "xavier-v0.2.25-x86_64-pc-windows-msvc.zip");
-        let (sums, is_sums_win) = find_checksum_asset(&assets, &win.name).unwrap();
-        assert!(is_sums_win);
-        assert_eq!(sums.name, "SHA256SUMS.txt");
 
         assert!(select_platform_asset(&assets, "riscv64-unknown-linux-gnu").is_none());
+    }
+
+    const TEST_PUBLIC_KEY: &str = "RWSvEc3n5xnzATDojkjhyiUMttu3fGb8S5x8JLHDNPJMmYAluwnJskoB";
+    const OTHER_PUBLIC_KEY: &str = "RWRr+hf4HKjN5LRUSf2oMog0LkRQn8xJWtBo5V88LqEFp5MeeL/HH13h";
+    const TEST_SUMS: &str = "abc123  xavier-v1.0.0-x86_64-unknown-linux-gnu.tar.gz\n";
+    const TEST_SIGNATURE: &str = "untrusted comment: signature from minisign secret key
+RUSvEc3n5xnzAVhJ0KSgT3cMQR87QCxQJoWgQoyWrndelCaJ3BxV7kDECAAWUjDsgL0qHYgZkn76UrRi/SjMWELyUwcaLvlhIQE=
+trusted comment: timestamp:1796069099\tfile:sums.txt\thashed
+DmDUXb1sl8YPlkMZtHiHdTKX9a1aat+k0PQ1mOQ0bUEUbByLs3GTPck+N9fD3A3ZZ9mkIDnMLVvJ1+QdaaWzAw==
+";
+
+    #[test]
+    fn signed_checksums_accept_valid_signature() {
+        verify_signed_checksums(TEST_SUMS.as_bytes(), TEST_SIGNATURE, TEST_PUBLIC_KEY)
+            .expect("valid signature");
+    }
+
+    #[test]
+    fn signed_checksums_reject_tampered_manifest() {
+        let tampered = TEST_SUMS.replace("abc123", "abc124");
+        assert!(
+            verify_signed_checksums(tampered.as_bytes(), TEST_SIGNATURE, TEST_PUBLIC_KEY).is_err()
+        );
+    }
+
+    #[test]
+    fn signed_checksums_reject_wrong_key_and_garbage_signature() {
+        assert!(
+            verify_signed_checksums(TEST_SUMS.as_bytes(), TEST_SIGNATURE, OTHER_PUBLIC_KEY)
+                .is_err()
+        );
+        assert!(verify_signed_checksums(TEST_SUMS.as_bytes(), "", TEST_PUBLIC_KEY).is_err());
+    }
+
+    #[test]
+    fn signed_checksum_assets_require_signature() {
+        let asset = |name: &str| GitHubReleaseAsset {
+            name: name.to_string(),
+            browser_download_url: format!("https://example.com/{name}"),
+        };
+        let unsigned = vec![asset("SHA256SUMS.txt")];
+        assert!(find_signed_checksum_assets(&unsigned).is_none());
+        let signed = vec![asset("SHA256SUMS.txt"), asset("SHA256SUMS.txt.minisig")];
+        let (sums, sig) = find_signed_checksum_assets(&signed).unwrap();
+        assert_eq!(sums.name, "SHA256SUMS.txt");
+        assert_eq!(sig.name, "SHA256SUMS.txt.minisig");
+    }
+
+    #[test]
+    fn release_public_key_is_well_formed() {
+        assert!(minisign_verify::PublicKey::from_base64(RELEASE_SIGNING_PUBLIC_KEY).is_ok());
     }
 
     #[test]
@@ -2545,6 +2606,16 @@ mod tests {
 
         let asset_name = format!("xavier-v0.2.25-{}.tar.gz", current_platform_target());
         let sha_sidecar = format!("{}  {}\n", archive_sha, asset_name);
+        let test_keys = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let sums_signature = minisign::sign(
+            Some(&test_keys.pk),
+            &test_keys.sk,
+            std::io::Cursor::new(sha_sidecar.as_bytes()),
+            None,
+            None,
+        )
+        .unwrap()
+        .to_string();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2558,6 +2629,7 @@ mod tests {
                 };
                 let archive = targz_clone.clone();
                 let sha_body = sha_sidecar.clone();
+                let sig_body = sums_signature.clone();
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let n = socket.read(&mut buf).await.unwrap_or(0);
@@ -2567,8 +2639,10 @@ mod tests {
                         .next()
                         .and_then(|l| l.split_whitespace().nth(1))
                         .unwrap_or("/");
-                    let (status, body): (&str, Vec<u8>) = if path == "/asset.tar.gz.sha256" {
+                    let (status, body): (&str, Vec<u8>) = if path == "/SHA256SUMS.txt" {
                         ("200 OK", sha_body.into_bytes())
+                    } else if path == "/SHA256SUMS.txt.minisig" {
+                        ("200 OK", sig_body.into_bytes())
                     } else if path == "/asset.tar.gz" {
                         ("200 OK", archive)
                     } else if path == "/health" {
@@ -2604,7 +2678,8 @@ mod tests {
         });
 
         let service = AutoUpdateService::with_current_version("0.2.24")
-            .with_resilience(slot_mgr.clone(), sentinel.clone());
+            .with_resilience(slot_mgr.clone(), sentinel.clone())
+            .with_release_public_key(test_keys.pk.to_base64());
 
         let base_url = format!("http://127.0.0.1:{}", addr.port());
         let release = GitHubRelease {
@@ -2617,8 +2692,12 @@ mod tests {
                     browser_download_url: format!("{}/asset.tar.gz", base_url),
                 },
                 GitHubReleaseAsset {
-                    name: format!("{}.sha256", asset_name),
-                    browser_download_url: format!("{}/asset.tar.gz.sha256", base_url),
+                    name: "SHA256SUMS.txt".to_string(),
+                    browser_download_url: format!("{}/SHA256SUMS.txt", base_url),
+                },
+                GitHubReleaseAsset {
+                    name: "SHA256SUMS.txt.minisig".to_string(),
+                    browser_download_url: format!("{}/SHA256SUMS.txt.minisig", base_url),
                 },
             ],
         };

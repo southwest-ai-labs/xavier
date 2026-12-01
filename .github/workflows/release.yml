@@ -149,12 +149,34 @@ jobs:
       version: ${{ github.ref_name }}
       publish: true
 
+  ci-gate:
+    name: Require green CI on the released commit
+    runs-on: ubuntu-latest
+    permissions:
+      checks: read
+      contents: read
+    steps:
+      - name: Check that "CI Gate" succeeded for ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          conclusion=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=CI%20Gate" \
+            --jq '[.check_runs[] | select(.status == "completed")] | sort_by(.completed_at) | last | .conclusion // "missing"')
+          echo "CI Gate on $SHA: $conclusion"
+          [ "$conclusion" = "success" ] || { echo "::error::CI Gate is not green on $SHA"; exit 1; }
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-binaries, build-desktop, server-packages]
+    needs: [ci-gate, build-binaries, build-desktop, server-packages]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     # Tagged releases require CLI binaries, desktop and server packages; manual dispatch only requires CLI binaries.
-    if: ${{ !cancelled() && needs.build-binaries.result == 'success' && (github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/tags/v') && needs.build-desktop.result == 'success' && needs.server-packages.result == 'success')) }}
+    if: ${{ !cancelled() && needs.ci-gate.result == 'success' && needs.build-binaries.result == 'success' && (github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/tags/v') && needs.build-desktop.result == 'success' && needs.server-packages.result == 'success')) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -166,6 +188,32 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Write SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          find . -maxdepth 1 -type f ! -name '*.sha256' ! -name 'SHA256SUMS.txt*' -printf '%f\n' \
+            | sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Sign SHA256SUMS.txt (minisign)
+        working-directory: release-assets
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::MINISIGN_SECRET_KEY is not set"; exit 1; }
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig \
+            -t "xavier ${{ github.ref_name }} ${{ github.sha }}"
+          rm -f "$RUNNER_TEMP/minisign.key"
+          minisign -V -P RWRBGHxtA7gdtA0Iyo7pJSqKroh5scTi2qrZPJ03GMwt6JWCkE5I+FJd -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
+
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-checksums: release-assets/SHA256SUMS.txt
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v3
