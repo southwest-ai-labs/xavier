@@ -28,7 +28,7 @@ cargo test  -p xavier --features ci-safe --lib -- --test-threads=1
   `cargo build -p xavier --release --bin xavier` **sin** `--features ci-safe`:
   un binario `ci-safe` pierde TUI, notificaciones y panel, y no es intercambiable
   con el desplegado.
-- Baseline del ciclo actual (main 082b4072, 2026-10-09): **3469 pasan, 0 fallan, 1 ignorado**.
+- Baseline del ciclo actual (main 9e7860ed6, 2026-11-30, `--features ci-safe --lib`): **4418 tests, 5 ignorados**; `codegraph_sidecar::tests::test_recursive_install_is_blocked_by_guard` falla solo en la suite completa (depende del orden) y pasa aislado.
 
 ## Reglas del repo
 
@@ -48,10 +48,10 @@ Estas no son opiniones; cada una costó una sesión.
    de ejecución que el daemon reescribe (`~/.local/state/xavier/xavier.runtime.json`, que
    **manda** sobre `config/` desde #2801). Un `add -A` mete el estado de ejecución del
    daemon en un commit de un repo público. Ver issues #2801 y #2805.
-2. **Un test que lea un fichero mutable no es un test.** `settings::tests::test_load_config_json`
-   (settings/mod.rs:249) afirma sobre `config/xavier.config.json`, que el daemon
-   cambia. Por eso «3469 pasan» significa cosas distintas según el estado del
-   daemon. Usa `tempdir` y raíz inyectada siempre.
+2. **Un test que lea un fichero mutable no es un test.** Resuelto en `b3d1874ee` (#2801):
+   `settings::tests` ya lee la plantilla versionada `config/xavier.config.example.json`,
+   no el `config/xavier.config.json` que el daemon reescribe. La regla sigue: usa
+   `tempdir` y raíz inyectada siempre.
 3. **Esta máquina ES el nodo de producción.** La BD de producción es
    `data/vec-store.sqlite3` (1,45 GB) y las fuentes del arnés son de GB.
    Los tests jamás las abren: solo lectura, y solo con tempdir.
