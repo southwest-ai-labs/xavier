@@ -37,7 +37,7 @@ mod tests {
             "XAVIER_JWT_SECRET",
             "XAVIER_API_KEY",
             "OPENAI_API_KEY",
-            "XAVIER_VAULT_PASSPHRASE",
+            "XAVIER_CLOUD_BACKUP_PASSPHRASE",
         ] {
             assert!(is_daemon_secret(name), "{name}");
         }
