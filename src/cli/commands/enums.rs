@@ -2653,6 +2653,9 @@ pub enum BackupCommand {
         /// Backup directory to restore from
         #[arg(long)]
         from: std::path::PathBuf,
+        /// Restore even if a daemon answers on XAVIER_PORT
+        #[arg(long)]
+        force: bool,
     },
 }
 
