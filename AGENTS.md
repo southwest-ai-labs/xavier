@@ -124,6 +124,19 @@ Audited failure: one agent ran the same `cargo test … | tail -N` **22 times**,
 changing `-N` each time (`-35 → -60 → -25`), and 15 of 22 runs returned empty
 output. Every one of those turns was wasted.
 
+**Use the low-noise agent wrappers by default** (full logs go to `/tmp/`, stdout stays compact):
+
+```bash
+scripts/cargo-agent.sh check              # cargo check --all-targets --features ci-safe (--message-format=short)
+scripts/cargo-agent.sh clippy             # cargo clippy -D warnings (--message-format=short)
+scripts/cargo-agent.sh test [filter]      # cargo test --lib --features ci-safe [filter] -- --test-threads=1
+scripts/cargo-agent.sh fmt                # cargo fmt --all -- --check
+scripts/cargo-agent.sh all [test_filter]  # fmt -> check -> clippy -> test (stops on first failure)
+scripts/verify-rust.sh --agent            # full pipeline summary with compact error extraction
+```
+
+If you ever invoke `cargo` directly, redirect full output to a file first instead of piping to `tail`:
+
 ```bash
 # WRONG — discards the error when the build outlasts the buffer
 cargo test --features ci-safe 2>&1 | tail -30
@@ -133,7 +146,7 @@ cargo test --features ci-safe > /tmp/check.log 2>&1
 ```
 
 - `PKG_CONFIG_PATH=$HOME/.nix-profile/lib/pkgconfig` is needed on NixOS.
-- Fast inner loop: `cargo test --package xavier --lib --features ci-safe`.
+- Fast inner loop: `scripts/cargo-agent.sh test <module_or_test>`.
   Single integration target: `source scripts/xavier-test-target.sh; xavier_cargo_test ci-safe <name>`, or nextest `-E 'test(/^<name>::/)'`. Never run a `suite_NN` unfiltered with default threads. Never `--release`.
 - Integration tests are grouped into `tests/suite_NN.rs` roots (`autotests = false`); a new `tests/*.rs` file must be added as a `#[path]` module of a suite root.
 - `scripts/check-test-suites.sh` (CI hygiene step) fails on unincluded or doubly-included test files and on `name::` collisions inside a suite.
@@ -142,6 +155,12 @@ cargo test --features ci-safe > /tmp/check.log 2>&1
 - **A retry is only justified when the error message changes.** Identical error
   twice means the same bug — change strategy or ask, do not run it a third time.
 - A `count: 0` or empty result is a hypothesis, not a finding. Confirm on disk.
+
+### Test discipline (avoid test bloat)
+
+- **Implement first, test second:** in the initial pass, get `scripts/cargo-agent.sh check` and existing affected tests (`scripts/affected-tests.sh` or `scripts/cargo-agent.sh test <module>`) green before writing new tests.
+- **Minimal, targeted tests:** write only the smallest test(s) needed to cover new logic or a bug regression; do not add speculative tests or touch unrelated suites.
+- **Reuse existing helpers:** use `src/test_support.rs` (`isolate_test_process!`, existing tempdir/DB fixtures) instead of duplicating setup/mock boilerplate.
 
 ## Symbol map — verified 2026-10-02 (generated from source, not prose)
 

@@ -12,6 +12,7 @@
 #   scripts/verify-rust.sh --full          # paridad con CI: + toda la suite + clippy -D warnings
 #   scripts/verify-rust.sh --with-data     # + comprobacion real: exporta el espejo y exige 0 huerfanas
 #   scripts/verify-rust.sh --filter NAME   # tests cuyo nombre contenga NAME (por defecto: mirror)
+#   scripts/verify-rust.sh --agent         # salida minima para agentes (oculta logs OK, extrae solo errores)
 #   scripts/verify-rust.sh --list          # solo muestra que se ejecutaria, sin ejecutarlo
 #
 # Salida: una tabla resumen y exit 0 solo si TODO pasa. Pensado para que lo llame
@@ -28,6 +29,7 @@ cd "$REPO_DIR"
 FULL=0
 WITH_DATA=0
 LIST_ONLY=0
+AGENT_MODE=0
 FILTER="mirror"
 
 while [[ $# -gt 0 ]]; do
@@ -35,8 +37,9 @@ while [[ $# -gt 0 ]]; do
         --full) FULL=1 ;;
         --with-data) WITH_DATA=1 ;;
         --list) LIST_ONLY=1 ;;
+        --agent) AGENT_MODE=1 ;;
         --filter) FILTER="${2:-mirror}"; shift ;;
-        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "opcion desconocida: $1" >&2; exit 2 ;;
     esac
     shift
@@ -66,7 +69,14 @@ paso() { # paso <nombre> <comando...>
     "$@" > "$log" 2>&1
     local rc=$?
     fin=$(date +%s)
-    tail -12 "$log" | sed 's/^/    /'
+    if [[ $AGENT_MODE -eq 1 ]]; then
+        if [[ $rc -ne 0 ]]; then
+            grep -E '(^error(\[|:)|: error(\[|:)|^Diff in |^---- .* stdout ----$|^test result: FAILED)' "$log" \
+                | head -n 35 | sed 's/^/    /' || tail -12 "$log" | sed 's/^/    /'
+        fi
+    else
+        tail -12 "$log" | sed 's/^/    /'
+    fi
     NOMBRES+=("$nombre")
     if [[ $rc -eq 0 ]]; then
         ESTADOS+=("OK ($((fin - inicio))s)")
@@ -84,13 +94,18 @@ echo "  repo: $REPO_DIR"
 echo "  modo: $([[ $FULL -eq 1 ]] && echo 'completo (paridad CI)' || echo 'rapido')$([[ $WITH_DATA -eq 1 ]] && echo ' + datos reales')"
 echo "  filtro de tests: $FILTER"
 
+MSG_FMT=()
+if [[ $AGENT_MODE -eq 1 ]]; then
+    MSG_FMT=(--message-format=short)
+fi
+
 paso "formato (cargo fmt --check)"      cargo fmt --all -- --check
-paso "compilacion (cargo check)"        cargo check --package xavier --all-targets "${FEATURES[@]}"
+paso "compilacion (cargo check)"        cargo check --package xavier --all-targets "${FEATURES[@]}" "${MSG_FMT[@]}"
 paso "tests del espejo (cargo test)"    cargo test --package xavier "${FEATURES[@]}" "$FILTER" -- --test-threads=1
 
 if [[ $FULL -eq 1 ]]; then
     paso "clippy (CI lo exige con -D warnings)" \
-        cargo clippy --package xavier --all-targets "${FEATURES[@]}" -- -D warnings
+        cargo clippy --package xavier --all-targets "${FEATURES[@]}" "${MSG_FMT[@]}" -- -D warnings
 fi
 
 if [[ $WITH_DATA -eq 1 ]]; then
