@@ -164,6 +164,8 @@ impl Drop for RestoreEnv {
 pub struct TestApp {
     pub app: Router,
     pub store: Arc<dyn xavier::memory::store::MemoryStore>,
+    /// The daemon workspace root; `/code/scan` only accepts paths inside it.
+    pub workspace_dir: std::path::PathBuf,
     _env: RestoreEnv,
     _env_str: RestoreEnv,
     _temp: TempDir,
@@ -200,6 +202,7 @@ pub async fn test_app() -> TestApp {
     };
     TestApp {
         store: Arc::clone(&state.store),
+        workspace_dir: temp.path().to_path_buf(),
         app: build_app(state, deps),
         _env: env,
         _env_str: env_str,
