@@ -69,3 +69,12 @@ mod server_plugins_routes_e2e;
 
 #[path = "codegraph_routes_e2e.rs"]
 mod codegraph_routes_e2e;
+
+#[path = "security_auth2_router_e2e.rs"]
+mod security_auth2_router_e2e;
+
+#[path = "security_clavis_router_e2e.rs"]
+mod security_clavis_router_e2e;
+
+#[path = "security_secret_mcp_router_e2e.rs"]
+mod security_secret_mcp_router_e2e;
