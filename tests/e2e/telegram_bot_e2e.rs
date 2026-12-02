@@ -109,12 +109,15 @@ mod telegram_tests {
         let res_correct = verify_webhook_secret(Some(secret), Some(secret));
         assert_eq!(res_correct, Ok(()));
 
-        // 4. Secret is NOT set (None) -> Ok(()) regardless of provided header
+        // 4. Secret is NOT set (None) -> rejected regardless of provided header (fail closed)
         let res_no_secret = verify_webhook_secret(None, None);
-        assert_eq!(res_no_secret, Ok(()));
+        assert_eq!(res_no_secret, Err(axum::http::StatusCode::UNAUTHORIZED));
 
         let res_no_secret_with_token = verify_webhook_secret(None, Some("any_token"));
-        assert_eq!(res_no_secret_with_token, Ok(()));
+        assert_eq!(
+            res_no_secret_with_token,
+            Err(axum::http::StatusCode::UNAUTHORIZED)
+        );
     }
 }
 

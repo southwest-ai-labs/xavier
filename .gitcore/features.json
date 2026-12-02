@@ -533,7 +533,11 @@
       "tests": [
         "test_memory_command_parse_search",
         "test_memory_command_parse_stats",
-        "test_handle_memory_command_usage_on_unknown"
+        "test_handle_memory_command_usage_on_unknown",
+        "test_verify_webhook_secret_rejects_when_no_secret_configured",
+        "test_verify_webhook_secret_rejects_wrong_token",
+        "test_verify_webhook_secret_accepts_matching_token",
+        "tests/e2e/telegram_bot_e2e.rs::telegram_tests::test_webhook_secret_token_verification"
       ],
       "req_ids": [
         "REQ-013"
@@ -541,7 +545,8 @@
       "user_stories": [
         "US-014"
       ],
-      "tier": "v1_core"
+      "tier": "v1_core",
+      "cargo_feature": "telegram"
     },
     "feat-notification-system": {
       "id": "feat-notification-system",
