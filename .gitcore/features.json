@@ -349,8 +349,11 @@
       "tests": [
         "auto_save_config_defaults",
         "test_event_mapper_maps_session_to_panel_thread",
-        "test_session_indexer",
-        "test_session_export_import"
+        "test_session_indexer_index_event_valid",
+        "test_session_export_import",
+        "tests/sessions_context_routes_e2e.rs::session_export_import_are_gated_and_validated",
+        "tests/sessions_context_routes_e2e.rs::session_compact_decides_from_threshold",
+        "tests/sessions_context_routes_e2e.rs::session_and_context_routes_require_a_token"
       ],
       "req_ids": [
         "REQ-004"
@@ -613,7 +616,10 @@
       "notes": "Hierarchical memory navigation with adaptive layer weighting heuristic (inspired by GRPO feedback), Textual Gradient Descent utility pruning, and graph transitions complete.",
       "implemented_in": "src/agents/hormer/, src/retrieval/navigation.rs, src/cli/handlers/navigation.rs",
       "tests": [
-        "test_navigation"
+        "tests/nav_routes_e2e.rs::nav_routes_reject_requests_without_token",
+        "tests/nav_routes_e2e.rs::nav_ls_and_cd_resolve_seeded_directory_and_document",
+        "tests/nav_routes_e2e.rs::nav_pwd_affected_and_visualize_answer_with_documented_shape",
+        "tests/nav_routes_e2e.rs::nav_telemetry_summary_and_hotspot_modes"
       ],
       "req_ids": [
         "REQ-016"
@@ -837,7 +843,8 @@
       "implemented_in": "src/context/pipeline.rs, tests/integration/context_regen_test.rs",
       "tests": [
         "test_pipeline_basic_flow",
-        "test_episodic_summarization_heuristics"
+        "test_episodic_summarization_heuristics",
+        "tests/sessions_context_routes_e2e.rs::context_regenerate_deepen_and_stats_answer_over_http"
       ],
       "req_ids": [
         "REQ-016"
@@ -869,7 +876,9 @@
       "notes": "Scans clawd directories for OpenClaw agent memory files with full async I/O and embedding indexing.",
       "implemented_in": "src/memory/openclaw_scanner.rs, src/memory/openclaw_indexer.rs",
       "tests": [
-        "test_scan"
+        "test_scan_all_agents_empty_dir",
+        "tests/agents_routes_e2e.rs::agent_scanners_and_indexers_report_empty_hermetic_home",
+        "tests/agents_routes_e2e.rs::agent_and_openclaw_routes_require_a_token"
       ],
       "req_ids": [
         "REQ-019"
@@ -910,7 +919,14 @@
         "test_handle_agent_index_success",
         "test_handle_agent_index_error",
         "test_handle_agent_sync_push_and_pull",
-        "test_handle_agent_command_dispatch"
+        "test_handle_agent_command_dispatch",
+        "tests/agent_cli_subcommands_e2e.rs::agent_scan_json_filters_openclaw_agents_by_name",
+        "tests/agent_cli_subcommands_e2e.rs::agent_scan_reports_server_error_without_failing_the_process",
+        "tests/agent_cli_subcommands_e2e.rs::agent_index_defaults_to_openclaw_and_sums_per_ide_targets",
+        "tests/agent_cli_subcommands_e2e.rs::agent_index_surfaces_a_failing_target_in_details",
+        "tests/agent_cli_subcommands_e2e.rs::agent_push_and_pull_send_the_matching_sync_mode",
+        "tests/agent_cli_subcommands_e2e.rs::agent_push_reports_sync_failure_in_json",
+        "tests/agents_routes_e2e.rs::agent_registry_lifecycle_over_http"
       ],
       "req_ids": [
         "REQ-019"
@@ -1370,7 +1386,8 @@
         "test_api_flavor_from_env",
         "test_auto_strategy_setting",
         "test_best_date_answer_prefers_relevant_explicit_over_irrelevant_relative",
-        "test_build_args_amd"
+        "test_build_args_amd",
+        "tests/agents_routes_e2e.rs::mini_experts_listing_and_unknown_expert"
       ],
       "req_ids": [
         "REQ-023"
@@ -3018,7 +3035,8 @@
         "test_truncate_base64",
         "test_sliding_window_dedup",
         "test_is_heartbeat_tick",
-        "test_is_heartbeat_tick"
+        "test_is_heartbeat_tick",
+        "tests/sessions_context_routes_e2e.rs::session_event_ingest_maps_messages_and_blocks_injection"
       ],
       "req_ids": [
         "REQ-001",

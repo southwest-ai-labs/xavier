@@ -55,3 +55,6 @@ mod sevier_stress_test;
 
 #[path = "e2e/shamir_cloud_sync_e2e.rs"]
 mod shamir_cloud_sync_e2e;
+
+#[path = "agent_cli_subcommands_e2e.rs"]
+mod agent_cli_subcommands_e2e;

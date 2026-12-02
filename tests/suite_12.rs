@@ -78,3 +78,12 @@ mod security_clavis_router_e2e;
 
 #[path = "security_secret_mcp_router_e2e.rs"]
 mod security_secret_mcp_router_e2e;
+
+#[path = "nav_routes_e2e.rs"]
+mod nav_routes_e2e;
+
+#[path = "agents_routes_e2e.rs"]
+mod agents_routes_e2e;
+
+#[path = "sessions_context_routes_e2e.rs"]
+mod sessions_context_routes_e2e;
