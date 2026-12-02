@@ -109,7 +109,9 @@ test-group = "serial"
 
 [[profile.default.overrides]]
 filter = 'binary(=suite_12) & test(/^(codegraph_routes_e2e)::/)'
+test-group = "serial"
 
+[[profile.ci.overrides]]
 filter = 'binary(=suite_12) & test(/^(security_clavis_router_e2e|security_secret_mcp_router_e2e)::/)'
 test-group = "serial"
 
