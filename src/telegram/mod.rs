@@ -7,6 +7,8 @@
 //! hidden prompt or stdin) and falls back to the `TELEGRAM_BOT_TOKEN`
 //! environment variable.
 
+#![allow(unreachable_code)]
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
