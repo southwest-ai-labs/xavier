@@ -136,6 +136,41 @@ fn resolve_requested_repo(project_id: Option<&str>, root: Option<&str>) -> Optio
     })
 }
 
+/// Read-side graph of an explicitly requested repo: its `code_graph.db` and a
+/// query engine over it.
+type RepoReadGraph = (
+    Arc<::code_graph::db::CodeGraphDB>,
+    Arc<::code_graph::query::QueryEngine>,
+);
+
+/// Opens the repo graph for an optional `repo` scope.
+/// `Ok(None)` when no scope is given; `Err(msg)` when an explicit scope
+/// cannot be resolved, has no `code_graph.db` yet, or fails to open.
+fn read_repo_graph(repo: Option<&RepoIdentityPayload>) -> Result<Option<RepoReadGraph>, String> {
+    let Some(repo) = repo else {
+        return Ok(None);
+    };
+    if repo.project_id.is_none() && repo.root.is_none() {
+        return Ok(None);
+    }
+    let r = resolve_requested_repo(repo.project_id.as_deref(), repo.root.as_deref())
+        .ok_or_else(|| "requested repo scope could not be resolved".to_string())?;
+    if !r.db_path.exists() {
+        return Err(format!(
+            "code graph not indexed for repo `{}` (missing {})",
+            r.root.display(),
+            r.db_path.display()
+        ));
+    }
+    let db = Arc::new(
+        ConnectionManager::global()
+            .get_code_graph_db(&r.db_path)
+            .map_err(|e| format!("failed to open repo code graph: {e}"))?,
+    );
+    let query = Arc::new(code_graph::query::QueryEngine::new(Arc::clone(&db)));
+    Ok(Some((db, query)))
+}
+
 /// Canonical repo root of the daemon's own startup workspace.
 ///
 /// Used ONLY to decide whether the legacy global graph belongs to the
@@ -445,11 +480,9 @@ pub async fn code_reindex_handler(
     let path = resolved_path.clone();
     let sidecar = ensure_sidecar_for_workspace(&state.workspace_dir);
 
-    let repo_root = xavier::codebase::repo_identity::find_repo_root(std::path::Path::new(&path))
-        .map(|root| root.canonicalize().unwrap_or(root));
-    let repo_graph = match repo_root.as_deref().map(open_repo_code_graph) {
-        Some(Ok(graph)) => Some(graph),
-        Some(Err(error)) => {
+    let (repo_root, repo_graph) = match index_target_graph(&path) {
+        Ok(target) => target,
+        Err(error) => {
             return axum::Json(serde_json::json!({
                 "status": "error",
                 "message": format!("cannot open repo code graph: {error}"),
@@ -461,7 +494,6 @@ pub async fn code_reindex_handler(
                 "codegraph_available": sidecar.available,
             }));
         }
-        None => None,
     };
     let shared = state.code_graph.read().await;
     let graph: &CodeGraphState = repo_graph.as_ref().unwrap_or(&*shared);
@@ -842,6 +874,16 @@ fn open_repo_code_graph(root: &std::path::Path) -> anyhow::Result<CodeGraphState
     })
 }
 
+/// Graph that a scan or reindex of `path` writes to: a Git target gets its own
+/// `<root>/.xavier/code_graph.db` (returned with its canonical root); anything
+/// else keeps the shared workspace graph (`None`).
+fn index_target_graph(path: &str) -> anyhow::Result<(Option<PathBuf>, Option<CodeGraphState>)> {
+    let repo_root = xavier::codebase::repo_identity::find_repo_root(std::path::Path::new(path))
+        .map(|root| root.canonicalize().unwrap_or(root));
+    let repo_graph = repo_root.as_deref().map(open_repo_code_graph).transpose()?;
+    Ok((repo_root, repo_graph))
+}
+
 /// Code scan handler.
 pub async fn code_scan_handler(
     State(state): State<CliState>,
@@ -914,11 +956,9 @@ pub async fn code_scan_handler(
     // written for it, and nothing is copied from it into the repo DB.
     // Non-Git targets have no repo DB and keep the legacy behaviour: they are
     // indexed into, and dumped from, the shared workspace graph.
-    let repo_root = xavier::codebase::repo_identity::find_repo_root(std::path::Path::new(&path))
-        .map(|root| root.canonicalize().unwrap_or(root));
-    let repo_graph = match repo_root.as_deref().map(open_repo_code_graph) {
-        Some(Ok(graph)) => Some(graph),
-        Some(Err(error)) => {
+    let (repo_root, repo_graph) = match index_target_graph(&path) {
+        Ok(target) => target,
+        Err(error) => {
             return axum::Json(serde_json::json!({
                 "status": "error",
                 "message": format!("cannot open repo code graph: {error}"),
@@ -930,7 +970,6 @@ pub async fn code_scan_handler(
                 "codegraph_available": sidecar.available,
             }));
         }
-        None => None,
     };
     let shared = state.code_graph.read().await;
     let graph: &CodeGraphState = repo_graph.as_ref().unwrap_or(&*shared);
@@ -1671,23 +1710,34 @@ pub async fn code_context_handler(
     };
     let budget_tokens = payload.budget_tokens.clamp(100, 8000);
 
-    let code_graph = state.code_graph.read().await;
+    let repo_graph = match read_repo_graph(payload.repo.as_ref()) {
+        Ok(g) => g,
+        Err(message) => {
+            return axum::Json(serde_json::json!({
+                "status": "error",
+                "message": message,
+            }));
+        }
+    };
+    let shared = state.code_graph.read().await;
+    let (db, query) = match repo_graph.as_ref() {
+        Some((db, query)) => (db.as_ref(), query.as_ref()),
+        None => (shared.db.as_ref(), shared.query.as_ref()),
+    };
     let mut symbols = if let Some(kind) = payload.kind.as_deref() {
         match kind.to_ascii_lowercase().as_str() {
-            "function" | "fn" => code_graph.query.functions(kind_limit).unwrap_or_default(),
-            "struct" => code_graph.query.structs(kind_limit).unwrap_or_default(),
-            "class" => code_graph.query.classes(kind_limit).unwrap_or_default(),
-            "enum" => code_graph.query.enums(kind_limit).unwrap_or_default(),
-            "route" | "http_route" => code_graph.query.routes(kind_limit).unwrap_or_default(),
-            _ => code_graph
-                .query
+            "function" | "fn" => query.functions(kind_limit).unwrap_or_default(),
+            "struct" => query.structs(kind_limit).unwrap_or_default(),
+            "class" => query.classes(kind_limit).unwrap_or_default(),
+            "enum" => query.enums(kind_limit).unwrap_or_default(),
+            "route" | "http_route" => query.routes(kind_limit).unwrap_or_default(),
+            _ => query
                 .search(&payload.query, limit)
                 .map(|result| result.symbols)
                 .unwrap_or_default(),
         }
     } else {
-        code_graph
-            .query
+        query
             .search(&payload.query, limit)
             .map(|result| result.symbols)
             .unwrap_or_default()
@@ -1704,7 +1754,7 @@ pub async fn code_context_handler(
 
         let mut references = Vec::new();
         if let Some(ref stable_id) = symbol.stable_id {
-            if let Ok(edges) = code_graph.db.find_edges_to(stable_id, None, 100) {
+            if let Ok(edges) = db.find_edges_to(stable_id, None, 100) {
                 for edge in edges {
                     references.push(serde_json::json!({
                         "from_symbol": edge.from_symbol,
@@ -1781,6 +1831,9 @@ pub struct CodeSituPayload {
     pub files: Option<Vec<String>>,
     #[serde(default)]
     pub json: Option<bool>,
+    /// Optional repo scope; absent = the shared workspace graph.
+    #[serde(default)]
+    pub repo: Option<RepoIdentityPayload>,
 }
 
 /// Helper function to parse `git diff --name-only` output into a list of file path strings.
@@ -1801,9 +1854,17 @@ pub async fn code_situ_handler(
     let files = match payload.files {
         Some(f) => f,
         None => {
-            let output = std::process::Command::new("git")
-                .args(["diff", "--name-only", "HEAD"])
-                .output();
+            let git_dir = payload
+                .repo
+                .as_ref()
+                .and_then(|r| resolve_requested_repo(r.project_id.as_deref(), r.root.as_deref()))
+                .map(|r| r.root);
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(["diff", "--name-only", "HEAD"]);
+            if let Some(dir) = git_dir.as_ref() {
+                cmd.current_dir(dir);
+            }
+            let output = cmd.output();
 
             match output {
                 Ok(out) if out.status.success() => {
@@ -1826,11 +1887,24 @@ pub async fn code_situ_handler(
     }
 
     let depth = payload.depth.clamp(1, 8);
-    let code_graph = state.code_graph.read().await;
+    let repo_graph = match read_repo_graph(payload.repo.as_ref()) {
+        Ok(g) => g,
+        Err(message) => {
+            return axum::Json(serde_json::json!({
+                "status": "error",
+                "message": message,
+            }));
+        }
+    };
+    let shared = state.code_graph.read().await;
+    let query = match repo_graph.as_ref() {
+        Some((_, query)) => query.as_ref(),
+        None => shared.query.as_ref(),
+    };
 
     let file_refs: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
 
-    let symbols = match code_graph.query.symbols_for_files(&file_refs) {
+    let symbols = match query.symbols_for_files(&file_refs) {
         Ok(syms) => syms,
         Err(error) => {
             return axum::Json(serde_json::json!({
@@ -1842,7 +1916,7 @@ pub async fn code_situ_handler(
 
     let symbol_names: Vec<&str> = symbols.iter().map(|s| s.name.as_str()).collect();
 
-    let test_gate = match code_graph.query.test_gate(&symbol_names, depth) {
+    let test_gate = match query.test_gate(&symbol_names, depth) {
         Ok(gate) => gate,
         Err(error) => {
             return axum::Json(serde_json::json!({
@@ -1965,26 +2039,19 @@ pub async fn code_blast_radius_handler(
 
     let depth = payload.depth.clamp(1, 8);
 
-    let query_engine = if let Some(repo) = payload.repo.as_ref() {
-        if let Some(r) = resolve_requested_repo(repo.project_id.as_deref(), repo.root.as_deref()) {
-            if r.db_path.exists() {
-                if let Ok(repo_db) = ConnectionManager::global().get_code_graph_db(&r.db_path) {
-                    Some(code_graph::query::QueryEngine::new(Arc::new(repo_db)))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
+    let repo_graph = match read_repo_graph(payload.repo.as_ref()) {
+        Ok(g) => g,
+        Err(message) => {
+            return axum::Json(serde_json::json!({
+                "status": "error",
+                "message": message,
+            }));
         }
-    } else {
-        None
     };
-
     let code_graph = state.code_graph.read().await;
-    let engine = query_engine.as_ref().unwrap_or(&code_graph.query);
+    let engine = repo_graph
+        .as_ref()
+        .map_or(&*code_graph.query, |(_, repo_query)| repo_query.as_ref());
 
     match engine.blast_radius(&query, depth) {
         Ok(results) => {
@@ -2025,12 +2092,30 @@ pub async fn code_blast_radius_handler(
 }
 
 /// Code hubs handler.
-pub async fn code_hubs_handler(State(state): State<CliState>) -> impl axum::response::IntoResponse {
-    let code_graph = state.code_graph.read().await;
-    match code_graph
-        .query
-        .hubs(default_min_degree(), default_graph_limit())
-    {
+pub async fn code_hubs_handler(
+    State(state): State<CliState>,
+    Query(scope): Query<CodeStatsQuery>,
+) -> impl axum::response::IntoResponse {
+    let repo = RepoIdentityPayload {
+        project_id: scope.project_id,
+        root: scope.root,
+        indexed_commit: scope.indexed_commit,
+    };
+    let repo_graph = match read_repo_graph(Some(&repo)) {
+        Ok(g) => g,
+        Err(message) => {
+            return axum::Json(serde_json::json!({
+                "status": "error",
+                "message": message,
+            }));
+        }
+    };
+    let shared = state.code_graph.read().await;
+    let query = match repo_graph.as_ref() {
+        Some((_, query)) => query.as_ref(),
+        None => shared.query.as_ref(),
+    };
+    match query.hubs(default_min_degree(), default_graph_limit()) {
         Ok(hubs) => {
             let (items, truncated, estimated_tokens) =
                 truncate_json_items(hubs, default_graph_budget());
@@ -2139,26 +2224,19 @@ async fn code_graph_edges_response(
     let limit = payload.limit.clamp(1, 1000);
     let budget_tokens = payload.budget_tokens.clamp(100, 16_000);
 
-    let query_engine = if let Some(repo) = payload.repo.as_ref() {
-        if let Some(r) = resolve_requested_repo(repo.project_id.as_deref(), repo.root.as_deref()) {
-            if r.db_path.exists() {
-                if let Ok(repo_db) = ConnectionManager::global().get_code_graph_db(&r.db_path) {
-                    Some(code_graph::query::QueryEngine::new(Arc::new(repo_db)))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
+    let repo_graph = match read_repo_graph(payload.repo.as_ref()) {
+        Ok(g) => g,
+        Err(message) => {
+            return axum::Json(serde_json::json!({
+                "status": "error",
+                "message": message,
+            }));
         }
-    } else {
-        None
     };
-
     let code_graph = state.code_graph.read().await;
-    let engine = query_engine.as_ref().unwrap_or(&code_graph.query);
+    let engine = repo_graph
+        .as_ref()
+        .map_or(&*code_graph.query, |(_, repo_query)| repo_query.as_ref());
 
     let result = if call_chain {
         engine.call_chain(&query, depth, limit)
@@ -3558,6 +3636,7 @@ mod tests {
             depth: 2,
             files: Some(vec![]),
             json: Some(true),
+            repo: None,
         });
 
         let res = xav01_body(code_situ_handler(State(state.clone()), payload)).await;
@@ -3578,6 +3657,7 @@ mod tests {
             depth: 3,
             files: Some(vec!["src/cli/handlers/code.rs".to_string()]),
             json: Some(true),
+            repo: None,
         });
 
         let res = xav01_body(code_situ_handler(State(state.clone()), payload)).await;
@@ -4336,7 +4416,11 @@ mod tests {
             }
         }
 
-        let body = xav01_body(code_hubs_handler(State(state))).await;
+        let body = xav01_body(code_hubs_handler(
+            State(state),
+            Query(CodeStatsQuery::default()),
+        ))
+        .await;
         assert_eq!(body["status"], "ok");
         assert!(body["count"].as_u64().unwrap() > 0);
         let names: Vec<&str> = body["results"]

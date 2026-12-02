@@ -65,3 +65,6 @@ mod server_notifications_routes_e2e;
 #[cfg(feature = "enterprise")]
 #[path = "server_plugins_routes_e2e.rs"]
 mod server_plugins_routes_e2e;
+
+#[path = "codegraph_routes_e2e.rs"]
+mod codegraph_routes_e2e;
