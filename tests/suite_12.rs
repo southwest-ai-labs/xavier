@@ -52,3 +52,16 @@ mod test_notifications_db;
 
 #[path = "test_search_noise_and_get.rs"]
 mod test_search_noise_and_get;
+
+#[path = "server_health_routes_e2e.rs"]
+mod server_health_routes_e2e;
+
+#[path = "server_system_usage_e2e.rs"]
+mod server_system_usage_e2e;
+
+#[path = "server_notifications_routes_e2e.rs"]
+mod server_notifications_routes_e2e;
+
+#[cfg(feature = "enterprise")]
+#[path = "server_plugins_routes_e2e.rs"]
+mod server_plugins_routes_e2e;
