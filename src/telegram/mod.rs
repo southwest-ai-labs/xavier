@@ -113,30 +113,31 @@ pub const X_TELEGRAM_BOT_API_SECRET_TOKEN: &str = "X-Telegram-Bot-Api-Secret-Tok
 /// - Returns `Ok(())` if `provided_token` matches `secret` in constant time via `subtle::ConstantTimeEq`.
 /// - Returns `Err(StatusCode::UNAUTHORIZED)` (401) if `provided_token` is missing or mismatched.
 ///
-/// If `webhook_secret` is `None`, verification is bypassed and returns `Ok(())`.
+/// If `webhook_secret` is `None`, every request is rejected (fail closed):
+/// webhook mode must never accept updates without a configured secret. The
+/// webhook startup paths refuse to bind the listener in that case.
 pub fn verify_webhook_secret(
     webhook_secret: Option<&str>,
     provided_token: Option<&str>,
 ) -> Result<(), axum::http::StatusCode> {
     use subtle::ConstantTimeEq;
-    if let Some(expected) = webhook_secret {
-        match provided_token {
-            Some(token) => {
-                let expected_bytes = expected.as_bytes();
-                let token_bytes = token.as_bytes();
-                if expected_bytes.len() != token_bytes.len() {
-                    let _ = expected_bytes.ct_eq(expected_bytes);
-                    Err(axum::http::StatusCode::UNAUTHORIZED)
-                } else if expected_bytes.ct_eq(token_bytes).into() {
-                    Ok(())
-                } else {
-                    Err(axum::http::StatusCode::UNAUTHORIZED)
-                }
+    let Some(expected) = webhook_secret else {
+        return Err(axum::http::StatusCode::UNAUTHORIZED);
+    };
+    match provided_token {
+        Some(token) => {
+            let expected_bytes = expected.as_bytes();
+            let token_bytes = token.as_bytes();
+            if expected_bytes.len() != token_bytes.len() {
+                let _ = expected_bytes.ct_eq(expected_bytes);
+                Err(axum::http::StatusCode::UNAUTHORIZED)
+            } else if expected_bytes.ct_eq(token_bytes).into() {
+                Ok(())
+            } else {
+                Err(axum::http::StatusCode::UNAUTHORIZED)
             }
-            _ => Err(axum::http::StatusCode::UNAUTHORIZED),
         }
-    } else {
-        Ok(())
+        _ => Err(axum::http::StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -529,6 +530,12 @@ impl XavierBot {
     }
 
     async fn start_webhook(&self, url: &str) {
+        if self.config.webhook_secret.is_none() {
+            error!(
+                "Telegram webhook mode requires TELEGRAM_WEBHOOK_SECRET; refusing to start the webhook listener without it. Set the secret or use long-polling."
+            );
+            return;
+        }
         let me = match with_retry("get_me (webhook)", 3, || {
             let bot = self.bot.clone();
             async move { bot.get_me().await }
@@ -558,7 +565,19 @@ impl XavierBot {
 
         let mut options = teloxide::update_listeners::webhooks::Options::new(addr, url);
         if let Some(secret) = &self.config.webhook_secret {
-            options = options.secret_token(secret.clone());
+            if !secret.is_empty()
+                && secret.len() <= 256
+                && secret
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                options = options.secret_token(secret.clone());
+            } else {
+                error!(
+                    "Invalid Telegram webhook secret format: must be 1-256 chars of [A-Za-z0-9_-]"
+                );
+                return;
+            }
         }
 
         let listener =
@@ -1036,6 +1055,11 @@ pub async fn start_webhook(
         bot_token: token,
         ..TelegramConfig::default()
     };
+    if config.webhook_secret.is_none() {
+        return Err(anyhow::anyhow!(
+            "telegram webhook mode requires TELEGRAM_WEBHOOK_SECRET; refusing to bind the listener without it"
+        ));
+    }
     let base_url = config
         .webhook_url
         .clone()
@@ -1472,6 +1496,43 @@ mod tests {
         assert!(text.contains("Local sano"));
         assert!(text.contains("local"));
         assert!(text.contains("http://localhost:11434"));
+    }
+
+    #[test]
+    fn test_verify_webhook_secret_rejects_when_no_secret_configured() {
+        use axum::http::StatusCode;
+        assert_eq!(
+            verify_webhook_secret(None, None),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            verify_webhook_secret(None, Some("any_token")),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+    }
+
+    #[test]
+    fn test_verify_webhook_secret_rejects_wrong_token() {
+        use axum::http::StatusCode;
+        let secret = "expected-webhook-secret";
+        assert_eq!(
+            verify_webhook_secret(Some(secret), None),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            verify_webhook_secret(Some(secret), Some("wrong-webhook-secret")),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            verify_webhook_secret(Some(secret), Some("short")),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+    }
+
+    #[test]
+    fn test_verify_webhook_secret_accepts_matching_token() {
+        let secret = "expected-webhook-secret";
+        assert_eq!(verify_webhook_secret(Some(secret), Some(secret)), Ok(()));
     }
 
     #[test]

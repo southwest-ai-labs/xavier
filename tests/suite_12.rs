@@ -14,6 +14,7 @@ mod telecom_packet_fuzz_test;
 #[path = "telecom_simulation_test.rs"]
 mod telecom_simulation_test;
 
+#[cfg(feature = "telegram")]
 #[path = "e2e/telegram_bot_e2e.rs"]
 mod telegram_bot_e2e;
 
