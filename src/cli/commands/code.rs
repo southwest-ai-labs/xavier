@@ -231,8 +231,15 @@ pub async fn handle_code_command(cmd: CodeCommand) -> Result<()> {
                 .await?
         }
         CodeCommand::Hubs => {
+            let url = format!(
+                "{}/code/hubs?project_id={}&root={}&indexed_commit={}",
+                base_url,
+                pct_encode(&repo.project_id),
+                pct_encode(&repo.root),
+                pct_encode(&repo.indexed_commit),
+            );
             client
-                .get(format!("{}/code/hubs", base_url))
+                .get(url)
                 .header("X-Xavier-Token", &token)
                 .send()
                 .await?

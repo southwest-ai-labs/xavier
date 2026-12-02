@@ -100,6 +100,14 @@ filter = 'binary(=suite_11) & test(/^(skill_route_clearance|cli_backup_create_e2
 test-group = "serial"
 
 [[profile.ci.overrides]]
+filter = 'binary(=suite_12) & test(/^(codegraph_routes_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_12) & test(/^(codegraph_routes_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
 filter = 'binary(=suite_13) & test(/^(tgd_prune_gate_test)::/)'
 test-group = "serial"
 

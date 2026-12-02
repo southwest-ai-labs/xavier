@@ -3,7 +3,7 @@
 //! This module defines the data structures used for communication between the
 //! CLI and external clients, covering memory search, code analysis, and agent management.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use xavier::memory::schema::{ContextZone, FederatedSearchRequest, MemoryQueryFilters};
 
@@ -53,7 +53,7 @@ pub struct CodeFindPayload {
 }
 
 /// XAV-01 explicit repo identity sent by the CLI on code stats/find.
-#[derive(Debug, Deserialize, Default, Clone)]
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct RepoIdentityPayload {
     #[serde(default)]
     pub project_id: Option<String>,
@@ -97,6 +97,10 @@ pub struct CodeContextPayload {
     pub budget_tokens: usize,
     #[serde(default)]
     pub kind: Option<String>,
+    /// Optional repo scope: reads that repo's `<root>/.xavier/code_graph.db`.
+    /// Absent = the shared workspace graph.
+    #[serde(default)]
+    pub repo: Option<RepoIdentityPayload>,
 }
 
 #[derive(Debug, Deserialize)]
