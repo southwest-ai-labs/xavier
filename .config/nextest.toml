@@ -134,4 +134,26 @@ test-group = "serial"
 
 [[profile.ci.overrides]]
 filter = "binary(=suite_10) & test(/^(auth_turnstile_login_e2e)::/)"
+
+filter = "binary(=suite_12) & test(/^(nav_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = "binary(=suite_12) & test(/^(agents_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = "binary(=suite_12) & test(/^(sessions_context_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_12) & test(/^(nav_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_12) & test(/^(agents_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_12) & test(/^(sessions_context_routes_e2e)::/)"
 test-group = "serial"
