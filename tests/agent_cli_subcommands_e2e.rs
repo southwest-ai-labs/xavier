@@ -3,6 +3,8 @@
 //! test pins the endpoint, method, auth header and body each subcommand sends, and how
 //! it renders the answer. No network leaves loopback and no real home/XDG state is read.
 
+xavier::isolate_test_process!();
+
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpListener;
