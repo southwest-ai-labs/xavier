@@ -186,9 +186,9 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		void get().verifySessionToken(sessionToken, email);
 	},
 
-	login: async (email, password, totpCode) => {
+	login: async (email, password, totpCode, turnstileToken) => {
 		try {
-			const response = await authClient.login(email, password, totpCode);
+			const response = await authClient.login(email, password, totpCode, turnstileToken);
 			writeRt(response.refresh_token);
 			set({
 				user: response.user,

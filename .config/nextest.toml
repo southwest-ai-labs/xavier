@@ -119,3 +119,11 @@ test-group = "serial"
 [[profile.ci.overrides]]
 filter = 'test(resolve_state_dir_matches_maloca_and_default)'
 test-group = "serial"
+
+[[profile.default.overrides]]
+filter = "binary(=suite_10) & test(/^(auth_turnstile_login_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_10) & test(/^(auth_turnstile_login_e2e)::/)"
+test-group = "serial"

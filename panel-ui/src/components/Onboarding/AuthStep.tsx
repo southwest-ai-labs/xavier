@@ -2,6 +2,7 @@ import type React from "react";
 import { useId, useState } from "react";
 // HTTP auth client — works in browser /panel and Tauri (no invoke required).
 import { authClient } from "../../api/authClient";
+import { useTurnstile } from "../../auth/useTurnstile";
 
 interface AuthStepProps {
   onSkip: () => void;
@@ -21,6 +22,7 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [seedPhrase, setSeedPhrase] = useState<string | null>(null);
+  const turnstile = useTurnstile();
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,13 +43,16 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
     e.preventDefault();
     setError(null);
     setIsLoading(true);
+    const token = turnstile.token ?? undefined;
     try {
-      await authClient.login(email, password);
+      await authClient.login(email, password, undefined, token);
       onComplete();
     } catch (err: any) {
       setError(err?.message || "Login failed");
     } finally {
       setIsLoading(false);
+      // Turnstile tokens are single-use; the next attempt needs a fresh one.
+      turnstile.reset();
     }
   };
 
@@ -208,6 +213,11 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           required
+        />
+        <div
+          ref={turnstile.containerRef}
+          data-testid="turnstile-container"
+          className="flex justify-center min-h-[65px]"
         />
         {error && (
           <div className="text-red-500 text-[10px] uppercase bg-red-500/10 border border-red-500/20 p-2 rounded-lg">

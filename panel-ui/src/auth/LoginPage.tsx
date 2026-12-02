@@ -1,36 +1,18 @@
 import { motion } from "motion/react";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import ParticleBackground from "../components/ParticleBackground";
 import { PasswordInput } from "../components/PasswordInput";
 import { TwoFactorInput } from "../components/TwoFactorInput";
 import { useAuth } from "../hooks/useAuth";
 import { useAuthStore } from "./AuthProvider";
+import { useTurnstile } from "./useTurnstile";
 
 /** Response shape returned by the passwordless magic-link endpoint. */
 interface MagicLinkResponse {
   ok: boolean;
   magic_url?: string;
   error?: string;
-}
-
-declare global {
-  interface Window {
-    turnstile?: {
-      render: (
-        container: string | HTMLElement,
-        options: {
-          sitekey: string;
-          callback: (token: string) => void;
-          "error-callback"?: () => void;
-          "expired-callback"?: () => void;
-          theme?: "dark" | "light" | "auto";
-          size?: "normal" | "compact" | "invisible";
-        },
-      ) => string;
-      reset: (widgetId: string) => void;
-    };
-  }
 }
 
 export const LoginPage: React.FC = () => {
@@ -41,53 +23,13 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const turnstileContainerRef = useRef<HTMLDivElement>(null);
-  const turnstileWidgetId = useRef<string | null>(null);
+  const {
+    containerRef: turnstileRef,
+    token: turnstileToken,
+    reset: resetTurnstile,
+  } = useTurnstile();
 
   const { login, requires2FA } = useAuth();
-
-  useEffect(() => {
-    const siteKey =
-      import.meta.env?.VITE_TURNSTILE_SITE_KEY || "1x00000000000000000000AA"; // Cloudflare official test key
-
-    const renderWidget = () => {
-      if (
-        window.turnstile &&
-        turnstileContainerRef.current &&
-        !turnstileWidgetId.current
-      ) {
-        try {
-          turnstileWidgetId.current = window.turnstile.render(
-            turnstileContainerRef.current,
-            {
-              sitekey: siteKey,
-              theme: "dark",
-              size: "normal",
-              callback: (token: string) => setTurnstileToken(token),
-              "expired-callback": () => setTurnstileToken(null),
-              "error-callback": () => setTurnstileToken(null),
-            },
-          );
-        } catch {}
-      }
-    };
-
-    if (window.turnstile) {
-      renderWidget();
-    } else if (typeof document !== "undefined") {
-      const existing = document.getElementById("cf-turnstile-script");
-      if (!existing) {
-        const script = document.createElement("script");
-        script.id = "cf-turnstile-script";
-        script.src =
-          "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-        script.async = true;
-        script.onload = () => renderWidget();
-        document.head.appendChild(script);
-      }
-    }
-  }, []);
 
   const handleMagicSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,12 +88,14 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setIsLoading(true);
     setError(null);
+    const token = turnstileToken ?? undefined;
     try {
-      await login(email, password, totpCode || undefined);
+      await login(email, password, totpCode || undefined, token);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to sign in");
     } finally {
       setIsLoading(false);
+      resetTurnstile();
     }
   };
 
@@ -169,6 +113,13 @@ export const LoginPage: React.FC = () => {
         <p className="text-xs opacity-60 mb-8 leading-relaxed uppercase tracking-tighter">
           Connect to the secure cognitive core
         </p>
+
+        <div
+          id="turnstile-container"
+          ref={turnstileRef}
+          data-testid="turnstile-container"
+          className="my-1 flex justify-center min-h-[65px]"
+        />
 
         {mode === "magic" ? (
           <form onSubmit={handleMagicSubmit} className="flex flex-col gap-4">
@@ -191,13 +142,6 @@ export const LoginPage: React.FC = () => {
                 disabled={isLoading}
               />
             </div>
-
-            <div
-              id="turnstile-container"
-              ref={turnstileContainerRef}
-              data-testid="turnstile-container"
-              className="my-1 flex justify-center min-h-[65px]"
-            />
 
             {error && (
               <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">

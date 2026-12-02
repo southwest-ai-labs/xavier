@@ -151,7 +151,12 @@ export interface AuthState {
    *  long enough for `BackupCodesPage` to display them once; cleared once acknowledged. */
   pendingBackupCodes: string[] | null;
 
-  login: (email: string, password: string, totpCode?: string) => Promise<void>;
+  login: (
+    email: string,
+    password: string,
+    totpCode?: string,
+    turnstileToken?: string,
+  ) => Promise<void>;
   logout: () => Promise<void>;
   register: (email: string, name: string, password: string) => Promise<void>;
   refreshSession: () => Promise<void>;

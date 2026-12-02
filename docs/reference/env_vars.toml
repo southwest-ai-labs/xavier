@@ -489,6 +489,22 @@ category = "Server & Network"
 secret = true
 
 [[variables]]
+name = "XAVIER_TURNSTILE_SECRET"
+type = "string"
+default = "(unset: Turnstile gate on /auth/login disabled)"
+description = "Cloudflare Turnstile secret key. When set, POST /auth/login requires a `turnstile_token` in the JSON body and verifies it via siteverify before checking credentials; missing, invalid or unverifiable tokens get 403 (fail closed). Set but empty also fails closed. See `src/auth2/mod.rs::turnstile_allows_login`."
+category = "Auth"
+secret = true
+
+[[variables]]
+name = "XAVIER_TURNSTILE_VERIFY_URL"
+type = "string"
+default = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+description = "Turnstile siteverify endpoint used by the `/auth/login` CAPTCHA gate when `XAVIER_TURNSTILE_SECRET` is set. Override only for tests or a private verifier."
+category = "Auth"
+secret = false
+
+[[variables]]
 name = "XAVIER_AUTH_RATE_LIMIT"
 type = "u32"
 default = "20"

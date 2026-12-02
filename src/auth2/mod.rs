@@ -59,6 +59,68 @@ pub struct LoginRequest {
     pub email: String,
     pub password: String,
     pub totp_code: Option<String>,
+    /// Cloudflare Turnstile token. Required only when `XAVIER_TURNSTILE_SECRET` is set.
+    pub turnstile_token: Option<String>,
+}
+
+/// Default Cloudflare siteverify endpoint; override with `XAVIER_TURNSTILE_VERIFY_URL`.
+const TURNSTILE_DEFAULT_VERIFY_URL: &str =
+    "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
+/// Upper bound for one siteverify call. The shared client allows 300 s, too long for a login.
+const TURNSTILE_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Deserialize)]
+struct TurnstileSiteverifyResponse {
+    success: bool,
+}
+
+/// CAPTCHA gate for `POST /auth/login`. Returns `true` when the login may proceed.
+///
+/// `XAVIER_TURNSTILE_SECRET` unset: gate disabled, behaviour unchanged.
+/// Set: a token is required and must pass siteverify. A missing token, a `success: false`
+/// verdict, a network or parse error, or an empty secret all return `false` (fail closed).
+async fn turnstile_allows_login(token: Option<&str>) -> bool {
+    let secret = match std::env::var("XAVIER_TURNSTILE_SECRET") {
+        Ok(secret) => secret,
+        Err(std::env::VarError::NotPresent) => return true,
+        Err(_) => {
+            tracing::error!("XAVIER_TURNSTILE_SECRET is not valid unicode; failing closed");
+            return false;
+        }
+    };
+    if secret.trim().is_empty() {
+        tracing::error!("XAVIER_TURNSTILE_SECRET is set but empty; failing closed");
+        return false;
+    }
+    let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) else {
+        return false;
+    };
+    let url = std::env::var("XAVIER_TURNSTILE_VERIFY_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| TURNSTILE_DEFAULT_VERIFY_URL.to_string());
+
+    let response = match crate::utils::http::DEFAULT_HTTP_CLIENT
+        .post(&url)
+        .timeout(TURNSTILE_VERIFY_TIMEOUT)
+        .json(&serde_json::json!({ "secret": secret, "response": token }))
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => {
+            tracing::warn!(error = %e, "turnstile siteverify unreachable; failing closed");
+            return false;
+        }
+    };
+    match response.json::<TurnstileSiteverifyResponse>().await {
+        Ok(verdict) => verdict.success,
+        Err(e) => {
+            tracing::warn!(error = %e, "turnstile siteverify returned an unreadable body; failing closed");
+            false
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -462,6 +524,18 @@ async fn login_handler<S>(
 where
     S: HasAuthDb + Clone + Send + Sync + 'static,
 {
+    // CAPTCHA runs before the credential check and before the DB lock is taken, so a bot
+    // without a valid token never reaches password verification.
+    if !turnstile_allows_login(payload.turnstile_token.as_deref()).await {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error": "captcha_failed",
+                "message": "CAPTCHA verification failed. Security challenge invalid."
+            }),
+        );
+    }
+
     let auth_db_lock = match state.auth_db() {
         Some(db) => db,
         None => match AuthDb::new(std::path::Path::new(&format!(
