@@ -141,6 +141,7 @@ pub fn verify_webhook_secret(
     }
 }
 
+#[allow(unreachable_code)]
 #[derive(BotCommands, Clone)]
 #[command(
     rename_rule = "lowercase",
