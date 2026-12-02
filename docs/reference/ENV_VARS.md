@@ -2,6 +2,13 @@
 
 <!-- BEGIN AUTOGEN -->
 
+## Auth
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `XAVIER_TURNSTILE_SECRET` | `string` | (unset: Turnstile gate on /auth/login disabled) | Cloudflare Turnstile secret key. When set, POST /auth/login requires a `turnstile_token` in the JSON body and verifies it via siteverify before checking credentials; missing, invalid or unverifiable tokens get 403 (fail closed). Set but empty also fails closed. See `src/auth2/mod.rs::turnstile_allows_login`. | ✅ |
+| `XAVIER_TURNSTILE_VERIFY_URL` | `string` | `https://challenges.cloudflare.com/turnstile/v0/siteverify` | Turnstile siteverify endpoint used by the `/auth/login` CAPTCHA gate when `XAVIER_TURNSTILE_SECRET` is set. Override only for tests or a private verifier. | ❌ |
+
 ## CLI & Agents
 
 | Variable | Type | Default | Description | Secret |

@@ -84,10 +84,11 @@ export class AuthClient {
     email: string,
     password: string,
     totp_code?: string,
+    turnstile_token?: string,
   ): Promise<LoginResponse> {
     return this.fetch<LoginResponse>("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password, totp_code }),
+      body: JSON.stringify({ email, password, totp_code, turnstile_token }),
     });
   }
 

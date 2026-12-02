@@ -17,6 +17,9 @@ mod router_security_tokens_auth;
 #[path = "router_settings_models_auth.rs"]
 mod router_settings_models_auth;
 
+#[path = "auth_turnstile_login_e2e.rs"]
+mod auth_turnstile_login_e2e;
+
 #[path = "router_workspaces_db_auth.rs"]
 mod router_workspaces_db_auth;
 

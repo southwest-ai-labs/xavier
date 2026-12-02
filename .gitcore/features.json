@@ -2021,9 +2021,18 @@
       "verified_by": "automated",
       "github_issue": null,
       "last_tested": "2026-11-17",
-      "implemented_in": "panel-ui/src/auth/LoginPage.tsx, panel-ui/functions/[[path]].ts",
+      "implemented_in": "panel-ui/src/auth/LoginPage.tsx, panel-ui/functions/[[path]].ts, src/auth2/mod.rs",
       "tests": [
-        "test_auth_turnstile_captcha_verification_rejection"
+        "tests/auth_turnstile_login_e2e.rs::login_without_turnstile_token_is_forbidden_when_secret_is_set",
+        "tests/auth_turnstile_login_e2e.rs::login_with_turnstile_verdict_false_is_forbidden",
+        "tests/auth_turnstile_login_e2e.rs::login_with_turnstile_verdict_true_and_valid_credentials_succeeds",
+        "tests/auth_turnstile_login_e2e.rs::login_fails_closed_when_siteverify_is_unreachable",
+        "tests/auth_turnstile_login_e2e.rs::login_is_unchanged_when_turnstile_secret_is_unset",
+        "panel-ui/tests/frontend-edge-security.test.ts::POST /auth/login Turnstile gate rejects a missing turnstile_token with 403 without calling siteverify or upstream",
+        "panel-ui/tests/frontend-edge-security.test.ts::POST /auth/login Turnstile gate fails closed with 403 when no secret is configured outside development",
+        "panel-ui/tests/frontend-edge-security.test.ts::POST /auth/login Turnstile gate uses the Cloudflare test secret only in development",
+        "panel-ui/tests/frontend-edge-security.test.ts::POST /auth/login Turnstile gate returns 403 when siteverify reports success: false and never reaches upstream",
+        "panel-ui/tests/frontend-edge-security.test.ts::POST /auth/login Turnstile gate forwards the login upstream with the body intact when siteverify succeeds"
       ],
       "notes": "promoted planned->beta by ledger promoter on 95e2348ad5276aba963ff28b7a5b9588e4f48315 (2026-11-03)",
       "ledger": {
