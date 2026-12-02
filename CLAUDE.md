@@ -23,6 +23,8 @@ cargo clippy -p xavier --all-targets --features ci-safe -- -D warnings
 cargo test  -p xavier --features ci-safe --lib -- --test-threads=1
 ```
 
+Para ahorrar contexto (salida mínima, log completo en `/tmp/`), usa los wrappers equivalentes: `scripts/cargo-agent.sh {fmt|check|clippy|test [filtro]|all}` o `scripts/verify-rust.sh --agent`. Ver también *Test discipline* en [`AGENTS.md`](AGENTS.md).
+
 - `pnpm run lint` / `pnpm run build` son de `panel-ui`, **no** del crate Rust.
 - **Nunca `--release`** en el ciclo de tests: 10-15 min por ciclo. Para desplegar,
   `cargo build -p xavier --release --bin xavier` **sin** `--features ci-safe`:
