@@ -993,6 +993,7 @@ jobs:
       - dependency-review
       - frontend-build-audit
       - version-gate
+      - ledger-verification
     runs-on: ubuntu-latest
     steps:
       - name: Evaluate status
