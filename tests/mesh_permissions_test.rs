@@ -91,6 +91,9 @@ async fn test_mesh_permissions_and_pairing() {
     unsafe {
         std::env::set_var("XAVIER_CONFIG_PATH", config_path.as_os_str());
         std::env::set_var("XAVIER_CONFIG_DIR", temp_dir.path());
+        // Peer URLs below are loopback; the mesh transport refuses loopback
+        // unless this test/dev opt-in is set.
+        std::env::set_var("XAVIER_MESH_ALLOW_LOOPBACK", "1");
     }
 
     let (url_b, token_b, ws_b) = start_test_server().await;
