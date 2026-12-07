@@ -43,6 +43,7 @@ pub mod recovery;
 pub mod regen;
 pub mod repo;
 pub mod repo_pack;
+pub mod response;
 pub mod secrets;
 pub mod service;
 pub mod session;
@@ -123,39 +124,49 @@ impl Cli {
                             .post(format!("{}/code/scan", base_url))
                             .header("X-Xavier-Token", &token)
                             .json(&serde_json::json!({
-                                "path": path,
+                                // The daemon's cwd is its own workspace: send an
+                                // absolute path so `index add .` means THIS cwd.
+                                "path": code::abs_target(path),
                             }))
                             .send()
                             .await?;
-                        let status = response.status();
-                        let body = response
-                            .json::<serde_json::Value>()
-                            .await
-                            .unwrap_or_else(|_| serde_json::json!({ "status": "error" }));
+                        let body = response::json_or_fail(response, "index add").await?;
                         if *json {
                             println!("{}", serde_json::to_string_pretty(&body)?);
                         } else {
-                            if status.is_success() {
-                                println!("Added path to index successfully.");
-                            } else {
-                                eprintln!("Failed to add path to index: {}", status);
-                            }
+                            println!("Added path to index successfully.");
                         }
                     }
                     enums::IndexCommand::Status => {
+                        // XAV-01: the index of THIS checkout, not the sidecar
+                        // binary status (that is `/code/sidecar/status`).
+                        let repo = xavier::codebase::repo_identity::derive_repo_identity(
+                            &std::env::current_dir()
+                                .unwrap_or_else(|_| std::path::PathBuf::from(".")),
+                        );
+                        let url = format!(
+                            "{}/code/stats?project_id={}&root={}&indexed_commit={}",
+                            base_url,
+                            code::pct_encode(&repo.project_id),
+                            code::pct_encode(&repo.root),
+                            code::pct_encode(&repo.indexed_commit),
+                        );
                         let response = client
-                            .get(format!("{}/code/sidecar/status", base_url))
+                            .get(url)
                             .header("X-Xavier-Token", &token)
                             .send()
                             .await?;
-                        let body = response
-                            .json::<serde_json::Value>()
-                            .await
-                            .unwrap_or_else(|_| serde_json::json!({ "status": "error" }));
+                        let body = response::json_or_fail(response, "index status").await?;
                         if *json {
                             println!("{}", serde_json::to_string_pretty(&body)?);
                         } else {
-                            println!("Index status: {}", serde_json::to_string_pretty(&body)?);
+                            print!("{}", code::format_index_status(&body));
+                        }
+                        if let Some(reason) = code::index_unusable_reason(&body) {
+                            anyhow::bail!(
+                                "CodeGraph index for this repository is not usable ({reason}). \
+Run `xavier code scan .` in the repository root."
+                            );
                         }
                     }
                 }
@@ -1327,5 +1338,53 @@ mod skills_command_tests {
             .unwrap_err()
             .to_string()
             .contains("repository root does not exist"));
+    }
+}
+
+#[cfg(test)]
+mod index_command_tests {
+    use axum::{http::StatusCode, routing::get, Router};
+    use clap::Parser;
+
+    /// `xavier index status` against a daemon answering `status`: the command
+    /// must fail (non-zero exit from `main`) and say what the server said.
+    async fn run_index_status(status: StatusCode, body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new().route("/code/stats", get(move || async move { (status, body) }));
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        std::env::set_var("XAVIER_URL", format!("http://{addr}"));
+        std::env::set_var("XAVIER_TOKEN", "index-status-test");
+        let cli = crate::cli::Cli::try_parse_from(["xavier", "index", "status"]).expect("parse");
+        cli.run().await.expect_err("non-2xx must fail").to_string()
+    }
+
+    #[tokio::test]
+    async fn index_status_404_and_500_fail_with_distinct_messages() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let nf = run_index_status(StatusCode::NOT_FOUND, "no such route").await;
+        let se = run_index_status(StatusCode::INTERNAL_SERVER_ERROR, "index locked").await;
+        assert!(
+            nf.contains("HTTP 404") && nf.contains("no such route"),
+            "{nf}"
+        );
+        assert!(
+            se.contains("HTTP 500") && se.contains("index locked"),
+            "{se}"
+        );
+        assert_ne!(nf.lines().next(), se.lines().next());
+    }
+
+    #[tokio::test]
+    async fn index_status_fails_on_missing_index() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let err = run_index_status(
+            StatusCode::OK,
+            r#"{"status":"ok","total_files":0,"total_symbols":0,"degraded":true,"degraded_reason":"missing"}"#,
+        )
+        .await;
+        assert!(err.contains("not usable (missing)"), "{err}");
     }
 }

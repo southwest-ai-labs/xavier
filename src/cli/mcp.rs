@@ -11,7 +11,6 @@ use std::sync::Arc;
 use xavier::app::security_service::SecurityService;
 use xavier::server::mcp::transport::start_mcp_http_server;
 use xavier::server::mcp_stdio::run_stdio_loop;
-use xavier::settings::XavierSettings;
 use xavier::workspace::{WorkspaceConfig, WorkspaceRegistry, WorkspaceState};
 use xavier::AppState;
 
@@ -20,6 +19,39 @@ use crate::cli::config::resolve_http_bind_host;
 
 /// Default port for the MCP HTTP+SSE server.
 pub const DEFAULT_MCP_PORT: u16 = 8100;
+
+/// Persistent CodeGraph DB the MCP process should open for `cwd` (XAV-01).
+///
+/// The graph is anchored in the repository the process runs in:
+/// `<cwd>/.xavier/code_graph.db`, else `<git root>/.xavier/code_graph.db`.
+/// `XAVIER_CODE_GRAPH_DB_PATH` is honoured only outside any repository
+/// (server/container installs). There is no fallback to the shared
+/// `<data dir>/code_graph.db`: it is not tied to this repo and would answer
+/// with another repo's symbols. `None` means this workspace is not indexed.
+fn resolve_mcp_code_db(
+    cwd: &std::path::Path,
+    env_override: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    resolve_code_db_in(cwd, find_git_root(cwd).as_deref(), env_override)
+}
+
+fn resolve_code_db_in(
+    cwd: &std::path::Path,
+    git_root: Option<&std::path::Path>,
+    env_override: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let local = cwd.join(".xavier").join("code_graph.db");
+    if local.exists() {
+        return Some(local);
+    }
+    match git_root {
+        Some(root) => {
+            let repo_db = root.join(".xavier").join("code_graph.db");
+            repo_db.exists().then_some(repo_db)
+        }
+        None => env_override.filter(|p| p.exists()).map(|p| p.to_path_buf()),
+    }
+}
 
 /// Build the shared MCP application state and authenticated workspace.
 ///
@@ -35,31 +67,11 @@ pub async fn build_mcp_state() -> Result<(AppState, xavier::workspace::Workspace
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
-    // Check canonical workspace locations in order:
-    // 0) Explicit XAVIER_CODE_GRAPH_DB_PATH override (if set and exists)
-    // a) Local workspace `.xavier/code_graph.db`
-    // b) `XavierSettings::resolve_data_dir().join("code_graph.db")`
-    // c) If in a git repository, `<git_root>/.xavier/code_graph.db`
     let env_code_db = std::env::var("XAVIER_CODE_GRAPH_DB_PATH")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(std::path::PathBuf::from);
-    let local_code_db = cwd.join(".xavier").join("code_graph.db");
-    let data_dir_code_db = XavierSettings::resolve_data_dir().join("code_graph.db");
-    let git_root_code_db =
-        find_git_root(&cwd).map(|git_root| git_root.join(".xavier").join("code_graph.db"));
-
-    let found_code_db_path = if env_code_db.as_ref().is_some_and(|p| p.exists()) {
-        env_code_db.clone()
-    } else if local_code_db.exists() {
-        Some(local_code_db.clone())
-    } else if data_dir_code_db.exists() {
-        Some(data_dir_code_db)
-    } else if git_root_code_db.as_ref().is_some_and(|p| p.exists()) {
-        git_root_code_db
-    } else {
-        None
-    };
+    let found_code_db_path = resolve_mcp_code_db(&cwd, env_code_db.as_deref());
 
     let code_db = if let Some(ref code_db_path) = found_code_db_path {
         match code_graph::db::CodeGraphDB::new(code_db_path) {
@@ -80,11 +92,14 @@ pub async fn build_mcp_state() -> Result<(AppState, xavier::workspace::Workspace
             }
         }
     } else {
-        let warning_path = env_code_db.unwrap_or(local_code_db);
+        let expected = find_git_root(&cwd)
+            .unwrap_or_else(|| cwd.clone())
+            .join(".xavier")
+            .join("code_graph.db");
         tracing::warn!(
-            path = %warning_path.display(),
-            "No persistent CodeGraphDB found at {}; initializing empty in-memory graph. Run 'xavier code scan .' to index this workspace",
-            warning_path.display()
+            path = %expected.display(),
+            "No persistent CodeGraphDB for this workspace (expected {}); CodeGraph MCP tools will report a degraded, empty graph. Run 'xavier code scan .' to index this workspace",
+            expected.display()
         );
         Arc::new(code_graph::db::CodeGraphDB::in_memory()?)
     };
@@ -242,5 +257,35 @@ mod tests {
             "build_mcp_state should load local DB: {:?}",
             res.err()
         );
+    }
+
+    #[test]
+    fn mcp_code_db_is_anchored_in_the_repo() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let shared = tmp.path().join("shared.db");
+        std::fs::write(&shared, b"").unwrap();
+
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("crates").join("x");
+        std::fs::create_dir_all(&sub).unwrap();
+        // Repo without its own graph: the shared override must NOT answer.
+        assert_eq!(resolve_code_db_in(&sub, Some(&repo), Some(&shared)), None);
+
+        let repo_db = repo.join(".xavier").join("code_graph.db");
+        std::fs::create_dir_all(repo_db.parent().unwrap()).unwrap();
+        std::fs::write(&repo_db, b"").unwrap();
+        assert_eq!(
+            resolve_code_db_in(&sub, Some(&repo), Some(&shared)),
+            Some(repo_db)
+        );
+
+        // Outside any repo the explicit override is the graph.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(
+            resolve_code_db_in(&plain, None, Some(&shared)),
+            Some(shared)
+        );
+        assert_eq!(resolve_code_db_in(&plain, None, None), None);
     }
 }

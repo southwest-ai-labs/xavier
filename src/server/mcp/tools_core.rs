@@ -590,8 +590,70 @@ fn resolve_gitcore_project_path(
     Ok(canonical)
 }
 
+/// Actionable message every CodeGraph tool returns when the graph is empty.
+pub const CODEGRAPH_EMPTY_HINT: &str =
+    "CodeGraph is empty. Run 'xavier code scan .' to index this workspace";
+
+/// Tools that answer from the live CodeGraph and cannot do anything useful
+/// with an empty one.
+const LIVE_CODEGRAPH_TOOLS: &[&str] = &[
+    "codegraph_explore",
+    "trace_path",
+    "codegraph_route",
+    "codegraph_gods",
+];
+
+/// Symbol count of the live graph; `None` when it cannot be read.
+async fn live_codegraph_symbols(state: &AppState) -> Option<u64> {
+    let code_db = state.code_db.clone();
+    tokio::task::spawn_blocking(move || code_db.stats().ok().map(|s| s.total_symbols))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Mark a successful CodeGraph tool result as degraded when the graph is
+/// empty, so the agent sees why there are no results instead of silent zeros.
+/// The tool's own fields (refusals, hints) are kept; errors pass through.
+fn mark_empty_codegraph(mut result: Value) -> Value {
+    if result.get("isError") == Some(&Value::Bool(true)) {
+        return result;
+    }
+    if let Some(sc) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        sc.insert("degraded".to_string(), json!(true));
+        sc.insert("degraded_reason".to_string(), json!("empty"));
+        sc.insert("warning".to_string(), json!(CODEGRAPH_EMPTY_HINT));
+    }
+    if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
+        content.push(json!({ "type": "text", "text": CODEGRAPH_EMPTY_HINT }));
+    }
+    result
+}
+
 /// Handle core tool.
 pub async fn handle_core_tool(
+    state: AppState,
+    workspace: WorkspaceContext,
+    claims: Option<&crate::security::auth::Claims>,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    if !LIVE_CODEGRAPH_TOOLS.contains(&name) {
+        return handle_core_tool_inner(state, workspace, claims, name, arguments).await;
+    }
+    let probe = state.clone();
+    let result = handle_core_tool_inner(state, workspace, claims, name, arguments).await?;
+    Ok(if live_codegraph_symbols(&probe).await == Some(0) {
+        mark_empty_codegraph(result)
+    } else {
+        result
+    })
+}
+
+async fn handle_core_tool_inner(
     state: AppState,
     workspace: WorkspaceContext,
     claims: Option<&crate::security::auth::Claims>,
@@ -1355,8 +1417,12 @@ pub async fn handle_core_tool(
                 }
             };
 
+            let empty = stats.total_symbols == 0;
             let summary = json!({
                 "source": "live_db",
+                "degraded": empty,
+                "degraded_reason": if empty { Some("empty") } else { None },
+                "warning": if empty { Some(CODEGRAPH_EMPTY_HINT) } else { None },
                 "dump_path": relative_dump_path,
                 "dump_present": false,
                 "hint": "Run `xavier code dump .` or `xavier code scan .` to refresh the portable dump",
@@ -4026,5 +4092,54 @@ pub(crate) mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn codegraph_tools_report_empty_graph_instead_of_silent_zeros() {
+        crate::isolate_test_process!();
+        let (state, workspace) = crate::server::mcp::tests::test_state().await;
+        let claims = admin_claims();
+        let call = |name: &'static str, args: Value| {
+            let (state, workspace) = (state.clone(), workspace.clone());
+            let claims = claims.clone();
+            async move {
+                handle_core_tool(state, workspace, Some(&claims), name, args)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        for (tool, args) in [
+            ("codegraph_explore", json!({"query": "anything"})),
+            ("trace_path", json!({"symbol": "anything"})),
+            ("codegraph_route", json!({"query": "anything"})),
+            ("codegraph_gods", json!({})),
+        ] {
+            let res = call(tool, args).await;
+            let sc = &res["structuredContent"];
+            assert_eq!(sc["degraded"], true, "{tool}: {res}");
+            assert_eq!(sc["warning"], CODEGRAPH_EMPTY_HINT, "{tool}");
+            let texts = res["content"].as_array().unwrap();
+            assert!(
+                texts.iter().any(|c| c["text"] == CODEGRAPH_EMPTY_HINT),
+                "{tool}: hint missing from text content"
+            );
+        }
+
+        let sym = code_graph::types::Symbol {
+            name: "IndexedThing".to_string(),
+            kind: code_graph::types::SymbolKind::Function,
+            lang: code_graph::types::Language::Rust,
+            file_path: "/src/a.rs".to_string(),
+            start_line: 1,
+            end_line: 2,
+            ..Default::default()
+        };
+        state.code_db.insert_symbol(&sym).expect("insert");
+        let res = call("codegraph_explore", json!({"query": "IndexedThing"})).await;
+        assert!(
+            res["structuredContent"].get("degraded").is_none(),
+            "a populated graph must not be reported as empty: {res}"
+        );
     }
 }
