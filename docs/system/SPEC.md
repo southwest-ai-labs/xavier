@@ -103,11 +103,30 @@ Support Obsidian-style links:
 npm run dev
 
 # Build
-npm run build
+pnpm run build
 
 # Preview
-npm run preview
+pnpm run preview
 ```
+
+---
+
+## Output Mode and Content Trust
+
+The site is a static generator: `output: "static"` and no Astro adapter. Every
+page is prerendered into `dist/` and served as a file. There is no server
+entrypoint, so an adapter would only produce a `dist/client` + `dist/server`
+bundle that nothing deploys and a static host cannot serve. Add an adapter only
+together with a route that renders on demand.
+
+Markdown trust boundary: `src/lib/vault.ts` reads `.md` files from a local vault
+directory (this repository's `content/`) at build time. Those files are
+versioned and reviewed, so their content is trusted and `marked` output does not
+need a sanitizing pass today. `marked` is declared but not yet wired to a
+renderer; when it is, do not send its output to Svelte's `{@html}` for a vault
+that is outside the repository's control (uploads, third-party sync folders,
+remote sources). In that case sanitize the HTML first (for example with
+`rehype-sanitize`) and add a test whose input contains a `<script>` payload.
 
 ---
 
@@ -115,10 +134,10 @@ npm run preview
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| astro | ^5.0 | Static site generator |
-| @astrojs/svelte | ^4.0 | Svelte integration |
+| astro | ^7.4 | Static site generator |
+| @astrojs/svelte | ^9.0 | Svelte integration |
 | svelte | ^5.0 | UI components |
-| marked | ^15.0 | Markdown parser |
+| marked | ^18.2 | Markdown parser |
 | gray-matter | ^4.0 | Frontmatter parser |
 | flexsearch | ^0.7 | Full-text search |
 

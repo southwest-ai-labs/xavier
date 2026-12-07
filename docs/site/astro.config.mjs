@@ -3,10 +3,22 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 
+// Output mode: static, and only static.
+// Every route is prerendered at build time and published as plain files to
+// GitHub Pages (see .github/workflows/deploy-docs.yml), so this site has no
+// server runtime and configures no Astro adapter. Do not add an adapter unless
+// a route that renders on demand is added here first.
+//
+// Markdown trust model: page bodies are the local Starlight collection under
+// src/content/docs, authored in this repository and reviewed through pull
+// requests. No remote, user-supplied, or runtime content reaches the renderer,
+// so the content is trusted and is rendered without a sanitizing pass. The
+// boundary and the conditions that would change it are documented in README.md.
 // https://astro.build/config
 export default defineConfig({
   site: "https://southwest-ai-labs.github.io",
   base: "/xavier",
+  output: "static",
   integrations: [
     starlight({
       title: "Xavier",
