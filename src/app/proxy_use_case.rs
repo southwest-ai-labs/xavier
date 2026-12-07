@@ -217,7 +217,6 @@ impl ProxyUseCase {
         req: GenericProxyRequest,
         secrets_engine: Arc<crate::coordination::KeyLendingEngine>,
     ) -> Result<GenericProxyResponse, ProxyError> {
-        let client = reqwest::Client::new();
         let method = match req.method.to_uppercase().as_str() {
             "GET" => reqwest::Method::GET,
             "POST" => reqwest::Method::POST,
@@ -232,21 +231,19 @@ impl ProxyUseCase {
             }
         };
 
-        let mut request_builder = client.request(method, &req.url);
-
         // 0. Egress policy: validate destination before attaching any
         // secret. Blocks loopback, metadata endpoints, link-local/multicast and
         // non-HTTP(S) schemes unless `allow_loopback_egress` is explicitly opted in.
-        let egress_check = if self.allow_loopback_egress {
+        // The parsed URL is kept for the client: the client is built from the
+        // same value that was vetted, never from a re-parse of the raw string.
+        let target = if self.allow_loopback_egress {
             crate::security::url_validator::validate_internal_url(&req.url)
         } else {
             crate::security::url_validator::validate_outbound_url(&req.url)
-        };
-        if let Err(reason) = egress_check {
-            return Err(ProxyError::InvalidRequest(format!(
-                "URL blocked by egress policy: {reason}"
-            )));
         }
+        .map_err(|reason| {
+            ProxyError::InvalidRequest(format!("URL blocked by egress policy: {reason}"))
+        })?;
 
         // 1. Leak Detection: Scan request for any known API keys
         let mut combined_content = req.url.clone();
@@ -283,6 +280,28 @@ impl ProxyUseCase {
                 "Security violation: API key leak detected".to_string(),
             ));
         }
+
+        // 2. HTTP client, built only after the URL was vetted and the request
+        // scanned. Neither mode follows redirects: the egress policy sees the
+        // first URL only, so a 3xx towards an unvetted host (loopback, metadata,
+        // private range) must come back to the caller as a 3xx, never be
+        // followed.
+        let client = if self.allow_loopback_egress {
+            reqwest::Client::builder()
+                .redirect(crate::security::egress::redirect_policy())
+                .build()
+                .map_err(|e| ProxyError::ProviderError(format!("HTTP client build failed: {e}")))?
+        } else {
+            // `pinned_client` resolves DNS once, rejects forbidden answers and
+            // pins the connection to the vetted address.
+            crate::security::egress::pinned_client(&target)
+                .await
+                .map_err(|e| {
+                    ProxyError::InvalidRequest(format!("URL blocked by egress policy: {e}"))
+                })?
+        };
+
+        let mut request_builder = client.request(method, target);
 
         // Set headers
         for (k, v) in &req.headers {
@@ -1218,5 +1237,158 @@ mod tests {
             "a request whose usage cannot be recorded must be denied, got {result:?}"
         );
         mock.assert_async().await;
+    }
+
+    /// Serves `app` on an ephemeral loopback port and returns its address.
+    async fn spawn_local_server(app: axum::Router) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        addr
+    }
+
+    /// A minimal proxy that lets tests reach loopback servers.
+    fn loopback_proxy(allow_loopback_egress: bool) -> ProxyUseCase {
+        ProxyUseCase::new(
+            Arc::new(RateLimitManager::new()),
+            Arc::new(Mutex::new(HashMap::new())),
+        )
+        .with_loopback_egress(allow_loopback_egress)
+    }
+
+    fn generic_get(url: String) -> GenericProxyRequest {
+        GenericProxyRequest {
+            url,
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+            lease_token: None,
+            secret_injection_strategy: None,
+        }
+    }
+
+    /// Regression A-6 (SSRF, non-blind).
+    ///
+    /// `execute_generic` used `reqwest::Client::new()`, whose default policy
+    /// follows up to 10 redirects. The egress policy only vets the first URL,
+    /// so a vetted destination answering
+    /// `307 Location: http://127.0.0.1:8006/v1/secrets` made the proxy hand
+    /// back the loopback body. No mode may follow a redirect now: the 3xx is
+    /// returned as-is (or surfaced as an error), and the redirect target is
+    /// never contacted.
+    #[tokio::test]
+    async fn generic_proxy_does_not_follow_a_redirect_into_loopback() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // The loopback payload that must never be returned to the caller.
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let hits = secret_hits.clone();
+        let secret_app = Router::new().route(
+            "/v1/secrets",
+            get(move || {
+                let hits = hits.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "secret": "SECRET" }))
+                }
+            }),
+        );
+        let secret_addr = spawn_local_server(secret_app).await;
+
+        // The vetted destination: answers 307 pointing at the loopback payload.
+        let location = format!("http://{secret_addr}/v1/secrets");
+        let redirect_app = Router::new().route(
+            "/v1/echo",
+            get(move || {
+                let location = location.clone();
+                async move { axum::response::Redirect::temporary(&location) }
+            }),
+        );
+        let redirect_addr = spawn_local_server(redirect_app).await;
+
+        let proxy = loopback_proxy(true);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let req = generic_get(format!("http://{redirect_addr}/v1/echo"));
+
+        match proxy.execute_generic(req, secrets_engine).await {
+            Ok(resp) => {
+                assert!(
+                    (300..400).contains(&resp.status),
+                    "a redirect must be returned unfollowed, got status {} with body {}",
+                    resp.status,
+                    resp.body
+                );
+                let body = resp.body.to_string();
+                assert!(
+                    !body.contains("SECRET"),
+                    "the loopback body leaked through the redirect: {body}"
+                );
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(
+                    !msg.contains("SECRET"),
+                    "the loopback body leaked through the error: {msg}"
+                );
+            }
+        }
+
+        assert_eq!(
+            secret_hits.load(Ordering::SeqCst),
+            0,
+            "the proxy followed the redirect and reached the loopback target"
+        );
+    }
+
+    /// The strict policy must reject a loopback destination before any client
+    /// is built, so the server is never contacted.
+    #[tokio::test]
+    async fn generic_proxy_rejects_a_loopback_target_without_touching_it() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new().route(
+            "/v1/echo",
+            get(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "secret": "SECRET" }))
+                }
+            }),
+        );
+        let addr = spawn_local_server(app).await;
+
+        let proxy = loopback_proxy(false);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let err = proxy
+            .execute_generic(
+                generic_get(format!("http://{addr}/v1/echo")),
+                secrets_engine,
+            )
+            .await
+            .expect_err("a loopback destination must be refused");
+
+        match err {
+            ProxyError::InvalidRequest(msg) => assert!(
+                msg.contains("URL blocked by egress policy"),
+                "expected the egress policy refusal, got: {msg}"
+            ),
+            other => panic!("expected InvalidRequest from the egress policy, got {other:?}"),
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "the refused destination was contacted anyway"
+        );
     }
 }
