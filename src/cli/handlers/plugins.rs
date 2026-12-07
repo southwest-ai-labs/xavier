@@ -301,6 +301,27 @@ pub async fn list_plugins(json: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Restores process-global env vars when the test ends, including on panic,
+    /// so an isolated `HOME` cannot leak into the rest of the suite.
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl EnvRestore {
+        fn new(keys: &[&'static str]) -> Self {
+            Self(keys.iter().map(|k| (*k, std::env::var_os(k))).collect())
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn test_registry_find_codegraph() {
         let registry = DefaultRegistry::load_embedded().unwrap();
@@ -317,12 +338,30 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn test_install_codegraph_plugin() {
+        // Issue #4157: this test used to install into the process-wide test HOME
+        // and leave a copy of the test binary as `<HOME>/.local/bin/codegraph`.
+        // Later sidecar-resolution tests picked that fake binary up and failed
+        // `code-graph --version failed`. Sandbox HOME (the install location is
+        // derived from it) and restore both variables on drop.
+        let home = tempfile::tempdir().unwrap();
+        let _restore = EnvRestore::new(&["HOME", "XAVIER_PLUGINS_INDEX"]);
+        std::env::set_var("HOME", home.path());
         std::env::set_var("XAVIER_PLUGINS_INDEX", "invalid");
+
         let res = install_plugin("codegraph".to_string()).await;
         assert!(res.is_ok());
 
-        let target_bin = xavier_home().join("plugins").join("codegraph");
+        let target_bin = home
+            .path()
+            .join(".xavier")
+            .join("plugins")
+            .join("codegraph");
         assert!(target_bin.exists());
+        assert!(
+            home.path().join(".local/bin/codegraph").exists(),
+            "the plugin install must stay inside the sandbox HOME"
+        );
     }
 }
