@@ -26,6 +26,60 @@ fn compute_payload_hash<T: ?Sized + serde::Serialize>(payload: &T) -> String {
     crate::crypto::hex_encode(Sha256::digest(&bytes))
 }
 
+/// Host suffixes whose holder is trusted with the Supabase key. Suffix matching
+/// only counts with the separating dot, so `x.supabase.co.evil.com` fails.
+const SUPABASE_HOST_SUFFIX: &str = ".supabase.co";
+
+/// Parses an allowlist spec (`host1,host2`) into exact lowercase hosts.
+fn parse_supabase_allowed_hosts(spec: &str) -> Vec<String> {
+    spec.split(',')
+        .map(|host| host.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|host| !host.is_empty())
+        .collect()
+}
+
+/// Reads `XAVIER_SUPABASE_ALLOWED_HOSTS`; unset means no extra host is trusted.
+fn supabase_allowed_hosts_from_env() -> Vec<String> {
+    parse_supabase_allowed_hosts(
+        &std::env::var("XAVIER_SUPABASE_ALLOWED_HOSTS").unwrap_or_default(),
+    )
+}
+
+/// True when `host` may receive the Supabase key: a project subdomain of
+/// `supabase.co` or an exact entry of the allowlist.
+fn is_allowed_supabase_host(host: &str, allowed: &[String]) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    (host.len() > SUPABASE_HOST_SUFFIX.len() && host.ends_with(SUPABASE_HOST_SUFFIX))
+        || allowed.iter().any(|entry| entry == &host)
+}
+
+/// Validates the Supabase base URL before the key can be attached: HTTPS only,
+/// and the host must be trusted. Errors name the host, never the key.
+fn validate_supabase_url(url_str: &str, allowed: &[String]) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(url_str).map_err(|err| format!("invalid supabase_url: {err}"))?;
+    if url.scheme() != "https" {
+        return Err(format!(
+            "supabase_url must use https, got scheme: {}",
+            url.scheme()
+        ));
+    }
+    let host = url.host_str().ok_or("supabase_url must have a host")?;
+    if !is_allowed_supabase_host(host, allowed) {
+        return Err(format!("supabase_url host not allowed: {host}"));
+    }
+    Ok(url)
+}
+
+/// HTTP client for the Supabase REST relay: bounded timeout and no redirects,
+/// so a 3xx cannot carry `apikey` / `Authorization` to an unvetted host.
+fn build_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(crate::security::egress::redirect_policy())
+        .build()
+        .context("failed to build Supabase HTTP client")
+}
+
 pub struct CloudPeer {
     client: reqwest::Client,
     local_identity: Arc<NodeIdentity>,
@@ -35,6 +89,10 @@ pub struct CloudPeer {
 
 impl CloudPeer {
     /// Create a new CloudPeer adapter using PgHeart settings.
+    ///
+    /// Fails closed when `pgheart.url` is not HTTPS or its host is not trusted:
+    /// the Supabase key is a Supabase service credential, so it must not follow
+    /// a settings change to an arbitrary host.
     pub fn new(identity: Arc<NodeIdentity>) -> Result<Self> {
         let settings = crate::settings::XavierSettings::current();
         let url = settings
@@ -48,15 +106,16 @@ impl CloudPeer {
             .clone()
             .context("PGHEART_TOKEN (or XAVIER_PGHEART_TOKEN) not set")?;
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let allowed = supabase_allowed_hosts_from_env();
+        let validated = validate_supabase_url(&url, &allowed).map_err(anyhow::Error::msg)?;
+        let supabase_url = validated.as_str().trim_end_matches('/').to_string();
+
+        let client = build_http_client()?;
 
         Ok(Self {
             client,
             local_identity: identity,
-            supabase_url: url,
+            supabase_url,
             supabase_key: key,
         })
     }
@@ -602,6 +661,110 @@ mod tests {
         std::env::remove_var("XAVIER_CAPSULE_SECRET");
         std::env::remove_var("XAVIER_R2_TOKEN");
         std::env::remove_var(CAPSULE_ALLOW_LOOPBACK_ENV);
+    }
+
+    fn no_hosts() -> Vec<String> {
+        Vec::new()
+    }
+
+    #[test]
+    fn supabase_url_accepts_https_project_and_allowlisted_hosts() {
+        let allowed = no_hosts();
+        for accepted in [
+            "https://abcdefghijklmnop.supabase.co",
+            "https://abcdefghijklmnop.supabase.co/",
+            "https://ABCDEFGHIJKLMNOP.SUPABASE.CO",
+            "https://abcdefghijklmnop.supabase.co/rest/v1",
+        ] {
+            assert!(
+                validate_supabase_url(accepted, &allowed).is_ok(),
+                "{accepted} must be accepted"
+            );
+        }
+
+        let allowlisted = parse_supabase_allowed_hosts(" Supabase.Example.COM , ,\t");
+        assert_eq!(allowlisted, vec!["supabase.example.com".to_string()]);
+        assert!(validate_supabase_url("https://supabase.example.com", &allowlisted).is_ok());
+        assert!(validate_supabase_url("https://SUPABASE.example.com", &allowlisted).is_ok());
+    }
+
+    #[test]
+    fn supabase_url_rejects_non_https_and_untrusted_hosts() {
+        let allowed = no_hosts();
+        for rejected in [
+            "http://abcdefghijklmnop.supabase.co",
+            "https://evil.example",
+            "https://127.0.0.1",
+            "https://x.supabase.co.evil.com",
+            "https://supabase.co",
+            "https://notsupabase.co",
+            "https://evil.supabase.co.attacker.test",
+            "ftp://abcdefghijklmnop.supabase.co",
+            "not-a-url",
+        ] {
+            assert!(
+                validate_supabase_url(rejected, &allowed).is_err(),
+                "{rejected} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn allowlisted_hosts_match_exactly_not_by_suffix() {
+        let allowed = parse_supabase_allowed_hosts("supabase.example.com");
+        assert!(
+            validate_supabase_url("https://supabase.example.com.evil.com", &allowed).is_err(),
+            "an allowlisted host must not vouch for its own subdomains elsewhere"
+        );
+        assert!(validate_supabase_url("https://notsupabase.example.com", &allowed).is_err());
+    }
+
+    #[test]
+    fn host_not_allowed_error_names_the_host_only() {
+        let allowed = no_hosts();
+        let err = validate_supabase_url("https://evil.example", &allowed).unwrap_err();
+        assert_eq!(err, "supabase_url host not allowed: evil.example");
+    }
+
+    /// Regression guard for the redirect policy of the client `CloudPeer::new`
+    /// builds: a 3xx must be returned to the caller, not followed with the
+    /// `apikey` / `Authorization` headers still attached.
+    #[tokio::test]
+    async fn supabase_client_does_not_follow_redirects() {
+        let mut target = mockito::Server::new_async().await;
+        let target_hit = target
+            .mock("GET", "/rest/v1/mesh_manifests")
+            .with_status(200)
+            .with_body("[]")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let mut relay = mockito::Server::new_async().await;
+        let redirect = relay
+            .mock("GET", "/rest/v1/mesh_manifests")
+            .with_status(302)
+            .with_header(
+                "Location",
+                &format!("{}/rest/v1/mesh_manifests", target.url()),
+            )
+            .create_async()
+            .await;
+
+        let client = build_http_client().expect("client builds");
+        let resp = client
+            .get(format!("{}/rest/v1/mesh_manifests", relay.url()))
+            .send()
+            .await
+            .expect("the relay answers");
+
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::FOUND,
+            "the 3xx must be surfaced, not followed"
+        );
+        redirect.assert_async().await;
+        target_hit.assert_async().await;
     }
 }
 
