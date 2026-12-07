@@ -858,26 +858,53 @@ mod tests {
     ///
     /// Sin el fix, esta llamada (con la bandera puesta) intentaría construir de
     /// nuevo, que es exactamente lo que produjo la fork bomb (19 codegraph / 59 cargo).
+    ///
+    /// Issue #4157: el test resolvía el sidecar contra el estado ambiente, así que
+    /// un `~/.local/bin/codegraph` dejado por otro test cambiaba el resultado con
+    /// `code-graph --version failed`. Ahora todo lo que `resolve_codegraph_binary`
+    /// consulta (`HOME`, `PATH`, `CARGO_TARGET_DIR`, cwd y `XAVIER_CODEGRAPH_BIN`)
+    /// apunta a un sandbox vacío, y `EnvRestore` devuelve cada variable a su valor
+    /// previo incluso si el test entra en pánico. `serial_test::serial` lo excluye
+    /// de los otros tests que también reescriben el entorno del proceso.
     #[tokio::test]
+    #[serial_test::serial]
     async fn test_recursive_install_is_blocked_by_guard() {
+        // El orden de declaración importa: `_restore` (último) suelta primero y
+        // devuelve el cwd antes de que `sandbox` borre su directorio.
+        let sandbox = tempfile::tempdir().unwrap();
+        let _restore = EnvRestore::new(&[
+            "HOME",
+            "PATH",
+            "CARGO_TARGET_DIR",
+            "XAVIER_CODEGRAPH_BIN",
+            "XAVIER_CODEGRAPH_INSTALL_ACTIVE",
+        ]);
+        let home = sandbox.path().join("home");
+        let bin = sandbox.path().join("bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::env::set_var("HOME", &home);
+        std::env::set_var("PATH", &bin);
+        std::env::set_var("CARGO_TARGET_DIR", sandbox.path().join("target"));
+        std::env::remove_var("XAVIER_CODEGRAPH_BIN");
+        std::env::set_current_dir(sandbox.path()).unwrap();
+        assert!(
+            resolve_codegraph_binary().is_none(),
+            "the sandbox must not expose a sidecar binary"
+        );
+
         // Bandera heredable puesta => el hijo nunca debe construir.
         std::env::set_var("XAVIER_CODEGRAPH_INSTALL_ACTIVE", "1");
-        let res = install_codegraph_sidecar(true).await;
-        std::env::remove_var("XAVIER_CODEGRAPH_INSTALL_ACTIVE");
+        let error = install_codegraph_sidecar(true)
+            .await
+            .expect_err("a nested install must be blocked, not return a binary");
 
-        match res {
-            // Si ya hay un binario resoluble, el guard lo devuelve sin construir.
-            Ok(path) => assert!(!path.as_os_str().is_empty()),
-            // Si no lo hay, debe fallar limpio con mensaje accionable, NO construir.
-            Err(e) => {
-                let msg = e.to_string();
-                assert!(
-                    msg.contains("recursive") || msg.contains("refusing"),
-                    "el guard debe explicar el bloqueo de recursión, mensaje: {}",
-                    msg
-                );
-            }
-        }
+        let msg = error.to_string();
+        assert!(
+            msg.contains("recursive") || msg.contains("refusing"),
+            "el guard debe explicar el bloqueo de recursión, mensaje: {}",
+            msg
+        );
     }
 }
 
