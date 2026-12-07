@@ -68,6 +68,13 @@ pub fn is_supported_code_file(path: &Path) -> bool {
     }
 }
 
+/// [`is_supported_code_file`] judged relative to the watched root, so a root
+/// that itself lives under a directory named like an ignored one (e.g.
+/// `/srv/build/repo`) is still indexed.
+fn is_supported_under(root: &Path, path: &Path) -> bool {
+    is_supported_code_file(path.strip_prefix(root).unwrap_or(path))
+}
+
 /// Reactive debounced filesystem watcher for incremental CodeGraph indexing.
 pub struct CodeGraphWatcher {
     root: PathBuf,
@@ -80,9 +87,21 @@ impl CodeGraphWatcher {
     pub fn start(indexer: Arc<Indexer>, root: PathBuf, debounce: Option<Duration>) -> Result<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
 
+        // Drop events that touch no indexable file (e.g. `target/` during a
+        // build) on the notify thread, so they never queue in the channel.
+        let filter_root = root.clone();
         let mut watcher = RecommendedWatcher::new(
-            move |res| {
-                let _ = tx.send(res);
+            move |res: notify::Result<Event>| {
+                let relevant = match &res {
+                    Ok(event) => event
+                        .paths
+                        .iter()
+                        .any(|p| is_supported_under(&filter_root, p)),
+                    Err(_) => true,
+                };
+                if relevant {
+                    let _ = tx.send(res);
+                }
             },
             Config::default(),
         )
@@ -129,7 +148,7 @@ impl CodeGraphWatcher {
                     match maybe_event {
                         Some(Ok(event)) => {
                             for path in event.paths {
-                                if !is_supported_code_file(&path) {
+                                if !is_supported_under(&root, &path) {
                                     continue;
                                 }
 
@@ -204,8 +223,19 @@ impl CodeGraphWatcher {
                         "Applying reactive debounced changes to CodeGraph"
                     );
 
-                    if let Err(e) = indexer.apply_paths(&root, &path_changes).await {
-                        error!("Failed to apply reactive changes to CodeGraph: {e}");
+                    // Indexing parses files and writes SQLite synchronously:
+                    // run it on the blocking pool, never on a runtime worker.
+                    let indexer = Arc::clone(&indexer);
+                    let apply_root = root.clone();
+                    let runtime = tokio::runtime::Handle::current();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        runtime.block_on(indexer.apply_paths(&apply_root, &path_changes))
+                    })
+                    .await;
+                    match outcome {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(e)) => error!("Failed to apply reactive changes to CodeGraph: {e}"),
+                        Err(e) => error!("CodeGraph reactive indexing task failed: {e}"),
                     }
                 }
             }
@@ -279,6 +309,47 @@ mod tests {
         .expect("start watcher");
 
         assert_eq!(watcher.root(), temp.path());
+        watcher.stop().await;
+    }
+
+    #[test]
+    fn root_under_an_ignored_name_is_still_indexed() {
+        let root = Path::new("/srv/build/repo");
+        assert!(is_supported_under(
+            root,
+            Path::new("/srv/build/repo/src/lib.rs")
+        ));
+        assert!(!is_supported_under(
+            root,
+            Path::new("/srv/build/repo/target/debug/x.rs")
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn watcher_indexes_a_new_file() {
+        let temp = TempDir::new().expect("tempdir");
+        // The root sits under a directory named like an ignored one.
+        let root = temp.path().join("build").join("repo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let db = Arc::new(CodeGraphDB::in_memory().expect("db"));
+        let indexer = Arc::new(Indexer::new(Arc::clone(&db)));
+        let mut watcher =
+            CodeGraphWatcher::start(indexer, root.clone(), Some(Duration::from_millis(50)))
+                .expect("start watcher");
+
+        std::fs::write(root.join("src/lib.rs"), "pub fn watched_fn() {}\n").unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if !db.find_by_name("watched_fn", 1).unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "watcher never indexed the new file"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         watcher.stop().await;
     }
 }
