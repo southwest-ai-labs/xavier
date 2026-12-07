@@ -8,20 +8,25 @@
 # Usage:
 #   scripts/codegraph-quarantine-legacy.sh [--db PATH]            # report only
 #   scripts/codegraph-quarantine-legacy.sh [--db PATH] --apply    # move to quarantine
+#   scripts/codegraph-quarantine-legacy.sh --apply --allow-open    # even if open
 #
 # --apply refuses while any process holds the DB open (stop the daemon first:
-# `systemctl --user stop xavier.service`). Files are moved, with their -wal and
-# -shm sidecars, to <data dir>/quarantine/code_graph-<UTC timestamp>/.
+# `systemctl --user stop xavier.service`). Add --allow-open to move it anyway:
+# a holder (e.g. an idle stdio `xavier mcp`) keeps its handle on the moved file
+# and new opens get a fresh DB. Files are moved, with their -wal and -shm
+# sidecars, to <data dir>/quarantine/code_graph-<UTC timestamp>/.
 # Afterwards rebuild each repo with `xavier code scan .` from its root.
 set -euo pipefail
 
 db=""
 apply=0
+allow_open=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --db) db="${2:?--db needs a path}"; shift 2 ;;
         --apply) apply=1; shift ;;
-        -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --allow-open) allow_open=1; shift ;;
+        -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -70,15 +75,17 @@ if [[ $apply -eq 0 ]]; then
     exit 0
 fi
 
-if [[ ${#holders[@]} -gt 0 ]]; then
-    echo "Refusing to move a DB that is open. Stop the daemon first." >&2
+if [[ ${#holders[@]} -gt 0 && $allow_open -eq 0 ]]; then
+    echo "Refusing to move a DB that is open. Stop the daemon first (or pass --allow-open)." >&2
     exit 1
 fi
 
 dest="$(dirname "$db")/quarantine/code_graph-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$dest"
 for f in "$db" "$db-wal" "$db-shm"; do
-    [[ -e "$f" ]] && mv -n -- "$f" "$dest/"
+    if [[ -e "$f" ]]; then
+        mv -n -- "$f" "$dest/"
+    fi
 done
 echo "Quarantined to: $dest"
 echo "Next: run 'xavier code scan .' from each repository root to rebuild its own graph."
