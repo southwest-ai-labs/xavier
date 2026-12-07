@@ -290,38 +290,31 @@ pub async fn handle_code_command(cmd: CodeCommand) -> Result<()> {
         CodeCommand::Sync { .. } => unreachable!("Sync handled above"),
     };
 
-    let status = response.status();
-    let body: serde_json::Value = response.json().await.unwrap_or_default();
-    if status.is_success() {
-        let remote_status = body.get("status").and_then(|v| v.as_str()).unwrap_or("ok");
-        if remote_status == "error" {
-            eprintln!("{}", serde_json::to_string_pretty(&body)?);
-            bail!(
-                "Code graph request returned status=error: {}",
-                body.get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")
-            );
-        }
-        println!("{}", serde_json::to_string_pretty(&body)?);
-        if let Some(path) = scanned_path {
-            if let Err(err) = soft_dump(&client, &base_url, &token, &path).await {
-                eprintln!("[warn] Soft-dump failed: {}", err);
-            }
-        }
-        Ok(())
-    } else {
-        eprintln!("Code graph request failed ({}):", status);
+    let body = super::response::json_or_fail(response, "code graph request").await?;
+    let remote_status = body.get("status").and_then(|v| v.as_str()).unwrap_or("ok");
+    if remote_status == "error" {
         eprintln!("{}", serde_json::to_string_pretty(&body)?);
-        bail!("Code graph HTTP {} — see response body above", status);
+        bail!(
+            "Code graph request returned status=error: {}",
+            body.get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+        );
     }
+    println!("{}", serde_json::to_string_pretty(&body)?);
+    if let Some(path) = scanned_path {
+        if let Err(err) = soft_dump(&client, &base_url, &token, &path).await {
+            eprintln!("[warn] Soft-dump failed: {}", err);
+        }
+    }
+    Ok(())
 }
 
 /// Resolve a user-supplied path against THIS process's cwd before handing
 /// it to the daemon: the daemon's cwd is its own startup workspace, so a
 /// relative path sent verbatim would silently target the wrong codebase.
 /// An absent argument means this process's cwd.
-fn abs_target(path: &str) -> String {
+pub(crate) fn abs_target(path: &str) -> String {
     std::path::absolute(path)
         .map(|p| p.canonicalize().unwrap_or(p))
         .unwrap_or_else(|_| PathBuf::from(path))
@@ -331,7 +324,7 @@ fn abs_target(path: &str) -> String {
 
 /// Minimal RFC3986 percent-encoding for query values (unreserved +
 /// `/` left intact so repo roots stay readable; `/` is legal in values).
-fn pct_encode(raw: &str) -> String {
+pub(crate) fn pct_encode(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
@@ -459,6 +452,71 @@ async fn handle_code_repos_command(cmd: CodeReposCommand) -> Result<()> {
     Ok(())
 }
 
+/// Human-readable `xavier index status` report from a `/code/stats` body.
+/// Reports exactly what the daemon measured: a missing or empty index is
+/// shown as such, never as a healthy zero.
+pub(crate) fn format_index_status(body: &serde_json::Value) -> String {
+    use std::fmt::Write;
+    let s = |v: &serde_json::Value| match v {
+        serde_json::Value::Null => "unknown".to_string(),
+        serde_json::Value::String(x) => x.clone(),
+        other => other.to_string(),
+    };
+    let repo = &body["repo"];
+    let index = &repo["index"];
+    let mut out = String::new();
+    let _ = writeln!(out, "Repository:     {}", s(&body["root"]));
+    let _ = writeln!(out, "Project:        {}", s(&body["project_id"]));
+    let state = if body["degraded"].as_bool().unwrap_or(false) {
+        format!("DEGRADED ({})", s(&body["degraded_reason"]))
+    } else {
+        "ok".to_string()
+    };
+    let _ = writeln!(out, "State:          {state}");
+    let _ = writeln!(out, "Files:          {}", s(&body["total_files"]));
+    let _ = writeln!(out, "Symbols:        {}", s(&body["total_symbols"]));
+    let _ = writeln!(out, "Imports:        {}", s(&body["total_imports"]));
+    if let Some(langs) = body["languages"].as_array().filter(|l| !l.is_empty()) {
+        let names: Vec<String> = langs.iter().map(s).collect();
+        let _ = writeln!(out, "Languages:      {}", names.join(", "));
+    }
+    let _ = writeln!(out, "Indexed commit: {}", s(&body["indexed_commit"]));
+    if !repo["head"].is_null() {
+        let _ = writeln!(out, "HEAD:           {}", s(&repo["head"]));
+    }
+    if let Some(age) = index["index_age_seconds"].as_u64() {
+        let _ = writeln!(
+            out,
+            "Index age:      {}h {}m",
+            age / 3600,
+            (age % 3600) / 60
+        );
+    }
+    if !index["path"].is_null() {
+        let _ = writeln!(out, "Database:       {}", s(&index["path"]));
+    }
+    let stale =
+        repo["stale"].as_bool().unwrap_or(false) || index["stale"].as_bool().unwrap_or(false);
+    let _ = writeln!(out, "Stale:          {}", if stale { "yes" } else { "no" });
+    if let Some(w) = body["warning"].as_str() {
+        let _ = writeln!(out, "Warning:        {w}");
+    }
+    out
+}
+
+/// True when the reported index cannot answer queries at all (as opposed to
+/// a usable but stale index).
+pub(crate) fn index_unusable_reason(body: &serde_json::Value) -> Option<String> {
+    if !body["degraded"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    match body["degraded_reason"].as_str() {
+        Some("stale") => None,
+        Some(reason) => Some(reason.to_string()),
+        None => Some("degraded".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,5 +545,35 @@ mod tests {
         };
         let res = handle_code_command(cmd).await;
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn index_status_reports_missing_index_honestly() {
+        let missing = serde_json::json!({
+            "status": "ok", "total_files": 0, "total_symbols": 0,
+            "degraded": true, "degraded_reason": "missing",
+            "warning": "No hay índice", "root": "/r", "project_id": "r",
+        });
+        assert_eq!(index_unusable_reason(&missing).as_deref(), Some("missing"));
+        let text = format_index_status(&missing);
+        assert!(
+            text.contains("State:          DEGRADED (missing)"),
+            "{text}"
+        );
+        assert!(!text.contains("State:          ok"));
+
+        let stale = serde_json::json!({
+            "degraded": true, "degraded_reason": "stale", "total_symbols": 10,
+            "repo": {"stale": true, "index": {"index_age_seconds": 7260, "path": "/r/.xavier/code_graph.db"}},
+        });
+        assert_eq!(index_unusable_reason(&stale), None);
+        let text = format_index_status(&stale);
+        assert!(
+            text.contains("Stale:          yes") && text.contains("Index age:      2h 1m"),
+            "{text}"
+        );
+
+        let ok = serde_json::json!({"degraded": false, "total_symbols": 10});
+        assert_eq!(index_unusable_reason(&ok), None);
     }
 }
