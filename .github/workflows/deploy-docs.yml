@@ -44,6 +44,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Test Docs Site
+        run: pnpm --filter xavier-docs-site run test
+
       - name: Build Docs Site
         run: pnpm --filter xavier-docs-site run build
 
