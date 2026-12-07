@@ -150,6 +150,39 @@ jobs:
       version: ${{ github.ref_name }}
       publish: true
 
+  contracts-evm-pin:
+    name: Contracts EVM version pinned
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Assert every Foundry project pins evm_version
+        run: |
+          status=0
+          for f in mesh/contracts/foundry.toml mesh/governance/foundry.toml; do
+            value=$(sed -n 's/^[[:space:]]*evm_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$f")
+            if [ -z "$value" ]; then
+              echo "::error::$f does not pin evm_version"
+              status=1
+            else
+              echo "$f pins evm_version = \"$value\""
+            fi
+          done
+          exit "$status"
+
+      - name: Assert no compiled contract build is tracked
+        run: |
+          tracked=$(git ls-files mesh | grep -E '/(out|cache)/' || true)
+          if [ -n "$tracked" ]; then
+            echo "::error::compiled contract artifacts are tracked in the repository:"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "No compiled contract artifacts are tracked"
+
   ci-gate:
     name: Require green CI on the released commit
     runs-on: ubuntu-latest
@@ -181,14 +214,14 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [ci-gate, build-binaries, build-desktop, server-packages]
+    needs: [ci-gate, build-binaries, build-desktop, server-packages, contracts-evm-pin]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
     # Tagged releases require CLI binaries, desktop and server packages; manual dispatch only requires CLI binaries.
-    if: ${{ !cancelled() && needs.ci-gate.result == 'success' && needs.build-binaries.result == 'success' && (github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/tags/v') && needs.build-desktop.result == 'success' && needs.server-packages.result == 'success')) }}
+    if: ${{ !cancelled() && needs.ci-gate.result == 'success' && needs.build-binaries.result == 'success' && needs.contracts-evm-pin.result == 'success' && (github.event_name == 'workflow_dispatch' || (startsWith(github.ref, 'refs/tags/v') && needs.build-desktop.result == 'success' && needs.server-packages.result == 'success')) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
