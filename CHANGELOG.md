@@ -2,16 +2,67 @@
 
 ## [Unreleased]
 
-## [0.2.25] — 2026-11-25
+## [0.2.25] — 2026-12-06
 
 ### Added
 - **Auto-Update Modalidad B & Blue-Green Resilience**: Wired `SlotManager` and `RollbackSentinel` into `MemoryDaemon` via `AutoUpdateService::with_node_resilience()`, and added GitHub Releases binary auto-updating (`XAVIER_UPDATE_MODE=release`) with fail-closed SHA-256 verification, sandboxed canary pre-flight, atomic slot swap, and rich changelog notifications.
+- **Release gate**: releases require a green full ledger run (#4193); checksums are signed and the signature is verified before an auto-update.
+- **Experimental features** partitioned behind cargo flags (`experimental-*`); V1.1 route groups gated behind `v1-deferred-routes`.
+- **CAPTCHA** token required on password login (#4181); Telegram webhook secret format validated (#4185).
+- **Tooling**: low-noise `scripts/cargo-agent.sh` wrapper (#4186); SWAL ship gate (`REVIEW.md`, `.swal/policy.yml`, `scripts/swal-gate.sh`).
+- **Tests**: end-to-end coverage through the production router for auth2, clavis, secret MCP, navigation, agent, session, context, skill, health, system, usage, notification and plugin routes (#4178, #4179, #4183, #4184).
+
+### Changed
+- **Security hardening** across audit pillars: role permissions enforced on mutating routes by default, session creation restricted to root credentials, Maloca reads require auth, destructive maintenance kept on the HTTP admin surface, untrusted memory results framed, workspace queries bound to locally issued grants, client-side token fallback removed, content security policy on daemon-served panel pages, backup restores validated and staged before swap.
+- **Dependencies**: bundled SQLite upgraded (rusqlite 0.42, sqlx 0.9), `serde_yml` replaced by `serde_norway`, advisory-affected lock entries patched, stale audit ignores pruned.
+- **CI**: actions pinned to commit SHAs, workflow permissions and checkout credentials hardened, secret and dependency scans enforced, llvm-cov coverage for lib and integration tests, Rust lint results required in the CI gate.
+
+### Fixed
+- Handler panics now return 500 and poisoned locks are tolerated; shared HTTP client keeps timeouts and a redirect limit; concurrent QMD lazy loads happen once; repo-scoped code-graph queries isolated (#4182).
+- Test utilities excluded from shipped builds; daemon credentials kept out of child process environments; offline model names and download URLs validated.
+- AppImage packaging and desktop smoke-test fixes in CI.
 
 ### Security & CI/CD
 - **Release & Installer Integrity**: Fail-closed SHA-256 verification in `scripts/install.ps1` and `.sha256` sidecar emission for `.msi`, `.exe`, `.deb`, `.rpm`, and `.AppImage` artifacts.
 - **Docker & Workflow Hardening**: Bound Compose host ports to `127.0.0.1`, dropped root privileges in `docker/benchmark-runner.Dockerfile`, removed `docker.sock` mount in benchmark compose, added explicit `permissions` and `persist-credentials: false` across GitHub Actions workflows.
 
-## [0.2.20] — 2026-11-08
+## [0.2.24] — 2026-11-22
+
+### Added
+- Encrypted P2P chat, isolated file sandbox and DAO governance (`telecom`).
+- V1.0 sanitization and MCP transport isolation.
+
+### Fixed
+- Panel session hash hydration with operator role restored; P2P memory sync routes preserved; D-Bus keyring tests isolated; manifests synchronized to 0.2.24.
+
+## [0.2.23] — 2026-11-22
+
+### Changed
+- Workspace migrated from `chrono` to `jiff` and `croner` (#4080).
+
+### Fixed
+- Test isolation for D-Bus keystore tests and env-mutating nextest groups.
+
+## [0.2.22] — 2026-11-21
+
+### Added
+- Method homonym collision guard and SQLite fallback in the wiki linter (#4072).
+- Panel theme token unification and session resilience; resilient auto-update proof of concept.
+- One-line installers and coding-agent prompt in the docs (#4071).
+
+### Changed
+- `sysinfo` 0.40.4 and MSRV 1.95 (#4076); routine dependency bumps.
+
+### Fixed
+- `aarch64-apple-darwin` release runner (#4073) and AppImage repack permissions (#4077).
+- Test isolation preserves test-owned environment directories.
+
+## [0.2.21] — 2026-11-18
+
+### Added
+- CodeGraph knowledge pipeline CI and Brain 2 VRAM dashboard (#4065).
+
+## [0.2.20] — 2026-11-18
 
 ### Added
 - **PureRAG Real-Time Retrieval Explorer**: Zero-AI inverted UI with human titles, authentic mtime dates, keyword match badges (`🔥 nx`), Codebase and Session badges, full SWAL codebase indexing (853 files, 45,077 embeddings), and auto-recovering 401 Unauthorized handling (REQ-088, #3931).
@@ -57,7 +108,7 @@
 ### Security
 - Conversation sealed fields are bound to their row context (#3557).
 
-## [0.2.18] — 2026-10-24
+## [0.2.18] — 2026-10-23
 
 ### Added
 - read-only skills inventory script (#2974)
@@ -83,7 +134,6 @@
 - **Memory search** degrades to lexical/FTS instead of hanging without embeddings (#2548); telemetry noise excluded from search, `/memory/get` 404 fixed (#2542); health integrity/FTS probe on an ephemeral read-only connection (#2537).
 - **Panel**: Providers page no longer crashes on the real `/v1/system/scan` shape (#2552, #2572); 2FA works end-to-end over `/auth/*` (#2543); memory delete cache bug and token leak (#2549); flaky settings e2e (#2570).
 - **Maloca**: unified store path, CORS/auth on Maloca routes (#2540).
-- **Dead `/v1/auth/*` user-login API removed** (#2546): `/v1/auth/login`, `/register`, `/refresh`, `/logout`, `/totp/verify` and `/totp/setup` were backed by `security::auth_store::AuthStore`, a user store nothing in the codebase ever wrote a user into — every login against it failed forever, on every fresh install. These paths now answer `308 Permanent Redirect` (login/register/refresh/logout/recover, same or superset request body) or `410 Gone` (totp/verify, totp/setup — no compatible successor) with a JSON body naming the real `/auth/*` route. The dead `AuthStore` login/TOTP/recovery methods were removed; `AuthStore` itself stays (still backs the unrelated `/v1/auth/sessions` root-token session endpoints). `docs/api/openapi.yaml`, `docs/api/README.md` and the Postman collection now document the real `/auth/*` flow (register, login with inline `totp_code`, refresh, logout, 2FA setup/verify, recovery) instead of the dead one.
 ### Security
 - permission checks aligned on the v1 consolidate route and mesh peer writes (#3001)
 - consistent checks across skill publication paths (#2979)
@@ -255,19 +305,17 @@ Measured outcome: ingestion-loop embedding rate 439-502 → 4 emb/min, cache hit
 - **MCP Process Memory Duplication & Bloat**: Eliminated redundant eager memory document pool loading in `build_mcp_state` (`src/cli/mcp.rs`), preventing duplicate 40k+ document arrays and freeing ~5.5 GB RAM.
 - **Corpus Garbage Collection**: Pruned 28,043 stale records (~77.5 MB) via TGD utility pruner, reducing working set size by 64% and stabilizing dual HTTP/MCP runtimes.
 - **Resilient Store Decryption**: Graceful fallback and error recovery during workspace state migration with encrypted payloads.
-
-### Security
-- **Recovery secrets now Argon2id**: `hash_seed_phrase` / `hash_backup_code` (`src/security/recovery.rs`) emitted unsalted SHA-256. They now emit salted Argon2id PHC strings via `crypto::password`, with new `verify_seed_phrase` / `verify_backup_code` helpers that still accept legacy SHA-256 hex as a migration fallback. All callers migrated (CLI recovery handlers, `auth2` register/reset/2FA, `verify_and_consume_backup_code` now matches the raw code in Rust instead of by SQL equality).
-- **FTS5 injection closed**: `search_code` (`src/codebase/db.rs`) and `search_logs` (`src/observability/service_log.rs`) passed raw user input to `MATCH`, turning FTS5 syntax into HTTP 500s. Both now sanitize through `sqlite_vec_store::fts::build_fts_query`; token-less queries return empty results.
-- **Dependency vulnerabilities patched**: `h2` 0.4.15 → 0.4.19 (RUSTSEC-2026-0258), `ruint` 1.19.0 → 1.20.1 (RUSTSEC-2026-0220), `rustls` 0.23.42 → 0.23.45 (RUSTSEC-2026-0285). `rsa` 0.9.10 (RUSTSEC-2023-0071, no fix available) risk-accepted: usage is JWT RS256 sign/verify only, no PKCS#1 v1.5 decryption.
-
-### Fixed
 - **Nested Tokio runtime panic**: `VecSqliteMemoryStore::init_schema` built a runtime inside `block_in_place` (panics on current-thread runtimes, stalls the scheduler). Now runs the async init on a dedicated OS thread via `thread::scope`.
 - **CodeGraph WAL corruption on recreate**: `CodeGraphDB::create_new` deleted the main file but left `-wal`/`-shm` sidecars behind (stale WAL → "disk image is malformed"). Sidecars are now removed too.
 - **Stdio MCP no longer requires HTTP token**: `validate_stdio_connection` rejected local sessions without `XAVIER_TOKEN`. Local stdio inherits OS process trust (warn + allow); HTTP/SSE transports still enforce token/JWT strictly.
 - **Mutex poisoning DoS**: `F12State` registry and `GoogleOAuthManager` used `std::sync::Mutex` with `.lock().unwrap()` in Axum handlers. Migrated to `parking_lot::Mutex` (already a dependency).
 - **Verify pipeline accepts `in_progress`**: `scripts/verify-pipeline.sh` aborted on the `feat-classified-clearance` status; the status tuple (schema gate + test selection) now includes it. `--check-only` green: 59 features, 54 stable, score 91.1%.
 - **Broken DX defaults**: removed `target-dir = "/tmp/xavier-target"` from `.cargo/config.toml` (docs say `./target/...`); excluded `panel-ui/src-tauri` (+ formal `xavier-core`) from the root workspace so headless/CI builds no longer require desktop GUI libs (also pruned ~800 lines of Tauri GUI deps from `Cargo.lock`); `.mcp.json` no longer references the nonexistent `gestalt-mcp` and uses repo-relative paths (`./scripts/mcp/xavier-mcp-cursor.sh`, no hardcoded `XAVIER_DATA_DIR_OVERRIDE` — the launcher auto-detects `REPO_ROOT/data`); `shell.nix` defaults to a local `./target` (`CARGO_TARGET_DIR="$(pwd)/target"`) instead of a forced `$HOME/.cargo/xavier-target` so nix-shell users find their binary at `./target/release/xavier`; `scripts/verify-pipeline.sh` is executable; repo-root runtime junk (`*.db*`, `*.o`, `patch_*`) removed (all gitignored, none tracked).
+
+### Security
+- **Recovery secrets now Argon2id**: `hash_seed_phrase` / `hash_backup_code` (`src/security/recovery.rs`) emitted unsalted SHA-256. They now emit salted Argon2id PHC strings via `crypto::password`, with new `verify_seed_phrase` / `verify_backup_code` helpers that still accept legacy SHA-256 hex as a migration fallback. All callers migrated (CLI recovery handlers, `auth2` register/reset/2FA, `verify_and_consume_backup_code` now matches the raw code in Rust instead of by SQL equality).
+- **FTS5 injection closed**: `search_code` (`src/codebase/db.rs`) and `search_logs` (`src/observability/service_log.rs`) passed raw user input to `MATCH`, turning FTS5 syntax into HTTP 500s. Both now sanitize through `sqlite_vec_store::fts::build_fts_query`; token-less queries return empty results.
+- **Dependency vulnerabilities patched**: `h2` 0.4.15 → 0.4.19 (RUSTSEC-2026-0258), `ruint` 1.19.0 → 1.20.1 (RUSTSEC-2026-0220), `rustls` 0.23.42 → 0.23.45 (RUSTSEC-2026-0285). `rsa` 0.9.10 (RUSTSEC-2023-0071, no fix available) risk-accepted: usage is JWT RS256 sign/verify only, no PKCS#1 v1.5 decryption.
 
 ## [0.2.2] — 2026-09-14 (retrospective)
 
