@@ -60,10 +60,10 @@ async fn test_codegraph_multilang_reindex_e2e_same_second_edit_reproducer() -> R
     let old_meta = fs::metadata(&lib_rs)?;
     fs::write(&lib_rs, "pub fn rust_alpha2() {}")?;
     // Explicitly preserve original mtime to force the skip bug (size/hash not checked when mtime matches)
-    filetime::set_file_mtime(
-        &lib_rs,
-        filetime::FileTime::from_last_modification_time(&old_meta),
-    )?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&lib_rs)?
+        .set_modified(old_meta.modified()?)?;
     fs::remove_file(repo_root.join("py/tool.py"))?;
     fs::write(
         repo_root.join("web/extra.ts"),
@@ -129,9 +129,12 @@ async fn test_codegraph_multilang_reindex_e2e() -> Result<()> {
     let new_mtime = old_meta
         .modified()?
         .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs() as i64
+        .as_secs()
         + 2;
-    filetime::set_file_mtime(&lib_rs, filetime::FileTime::from_unix_time(new_mtime, 0))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&lib_rs)?
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(new_mtime))?;
     fs::remove_file(repo_root.join("py/tool.py"))?;
     fs::write(
         repo_root.join("web/extra.ts"),
