@@ -61,8 +61,17 @@ async fn test_cli_parity_index_and_memory() {
             axum::routing::post(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
         )
         .route(
-            "/code/sidecar/status",
-            axum::routing::get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
+            // `index status` reports the repo's own index (`/code/stats`),
+            // not the sidecar binary.
+            "/code/stats",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "status": "ok",
+                    "total_files": 3,
+                    "total_symbols": 12,
+                    "degraded": false,
+                }))
+            }),
         );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

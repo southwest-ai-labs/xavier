@@ -904,6 +904,7 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         .route("/code/memories", post(code_memories_handler))
         .route("/code/context", post(code_context_handler))
         .route("/code/stats", get(code_stats_handler))
+        .route("/code/sidecar/status", get(code_sidecar_status_handler))
         .route(
             "/code/sync",
             post(code_sync_handler).layer(middleware::from_fn(require_permission(|r| {

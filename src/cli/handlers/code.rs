@@ -171,24 +171,6 @@ fn read_repo_graph(repo: Option<&RepoIdentityPayload>) -> Result<Option<RepoRead
     Ok(Some((db, query)))
 }
 
-/// Canonical repo root of the daemon's own startup workspace.
-///
-/// Used ONLY to decide whether the legacy global graph belongs to the
-/// requested repo (same-repo migration fallback). It never authorizes
-/// serving one repo's graph for a different repo.
-fn workspace_repo_root(workspace_dir: &std::path::Path) -> Option<PathBuf> {
-    let root = xavier::codebase::repo_identity::find_repo_root(workspace_dir)?;
-    Some(root.canonicalize().unwrap_or(root))
-}
-
-/// True when the requested repo IS the daemon's workspace repo, in which
-/// case the legacy global graph (`state.code_graph`) is that repo's own
-/// pre-XAV-01 index and may serve as a same-repo fallback while no
-/// per-repo `<root>/.xavier/code_graph.db` exists yet.
-fn is_workspace_repo(workspace_dir: &std::path::Path, requested: &ResolvedRepo) -> bool {
-    workspace_repo_root(workspace_dir).as_ref() == Some(&requested.root)
-}
-
 /// An on-disk index older than this is reported as stale.
 const STALE_INDEX_AFTER_SECS: u64 = 24 * 60 * 60;
 
@@ -310,13 +292,8 @@ async fn legacy_stats_json(state: &CliState) -> serde_json::Value {
     }
 }
 
-/// Inject the resolved repo identity into a stats body built from the
-/// same-repo legacy global index.
-fn with_repo_echo(
-    mut body: serde_json::Value,
-    r: &ResolvedRepo,
-    legacy: bool,
-) -> serde_json::Value {
+/// Inject the resolved repo identity into a per-repo stats body.
+fn with_repo_echo(mut body: serde_json::Value, r: &ResolvedRepo) -> serde_json::Value {
     body["repo"] = repo_json(r);
     body["project_id"] = serde_json::json!(r.project_id);
     body["root"] = serde_json::json!(r.root.to_string_lossy());
@@ -327,9 +304,6 @@ fn with_repo_echo(
     // counts: `find`/`stats` stay per-repo, so listing another repo in the
     // variable cannot become a way to read its graph.
     body["extra_roots"] = serde_json::json!(extra_roots_json(&r.root));
-    if legacy {
-        body["legacy_index"] = serde_json::json!(true);
-    }
     if r.stale && body.get("status") == Some(&serde_json::json!("ok")) {
         body["degraded"] = serde_json::json!(true);
         body["degraded_reason"] = serde_json::json!("stale");
@@ -1195,80 +1169,10 @@ pub async fn code_find_handler(
             }));
         };
         if !r.db_path.exists() {
-            // Same-repo migration: the daemon's pre-XAV-01 global graph IS
-            // this repo's index. Any other repo gets degraded — never the
-            // workspace's graph.
-            if is_workspace_repo(&state.workspace_dir, &r) {
-                let legacy_db_path = code_graph_db_path_for(&state.workspace_dir);
-                let legacy_db = match ConnectionManager::global().get_code_graph_db(&legacy_db_path)
-                {
-                    Ok(db) => db,
-                    Err(error) => {
-                        return axum::Json(serde_json::json!({
-                            "status": "error",
-                            "message": format!("No se pudo abrir el índice de '{}': {}", r.root.display(), error),
-                            "query": query,
-                            "count": 0,
-                            "results": [],
-                            "degraded": true,
-                            "legacy_index": true,
-                            "repo": repo_json(&r),
-                            "project_id": r.project_id,
-                            "root": r.root.to_string_lossy(),
-                            "indexed_commit": r.indexed_commit,
-                        }));
-                    }
-                };
-                if legacy_db.stats().map(|s| s.total_symbols).unwrap_or(0) == 0 {
-                    return axum::Json(serde_json::json!({
-                        "status": "ok",
-                        "query": query,
-                        "count": 0,
-                        "results": [],
-                        "degraded": true,
-                        "degraded_reason": "empty",
-                        "legacy_index": true,
-                        "warning": format!("CodeGraph vacío para '{}' (total_symbols=0). Ejecuta `xavier code scan .` en ese repo.", r.root.display()),
-                        "repo": repo_json(&r),
-                        "project_id": r.project_id,
-                        "root": r.root.to_string_lossy(),
-                        "indexed_commit": r.indexed_commit,
-                    }));
-                }
-                let legacy_query = code_graph::query::QueryEngine::new(Arc::new(legacy_db));
-                let symbols = code_find_symbols(
-                    &legacy_query,
-                    &query,
-                    name.as_deref(),
-                    kind.as_deref(),
-                    pattern.as_deref(),
-                    limit,
-                );
-                let results = find_results_json(symbols);
-                let mut body = serde_json::json!({
-                    "status": "ok",
-                    "query": query,
-                    "count": results.len(),
-                    "results": results,
-                    "degraded": false,
-                    "legacy_index": true,
-                    "repo": repo_json(&r),
-                    "project_id": r.project_id,
-                    "root": r.root.to_string_lossy(),
-                    "indexed_commit": r.indexed_commit,
-                });
-                if r.stale {
-                    body["degraded"] = serde_json::json!(true);
-                    body["degraded_reason"] = serde_json::json!("stale");
-                    body["warning"] = serde_json::json!(format!(
-                        "Índice desactualizado para '{}': indexado={} HEAD={}. Ejecuta `xavier code sync --git`.",
-                        r.root.display(),
-                        r.indexed_commit,
-                        r.head
-                    ));
-                }
-                return axum::Json(body);
-            }
+            // XAV-01: a repo is answered only from its own
+            // `<root>/.xavier/code_graph.db`. No fallback to the daemon's
+            // shared legacy graph, even for the workspace repo: that file is
+            // shared by every caller and cannot prove it holds this repo.
             return axum::Json(serde_json::json!({
                 "status": "ok",
                 "query": query,
@@ -1541,13 +1445,7 @@ pub async fn code_stats_handler(
             );
         };
         if !r.db_path.exists() {
-            // Same-repo migration: the daemon's pre-XAV-01 global index IS
-            // this repo's index (no per-repo file yet). Any other repo gets
-            // degraded — never the workspace's graph.
-            if is_workspace_repo(&state.workspace_dir, &r) {
-                let body = legacy_stats_json(&state).await;
-                return axum::Json(with_repo_echo(body, &r, true));
-            }
+            // XAV-01: no fallback to the shared legacy graph (see find).
             return degraded_stats_response(
                 &r.project_id,
                 &r.root.to_string_lossy(),
@@ -1576,7 +1474,7 @@ pub async fn code_stats_handler(
                     "languages": stats.languages,
                     "degraded": false,
                 });
-                axum::Json(with_repo_echo(body, &r, false))
+                axum::Json(with_repo_echo(body, &r))
             }
             Ok(_) => degraded_stats_response(
                 &r.project_id,
@@ -2863,7 +2761,7 @@ mod tests {
         };
         std::env::set_var("XAVIER_CODE_EXTRA_ROOTS", &extra);
 
-        let body = with_repo_echo(serde_json::json!({"status": "ok"}), &repo, false);
+        let body = with_repo_echo(serde_json::json!({"status": "ok"}), &repo);
         let extras = body["extra_roots"]
             .as_array()
             .unwrap_or_else(|| panic!("extra_roots must be an array, got {body}"));
@@ -2895,7 +2793,7 @@ mod tests {
             stale: false,
             project_id_mismatch: false,
         };
-        let body = with_repo_echo(serde_json::json!({"status": "ok"}), &repo, false);
+        let body = with_repo_echo(serde_json::json!({"status": "ok"}), &repo);
         assert_eq!(
             body["extra_roots"],
             serde_json::json!([]),
@@ -3478,10 +3376,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_xav01_same_repo_legacy_fallback() {
-        // Repo WITHOUT a per-repo `<root>/.xavier/code_graph.db`, but equal
-        // to the daemon workspace repo: the pre-XAV-01 global index serves
-        // it (migration path). A different repo must still degrade.
+    async fn test_xav01_no_legacy_fallback_for_workspace_repo() {
+        // Repo WITHOUT a per-repo `<root>/.xavier/code_graph.db`, equal to the
+        // daemon workspace repo, while the shared legacy graph holds symbols:
+        // the legacy graph must NOT answer for it (XAV-01, no silent fallback).
         let _env = crate::settings::tests::TempEnv::new();
         let tmp = tempfile::tempdir().unwrap();
         let dir_ws = tmp.path().join("repo-ws-xav01");
@@ -3531,8 +3429,10 @@ mod tests {
         ))
         .await;
         assert_eq!(stats["status"], "ok");
-        assert_eq!(stats["total_symbols"], 1);
-        assert_eq!(stats["legacy_index"], true);
+        assert_eq!(stats["degraded"], true);
+        assert_eq!(stats["degraded_reason"], "missing");
+        assert_eq!(stats["total_symbols"], 0);
+        assert!(stats.get("legacy_index").is_none());
         assert_eq!(stats["project_id"], "repo-ws-xav01");
 
         let find = xav01_body(code_find_handler(
@@ -3551,8 +3451,9 @@ mod tests {
             }),
         ))
         .await;
-        assert_eq!(find["count"], 1);
-        assert_eq!(find["legacy_index"], true);
+        assert_eq!(find["count"], 0, "legacy symbol leaked: {find}");
+        assert_eq!(find["degraded_reason"], "missing");
+        assert!(find.get("legacy_index").is_none());
 
         // …while another repo without an index degrades (no cross-talk).
         let other = tmp.path().join("repo-other-xav01");
@@ -3571,8 +3472,8 @@ mod tests {
         assert_eq!(deg["total_symbols"], 0);
 
         println!(
-            "XAV-01 legacy OK: ws symbols={} legacy={} | other degraded={}",
-            stats["total_symbols"], stats["legacy_index"], deg["degraded"]
+            "XAV-01 no-legacy OK: ws degraded={} | other degraded={}",
+            stats["degraded"], deg["degraded"]
         );
     }
 
