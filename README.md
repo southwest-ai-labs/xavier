@@ -82,6 +82,31 @@ xavier mcp
 ```bash
 # Add a memory fragment
 xavier add "Architecture decision: Use SQLite-vec for local vector storage" "ADR-001" --kind decision
+
+# Search memory fragments
+xavier search "SQLite vector storage" -n 5
+
+# Recall memories with score breakdown
+xavier recall "vector memory" --limit 5
+
+# Diagnose local node health and runtime readiness
+xavier doctor
+```
+
+### 6. Preflight Verification
+
+Before committing changes or triggering releases, verify manifest version sync and readiness. In this repo, run the version-sync gate:
+
+```bash
+bash scripts/check-version-sync.sh
+```
+
+For the full SWAL preflight runner, use the `periferia/swal-preflight` repo directly (it is not published to npm; no `npx` or global install):
+
+```bash
+git clone https://github.com/southwest-ai-labs/swal-preflight
+cd swal-preflight && npm install
+node ./bin/swal-preflight.js check --cwd /path/to/xavier
 ```
 
 ---
@@ -111,7 +136,7 @@ Your primary goals when working in this codebase are to minimize LLM token consu
      • CLI: `xavier exec "git diff"`
 
 3. BRAIN 2 GRAPH-RAG & WIKI INTELLIGENCE:
-   - Use Brain 2 VRAM-resident CSR graph for sub-millisecond symbol and call hierarchy traversal (14.4µs hop latency, 2.52 MB footprint).
+   - Use Brain 2 VRAM-resident CSR graph for sub-millisecond symbol and call hierarchy traversal (14.4µs hop latency, 2.52 MB footprint). Brain 2 VRAM CSR (`experimental-wiki-vram`) is opt-in: it requires building with `--features experimental-wiki-vram` and is not part of the default build.
    - Access the Living Knowledge Engine via CLI (`xavier wiki`) or web panel (`http://127.0.0.1:8006/?tab=brain2`).
 
 4. MCP CONFIGURATION:
@@ -142,28 +167,37 @@ Xavier provides native, standardized agent skills located in [`skills/`](skills/
 - **[`xavier-wave-verification`](skills/xavier-wave-verification/SKILL.md)**: Automated GitCore feature verification and CI test execution.
 - **[`xavier-maintenance-hygiene`](skills/xavier-maintenance-hygiene/SKILL.md)**: Anti-sprawl guidelines, database cache quarantine, and deprecated script handling.
 
-```bash
-# Search memory fragments
-xavier search "SQLite vector storage" -n 5
+For autonomous coding assistants and agents (**Antigravity**, **Hermes**, **Jules**, **OpenClaw**, **Cursor**), the core skill is [`skills/xavier-cognitive-memory/SKILL.md`](skills/xavier-cognitive-memory/SKILL.md).
 
-# Recall memories with score breakdown
-xavier recall "vector memory" --limit 5
+### Post-Installation Setup for Agents
 
-# Diagnose local node health and runtime readiness
-xavier doctor
-```
-
-### 5. Preflight Verification
-
-Before committing changes or triggering releases, verify manifest version sync and readiness using the SWAL preflight runner:
+Install the skill into your global agent configuration:
 
 ```bash
-# Run preflight check using a local or installed preflight runner
-npx @swal/preflight check --cwd .
+# For Antigravity / Gemini agents
+mkdir -p ~/.gemini/config/skills/xavier-cognitive-memory
+cp skills/xavier-cognitive-memory/SKILL.md ~/.gemini/config/skills/xavier-cognitive-memory/SKILL.md
 
-# Or install globally when published
-# npm i -g @swal/preflight
+# For Hermes agents
+mkdir -p ~/.hermes/skills/xavier-cognitive-memory
+cp skills/xavier-cognitive-memory/SKILL.md ~/.hermes/skills/xavier-cognitive-memory/SKILL.md
 ```
+
+### Mandatory Agent Cycle (PRE → EXEC → POST)
+
+1. **PRE (Context Discovery):**
+   ```bash
+   xavier search "<task or feature keyword>" -n 5
+   ```
+2. **EXEC (Code-Graph Navigation & Blast Radius):**
+   ```bash
+   xavier code find <SymbolName>
+   xavier code blast-radius <SymbolName>
+   ```
+3. **POST (Persist Findings):**
+   ```bash
+   xavier add "Implemented X with decision Y" --kind decision --cluster "<project>"
+   ```
 
 ---
 
@@ -265,7 +299,7 @@ All default builds of Xavier compile the full, production-ready memory runtime w
 |---|---|---|---|
 | `sqlite-vec` | **Yes** | `src/storage/`, `src/memory/` | High-performance vector storage, BM25 + vector hybrid search, and persistent memory storage (`sqlite-vec`). |
 | `code-graph` | **Yes** | `code-graph/`, `src/codebase/` | Tree-sitter AST code indexer, symbol graph traversal, reverse dependencies, and blast-radius analysis. |
-| `pageindex` | **Yes** | `crates/pageindex/`, `src/server/pageindex_routes.rs` | Hierarchical tree-based document indexing, PDF reasoning trees, and structured document retrieval. |
+| `pageindex` | **Yes** | `crates/xavier-pageindex/`, `src/server/pageindex_routes.rs` | Hierarchical tree-based document indexing, PDF reasoning trees, and structured document retrieval. |
 | `mcp` | **Yes** | `src/server/mcp/`, `src/server/mcp_stdio.rs` | Native Model Context Protocol (MCP) server over HTTP/SSE and Stdio, exposing the canonical 65-tool suite. |
 | `panel` / `panel-ui` | **Yes** | `panel-ui/`, `src/server/panel.rs` | React-based web management portal, real-time agent dashboard, and Tauri desktop integration. |
 
@@ -321,31 +355,13 @@ cargo build --release --features experimental-tokenomics,experimental-telecom,ex
 
 ## 🧪 Experimental and beta features
 
-These features are experimental or beta: APIs and on-disk formats may change between releases. Do not rely on them for production workloads or irreplaceable data, and keep your own backups.
+These features are experimental or beta: APIs and on-disk formats may change between releases. Do not rely on them for production workloads or irreplaceable data, and keep your own backups. Features the ledger (`.gitcore/features.json`) marks `stable` are not listed here.
 
 | Feature | Status | What that means today |
 |---|---|---|
-| Encryption at Rest | beta | Memory records are sealed at rest; some auxiliary stores are still being migrated, and it has not been exercised against long-lived production data (ledger: `feat-encryption-at-rest`). |
-| Xavier Mesh P2P Network & Data Commons | beta | P2P memory sync between nodes (ledger: `feat-mesh-network`). |
-| SWAL service network (internal telemetry) | beta | Opt-in service telemetry sharing between nodes (ledger: `feat-mesh-service-network`). |
-| Private mesh per key wallet | beta | Private mesh scoped to nodes of one key wallet (ledger: `feat-mesh-private-wallet`). |
-| Vault hardening (anti-exfiltration, MCP secret tools, leases dashboard) | beta | Secret lending, anti-exfiltration limits and MCP secret tools work; the leases dashboard is not wired to a route yet (ledger: `feat-vault-hardening`). |
-| CLI health/stats parity (`xavier health` / `stats`) | beta | CLI output tracks `GET /health` and MCP stats; exits non-zero when unhealthy (ledger: `feat-cli-health-stats-parity`). |
-| Code-graph dump path handling | beta | Dump honours its path argument and working directory (ledger: `feat-codegraph-dump-path`). |
-| Bounded `xavier doctor` | beta | Probes run under timeouts and the report always prints (ledger: `feat-doctor-bounded`). |
-| E2E observability contract | beta | MCP health agrees with `GET /health` in a hermetic gate (ledger: `feat-e2e-observability-contract`). |
-| Guardian truth (`env_status` / `log_scan`) | beta | Reports measured host/log state (ledger: `feat-guardian-truth`). |
-| Health truth | beta | Unmeasured coverage reports `unknown`, not healthy (ledger: `feat-health-truth`). |
-| Bounded `xavier improve` | beta | Per-stage deadlines with partial-progress persistence (ledger: `feat-improve-bounded`). |
-| MCP health honesty (`sys_health` / `health_check`) | beta | Reports measured values only; unmeasured stays unset (ledger: `feat-mcp-health-honesty`). |
-| Memory write integrity | beta | Writes reject corrupt content; retries are idempotent per path (ledger: `feat-memory-write-integrity`). |
-| Skill dispatch confidence floor | beta | Minimum dispatch confidence with ingest validation (ledger: `feat-skill-dispatch-confidence`). |
-| Per-repo memory instance (XAV-REPO) | beta | Per-repository memory instance with its own config and privacy level (ledger: `feat-repo-memory-instance`). |
-| Code-graph fingerprint (`ksm-sfp/1`) | in progress | Per-function structural fingerprints for a vulnerability atlas (ledger: `feat-code-graph-fingerprint`). |
-| OSS Scanner enrolment files | in progress | Build/scan configuration only, no runtime behavior (ledger: `chore-oss-scanner-enrollment`). |
-| Autonomous Delivery Pipeline | planned | Evidence-gated ship/show/ask delivery (ledger: `feat-autonomous-delivery`). |
-| Generative UI (OpenUI) | planned | Structured answers rendered as OpenUI markup (ledger: `feat-generative-ui`). |
-| Skill store / registry / projector / ephemeral / drift-audit / usage-telemetry | planned | Skill subsystem redesign, grouped (ledger: `feat-skill-*`: store-config, registry-unify, projector, ephemeral, drift-audit, usage-telemetry). |
+| Xavier Mesh P2P Network & Data Commons | deferred | P2P memory sync between nodes (ledger: `feat-mesh-network`). |
+| SWAL service network (internal telemetry) | deferred | Opt-in service telemetry sharing between nodes (ledger: `feat-mesh-service-network`). |
+| Private mesh per key wallet | deferred | Private mesh scoped to nodes of one key wallet (ledger: `feat-mesh-private-wallet`). |
 | `telecom_*` MCP tools | preview | Behind `--features experimental-telecom`. Tool names are registered; requires active telecom backend (`src/server/mcp/telecom_tools.rs`, `src/server/mcp/server.rs`). |
 | Maloca model router (`/v1/maloca/models/*`) | placeholder | Handlers return `501 Not Implemented` (`src/server/maloca/model_routes.rs`). |
 | Maloca alignment routes (`/v1/maloca/alignment*`) | preview | Returns a static checklist and score (`src/server/maloca/alignment_route.rs`). |
@@ -450,42 +466,6 @@ Xavier exposes standard MCP tools for integration with Cursor, Claude Desktop, a
 ## 📄 PageIndex: tree-based document retrieval
 
 Index a long document (PDF, markdown, text, legal) as a table-of-contents tree and let the calling agent navigate it with `pageindex_*` MCP tools (`browse_documents`, `get_document`, `get_document_structure`, `get_page_content`, `search`, `index_document`) or `/v1/pageindex/*`. No chunking, no embeddings, no LLM inside Xavier; answers carry node ids and page ranges. On the public PageIndex-OSS-Benchmark (62 questions, 34 PDFs) an agent reached 60/62 reading 1.7 pages per question. It complements BM25/vector search rather than replacing it. See [docs/features/pageindex.md](docs/features/pageindex.md).
-
----
-
-## 🧠 Agent Skill: Cognitive Memory & CodeGraph
-
-For autonomous coding assistants and agents (**Antigravity**, **Hermes**, **Jules**, **OpenClaw**, **Cursor**), Xavier ships with a ready-to-use canonical skill: [`skills/xavier-cognitive-memory/SKILL.md`](skills/xavier-cognitive-memory/SKILL.md).
-
-### Post-Installation Setup for Agents
-
-Install the skill into your global agent configuration:
-
-```bash
-# For Antigravity / Gemini agents
-mkdir -p ~/.gemini/config/skills/xavier-cognitive-memory
-cp skills/xavier-cognitive-memory/SKILL.md ~/.gemini/config/skills/xavier-cognitive-memory/SKILL.md
-
-# For Hermes agents
-mkdir -p ~/.hermes/skills/xavier-cognitive-memory
-cp skills/xavier-cognitive-memory/SKILL.md ~/.hermes/skills/xavier-cognitive-memory/SKILL.md
-```
-
-### Mandatory Agent Cycle (PRE → EXEC → POST)
-
-1. **PRE (Context Discovery):**
-   ```bash
-   xavier search "<task or feature keyword>" -n 5
-   ```
-2. **EXEC (Code-Graph Navigation & Blast Radius):**
-   ```bash
-   xavier code find <SymbolName>
-   xavier code blast-radius <SymbolName>
-   ```
-3. **POST (Persist Findings):**
-   ```bash
-   xavier add "Implemented X with decision Y" --kind decision --cluster "<project>"
-   ```
 
 ---
 
