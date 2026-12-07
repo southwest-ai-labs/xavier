@@ -22,13 +22,26 @@ pub struct LexicalQuery<'a> {
 }
 
 impl<'a> LexicalQuery<'a> {
+    /// Builds a query context from the process environment and the wall clock.
     pub fn new(normalized_query: &'a str) -> Self {
         let half_life_days = std::env::var("XAVIER_TEMPORAL_HALF_LIFE_DAYS")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(30.0);
-        let evaluated_at = jiff::Timestamp::now();
+        Self::with_context(normalized_query, half_life_days, jiff::Timestamp::now())
+    }
 
+    /// Builds a query context from explicit scoring inputs.
+    ///
+    /// [`new`](Self::new) samples the environment and the wall clock, so two
+    /// contexts built at different moments score the same document differently.
+    /// Callers that must reproduce a score exactly (tests, or any comparison
+    /// against the reference scorer) pass both inputs here instead.
+    pub(crate) fn with_context(
+        normalized_query: &'a str,
+        half_life_days: f32,
+        evaluated_at: jiff::Timestamp,
+    ) -> Self {
         if normalized_query.is_empty() {
             return Self {
                 normalized_query,
@@ -704,15 +717,28 @@ pub fn memory_decay_penalty(document: &MemoryDocument) -> f32 {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn reference_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32 {
-    reference_lexical_score_at(doc, normalized_query, jiff::Timestamp::now())
-}
-
-#[cfg(test)]
 pub(crate) fn reference_lexical_score_at(
     doc: &MemoryDocument,
     normalized_query: &str,
+    now: jiff::Timestamp,
+) -> f32 {
+    let half_life_days = std::env::var("XAVIER_TEMPORAL_HALF_LIFE_DAYS")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(30.0);
+    reference_lexical_score_with(doc, normalized_query, half_life_days, now)
+}
+
+/// Reference scorer with every scoring input explicit.
+///
+/// [`reference_lexical_score_at`] still reads the half-life from the
+/// environment, so a bit-for-bit comparison against it can flip when the
+/// process env changes. Tests that compare scores use this variant instead.
+#[cfg(test)]
+pub(crate) fn reference_lexical_score_with(
+    doc: &MemoryDocument,
+    normalized_query: &str,
+    half_life_days: f32,
     now: jiff::Timestamp,
 ) -> f32 {
     if normalized_query.is_empty() {
@@ -862,10 +888,6 @@ pub(crate) fn reference_lexical_score_at(
         .or_else(|| doc.metadata.get("timestamp"))
         .or_else(|| doc.metadata.get("updated_at"))
         .and_then(|value| value.as_str());
-    let half_life_days = std::env::var("XAVIER_TEMPORAL_HALF_LIFE_DAYS")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-        .unwrap_or(30.0);
     let decay = temporal_decay_multiplier_at(created_at, half_life_days, now);
 
     score * decay
@@ -1084,25 +1106,74 @@ mod tests {
             "búsqueda con acento y palabras largas",
         ];
 
+        // Both scorers must see exactly the same inputs. `LexicalQuery::new` and
+        // the reference wrapper each sample the wall clock (and the env), so
+        // comparing their outputs bit for bit made the result depend on how long
+        // the previous call took rather than on the inputs. Pin the snapshot.
+        let evaluated_at = fixed_evaluation_timestamp();
+        let half_life_days = 30.0;
+
         for query in queries {
             let normalized = query.to_lowercase();
-            let lq = LexicalQuery::new(&normalized);
+            let lq = LexicalQuery::with_context(&normalized, half_life_days, evaluated_at);
             for doc in &test_docs {
-                let ref_score = reference_lexical_score(doc, &normalized);
-                let new_score = lexical_score(doc, &normalized);
+                let ref_score =
+                    reference_lexical_score_with(doc, &normalized, half_life_days, evaluated_at);
                 let fast_score = lexical_score_with_query(doc, &lq);
 
-                assert_eq!(
-                    ref_score.to_bits(),
-                    new_score.to_bits(),
-                    "Mismatch between reference and lexical_score for query '{}' on doc '{}': {} vs {}",
-                    query, doc.path, ref_score, new_score
-                );
                 assert_eq!(
                     ref_score.to_bits(),
                     fast_score.to_bits(),
                     "Mismatch between reference and lexical_score_with_query for query '{}' on doc '{}': {} vs {}",
                     query, doc.path, ref_score, fast_score
+                );
+            }
+        }
+    }
+
+    /// The production entry point samples the environment and the wall clock, so
+    /// it can only be compared bit for bit against the reference when neither
+    /// sample can influence the result. A document without temporal metadata
+    /// decays by exactly 1.0, which makes this comparison order-independent.
+    #[test]
+    fn test_lexical_score_wrapper_matches_reference_without_temporal_state() {
+        let documents = [
+            MemoryDocument {
+                path: "memory/plain.md".to_string(),
+                content: "Support group meetings every sunrise".to_string(),
+                ..Default::default()
+            },
+            MemoryDocument {
+                path: "memory/search_target/plain.md".to_string(),
+                content: "Charity race and camping logistics".to_string(),
+                ..Default::default()
+            },
+            MemoryDocument {
+                path: "memory/empty.md".to_string(),
+                content: String::new(),
+                ..Default::default()
+            },
+        ];
+        let queries = [
+            "",
+            "support group sunrise",
+            "search_target",
+            "charity race camping",
+            "nonexistent_term_xyz",
+        ];
+        let evaluated_at = fixed_evaluation_timestamp();
+
+        for query in queries {
+            let normalized = query.to_lowercase();
+            for doc in &documents {
+                let ref_score = reference_lexical_score_at(doc, &normalized, evaluated_at);
+                let wrapper_score = lexical_score(doc, &normalized);
+
+                assert_eq!(
+                    ref_score.to_bits(),
+                    wrapper_score.to_bits(),
+                    "Mismatch between reference and lexical_score for query '{}' on doc '{}': {} vs {}",
+                    query, doc.path, ref_score, wrapper_score
                 );
             }
         }
@@ -1142,6 +1213,9 @@ mod tests {
             "corpus", "data", "buffer",
         ];
 
+        let evaluated_at = fixed_evaluation_timestamp();
+        let half_life_days = 30.0;
+
         for prefix in prefixes {
             for n in 1..=400 {
                 let mut content = String::with_capacity(prefix.len() + n * 8);
@@ -1159,17 +1233,15 @@ mod tests {
 
                 for query in queries {
                     let normalized = query.to_lowercase();
-                    let lq = LexicalQuery::new(&normalized);
-                    let ref_score = reference_lexical_score(&doc, &normalized);
-                    let new_score = lexical_score(&doc, &normalized);
+                    let lq = LexicalQuery::with_context(&normalized, half_life_days, evaluated_at);
+                    let ref_score = reference_lexical_score_with(
+                        &doc,
+                        &normalized,
+                        half_life_days,
+                        evaluated_at,
+                    );
                     let fast_score = lexical_score_with_query(&doc, &lq);
 
-                    assert_eq!(
-                        ref_score.to_bits(),
-                        new_score.to_bits(),
-                        "Mismatch between ref and lexical_score for query '{}' with prefix '{}' and N={}",
-                        query, prefix, n
-                    );
                     assert_eq!(
                         ref_score.to_bits(),
                         fast_score.to_bits(),
@@ -1179,6 +1251,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A fixed query timestamp so scoring inputs never depend on when the test
+    /// runs or on how long the previous call took.
+    fn fixed_evaluation_timestamp() -> jiff::Timestamp {
+        "2026-06-01T00:00:00Z"
+            .parse()
+            .expect("fixed evaluation timestamp")
     }
 
     #[test]
