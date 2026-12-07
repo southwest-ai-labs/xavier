@@ -469,40 +469,36 @@ pub async fn code_reindex_handler(
             }));
         }
     };
-    let shared = state.code_graph.read().await;
-    let graph: &CodeGraphState = repo_graph.as_ref().unwrap_or(&*shared);
-
-    match graph.indexer.index(std::path::Path::new(&path), true).await {
-        Ok(stats) => {
-            if let Some(bin) = sidecar.bin_path.as_ref() {
-                maybe_sync_colby_project(std::path::Path::new(&path), bin);
-            }
-
-            if let Some(canonical) = repo_root.as_deref() {
-                if let Some(head) = xavier::codebase::repo_identity::git_head(canonical) {
-                    let checkpoint = canonical
-                        .join(".xavier")
-                        .join(xavier::codebase::repo_identity::SYNC_CHECKPOINT_FILE);
-                    let _ = std::fs::write(
-                        checkpoint,
-                        format!(
-                            "{}
-",
-                            head
-                        ),
-                    );
-                }
-            }
-
-            let (_dump_msg, dump_path_str, dump_success) = match perform_dump(graph, &path).await {
-                Ok(dump_path) => (
-                    format!(" (Dumped to {})", dump_path.display()),
-                    Some(dump_path.to_string_lossy().into_owned()),
+    // A per-repo run executes in its own task: if the client gives up (the CLI
+    // request timeout is shorter than a large scan), the handler future is
+    // dropped, but the run still finishes and records its checkpoint, so the
+    // index is not left reported as stale against an old commit.
+    let outcome = match repo_graph {
+        Some(graph) => {
+            let scan_path = path.clone();
+            let bin = sidecar.bin_path.clone();
+            tokio::spawn(async move {
+                index_and_record(
+                    &graph,
+                    &scan_path,
                     true,
-                ),
-                Err(e) => (format!(" (Dump failed: {})", e), None, false),
-            };
+                    repo_root.as_deref(),
+                    bin.as_deref(),
+                )
+                .await
+            })
+            .await
+            .unwrap_or_else(|error| Err(format!("code scan task failed: {error}")))
+        }
+        None => {
+            let shared = state.code_graph.read().await;
+            index_and_record(&shared, &path, true, None, sidecar.bin_path.as_deref()).await
+        }
+    };
 
+    match outcome {
+        Ok(scan) => {
+            let stats = scan.stats;
             axum::Json(serde_json::json!({
                 "status": "ok",
                 "indexed_files": stats.total_files,
@@ -513,14 +509,14 @@ pub async fn code_reindex_handler(
                 "languages": stats.languages,
                 "codegraph_sidecar": sidecar.message,
                 "codegraph_available": sidecar.available,
-                "codegraph_dump_path": dump_path_str,
-                "codegraph_dump_success": dump_success,
+                "codegraph_dump_path": scan.dump_path,
+                "codegraph_dump_success": scan.dump_success,
                 "message": format!("Reindex complete. Changed files: {}", stats.total_files),
             }))
         }
-        Err(error) => axum::Json(serde_json::json!({
+        Err(message) => axum::Json(serde_json::json!({
             "status": "error",
-            "message": error.to_string(),
+            "message": message,
         })),
     }
 }
@@ -945,38 +941,36 @@ pub async fn code_scan_handler(
             }));
         }
     };
-    let shared = state.code_graph.read().await;
-    let graph: &CodeGraphState = repo_graph.as_ref().unwrap_or(&*shared);
+    // A per-repo run executes in its own task: if the client gives up (the CLI
+    // request timeout is shorter than a large scan), the handler future is
+    // dropped, but the run still finishes and records its checkpoint, so the
+    // index is not left reported as stale against an old commit.
+    let outcome = match repo_graph {
+        Some(graph) => {
+            let scan_path = path.clone();
+            let bin = sidecar.bin_path.clone();
+            tokio::spawn(async move {
+                index_and_record(
+                    &graph,
+                    &scan_path,
+                    false,
+                    repo_root.as_deref(),
+                    bin.as_deref(),
+                )
+                .await
+            })
+            .await
+            .unwrap_or_else(|error| Err(format!("code scan task failed: {error}")))
+        }
+        None => {
+            let shared = state.code_graph.read().await;
+            index_and_record(&shared, &path, false, None, sidecar.bin_path.as_deref()).await
+        }
+    };
 
-    match graph
-        .indexer
-        .index(std::path::Path::new(&path), false)
-        .await
-    {
-        Ok(stats) => {
-            if let Some(bin) = sidecar.bin_path.as_ref() {
-                maybe_sync_colby_project(std::path::Path::new(&path), bin);
-            }
-
-            if let Some(canonical) = repo_root.as_deref() {
-                if let Some(head) = xavier::codebase::repo_identity::git_head(canonical) {
-                    let checkpoint = canonical
-                        .join(".xavier")
-                        .join(xavier::codebase::repo_identity::SYNC_CHECKPOINT_FILE);
-                    let _ = std::fs::write(checkpoint, format!("{}\n", head));
-                }
-            }
-
-            // Automatically trigger soft dump after successful scan, from the same graph
-            let (dump_msg, dump_path_str, dump_success) = match perform_dump(graph, &path).await {
-                Ok(dump_path) => (
-                    format!(" (Dumped to {})", dump_path.display()),
-                    Some(dump_path.to_string_lossy().into_owned()),
-                    true,
-                ),
-                Err(e) => (format!(" (Dump failed: {})", e), None, false),
-            };
-
+    match outcome {
+        Ok(scan) => {
+            let stats = scan.stats;
             axum::Json(serde_json::json!({
                 "status": "ok",
                 "indexed_files": stats.total_files,
@@ -987,16 +981,16 @@ pub async fn code_scan_handler(
                 "languages": stats.languages,
                 "codegraph_sidecar": sidecar.message,
                 "codegraph_available": sidecar.available,
-                "codegraph_dump_path": dump_path_str,
-                "codegraph_dump_success": dump_success,
-                "message": format!("Scan complete. {}{}", stats.to_string(), dump_msg),
+                "codegraph_dump_path": scan.dump_path,
+                "codegraph_dump_success": scan.dump_success,
+                "message": format!("Scan complete. {}{}", stats.to_string(), scan.dump_msg),
                 "requested_path": requested_path,
                 "resolved_path": resolved_path,
             }))
         }
-        Err(error) => axum::Json(serde_json::json!({
+        Err(message) => axum::Json(serde_json::json!({
             "status": "error",
-            "message": error.to_string(),
+            "message": message,
             "indexed_files": 0,
             "indexed_symbols": 0,
             "indexed_imports": 0,
@@ -1004,6 +998,70 @@ pub async fn code_scan_handler(
             "codegraph_sidecar": sidecar.message,
             "codegraph_available": sidecar.available,
         })),
+    }
+}
+
+struct ScanOutcome {
+    stats: ::code_graph::types::IndexStats,
+    dump_msg: String,
+    dump_path: Option<String>,
+    dump_success: bool,
+}
+
+/// Index `path` into `graph`, then do the post-scan bookkeeping: Colby sync,
+/// the repo's sync checkpoint (Git targets only) and the soft dump.
+async fn index_and_record(
+    graph: &CodeGraphState,
+    path: &str,
+    incremental: bool,
+    repo_root: Option<&std::path::Path>,
+    sidecar_bin: Option<&std::path::Path>,
+) -> Result<ScanOutcome, String> {
+    let stats = graph
+        .indexer
+        .index(std::path::Path::new(path), incremental)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    if let Some(bin) = sidecar_bin {
+        maybe_sync_colby_project(std::path::Path::new(path), bin);
+    }
+
+    if let Some(canonical) = repo_root {
+        write_scan_checkpoint(canonical);
+    }
+
+    let (dump_msg, dump_path, dump_success) = match perform_dump(graph, path).await {
+        Ok(dump_path) => (
+            format!(" (Dumped to {})", dump_path.display()),
+            Some(dump_path.to_string_lossy().into_owned()),
+            true,
+        ),
+        Err(e) => (format!(" (Dump failed: {})", e), None, false),
+    };
+
+    Ok(ScanOutcome {
+        stats,
+        dump_msg,
+        dump_path,
+        dump_success,
+    })
+}
+
+/// Record the commit a scan of `repo_root` corresponds to.
+fn write_scan_checkpoint(repo_root: &std::path::Path) {
+    let Some(head) = xavier::codebase::repo_identity::git_head(repo_root) else {
+        return;
+    };
+    let checkpoint = repo_root
+        .join(".xavier")
+        .join(xavier::codebase::repo_identity::SYNC_CHECKPOINT_FILE);
+    if let Err(error) = std::fs::write(&checkpoint, format!("{head}\n")) {
+        warn!(
+            "code scan: could not write sync checkpoint {}: {}",
+            checkpoint.display(),
+            error
+        );
     }
 }
 
@@ -4514,5 +4572,74 @@ mod tests {
             violations.is_empty(),
             "W1 per-repo isolation violated: {violations:#?}"
         );
+    }
+
+    /// A client that gives up mid-scan (the CLI's request timeout is shorter
+    /// than a large scan) drops the handler future. The per-repo scan must
+    /// still finish and record the commit it indexed, or the fresh index is
+    /// reported as stale against an old checkpoint.
+    #[tokio::test]
+    async fn scan_checkpoint_survives_a_dropped_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let repo = workspace.join("dropped-scan-repo");
+        w1_git_repo(&repo, "dropped_scan_symbol");
+
+        let mut git = std::process::Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(key);
+            }
+        }
+        let status = git
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(&repo)
+            .args(["commit", "--quiet", "--allow-empty", "-m", "fixture"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "fixture commit failed");
+        let head = xavier::codebase::repo_identity::git_head(&repo).expect("fixture HEAD");
+
+        let state = w1_state(&workspace, state_dir.path()).await;
+        let payload = axum::Json(CodeScanPayload {
+            path: Some(repo.to_string_lossy().into_owned()),
+        });
+        let repo_db = repo.join(".xavier").join("code_graph.db");
+        let checkpoint = repo
+            .join(".xavier")
+            .join(xavier::codebase::repo_identity::SYNC_CHECKPOINT_FILE);
+
+        // Drive the request until the repo graph is opened (the scan is then
+        // under way), and drop it there, as a disconnected client would.
+        let mut request = Box::pin(code_scan_handler(State(state), payload));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let ready = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(request.as_mut(), cx).is_ready())
+            })
+            .await;
+            if ready || repo_db.exists() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "scan never started");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        drop(request);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let recorded = std::fs::read_to_string(&checkpoint).unwrap_or_default();
+            if recorded.trim() == head {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "scan checkpoint was not written after the request was dropped (got {recorded:?})"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 }
