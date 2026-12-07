@@ -212,6 +212,9 @@ PY
   target_features() {
     case "$1" in
       market_v2_router_restart) echo "ci-safe,market-v2" ;;
+      # Plugin HTTP routes are compiled only under the `enterprise` cfg; without it
+      # the two declared tests never exist and the ledger verifier sees a zero-match.
+      server_plugins_routes_e2e) echo "ci-safe,enterprise" ;;
       mesh_integration) echo "ci-safe,mesh" ;;
       *)                echo "ci-safe" ;;
     esac

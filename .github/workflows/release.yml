@@ -168,6 +168,17 @@ jobs:
           echo "CI Gate on $SHA: $conclusion"
           [ "$conclusion" = "success" ] || { echo "::error::CI Gate is not green on $SHA"; exit 1; }
 
+      - name: Check that "Full Ledger Verification" succeeded for ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          conclusion=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=Full%20Ledger%20Verification" \
+            --jq '[.check_runs[] | select(.status == "completed")] | sort_by(.completed_at) | last | .conclusion // "missing"')
+          echo "Full Ledger Verification on $SHA: $conclusion"
+          [ "$conclusion" = "success" ] || { echo "::error::Full Ledger Verification is not green on $SHA"; exit 1; }
+
   publish-release:
     name: Publish GitHub Release
     needs: [ci-gate, build-binaries, build-desktop, server-packages]
