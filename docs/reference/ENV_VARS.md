@@ -72,6 +72,7 @@
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
+| `XAVIER_CODEGRAPH_WATCH` | `bool` | `—` | Opt-in file watcher that keeps the workspace repo's own CodeGraph (<repo>/.xavier/code_graph.db) fresh; requires an existing index | ❌ |
 | `XAVIER_DISK_CRIT_PCT` | `u8` | `92` | Disk critical threshold percentage for proactive alert | ❌ |
 | `XAVIER_DISK_WARN_PCT` | `u8` | `85` | Disk warning threshold percentage for proactive alert | ❌ |
 | `XAVIER_GC_DESTRUCTIVE` | `bool` | `—` | Opt-in scheduled maintenance job for garbage collection (destructive) | ❌ |

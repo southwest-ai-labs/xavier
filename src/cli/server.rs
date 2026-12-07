@@ -2111,6 +2111,17 @@ async fn start_http_server_inner(
         xavier::codebase::codegraph_sidecar::ensure_codegraph_sidecar_soft(&workspace_dir);
     info!("codegraph sidecar: {}", sidecar.message);
 
+    // Opt-in: keep the workspace repo's own graph fresh on file changes. The
+    // handle lives until the server returns; dropping it stops the watcher.
+    let _codegraph_watcher = crate::cli::codegraph_watch::start_workspace_codegraph_watcher(
+        crate::cli::codegraph_watch::codegraph_watch_enabled(
+            std::env::var(crate::cli::codegraph_watch::CODEGRAPH_WATCH_ENV)
+                .ok()
+                .as_deref(),
+        ),
+        &workspace_dir,
+    );
+
     let panel_root = state_panel_root(&workspace_dir, &workspace_id);
     let panel_store = Arc::new(ConversationsDb::open("default").await?);
     panel_store.create_schema().await?;

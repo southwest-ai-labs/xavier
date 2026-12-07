@@ -718,6 +718,7 @@ async fn handle_mcp_request(
     }
     info!(method = %request.method, notification = is_notification, "mcp_request");
 
+    let method = request.method.clone();
     let response = match request.method.as_str() {
         "initialize" => {
             let client_version = request
@@ -929,7 +930,43 @@ async fn handle_mcp_request(
     if is_notification {
         Ok(None)
     } else {
-        Ok(response)
+        Ok(response.map(|mut r| {
+            if let Some(result) = r.result.as_mut() {
+                apply_result_envelope(&method, result);
+            }
+            r
+        }))
+    }
+}
+
+/// Methods whose 2026-07-28 result is cacheable (`CacheableResult`).
+const CACHEABLE_RESULT_METHODS: [&str; 6] = [
+    "tools/list",
+    "resources/list",
+    "resources/templates/list",
+    "prompts/list",
+    "resources/read",
+    "server/discover",
+];
+
+/// Result envelope fields required by the 2026-07-28 revision: every result
+/// carries `resultType` and cacheable ones also `ttlMs` and `cacheScope`.
+/// Strict clients (e.g. the Python MCP SDK) reject a `tools/list` result
+/// without them. Earlier revisions allow extra keys on any result, so adding
+/// them keeps Cursor / Claude Desktop and older SDKs working. Defaults are
+/// the conservative ones: no caching (`ttlMs: 0`) and per-client scope,
+/// because the tool list depends on the caller's workspace and features.
+/// Values a handler already set are kept.
+fn apply_result_envelope(method: &str, result: &mut Value) {
+    let Some(obj) = result.as_object_mut() else {
+        return;
+    };
+    obj.entry("resultType")
+        .or_insert_with(|| Value::String("complete".to_string()));
+    if CACHEABLE_RESULT_METHODS.contains(&method) {
+        obj.entry("ttlMs").or_insert_with(|| Value::from(0u64));
+        obj.entry("cacheScope")
+            .or_insert_with(|| Value::String("private".to_string()));
     }
 }
 
@@ -1165,5 +1202,46 @@ mod tests {
         assert_eq!(decode_mcp_header_value("=?base64?="), "=?base64?=");
         assert_eq!(decode_mcp_header_value("=?base64??="), "=?base64??=");
         assert_eq!(decode_mcp_header_value("plain"), "plain");
+    }
+
+    #[tokio::test]
+    async fn results_carry_the_2026_07_28_envelope() {
+        xavier::isolate_test_process!();
+        let (state, workspace) = test_state().await;
+        let call =
+            |method: &str| json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": {}});
+
+        let list = dispatch_mcp_value(state.clone(), workspace.clone(), None, call("tools/list"))
+            .await
+            .unwrap()
+            .unwrap();
+        let result = &list["result"];
+        assert!(!result["tools"].as_array().unwrap().is_empty());
+        assert_eq!(result["ttlMs"], 0);
+        assert_eq!(result["cacheScope"], "private");
+        assert_eq!(result["resultType"], "complete");
+
+        let ping = dispatch_mcp_value(state, workspace, None, call("ping"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ping["result"]["resultType"], "complete");
+        assert!(
+            ping["result"].get("ttlMs").is_none(),
+            "ping is not cacheable"
+        );
+    }
+
+    #[test]
+    fn result_envelope_keeps_handler_values() {
+        let mut v = json!({"tools": [], "ttlMs": 60000, "cacheScope": "public"});
+        apply_result_envelope("tools/list", &mut v);
+        assert_eq!(v["ttlMs"], 60000);
+        assert_eq!(v["cacheScope"], "public");
+        assert_eq!(v["resultType"], "complete");
+
+        let mut not_obj = json!([1, 2]);
+        apply_result_envelope("tools/list", &mut not_obj);
+        assert_eq!(not_obj, json!([1, 2]));
     }
 }

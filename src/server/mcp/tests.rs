@@ -3927,7 +3927,8 @@ async fn mcp_call(body: Value) -> Value {
 async fn mcp_ping_returns_empty_result() {
     let body = mcp_call(json!({"jsonrpc": "2.0", "id": 7, "method": "ping"})).await;
     assert_eq!(body["id"], 7, "{body}");
-    assert_eq!(body["result"], json!({}), "{body}");
+    // Empty result plus the 2026-07-28 `resultType` (ADR-053).
+    assert_eq!(body["result"], json!({"resultType": "complete"}), "{body}");
     assert!(body.get("error").is_none_or(Value::is_null), "{body}");
 }
 
@@ -4015,7 +4016,8 @@ async fn mcp_batch_is_rejected_with_invalid_request() {
 #[tokio::test]
 async fn mcp_null_id_is_a_request_not_a_notification() {
     let body = mcp_call(json!({"jsonrpc": "2.0", "id": null, "method": "ping"})).await;
-    assert_eq!(body["result"], json!({}), "{body}");
+    // Empty result plus the 2026-07-28 `resultType` (ADR-053).
+    assert_eq!(body["result"], json!({"resultType": "complete"}), "{body}");
     assert!(body["id"].is_null(), "{body}");
 }
 

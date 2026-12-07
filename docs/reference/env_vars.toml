@@ -985,6 +985,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_CODEGRAPH_WATCH"
+type = "bool"
+default = "—"
+description = "Opt-in file watcher that keeps the workspace repo's own CodeGraph (<repo>/.xavier/code_graph.db) fresh; requires an existing index"
+category = "Maintenance Jobs"
+secret = false
+
+[[variables]]
 name = "XAVIER_CODE_GRAPH_SKIP_EMBED"
 type = "string"
 default = ""

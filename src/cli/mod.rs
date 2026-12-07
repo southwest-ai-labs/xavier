@@ -4,6 +4,7 @@
 //! providing the public API surface for module consumers.
 pub mod code_dump;
 pub mod codegraph_sync;
+pub mod codegraph_watch;
 pub mod commands;
 pub(crate) mod config;
 pub mod handlers;

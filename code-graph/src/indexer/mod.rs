@@ -1436,13 +1436,13 @@ mod tests {
             "Fixture stats: files={}, symbols={}, edges={}",
             stats.total_files, stats.total_symbols, edges_count
         );
-        // Baseline counts for code-graph/src fixture (measured 2026-09-22,
-        // post sidecar-probe: incompatible PATH sidecars are rejected at
-        // registration, so this is the pure-native output for the current
-        // tree; re-measure if parsers or fixture sources change)
+        // Baseline counts for code-graph/src fixture (re-measured 2026-12-06
+        // after the watcher tests grew `indexer/watcher.rs`; pure-native output,
+        // incompatible PATH sidecars are rejected at registration). Re-measure
+        // if parsers or fixture sources change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2845, "symbol count mismatch");
-        assert_eq!(edges_count, 16841, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2855, "symbol count mismatch");
+        assert_eq!(edges_count, 16927, "edge count mismatch");
     }
 
     #[tokio::test]
