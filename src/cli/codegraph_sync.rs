@@ -17,7 +17,6 @@ use std::sync::Arc;
 use tracing::info;
 
 use crate::cli::code_dump::{perform_dump, DUMP_SOFT_SKIP_SYMBOLS};
-use crate::cli::config::code_graph_db_path;
 use crate::cli::state::CodeGraphState;
 
 pub const SYNC_CHECKPOINT_FILE: &str = "codegraph-sync-commit";
@@ -61,8 +60,12 @@ pub async fn sync_codegraph_from_git(opts: GitSyncOptions) -> Result<GitSyncResu
         .ok_or_else(|| anyhow!("No hay repositorio git en {}", workspace.display()))?;
 
     let head = git_rev_parse(&repo_root, "HEAD")?;
-    // Prefer the same DB path the HTTP server uses for this workspace.
-    let db_path = code_graph_db_path();
+    // XAV-01: the repo's own graph, never the daemon's shared default one
+    // (`XAVIER_CODE_GRAPH_DB_PATH` / `<data dir>/code_graph.db`).
+    let canonical_root = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.clone());
+    let db_path = xavier::codebase::repo_identity::code_graph_db_path_for_root(&canonical_root);
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -577,5 +580,58 @@ mod tests {
         assert!(resolve_base_commit(tmp.path(), Some("--output=/tmp/pwn"), false).is_err());
         assert!(validate_git_ref("HEAD~1").is_ok());
         assert!(validate_git_ref("refs/heads/main").is_ok());
+    }
+
+    #[tokio::test]
+    async fn git_sync_writes_the_repo_graph_not_the_shared_one() {
+        let _env = crate::settings::tests::TempEnv::new();
+        // Under git hooks these point at the real checkout; never inherit them.
+        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            std::env::remove_var(var);
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join("shared").join("code_graph.db");
+        std::env::set_var("XAVIER_CODE_GRAPH_DB_PATH", &shared);
+
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/lib.rs"), "pub fn synced_fn() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=xavier-test",
+                    "-c",
+                    "user.email=xavier-test@invalid",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .expect("git")
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        sync_codegraph_from_git(GitSyncOptions {
+            workspace: repo.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("sync");
+
+        let repo_db = xavier::codebase::repo_identity::code_graph_db_path_for_root(
+            &repo.canonicalize().unwrap(),
+        );
+        assert!(
+            repo_db.exists(),
+            "repo graph not written: {}",
+            repo_db.display()
+        );
+        assert!(!shared.exists(), "shared graph must not be written");
+        let db = CodeGraphDB::new(&repo_db).unwrap();
+        assert!(!db.find_by_name("synced_fn", 1).unwrap().is_empty());
     }
 }
