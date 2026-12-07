@@ -1548,7 +1548,24 @@ pub async fn code_sync_handler(
         with_memory,
     };
 
-    let code_graph = state.code_graph.read().await;
+    // XAV-01: sync the repo's own graph, not the daemon's shared one.
+    let Some(repo_root) = xavier::codebase::repo_identity::find_repo_root(&opts.workspace)
+        .map(|root| root.canonicalize().unwrap_or(root))
+    else {
+        return axum::Json(serde_json::json!({
+            "status": "error",
+            "message": format!("No hay repositorio git en {}", opts.workspace.display()),
+        }));
+    };
+    let code_graph = match open_repo_code_graph(&repo_root) {
+        Ok(graph) => graph,
+        Err(error) => {
+            return axum::Json(serde_json::json!({
+                "status": "error",
+                "message": format!("cannot open repo code graph: {error}"),
+            }));
+        }
+    };
     match crate::cli::codegraph_sync::sync_codegraph_with_state(&code_graph, &opts.workspace, &opts)
         .await
     {
