@@ -10,7 +10,7 @@ use crate::security::redaction::{parse_segmented, SegmentedDoc};
 use axum::{
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
@@ -85,6 +85,136 @@ pub struct F12Registries {
     pub private_mesh: Option<PrivateMeshRegistry>,
     pub curation: Option<CurationQueue>,
     pub service_network: Option<ServiceRegistry>,
+    /// Failed loads by registry name, with the file stamp observed at failure
+    /// time, so a corrupt file is not re-read on every request.
+    load_failures: HashMap<&'static str, LoadFailure>,
+}
+
+const GROUPS_REGISTRY: &str = "groups registry";
+const PUBLIC_DIRECTORY: &str = "public directory";
+const PRIVATE_MESH_REGISTRY: &str = "private mesh registry";
+const PAIRING_SECRETS: &str = "pairing secret registry";
+
+/// A registry-backed route could not read its state. A handler answers it as
+/// 503 with a JSON body; it never panics and never falls back to another path.
+#[derive(Debug, Clone)]
+pub struct RegistryUnavailable {
+    registry: &'static str,
+    path: PathBuf,
+    cause: String,
+}
+
+impl RegistryUnavailable {
+    fn new(registry: &'static str, path: &FsPath, cause: impl std::fmt::Display) -> Self {
+        let cause = cause.to_string();
+        // Path and cause stay in the log; the response body is generic.
+        tracing::error!(
+            registry,
+            path = %path.display(),
+            error = %cause,
+            "registry state unavailable"
+        );
+        Self {
+            registry,
+            path: path.to_path_buf(),
+            cause,
+        }
+    }
+
+    /// The registry never reached its loaded slot. The `*_locked` helpers answer
+    /// `Err` before leaving a slot empty, so this branch is unreachable.
+    fn uninitialized(registry: &'static str, path: PathBuf) -> Self {
+        Self::new(registry, &path, "state slot not initialized")
+    }
+}
+
+impl std::fmt::Display for RegistryUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} unavailable ({}): {}",
+            self.registry,
+            self.path.display(),
+            self.cause
+        )
+    }
+}
+
+impl IntoResponse for RegistryUnavailable {
+    fn into_response(self) -> axum::response::Response {
+        let payload = crate::error::ErrorResponse {
+            status: "error".to_string(),
+            code: "SERVICE_UNAVAILABLE".to_string(),
+            message: format!("{} unavailable", self.registry),
+            error: Some(format!("{} unavailable", self.registry)),
+            details: None,
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64,
+        };
+        (StatusCode::SERVICE_UNAVAILABLE, Json(payload)).into_response()
+    }
+}
+
+/// A cached load failure and the file metadata seen when it happened.
+struct LoadFailure {
+    error: RegistryUnavailable,
+    stamp: Option<FileStamp>,
+}
+
+/// Cheap file identity: length plus modification time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &FsPath) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+/// Loads the state at `path` with one read unless the same file already failed.
+/// A cached failure is re-validated with a single `stat` and retried only when
+/// the file changed (length or mtime), which is how an operator repairs a
+/// corrupt file without a restart.
+fn load_state<T>(
+    failures: &mut HashMap<&'static str, LoadFailure>,
+    registry: &'static str,
+    path: &FsPath,
+    load: impl FnOnce(&FsPath) -> anyhow::Result<T>,
+) -> Result<T, RegistryUnavailable> {
+    let stamp = FileStamp::of(path);
+    if let Some(failure) = failures.get(registry) {
+        if failure.stamp == stamp {
+            return Err(failure.error.clone());
+        }
+    }
+    match load(path) {
+        Ok(state) => {
+            if failures.remove(registry).is_some() {
+                tracing::info!(registry, path = %path.display(), "registry state recovered");
+            }
+            Ok(state)
+        }
+        Err(e) => {
+            let error = RegistryUnavailable::new(registry, path, e);
+            failures.insert(
+                registry,
+                LoadFailure {
+                    error: error.clone(),
+                    stamp,
+                },
+            );
+            Err(error)
+        }
+    }
 }
 
 impl F12State {
@@ -152,83 +282,195 @@ impl F12State {
         self
     }
 
-    fn groups_mut(&self) -> parking_lot::MutexGuard<'_, F12Registries> {
-        let mut reg = self.registry.lock();
-        if reg.groups.is_none() {
-            reg.groups = Some(
-                GroupRegistry::load_from(self.data_dir.join("security/groups.json"))
-                    .unwrap_or_else(|_| {
-                        GroupRegistry::load().unwrap_or_else(|e| {
-                            tracing::error!(error = %e, "groups registry unavailable");
-                            panic!("groups registry unavailable")
-                        })
-                    }),
-            );
-        }
-        reg
+    fn groups_mut(
+        &self,
+    ) -> Result<parking_lot::MutexGuard<'_, F12Registries>, RegistryUnavailable> {
+        groups_locked(&self.registry, &self.data_dir)
     }
 
-    fn directory_mut(&self) -> parking_lot::MutexGuard<'_, F12Registries> {
-        let mut reg = self.registry.lock();
-        if reg.directory.is_none() {
-            reg.directory = Some(
-                PublicDirectory::load_from(self.data_dir.join("mesh/public-directory.json"))
-                    .unwrap_or_else(|_| {
-                        PublicDirectory::load().unwrap_or_else(|e| {
-                            tracing::error!(error = %e, "public directory unavailable");
-                            panic!("public directory unavailable")
-                        })
-                    }),
-            );
-        }
-        reg
+    fn directory_mut(
+        &self,
+    ) -> Result<parking_lot::MutexGuard<'_, F12Registries>, RegistryUnavailable> {
+        directory_locked(&self.registry, &self.data_dir)
     }
 
-    fn private_mesh_mut(&self) -> parking_lot::MutexGuard<'_, F12Registries> {
+    fn private_mesh_mut(
+        &self,
+    ) -> Result<parking_lot::MutexGuard<'_, F12Registries>, RegistryUnavailable> {
         private_mesh_locked(&self.registry, &self.data_dir)
     }
 
     fn curation_mut(&self) -> parking_lot::MutexGuard<'_, F12Registries> {
-        let mut reg = self.registry.lock();
-        if reg.curation.is_none() {
-            reg.curation = Some(CurationQueue::new_with_path(
-                self.data_dir.join("curation/queue.json"),
-            ));
-        }
-        reg
+        curation_locked(&self.registry, &self.data_dir)
     }
 
     fn service_network_mut(&self) -> parking_lot::MutexGuard<'_, F12Registries> {
-        let mut reg = self.registry.lock();
-        if reg.service_network.is_none() {
-            let path = self.data_dir.join("mesh/service-telemetry.db");
-            reg.service_network = Some(
-                ServiceRegistry::open_with_telemetry_store(&path, TelemetryLimits::default())
-                    .unwrap_or_else(|e| {
-                        tracing::warn!(error = %e, "service telemetry store unavailable");
-                        ServiceRegistry::with_telemetry_limits(TelemetryLimits::default())
-                    }),
-            );
-        }
-        reg
+        service_network_locked(&self.registry, &self.data_dir)
     }
+
+    /// Runs `f` with the groups registry, loading it on first use. A load
+    /// failure is answered as 503, never as a panic.
+    fn with_groups<R>(
+        &self,
+        f: impl FnOnce(&mut GroupRegistry) -> R,
+    ) -> Result<R, RegistryUnavailable> {
+        let mut reg = self.groups_mut()?;
+        match reg.groups.as_mut() {
+            Some(groups) => Ok(f(groups)),
+            None => Err(RegistryUnavailable::uninitialized(
+                GROUPS_REGISTRY,
+                self.data_dir.join("security/groups.json"),
+            )),
+        }
+    }
+
+    /// Runs `f` with the public directory, loading it on first use.
+    fn with_directory<R>(
+        &self,
+        f: impl FnOnce(&mut PublicDirectory) -> R,
+    ) -> Result<R, RegistryUnavailable> {
+        let mut reg = self.directory_mut()?;
+        match reg.directory.as_mut() {
+            Some(directory) => Ok(f(directory)),
+            None => Err(RegistryUnavailable::uninitialized(
+                PUBLIC_DIRECTORY,
+                self.data_dir.join("mesh/public-directory.json"),
+            )),
+        }
+    }
+
+    /// Runs `f` with the private mesh registry, loading it on first use.
+    fn with_private_mesh<R>(
+        &self,
+        f: impl FnOnce(&mut PrivateMeshRegistry) -> R,
+    ) -> Result<R, RegistryUnavailable> {
+        let mut reg = self.private_mesh_mut()?;
+        match reg.private_mesh.as_mut() {
+            Some(mesh) => Ok(f(mesh)),
+            None => Err(RegistryUnavailable::uninitialized(
+                PRIVATE_MESH_REGISTRY,
+                self.data_dir.join("mesh/private-mesh.json"),
+            )),
+        }
+    }
+
+    /// Runs `f` with the curation queue, created on first use (infallible).
+    fn with_curation<R>(
+        &self,
+        f: impl FnOnce(&mut CurationQueue) -> R,
+    ) -> Result<R, RegistryUnavailable> {
+        let mut reg = self.curation_mut();
+        match reg.curation.as_mut() {
+            Some(queue) => Ok(f(queue)),
+            None => Err(RegistryUnavailable::uninitialized(
+                "curation queue",
+                self.data_dir.join("curation/queue.json"),
+            )),
+        }
+    }
+
+    /// Runs `f` with the service network registry (infallible: a telemetry store
+    /// that cannot open degrades to in-memory samples).
+    fn with_service_network<R>(
+        &self,
+        f: impl FnOnce(&mut ServiceRegistry) -> R,
+    ) -> Result<R, RegistryUnavailable> {
+        let mut reg = self.service_network_mut();
+        match reg.service_network.as_mut() {
+            Some(network) => Ok(f(network)),
+            None => Err(RegistryUnavailable::uninitialized(
+                "service network registry",
+                self.data_dir.join("mesh/service-telemetry.db"),
+            )),
+        }
+    }
+
+    /// Reads `<data_dir>/mesh/pairing-secrets.json` once per request: secrets are
+    /// minted and consumed at runtime, so the registry is not cached. A failing
+    /// read is cached by file stamp and never retried against the same file.
+    fn pairing_secrets(&self) -> Result<PairingSecretRegistry, RegistryUnavailable> {
+        let path = self.data_dir.join("mesh/pairing-secrets.json");
+        let mut reg = self.registry.lock();
+        load_state(&mut reg.load_failures, PAIRING_SECRETS, &path, |p| {
+            PairingSecretRegistry::load_from(p.to_path_buf())
+        })
+    }
+}
+
+fn groups_locked<'a>(
+    registry: &'a Mutex<F12Registries>,
+    data_dir: &FsPath,
+) -> Result<parking_lot::MutexGuard<'a, F12Registries>, RegistryUnavailable> {
+    let path = data_dir.join("security/groups.json");
+    let mut reg = registry.lock();
+    if reg.groups.is_none() {
+        let groups = load_state(&mut reg.load_failures, GROUPS_REGISTRY, &path, |p| {
+            GroupRegistry::load_from(p)
+        })?;
+        reg.groups = Some(groups);
+    }
+    Ok(reg)
+}
+
+fn directory_locked<'a>(
+    registry: &'a Mutex<F12Registries>,
+    data_dir: &FsPath,
+) -> Result<parking_lot::MutexGuard<'a, F12Registries>, RegistryUnavailable> {
+    let path = data_dir.join("mesh/public-directory.json");
+    let mut reg = registry.lock();
+    if reg.directory.is_none() {
+        let directory = load_state(&mut reg.load_failures, PUBLIC_DIRECTORY, &path, |p| {
+            PublicDirectory::load_from(p.to_path_buf())
+        })?;
+        reg.directory = Some(directory);
+    }
+    Ok(reg)
+}
+
+fn curation_locked<'a>(
+    registry: &'a Mutex<F12Registries>,
+    data_dir: &FsPath,
+) -> parking_lot::MutexGuard<'a, F12Registries> {
+    let mut reg = registry.lock();
+    if reg.curation.is_none() {
+        reg.curation = Some(CurationQueue::new_with_path(
+            data_dir.join("curation/queue.json"),
+        ));
+    }
+    reg
+}
+
+fn service_network_locked<'a>(
+    registry: &'a Mutex<F12Registries>,
+    data_dir: &FsPath,
+) -> parking_lot::MutexGuard<'a, F12Registries> {
+    let mut reg = registry.lock();
+    if reg.service_network.is_none() {
+        let path = data_dir.join("mesh/service-telemetry.db");
+        reg.service_network = Some(
+            ServiceRegistry::open_with_telemetry_store(&path, TelemetryLimits::default())
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "service telemetry store unavailable");
+                    ServiceRegistry::with_telemetry_limits(TelemetryLimits::default())
+                }),
+        );
+    }
+    reg
 }
 
 fn private_mesh_locked<'a>(
     registry: &'a Mutex<F12Registries>,
     data_dir: &FsPath,
-) -> parking_lot::MutexGuard<'a, F12Registries> {
+) -> Result<parking_lot::MutexGuard<'a, F12Registries>, RegistryUnavailable> {
+    let path = data_dir.join("mesh/private-mesh.json");
     let mut reg = registry.lock();
     if reg.private_mesh.is_none() {
-        let path = data_dir.join("mesh/private-mesh.json");
-        reg.private_mesh = Some(
-            PrivateMeshRegistry::load_or_create(path).unwrap_or_else(|e| {
-                tracing::error!(error = %e, "private mesh registry unavailable");
-                panic!("private mesh registry unavailable")
-            }),
-        );
+        let mesh = load_state(&mut reg.load_failures, PRIVATE_MESH_REGISTRY, &path, |p| {
+            PrivateMeshRegistry::load_or_create(p.to_path_buf())
+        })?;
+        reg.private_mesh = Some(mesh);
     }
-    reg
+    Ok(reg)
 }
 
 /// Accepts a sender only when both it and the local node are registered under
@@ -243,8 +485,18 @@ pub struct SameWalletSenderPolicy {
 
 impl SameWalletSenderPolicy {
     pub fn allows_sender(&self, sender: &str) -> bool {
-        let reg = private_mesh_locked(&self.registry, &self.data_dir);
-        let mesh = reg.private_mesh.as_ref().expect("mesh");
+        // A registry that cannot be read denies every sender: the alternative is
+        // accepting private sync for an unknown wallet.
+        let reg = match private_mesh_locked(&self.registry, &self.data_dir) {
+            Ok(reg) => reg,
+            Err(e) => {
+                tracing::warn!(error = %e, "private mesh registry unavailable: denying sender");
+                return false;
+            }
+        };
+        let Some(mesh) = reg.private_mesh.as_ref() else {
+            return false;
+        };
         let wallet_of = |id: &str| {
             mesh.all_nodes()
                 .iter()
@@ -296,7 +548,13 @@ impl crate::mesh::iroh_transport::SenderPolicy for SameWalletSenderPolicy {
                 return entry.clearance;
             }
         }
-        let reg = private_mesh_locked(&self.registry, &self.data_dir);
+        let reg = match private_mesh_locked(&self.registry, &self.data_dir) {
+            Ok(reg) => reg,
+            Err(e) => {
+                tracing::warn!(error = %e, "private mesh registry unavailable: unclassified");
+                return crate::security::clearance::ClearanceLevel::Unclassified;
+            }
+        };
         if let Some(mesh) = reg.private_mesh.as_ref() {
             let wallet_of = |id: &str| {
                 mesh.all_nodes()
@@ -400,18 +658,22 @@ fn start_private_sync(
                     continue;
                 };
                 // Refresh peer's iroh_addr from registry in case the peer restarted on a new port.
-                {
-                    let reg = private_mesh_locked(&registry_drain, &data_dir_drain);
-                    if let Some(mesh) = reg.private_mesh.as_ref() {
-                        if let Some(latest) = mesh
-                            .all_nodes()
-                            .iter()
-                            .find(|n| n.node_id == item.peer.node_id)
-                        {
-                            if !latest.iroh_addr.trim().is_empty() {
-                                item.peer.iroh_addr = Some(latest.iroh_addr.clone());
+                match private_mesh_locked(&registry_drain, &data_dir_drain) {
+                    Ok(reg) => {
+                        if let Some(mesh) = reg.private_mesh.as_ref() {
+                            if let Some(latest) = mesh
+                                .all_nodes()
+                                .iter()
+                                .find(|n| n.node_id == item.peer.node_id)
+                            {
+                                if !latest.iroh_addr.trim().is_empty() {
+                                    item.peer.iroh_addr = Some(latest.iroh_addr.clone());
+                                }
                             }
                         }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "offline queue: private mesh registry unavailable");
                     }
                 }
                 match drain_transport
@@ -469,8 +731,16 @@ fn advertise_receiver_addr(
     local_node: &NodeId,
     addr: &str,
 ) {
-    let mut reg = private_mesh_locked(registry, data_dir);
-    let mesh = reg.private_mesh.as_mut().expect("mesh");
+    let mut reg = match private_mesh_locked(registry, data_dir) {
+        Ok(reg) => reg,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not advertise the private sync receiver address");
+            return;
+        }
+    };
+    let Some(mesh) = reg.private_mesh.as_mut() else {
+        return;
+    };
     if mesh.set_node_addr(local_node, addr) {
         if let Err(e) = mesh.save() {
             tracing::warn!(error = %e, "could not persist private sync receiver address");
@@ -629,6 +899,17 @@ pub struct CreateGrantRequest {
 
 // ---------- handlers ----------
 
+/// Unwraps a registry access, answering 503 with a JSON body when the state
+/// could not be loaded. Only valid in handlers that return `Response`.
+macro_rules! registry {
+    ($access:expr) => {
+        match $access {
+            Ok(value) => value,
+            Err(e) => return e.into_response(),
+        }
+    };
+}
+
 pub async fn rag_search(
     State(_state): State<F12State>,
     Json(req): Json<RAGRequest>,
@@ -661,66 +942,64 @@ pub async fn list_groups(State(state): State<F12State>) -> impl IntoResponse {
 pub async fn create_group(
     State(state): State<F12State>,
     Json(req): Json<CreateGroupRequest>,
-) -> impl IntoResponse {
-    let mut reg = state.groups_mut();
-    let groups = reg.groups.as_mut().expect("groups registry");
-    let group = crate::security::groups::InfoGroup {
-        id: req.id,
-        name: req.name,
-        members: Vec::new(),
-        acl: crate::security::groups::GroupAcl {
-            read: true,
-            write: false,
-            audit: false,
-        },
-        // F3.1: sin nivel explícito el grupo no eleva a nadie por encima del default.
-        clearance: req
-            .clearance
-            .unwrap_or_else(crate::security::clearance::default_clearance),
-    };
-    match groups.create(group) {
-        Ok(_) => {
-            let _ = groups.save();
-            (StatusCode::CREATED, "group created").into_response()
+) -> Response {
+    registry!(state.with_groups(|groups| {
+        let group = crate::security::groups::InfoGroup {
+            id: req.id,
+            name: req.name,
+            members: Vec::new(),
+            acl: crate::security::groups::GroupAcl {
+                read: true,
+                write: false,
+                audit: false,
+            },
+            // F3.1: sin nivel explícito el grupo no eleva a nadie por encima del default.
+            clearance: req
+                .clearance
+                .unwrap_or_else(crate::security::clearance::default_clearance),
+        };
+        match groups.create(group) {
+            Ok(_) => {
+                let _ = groups.save();
+                (StatusCode::CREATED, "group created").into_response()
+            }
+            Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
         }
-        Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-    }
+    }))
 }
 
-pub async fn list_directory(State(state): State<F12State>) -> impl IntoResponse {
-    let reg = state.directory_mut();
-    let dir = reg.directory.as_ref().expect("directory");
-    Json(dir.list_nodes()).into_response()
+pub async fn list_directory(State(state): State<F12State>) -> Response {
+    registry!(state.with_directory(|dir| Json(dir.list_nodes()).into_response()))
 }
 
 pub async fn register_node(
     State(state): State<F12State>,
     Json(req): Json<RegisterNodeRequest>,
-) -> impl IntoResponse {
-    let mut reg = state.directory_mut();
-    let dir = reg.directory.as_mut().expect("directory");
-    let entry = crate::mesh::public_directory::PublicNodeEntry {
-        node_id: crate::mesh::node::NodeId(req.node_id),
-        name: req.name,
-        capabilities: req.capabilities,
-        iroh_addr: None,
-        last_heartbeat: jiff::Timestamp::now().as_millisecond() as u64,
-        tree: crate::mesh::public_directory::InfoTree {
-            repos: std::collections::HashMap::new(),
-            memorias: crate::mesh::public_directory::MemoriaInfo {
-                count: 0,
-                kinds: Vec::new(),
+) -> Response {
+    registry!(state.with_directory(|dir| {
+        let entry = crate::mesh::public_directory::PublicNodeEntry {
+            node_id: crate::mesh::node::NodeId(req.node_id),
+            name: req.name,
+            capabilities: req.capabilities,
+            iroh_addr: None,
+            last_heartbeat: jiff::Timestamp::now().as_millisecond() as u64,
+            tree: crate::mesh::public_directory::InfoTree {
+                repos: std::collections::HashMap::new(),
+                memorias: crate::mesh::public_directory::MemoriaInfo {
+                    count: 0,
+                    kinds: Vec::new(),
+                },
+                skills: crate::mesh::public_directory::SkillInfo { count: 0 },
             },
-            skills: crate::mesh::public_directory::SkillInfo { count: 0 },
-        },
-    };
-    match dir.register_node(entry) {
-        Ok(_) => {
-            let _ = dir.save();
-            (StatusCode::CREATED, "node registered").into_response()
+        };
+        match dir.register_node(entry) {
+            Ok(_) => {
+                let _ = dir.save();
+                (StatusCode::CREATED, "node registered").into_response()
+            }
+            Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
         }
-        Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-    }
+    }))
 }
 
 /// Issues a one-shot challenge that the wallet key must sign before a node can be
@@ -740,7 +1019,7 @@ pub async fn wallet_registration_challenge(
 pub async fn register_wallet_node(
     State(state): State<F12State>,
     Json(req): Json<RegisterWalletNodeRequest>,
-) -> impl IntoResponse {
+) -> Response {
     if let Err(e) = verify_wallet_registration(&req.proof, &req.wallet_id, &req.node_id) {
         tracing::debug!(error = %e, "wallet registration proof rejected");
         return (StatusCode::UNAUTHORIZED, "wallet ownership proof rejected").into_response();
@@ -779,19 +1058,19 @@ pub async fn register_wallet_node(
         },
     };
 
-    let mut reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_mut().expect("mesh");
-    let registered = match public_key {
-        Some(pk) => mesh.register_wallet_node_with_key(node, &req.wallet_id, &pk),
-        None => mesh.register_wallet_node(node, &req.wallet_id),
-    };
-    match registered {
-        Ok(_) => {
-            let _ = mesh.save();
-            (StatusCode::CREATED, "wallet node registered").into_response()
+    registry!(state.with_private_mesh(|mesh| {
+        let registered = match public_key {
+            Some(pk) => mesh.register_wallet_node_with_key(node, &req.wallet_id, &pk),
+            None => mesh.register_wallet_node(node, &req.wallet_id),
+        };
+        match registered {
+            Ok(_) => {
+                let _ = mesh.save();
+                (StatusCode::CREATED, "wallet node registered").into_response()
+            }
+            Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
         }
-        Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-    }
+    }))
 }
 
 /// Reads the wallet-owner proof from the `x-wallet-*` request headers.
@@ -818,7 +1097,7 @@ pub async fn list_wallet_nodes(
     State(state): State<F12State>,
     headers: HeaderMap,
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Response {
     let Some(wallet) = params.get("wallet_id").filter(|id| !id.trim().is_empty()) else {
         return (StatusCode::BAD_REQUEST, "wallet_id is required").into_response();
     };
@@ -828,9 +1107,7 @@ pub async fn list_wallet_nodes(
     if verify_wallet_action(&proof, wallet, "list", "").is_err() {
         return (StatusCode::UNAUTHORIZED, "wallet ownership proof rejected").into_response();
     }
-    let reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_ref().expect("mesh");
-    Json(mesh.get_nodes_by_wallet(wallet)).into_response()
+    registry!(state.with_private_mesh(|mesh| Json(mesh.get_nodes_by_wallet(wallet)).into_response()))
 }
 
 /// Receiver advertisement of this node: id, key and dialable Iroh address.
@@ -859,7 +1136,7 @@ pub async fn private_sync_receiver_info(State(state): State<F12State>) -> impl I
 pub async fn private_mesh_sync(
     State(state): State<F12State>,
     Json(req): Json<PrivateSyncApiRequest>,
-) -> impl IntoResponse {
+) -> Response {
     // Checked before the registry lookup so the response reveals nothing about
     // which nodes exist to a caller who cannot prove the wallet.
     let Some(proof) = req.proof.as_ref() else {
@@ -869,9 +1146,7 @@ pub async fn private_mesh_sync(
         return (StatusCode::UNAUTHORIZED, "wallet ownership proof rejected").into_response();
     }
 
-    let target = {
-        let reg = state.private_mesh_mut();
-        let mesh = reg.private_mesh.as_ref().expect("mesh");
+    let target = registry!(state.with_private_mesh(|mesh| {
         match mesh.sync_target(&req.wallet_id, &req.target_node) {
             Ok(t) => Ok(t),
             Err(PrivateSyncError::CrossWallet {
@@ -916,7 +1191,7 @@ pub async fn private_mesh_sync(
             }
             Err(e) => Err(e),
         }
-    };
+    }));
     let target = match target {
         Ok(target) => target,
         Err(e) => {
@@ -1059,51 +1334,47 @@ pub async fn redact_document(
 pub async fn submit_curation(
     State(state): State<F12State>,
     Json(req): Json<SubmitCurationRequest>,
-) -> impl IntoResponse {
-    let mut reg = state.curation_mut();
-    let queue = reg.curation.as_mut().expect("curation");
-    let item = queue.submit_for_curation(req.content_ref, req.proposed_clearance, req.source);
-    let _ = queue.save();
-    (StatusCode::CREATED, Json(item)).into_response()
+) -> Response {
+    registry!(state.with_curation(|queue| {
+        let item = queue.submit_for_curation(req.content_ref, req.proposed_clearance, req.source);
+        let _ = queue.save();
+        (StatusCode::CREATED, Json(item)).into_response()
+    }))
 }
 
 pub async fn approve_curation(
     State(state): State<F12State>,
     Json(req): Json<ApproveCurationRequest>,
-) -> impl IntoResponse {
-    let mut reg = state.curation_mut();
-    let queue = reg.curation.as_mut().expect("curation");
-    match queue.approve(
-        &req.id,
-        req.curator.clone(),
-        req.classification,
-        req.clearance,
-    ) {
-        Ok(item) => {
-            let _ = queue.save();
-            Json(item).into_response()
+) -> Response {
+    registry!(state.with_curation(|queue| {
+        match queue.approve(
+            &req.id,
+            req.curator.clone(),
+            req.classification,
+            req.clearance,
+        ) {
+            Ok(item) => {
+                let _ = queue.save();
+                Json(item).into_response()
+            }
+            Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
         }
-        Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
-    }
+    }))
 }
 
-pub async fn list_curation(State(state): State<F12State>) -> impl IntoResponse {
-    let reg = state.curation_mut();
-    let queue = reg.curation.as_ref().expect("curation");
-    Json(queue.items.clone()).into_response()
+pub async fn list_curation(State(state): State<F12State>) -> Response {
+    registry!(state.with_curation(|queue| Json(queue.items.clone()).into_response()))
 }
 
-pub async fn list_pending_curation_review(State(state): State<F12State>) -> impl IntoResponse {
-    let reg = state.curation_mut();
-    let queue = reg.curation.as_ref().expect("curation");
-    Json(queue.pending_items()).into_response()
+pub async fn list_pending_curation_review(State(state): State<F12State>) -> Response {
+    registry!(state.with_curation(|queue| Json(queue.pending_items()).into_response()))
 }
 
 pub async fn approve_curation_review(
     State(state): State<F12State>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(req): Json<ApproveReviewRequest>,
-) -> impl IntoResponse {
+) -> Response {
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -1111,22 +1382,22 @@ pub async fn approve_curation_review(
     {
         return (StatusCode::BAD_REQUEST, "Invalid item ID").into_response();
     }
-    let mut reg = state.curation_mut();
-    let queue = reg.curation.as_mut().expect("curation");
-    match queue.approve(&id, req.curator, req.classification, req.clearance) {
-        Ok(item) => {
-            let _ = queue.save();
-            (StatusCode::OK, Json(item)).into_response()
+    registry!(state.with_curation(|queue| {
+        match queue.approve(&id, req.curator, req.classification, req.clearance) {
+            Ok(item) => {
+                let _ = queue.save();
+                (StatusCode::OK, Json(item)).into_response()
+            }
+            Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
         }
-        Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
-    }
+    }))
 }
 
 pub async fn reject_curation_review(
     State(state): State<F12State>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(req): Json<RejectReviewRequest>,
-) -> impl IntoResponse {
+) -> Response {
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -1134,15 +1405,15 @@ pub async fn reject_curation_review(
     {
         return (StatusCode::BAD_REQUEST, "Invalid item ID").into_response();
     }
-    let mut reg = state.curation_mut();
-    let queue = reg.curation.as_mut().expect("curation");
-    match queue.reject(&id, req.curator, req.reason) {
-        Ok(item) => {
-            let _ = queue.save();
-            (StatusCode::OK, Json(item)).into_response()
+    registry!(state.with_curation(|queue| {
+        match queue.reject(&id, req.curator, req.reason) {
+            Ok(item) => {
+                let _ = queue.save();
+                (StatusCode::OK, Json(item)).into_response()
+            }
+            Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
         }
-        Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
-    }
+    }))
 }
 
 pub async fn telemetry_metrics() -> impl IntoResponse {
@@ -1177,7 +1448,7 @@ pub async fn service_network_challenge(
 pub async fn publish_service_telemetry(
     State(state): State<F12State>,
     Json(req): Json<PublishTelemetryRequest>,
-) -> impl IntoResponse {
+) -> Response {
     let node_id = NodeId(req.node_id);
     let kind = req
         .kind
@@ -1206,25 +1477,23 @@ pub async fn publish_service_telemetry(
         ts,
         classification: "INTERNAL".to_string(),
     };
-    let mut reg = state.service_network_mut();
-    let service_network = reg.service_network.as_mut().expect("service network");
     // A sample that missed the durable store is still accepted, flagged `persisted: false`.
-    let published = service_network.publish_telemetry_reporting(sample);
-    Json(published).into_response()
+    registry!(state.with_service_network(|service_network| {
+        Json(service_network.publish_telemetry_reporting(sample)).into_response()
+    }))
 }
 
 pub async fn consume_service_telemetry(
     State(state): State<F12State>,
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Response {
     let since = params
         .get("since")
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
-    let reg = state.service_network_mut();
-    let service_network = reg.service_network.as_ref().expect("service network");
-    let samples = service_network.consume_telemetry(since);
-    Json(samples).into_response()
+    registry!(state.with_service_network(|service_network| {
+        Json(service_network.consume_telemetry(since)).into_response()
+    }))
 }
 
 pub async fn list_snapshots(State(state): State<F12State>) -> impl IntoResponse {
@@ -1377,22 +1646,22 @@ fn parse_permission(s: &str) -> Option<crate::enterprise::rbac::Permission> {
 pub async fn create_network(
     State(state): State<F12State>,
     Json(req): Json<CreateNetworkRequest>,
-) -> impl IntoResponse {
+) -> Response {
     if req.id.trim().is_empty() || req.name.trim().is_empty() || req.owner_node.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "id, name and owner_node required").into_response();
     }
-    let mut reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_mut().expect("mesh");
-    match mesh.create_network(req.id.clone(), req.name, req.owner_node) {
-        Ok(net) => (StatusCode::CREATED, Json(net)).into_response(),
-        Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-    }
+    registry!(state.with_private_mesh(|mesh| {
+        match mesh.create_network(req.id.clone(), req.name, req.owner_node) {
+            Ok(net) => (StatusCode::CREATED, Json(net)).into_response(),
+            Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+        }
+    }))
 }
 
 pub async fn list_networks(
     State(state): State<F12State>,
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Response {
     let target_vis = if let Some(v_str) = params.get("visibility") {
         match v_str.to_lowercase().as_str() {
             "public" => Some(Visibility::Public),
@@ -1403,33 +1672,33 @@ pub async fn list_networks(
         None
     };
 
-    let reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_ref().expect("mesh");
+    registry!(state.with_private_mesh(|mesh| {
+        let networks = if let Some(caller) = params.get("node_id").or_else(|| params.get("caller"))
+        {
+            mesh.networks_for_node(caller)
+        } else {
+            mesh.all_networks()
+        };
 
-    let networks = if let Some(caller) = params.get("node_id").or_else(|| params.get("caller")) {
-        mesh.networks_for_node(caller)
-    } else {
-        mesh.all_networks()
-    };
-
-    if let Some(filter_vis) = target_vis {
-        // Filter is listing-only metadata filter, does NOT grant permissions or check ACL.
-        // MeshNetworks in PrivateMeshRegistry are private mesh networks by default (Visibility::Private).
-        let filtered: Vec<_> = networks
-            .into_iter()
-            .filter(|_net| filter_vis == Visibility::Private)
-            .collect();
-        Json(filtered).into_response()
-    } else {
-        Json(networks).into_response()
-    }
+        if let Some(filter_vis) = target_vis {
+            // Filter is listing-only metadata filter, does NOT grant permissions or check ACL.
+            // MeshNetworks in PrivateMeshRegistry are private mesh networks by default (Visibility::Private).
+            let filtered: Vec<_> = networks
+                .into_iter()
+                .filter(|_net| filter_vis == Visibility::Private)
+                .collect();
+            Json(filtered).into_response()
+        } else {
+            Json(networks).into_response()
+        }
+    }))
 }
 
 pub async fn join_network(
     State(state): State<F12State>,
     Path(id): Path<String>,
     Json(req): Json<JoinNetworkRequest>,
-) -> impl IntoResponse {
+) -> Response {
     // ID validation guard for network_id and node_id (alphanumeric + ._-, reject ..)
     if !id
         .chars()
@@ -1458,22 +1727,9 @@ pub async fn join_network(
         }
     }
 
-    // Load pairing secret registry
-    let mut pairing_reg =
-        match PairingSecretRegistry::load_from(state.data_dir.join("mesh/pairing-secrets.json"))
-            .or_else(|_| PairingSecretRegistry::load())
-            .or_else(|_| {
-                PairingSecretRegistry::load_from(state.data_dir.join("mesh_pairing_secrets.json"))
-            }) {
-            Ok(reg) => reg,
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("pairing registry unavailable: {e}"),
-                )
-                    .into_response()
-            }
-        };
+    // One read of <data_dir>/mesh/pairing-secrets.json per request: secrets are
+    // minted and consumed at runtime, so the registry is not cached in memory.
+    let mut pairing_reg = registry!(state.pairing_secrets());
 
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1492,22 +1748,22 @@ pub async fn join_network(
         return (StatusCode::FORBIDDEN, format!("Forbidden: {}", e)).into_response();
     }
 
-    let mut reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_mut().expect("mesh");
-    match mesh.add_member(&id, req.node_id) {
-        Ok(_) => match mesh.get_network(&id) {
-            Some(net) => (StatusCode::OK, Json(net)).into_response(),
-            None => (StatusCode::NOT_FOUND, "network not found").into_response(),
-        },
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("not found") {
-                (StatusCode::NOT_FOUND, msg).into_response()
-            } else {
-                (StatusCode::CONFLICT, msg).into_response()
+    registry!(state.with_private_mesh(|mesh| {
+        match mesh.add_member(&id, req.node_id) {
+            Ok(_) => match mesh.get_network(&id) {
+                Some(net) => (StatusCode::OK, Json(net)).into_response(),
+                None => (StatusCode::NOT_FOUND, "network not found").into_response(),
+            },
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("not found") {
+                    (StatusCode::NOT_FOUND, msg).into_response()
+                } else {
+                    (StatusCode::CONFLICT, msg).into_response()
+                }
             }
         }
-    }
+    }))
 }
 
 pub async fn add_network_member(
@@ -1515,7 +1771,7 @@ pub async fn add_network_member(
     requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<AddMemberRequest>,
-) -> impl IntoResponse {
+) -> Response {
     if let Some(axum::extract::Extension(role)) = requester {
         if !role.can_edit_config() {
             return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
@@ -1524,22 +1780,22 @@ pub async fn add_network_member(
     if req.node_id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "node_id required").into_response();
     }
-    let mut reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_mut().expect("mesh");
-    match mesh.add_member(&id, req.node_id) {
-        Ok(_) => match mesh.get_network(&id) {
-            Some(net) => (StatusCode::OK, Json(net)).into_response(),
-            None => (StatusCode::NOT_FOUND, "network not found").into_response(),
-        },
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("not found") {
-                (StatusCode::NOT_FOUND, msg).into_response()
-            } else {
-                (StatusCode::CONFLICT, msg).into_response()
+    registry!(state.with_private_mesh(|mesh| {
+        match mesh.add_member(&id, req.node_id) {
+            Ok(_) => match mesh.get_network(&id) {
+                Some(net) => (StatusCode::OK, Json(net)).into_response(),
+                None => (StatusCode::NOT_FOUND, "network not found").into_response(),
+            },
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("not found") {
+                    (StatusCode::NOT_FOUND, msg).into_response()
+                } else {
+                    (StatusCode::CONFLICT, msg).into_response()
+                }
             }
         }
-    }
+    }))
 }
 
 pub async fn create_grant(
@@ -1547,7 +1803,7 @@ pub async fn create_grant(
     requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<CreateGrantRequest>,
-) -> impl IntoResponse {
+) -> Response {
     if let Some(axum::extract::Extension(role)) = requester {
         if !role.can_edit_config() {
             return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
@@ -1573,38 +1829,38 @@ pub async fn create_grant(
         },
         None => None,
     };
-    let mut reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_mut().expect("mesh");
-    match mesh.grant_cross(&id, req.resource_id, req.target_node, perm, expires_at) {
-        Ok(grant) => (StatusCode::CREATED, Json(grant)).into_response(),
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("not found") {
-                (StatusCode::NOT_FOUND, msg).into_response()
-            } else {
-                (StatusCode::BAD_REQUEST, msg).into_response()
+    registry!(state.with_private_mesh(|mesh| {
+        match mesh.grant_cross(&id, req.resource_id, req.target_node, perm, expires_at) {
+            Ok(grant) => (StatusCode::CREATED, Json(grant)).into_response(),
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("not found") {
+                    (StatusCode::NOT_FOUND, msg).into_response()
+                } else {
+                    (StatusCode::BAD_REQUEST, msg).into_response()
+                }
             }
         }
-    }
+    }))
 }
 
 pub async fn revoke_grant(
     State(state): State<F12State>,
     Path((id, grant_id)): Path<(String, String)>,
-) -> impl IntoResponse {
-    let mut reg = state.private_mesh_mut();
-    let mesh = reg.private_mesh.as_mut().expect("mesh");
-    match mesh.revoke_grant(&id, &grant_id) {
-        Ok(_) => (StatusCode::OK, "revoked").into_response(),
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("not found") {
-                (StatusCode::NOT_FOUND, msg).into_response()
-            } else {
-                (StatusCode::CONFLICT, msg).into_response()
+) -> Response {
+    registry!(state.with_private_mesh(|mesh| {
+        match mesh.revoke_grant(&id, &grant_id) {
+            Ok(_) => (StatusCode::OK, "revoked").into_response(),
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("not found") {
+                    (StatusCode::NOT_FOUND, msg).into_response()
+                } else {
+                    (StatusCode::CONFLICT, msg).into_response()
+                }
             }
         }
-    }
+    }))
 }
 
 // ---------- router ----------
@@ -2108,27 +2364,27 @@ mod tests {
         let wallet_a = derive_wallet_id(&key_a.public_key);
         let wallet_b = derive_wallet_id(&key_b.public_key);
         let state = test_state();
-        {
-            let mut reg = state.private_mesh_mut();
-            let mesh = reg.private_mesh.as_mut().expect("mesh");
-            for (node_id, wallet_id) in [
-                ("a1", wallet_a.as_str()),
-                ("a2", wallet_a.as_str()),
-                ("b1", wallet_b.as_str()),
-            ] {
-                mesh.register_wallet_node(
-                    WalletNode {
-                        node_id: NodeId(node_id.to_string()),
-                        wallet_id: wallet_id.to_string(),
-                        name: node_id.to_string(),
-                        iroh_addr: format!("addr-{node_id}"),
-                        last_seen: jiff::Timestamp::now(),
-                    },
-                    wallet_id,
-                )
-                .unwrap();
-            }
-        }
+        state
+            .with_private_mesh(|mesh| {
+                for (node_id, wallet_id) in [
+                    ("a1", wallet_a.as_str()),
+                    ("a2", wallet_a.as_str()),
+                    ("b1", wallet_b.as_str()),
+                ] {
+                    mesh.register_wallet_node(
+                        WalletNode {
+                            node_id: NodeId(node_id.to_string()),
+                            wallet_id: wallet_id.to_string(),
+                            name: node_id.to_string(),
+                            iroh_addr: format!("addr-{node_id}"),
+                            last_seen: jiff::Timestamp::now(),
+                        },
+                        wallet_id,
+                    )
+                    .unwrap();
+                }
+            })
+            .expect("private mesh registry");
         (router(state), key_a, key_b)
     }
 
@@ -2802,26 +3058,26 @@ mod tests {
             iroh_addr: String::new(),
             last_seen: jiff::Timestamp::now(),
         };
-        {
-            let mut reg = state.private_mesh_mut();
-            let mesh = reg.private_mesh.as_mut().unwrap();
-            mesh.register_wallet_node(node(&identity.node_id, "wallet-a"), "wallet-a")
-                .unwrap();
-            mesh.register_wallet_node(node(&sender.node_id, "wallet-b"), "wallet-b")
-                .unwrap();
-        }
+        state
+            .with_private_mesh(|mesh| {
+                mesh.register_wallet_node(node(&identity.node_id, "wallet-a"), "wallet-a")
+                    .unwrap();
+                mesh.register_wallet_node(node(&sender.node_id, "wallet-b"), "wallet-b")
+                    .unwrap();
+            })
+            .expect("private mesh registry");
         let ack = send().await.unwrap();
         assert!(!ack.accepted, "cross-wallet sender must be rejected");
 
         // A sender registered under the local node's wallet: accepted and
         // applied to the store passed to `for_server`.
         let peer = Arc::new(NodeIdentity::generate());
-        {
-            let mut reg = state.private_mesh_mut();
-            let mesh = reg.private_mesh.as_mut().unwrap();
-            mesh.register_wallet_node(node(&peer.node_id, "wallet-a"), "wallet-a")
-                .unwrap();
-        }
+        state
+            .with_private_mesh(|mesh| {
+                mesh.register_wallet_node(node(&peer.node_id, "wallet-a"), "wallet-a")
+                    .unwrap();
+            })
+            .expect("private mesh registry");
         let peer_transport = IrohTransport::new_direct(
             peer,
             Arc::new(crate::memory::store::InMemoryMemoryStore::default()),
@@ -3129,5 +3385,219 @@ mod tests {
         let priv_nets: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
         assert_eq!(priv_nets.len(), 1);
         assert_eq!(priv_nets[0]["id"], "net-vis-1");
+    }
+
+    // ---------- registry load failures (issue #4153) ----------
+
+    async fn get_uri(app: &Router, uri: &str) -> axum::response::Response {
+        app.clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn post_json(app: &Router, uri: &str, body: &str) -> axum::response::Response {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn error_json(resp: axum::response::Response) -> serde_json::Value {
+        let status = resp.status();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&body)
+            .unwrap_or_else(|e| panic!("{status} body is not the JSON error: {e}"))
+    }
+
+    fn set_mtime(path: &FsPath, at: std::time::SystemTime) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(at))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_private_mesh_registry_answers_503_without_panicking() {
+        let state = test_state();
+        std::fs::write(
+            state.data_dir.join("mesh/private-mesh.json"),
+            r#"{"nodes":[0,}"#,
+        )
+        .unwrap();
+        let app = router(state);
+
+        for attempt in 1..=2 {
+            let resp = get_uri(&app, "/v1/f12/networks").await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "attempt {attempt}"
+            );
+            let body = error_json(resp).await;
+            assert_eq!(body["status"], "error");
+            assert_eq!(body["code"], "SERVICE_UNAVAILABLE");
+            assert_eq!(body["message"], "private mesh registry unavailable");
+            // The on-disk path and the parse error stay in the log.
+            let text = body.to_string();
+            assert!(!text.contains("private-mesh.json"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn corrupt_public_directory_answers_503() {
+        let state = test_state();
+        std::fs::write(
+            state.data_dir.join("mesh/public-directory.json"),
+            "{ not json",
+        )
+        .unwrap();
+        let app = router(state);
+
+        let resp = get_uri(&app, "/v1/f12/directory").await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = error_json(resp).await;
+        assert_eq!(body["code"], "SERVICE_UNAVAILABLE");
+        assert_eq!(body["message"], "public directory unavailable");
+    }
+
+    #[tokio::test]
+    async fn corrupt_groups_registry_answers_503() {
+        let state = test_state();
+        std::fs::write(state.data_dir.join("security/groups.json"), "{ not json").unwrap();
+        let app = router(state);
+
+        let resp = post_json(&app, "/v1/f12/groups", r#"{"id":"g1","name":"test"}"#).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = error_json(resp).await;
+        assert_eq!(body["code"], "SERVICE_UNAVAILABLE");
+        assert_eq!(body["message"], "groups registry unavailable");
+    }
+
+    #[tokio::test]
+    async fn corrupt_pairing_secrets_answer_503() {
+        let state = test_state();
+        std::fs::write(
+            state.data_dir.join("mesh/pairing-secrets.json"),
+            "{ not json",
+        )
+        .unwrap();
+        let app = router(state);
+
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks/net-x/join",
+            r#"{"node_id":"n1","pairing_secret":"s"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = error_json(resp).await;
+        assert_eq!(body["code"], "SERVICE_UNAVAILABLE");
+        assert_eq!(body["message"], "pairing secret registry unavailable");
+    }
+
+    /// An absent file is not a load failure: an empty registry is served, and
+    /// `<data_dir>/mesh/private-mesh.json` is created by `load_or_create`.
+    #[tokio::test]
+    async fn missing_registry_files_keep_the_empty_fallback() {
+        let state = test_state();
+        let mesh_path = state.data_dir.join("mesh/private-mesh.json");
+        assert!(!mesh_path.exists());
+        let app = router(state);
+
+        let resp = get_uri(&app, "/v1/f12/networks").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let nets: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert!(nets.is_empty());
+        assert!(
+            mesh_path.exists(),
+            "load_or_create persists an empty registry"
+        );
+
+        let resp = get_uri(&app, "/v1/f12/directory").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let nodes: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert!(nodes.is_empty());
+
+        let resp = post_json(&app, "/v1/f12/groups", r#"{"id":"g1","name":"test"}"#).await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // No pairing secret is registered, so the join is refused (not unavailable).
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks/net-x/join",
+            r#"{"node_id":"n1","pairing_secret":"s"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// A file written by an earlier process still loads: same routes, same JSON.
+    #[tokio::test]
+    async fn valid_private_mesh_file_still_loads() {
+        let state = test_state();
+        let app = router(state.clone());
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks",
+            r#"{"id":"net-valid","name":"Valid","owner_node":"n0"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        let path = state.data_dir.join("mesh/private-mesh.json");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        serde_json::from_str::<serde_json::Value>(&raw).expect("persisted registry is valid JSON");
+
+        // A fresh state over the same data dir reads the file back.
+        let app = router(F12State::new(state.data_dir.clone()));
+        let resp = get_uri(&app, "/v1/f12/networks").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let nets: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(nets.len(), 1);
+        assert_eq!(nets[0]["id"], "net-valid");
+    }
+
+    /// A failure is cached by file stamp: the same bytes are not re-read, and
+    /// repairing the file (new mtime) recovers without a restart.
+    #[tokio::test]
+    async fn repaired_corrupt_registry_recovers_without_restart() {
+        let state = test_state();
+        let path = state.data_dir.join("mesh/private-mesh.json");
+        let corrupt = r#"{ "nodes": [ }"#;
+        let valid = r#"{ "nodes": [] }"#;
+        let width = corrupt.len().max(valid.len());
+        let corrupt = format!("{corrupt:<width$}");
+        let valid = format!("{valid:<width$}");
+        assert_eq!(corrupt.len(), valid.len());
+
+        let stamp =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::write(&path, &corrupt).unwrap();
+        set_mtime(&path, stamp);
+        let app = router(state);
+
+        let resp = get_uri(&app, "/v1/f12/networks").await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Same length and mtime: the cached failure answers without re-reading.
+        std::fs::write(&path, &valid).unwrap();
+        set_mtime(&path, stamp);
+        let resp = get_uri(&app, "/v1/f12/networks").await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // A new stamp allows one retry, which succeeds.
+        set_mtime(&path, stamp + std::time::Duration::from_secs(1));
+        let resp = get_uri(&app, "/v1/f12/networks").await;
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }
