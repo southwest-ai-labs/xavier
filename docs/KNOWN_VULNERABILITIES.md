@@ -1,13 +1,13 @@
 # Known Vulnerabilities & Warnings
 
-*Last updated: 2026-12-01*
+*Last updated: 2026-12-08*
 
 ## Status Summary
 
 - **Open vulnerabilities: none.** `scripts/audit-cargo.sh` exits 0 on both `Cargo.lock` and `panel-ui/src-tauri/Cargo.lock` (0 unignored vulnerabilities).
 - **Dependabot: 0 open alerts.** 8 dismissed as `tolerable_risk` (section 2). Historical fixed alerts are not listed here.
 - **pnpm audit** (workspace root, covers `panel-ui` and `docs/site`): 0 advisories.
-- **13 advisories are accepted** in `.cargo/audit_ignore.txt` (11 root, 2 desktop). Every entry expires on **2026-12-31**; after that date `scripts/audit-cargo.sh` stops ignoring them and the gate will fail unless they are fixed or renewed.
+- **11 advisories are accepted** in `.cargo/audit_ignore.txt` (all root; the 2 desktop ones were fixed on 2026-12-08, see section 4). Every entry expires on **2027-03-31**: `scripts/audit-cargo.sh` adds an exception only while today is strictly earlier than its date, so it stops applying **on** 2027-03-31 — not after it — and the gate fails from that day unless the entry is fixed or renewed.
 - **Informational warnings** (non-blocking, counted per lockfile): 16 unmaintained, 2 unsound, 0 yanked (section 3).
 
 ---
@@ -18,18 +18,18 @@ None. No unignored advisory is reported by cargo-audit, pnpm audit, or Dependabo
 
 ---
 
-## 2. Accepted / Ignored Advisories (expire 2026-12-31)
+## 2. Accepted / Ignored Advisories (11 entries, expire 2027-03-31)
 
-All 13 are listed in `.cargo/audit_ignore.txt` and are applied by `scripts/audit-cargo.sh`. Severity is the Dependabot rating where one exists; otherwise "not rated" means the advisory gives only a CVSS vector.
+All 11 are listed in `.cargo/audit_ignore.txt` and are applied by `scripts/audit-cargo.sh`. Severity is the Dependabot rating where one exists; otherwise "not rated" means the advisory gives only a CVSS vector. The two desktop entries that used to be listed here (RUSTSEC-2026-0194/-0195) were fixed on 2026-12-08 and removed from both the file and this section; see section 4.
 
 ### Root workspace (`Cargo.lock`)
 
 | Advisory | Crate (version) | Summary | Severity | Plan / reason |
 |----------|-----------------|---------|----------|---------------|
-| RUSTSEC-2023-0071 (CVE-2023-49092) | `rsa` 0.9.10 (via `jsonwebtoken` 9.3.0) | Timing side channel in PKCS#1 v1.5 decryption | Not rated (CVSS 3.1 vector) | No patched 0.9.x. Upgrade `jsonwebtoken` to a release that uses `rsa` 0.10 or later. |
-| RUSTSEC-2026-0387 | `crypto-bigint` 0.5.5 | Timing variability in supposedly constant-time operations | Not rated | Patched in `>= 0.7.6`. Pinned by `elliptic-curve` 0.13.8 (via `jsonwebtoken` 10.4.0 -> `p256` / `p384` / `ecdsa`). Not fixable with a lockfile-only update; needs the 0.7 RustCrypto chain. |
-| RUSTSEC-2026-0620 | `curve25519-dalek` 4.1.3 (via `ed25519-dalek` 2.2.0) | Scalar multiplication bug in the AVX-512 backend | Not rated | Patched in `>= 5.1.0`, a major-version change from 4.x. The 5.0.0 entry was bumped to 5.1.0 on 2026-12-01. Not fixable with a lockfile-only update. |
-| RUSTSEC-2026-0367 (GHSA-vv5m-jxxh-4627) | `zip` 1.1.4 and 7.2.0 | Setuid/setgid bits preserved on extraction | Not rated (no Dependabot record found) | Pulled only by the optional `local-gllm` feature (`gllm` 0.10.6 via `candle-core` / `burn-import`). Xavier's own `zip` is 9.5.1. Waiting on a `gllm` release that accepts `zip >= 9.0`. |
+| RUSTSEC-2023-0071 (CVE-2023-49092) | `rsa` 0.9.10 (via `jsonwebtoken` 10.4.0, and a direct dependency) | Timing side channel in PKCS#1 v1.5 decryption | Not rated (CVSS 3.1 vector) | No patched 0.9.x. Upgrade `jsonwebtoken` to 12.0.0, which uses `rsa` 0.10. Not reachable: the advisory needs a decryption oracle and this workspace only does keygen, PEM export, blinded RS256 signing and public-key verification. |
+| RUSTSEC-2026-0387 | `crypto-bigint` 0.5.5 | Timing variability in supposedly constant-time operations | Not rated | Patched in `>= 0.7.6`. Pinned by `elliptic-curve` 0.13.8 (via `jsonwebtoken` 10.4.0 -> `p256` / `p384` / `ecdsa`). Not fixable with a lockfile-only update; needs the 0.7 RustCrypto chain. Not reachable: only `p256`/`p384` are compiled in and the app configures RS256/HS256 only, so no secret-dependent ECDSA scalar operation runs. |
+| RUSTSEC-2026-0620 | `curve25519-dalek` 4.1.3 (via `ed25519-dalek` 2.2.0) | Scalar multiplication bug in the AVX-512 backend | Not rated | Patched in `>= 5.1.0`, a major-version change from 4.x. The 5.0.0 entry was bumped to 5.1.0 on 2026-12-01. Not fixable with a lockfile-only update; `ed25519-dalek` 3.0.0 (needed by `jsonwebtoken` 12.0.0) moves it. Not reachable here: the affected backend compiles only under `cfg(curve25519_dalek_backend=simd, nightly)` plus `avx512ifma`/`avx512vl` at runtime, and every build in this repo is stable. |
+| RUSTSEC-2026-0367 (GHSA-vv5m-jxxh-4627) | `zip` 1.1.4 and 7.2.0 | Setuid/setgid bits preserved on extraction | Not rated (no Dependabot record found) | Pulled only by the optional `local-gllm` feature (`gllm` 0.10.6 via `candle-core` / `burn-import`), which is not in `release-safe`; Xavier's own `zip` is 9.9.0. Waiting on a `gllm` release that accepts `zip >= 9.0` (burn >= 0.22 / candle >= 0.11.1). Not reachable: `extract()` and `ZipStreamReader` are never called in `candle-core`, `burn-store`, `burn-import` or `gllm`. |
 | RUSTSEC-2026-0368 (GHSA-4v9h-p7m9-rh26) | `zip` 7.2.0 (and 1.1.4) | Symlink targets outside the destination on extraction | Not rated (no Dependabot record found) | Same as above. |
 | RUSTSEC-2026-0369 (GHSA-4684-h2q9-2vcp) | `zip` 1.1.4 and 7.2.0 | Permissions applied through symlinks on extraction | Not rated (no Dependabot record found) | Same as above. |
 | RUSTSEC-2026-0429 (GHSA-q7v9-x93c-xqv3) | `zip` 1.1.4 and 7.2.0 | Process abort on symlink entry with large declared size | High (Dependabot #131) | Dismissed `tolerable_risk`. Same `local-gllm` chain. |
@@ -40,10 +40,7 @@ All 13 are listed in `.cargo/audit_ignore.txt` and are applied by `scripts/audit
 
 ### Desktop workspace (`panel-ui/src-tauri/Cargo.lock`)
 
-| Advisory | Crate (version) | Summary | Severity | Plan / reason |
-|----------|-----------------|---------|----------|---------------|
-| RUSTSEC-2026-0194 | `quick-xml` 0.38.4 | Quadratic run time on duplicate attribute check | Not rated (CVSS 3.1 vector, DoS) | Patched in `>= 0.41.0`. Needs a newer `quick-xml` through the Tauri/wry chain; deferred for owner review. |
-| RUSTSEC-2026-0195 | `quick-xml` 0.38.4 | Unbounded namespace-declaration allocation (DoS) | Not rated (CVSS 3.1 vector) | Same as RUSTSEC-2026-0194. |
+No accepted advisories. RUSTSEC-2026-0194 and RUSTSEC-2026-0195 (`quick-xml` 0.38.4) are fixed by a lockfile-only bump to `plist` 1.10.0 / `quick-xml` 0.41.0 (section 4), and both entries were removed from `.cargo/audit_ignore.txt`.
 
 ---
 
@@ -126,13 +123,23 @@ Semver-compatible `cargo update -p` only; no `Cargo.toml` changes. Verified with
 
 Removed from `.cargo/audit_ignore.txt`: the four fixed entries (RUSTSEC-2026-0391, -0398, -0403, -0594) and 17 entries that matched no advisory in either lockfile (RUSTSEC-2026-0235, -0338, -0339, -0340, -0341, -0342, -0381, -0382, -0383, -0385, -0418, -0459, -0523, -0524, -0538, -0544, -0592).
 
-Not changed, and why: `quick-xml` 0.38.4 (RUSTSEC-2026-0194/0195; needs 0.41, a 0.x minor bump through the Tauri chain); `crypto-bigint`, `curve25519-dalek` 4.1.3 and `rsa` (need major or minor-breaking bumps of the jsonwebtoken / RustCrypto chain); `zip` 1.1.4 and 7.2.0 (need the `gllm` chain to move to `zip` 9.x).
+Not changed, and why: `crypto-bigint`, `curve25519-dalek` 4.1.3 and `rsa` (need major or minor-breaking bumps of the jsonwebtoken / RustCrypto chain); `zip` 1.1.4 and 7.2.0 (need the `gllm` chain to move to `zip` 9.x).
+
+### Changed on 2026-12-08 (desktop quick-xml fix + exception renewal)
+
+| Item | Previous state | Current state |
+|------|----------------|---------------|
+| `plist` (desktop lock) | 1.8.0 | 1.10.0. `cargo update -p plist --manifest-path panel-ui/src-tauri/Cargo.toml --offline`; lockfile-only, no manifest change (`tauri-utils` requires `plist ^1`). |
+| `quick-xml` (desktop lock) | 0.38.4, matching RUSTSEC-2026-0194/-0195 | 0.41.0. Two packages changed; the desktop lock now has no matching advisory. |
+| `.cargo/audit_ignore.txt` | 13 entries, every one expiring 2026-12-31 | 11 entries expiring 2027-03-31, each carrying its own reachability note and grouped by the migration that clears it. The two quick-xml entries were removed, not renewed. |
+
+Verified: `scripts/audit-cargo.sh` exits 0 on both lockfiles with the quick-xml exceptions gone, and with the clock shimmed to 2027-01-01 both runs still exit 0 (every remaining advisory is ignored). With the clock at 2027-03-31 the root run fails again — that is the expiry working, not drift.
 
 ---
 
 ## 5. Items Deferred to Owner
 
-- **Expiry 2026-12-31.** The 13 accepted advisories in section 2 stop being ignored on that date. Either fix them or renew the expiry with a new reason.
+- **Expiry 2027-03-31.** The 11 accepted advisories in section 2 stop being ignored on that date. Two migrations clear all of them: `jsonwebtoken` 12.0.0 (with `rsa` 0.10 and `ed25519-dalek` 3.0.0) for `rsa`, `crypto-bigint` and `curve25519-dalek`; and a `gllm` release on burn >= 0.22 / candle >= 0.11.1 for the eight `zip` entries. Either land them or renew the expiry with a new reason.
 - **Dependabot coverage.** RUSTSEC-2026-0367, -0368 and -0369 (`zip`) have no open or dismissed Dependabot record. Check whether Dependabot tracks those advisories.
 
 ---
@@ -142,4 +149,4 @@ Not changed, and why: `quick-xml` 0.38.4 (RUSTSEC-2026-0194/0195; needs 0.41, a 
 - Gate: `scripts/audit-cargo.sh` (root), and `scripts/audit-cargo.sh --file panel-ui/src-tauri/Cargo.lock` (desktop). Requires `cargo-audit` on `PATH`.
 - JS: `pnpm audit` at the repo root.
 - GitHub: `gh api repos/southwest-ai-labs/xavier/dependabot/alerts?state=open`.
-- Re-run all three before 2026-12-31 and whenever a dependency is upgraded.
+- Re-run all three before 2027-03-31 and whenever a dependency is upgraded.
