@@ -1,7 +1,8 @@
 # Xavier — Development Compose Override
-# Usage:
+# Usage (this file is an override, always pass both -f flags):
 #   XAVIER_DEV_MODE=true docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
-#   or: docker compose --profile dev up -d
+# No compose profiles are defined in this project; always select this file
+# with -f instead of a profile flag (a profile flag would select nothing).
 
 services:
   xavier:
