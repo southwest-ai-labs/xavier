@@ -1,5 +1,7 @@
 # Xavier Installer Build Script
 # This script builds the Windows installers (MSI and Inno Setup EXE) for Xavier.
+# It fails closed: a missing/empty binary or a missing panel build aborts the
+# build instead of shipping a placeholder into the artifact (issue #4242).
 
 param(
     [string]$Version = "0.2.20",
@@ -9,6 +11,11 @@ param(
 $ErrorActionPreference = "Stop"
 $PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $PSScriptRoot
+
+function Fail-Build([string]$Message) {
+    Write-Host "FATAL: $Message" -ForegroundColor Red
+    exit 1
+}
 
 Write-Host "--- Xavier Installer Build ($Version) ---" -ForegroundColor Cyan
 
@@ -32,15 +39,31 @@ if (Test-Path "$TargetReleaseDir\xavier-tui.exe") {
 if (-not (Test-Path "$DefaultReleaseDir\xavier.exe")) {
     Write-Warning "xavier.exe not found in $DefaultReleaseDir or $TargetReleaseDir. Building now..."
     Push-Location ..
-    cargo build --release --target $TargetTriple --features ci-safe
-    Pop-Location
+    try {
+        cargo build --release --target $TargetTriple --features ci-safe
+        if ($LASTEXITCODE -ne 0) {
+            Fail-Build "cargo build --release --target $TargetTriple --features ci-safe failed with exit code $LASTEXITCODE."
+        }
+    } finally {
+        Pop-Location
+    }
     if (Test-Path "$TargetReleaseDir\xavier.exe") {
         Copy-Item "$TargetReleaseDir\xavier.exe" "$DefaultReleaseDir\xavier.exe" -Force
     }
 }
 
-if (-not (Test-Path "$DefaultReleaseDir\xavier-tui.exe")) {
-    New-Item -ItemType File -Force -Path "$DefaultReleaseDir\xavier-tui.exe" | Out-Null
+# Fail closed on missing or empty binaries. An empty xavier-tui.exe used to be
+# fabricated here and then packaged by xavier.wxs (Start Menu shortcut) and by
+# setup.iss (FileExists check), so the installer looked fine and shipped broken.
+$RequiredBinaries = @("xavier.exe", "xavier-tui.exe")
+foreach ($Binary in $RequiredBinaries) {
+    $BinaryPath = Join-Path $DefaultReleaseDir $Binary
+    if (-not (Test-Path -LiteralPath $BinaryPath)) {
+        Fail-Build "$Binary is missing from $DefaultReleaseDir and $TargetReleaseDir. Build it before packaging: cargo build --release --target $TargetTriple --bin xavier --bin xavier-tui"
+    }
+    if ((Get-Item -LiteralPath $BinaryPath).Length -eq 0) {
+        Fail-Build "$Binary is 0 bytes at $BinaryPath. Delete it and rebuild: cargo build --release --target $TargetTriple --bin xavier --bin xavier-tui"
+    }
 }
 
 if (-not (Test-Path "..\config\xavier.config.json")) {
@@ -49,18 +72,30 @@ if (-not (Test-Path "..\config\xavier.config.json")) {
 }
 
 # 2. Check for Panel UI
-if (-not (Test-Path "..\panel-ui\build")) {
+if (-not (Test-Path "..\panel-ui\build\index.html")) {
     Write-Warning "Panel UI build not found. Attempting to build..."
     Push-Location ..\panel-ui
-    pnpm install
-    pnpm build
-    Pop-Location
+    try {
+        pnpm install
+        if ($LASTEXITCODE -ne 0) { Fail-Build "pnpm install failed in panel-ui (exit code $LASTEXITCODE)." }
+        pnpm build
+        if ($LASTEXITCODE -ne 0) { Fail-Build "pnpm build failed in panel-ui (exit code $LASTEXITCODE)." }
+    } finally {
+        Pop-Location
+    }
 }
 
-if (-not (Test-Path "..\panel-ui\build")) {
-    Write-Warning "panel-ui/build still missing. Creating dummy directory structure..."
-    New-Item -ItemType Directory -Force -Path "..\panel-ui\build" | Out-Null
-    Set-Content -Path "..\panel-ui\build\index.html" -Value "<html><body>Xavier Panel UI Placeholder</body></html>"
+# A placeholder panel must never reach the .msi: heat.exe harvests this
+# directory, so an empty or stub index.html ships as "the web UI".
+$PanelIndex = "..\panel-ui\build\index.html"
+if (-not (Test-Path -LiteralPath $PanelIndex)) {
+    Fail-Build "panel-ui/build/index.html is missing. Build the UI before packaging: pnpm --prefix panel-ui install; pnpm --prefix panel-ui build"
+}
+if ((Get-Item -LiteralPath $PanelIndex).Length -eq 0) {
+    Fail-Build "panel-ui/build/index.html is 0 bytes. Rebuild the UI: pnpm --prefix panel-ui build"
+}
+if ((Get-Content -LiteralPath $PanelIndex -Raw) -match "Xavier Panel UI Placeholder") {
+    Fail-Build "panel-ui/build/index.html is the placeholder written by an older build-installer.ps1. Delete panel-ui/build and rebuild the real UI: pnpm --prefix panel-ui build"
 }
 
 # 3. Detect Installer Tools
