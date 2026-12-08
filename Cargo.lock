@@ -2878,7 +2878,7 @@ dependencies = [
  "petgraph 0.8.3",
  "regex",
  "reqwest 0.13.5",
- "rusqlite",
+ "rusqlite 0.43.0",
  "serde",
  "serde_json",
  "serial_test",
@@ -3480,7 +3480,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -10560,7 +10560,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89832adb95bd6369b0bd49a854688cbb4053df4485b25b3faab3a4ede7ab86e"
 dependencies = [
  "r2d2",
- "rusqlite",
+ "rusqlite 0.42.0",
  "uuid",
 ]
 
@@ -11270,6 +11270,21 @@ name = "rusqlite"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4edff0039f148731aee2fd80f76dbfeb12d204ab3d1c544838d34e02151049b"
+dependencies = [
+ "bitflags 2.13.1",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink 0.12.2",
+ "libsqlite3-sys",
+ "smallvec",
+ "sqlite-wasm-rs",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
 dependencies = [
  "bitflags 2.13.1",
  "fallible-iterator",
@@ -16056,7 +16071,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.5",
  "rsa",
- "rusqlite",
+ "rusqlite 0.43.0",
  "serde",
  "serde_json",
  "serde_norway",
@@ -16149,7 +16164,7 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek 2.2.0",
  "hex",
- "rusqlite",
+ "rusqlite 0.43.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -16166,7 +16181,7 @@ dependencies = [
  "lopdf",
  "pdfium-render",
  "pulldown-cmark",
- "rusqlite",
+ "rusqlite 0.43.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
