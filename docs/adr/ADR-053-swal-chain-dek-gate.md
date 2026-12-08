@@ -6,7 +6,7 @@
 | **Estado** | Propuesto |
 | **Fecha** | 2026-12-07 |
 | **Autores** | Xavier architecture contributors |
-| **Relacionados** | ADR-009 (red soberana), ADR-046 (settlement/currency), `docs/plans/STABILITY_VALIDATION_2026-12-06.md` §3/§8.1, roadmap Fase 2 (`docs/SWAL/REVISION_SWAL_CHAIN_FASE_1_Y_PGHEART_2026-12-07.md`) |
+| **Relacionados** | ADR-009 (red soberana), ADR-046 (settlement/currency), auditoría de estabilidad 2026-12-06 (§3 y §8.1) |
 
 ## Contexto
 
@@ -59,7 +59,8 @@ Se adopta **B**, con los siguientes términos:
    body de la petición. Se añaden `on_chain_dataset_id` y
    `on_chain_content_hash` al listing; ambos viajan en el body firmado de
    creación del listing y son inmutables después. Un listing sin binding no
-   libera clave (`409`).
+   libera clave: creación y lectura individual responden `409`; el listado por
+   comprador responde `200` con el grant saneado, sin material de clave.
 5. El listado por `listing_id` no devuelve material de clave con la puerta
    activa: el vendedor no puede probar la cuenta de cada comprador.
 6. La consulta al nodo corre en `spawn_blocking` con deadline; nodo caído,
@@ -104,7 +105,7 @@ Se adopta **B**, con los siguientes términos:
   grant **saneado** y, además, se redacta al leerlo, porque una fila escrita
   antes de esta regla seguiría conteniendo la clave. El hash de la cadena se
   calcula sobre el JSON almacenado, así que la redacción de lectura no rompe
-  `verify`.
+  `verify` del servidor.
 
 ## Modelo de amenaza
 
@@ -114,7 +115,9 @@ Se adopta **B**, con los siguientes términos:
 - A los grants ya existentes frente a un comprador que presenta un `buyer` o un
   `content_hash` inventados.
 - Frente a un cliente que declara el dataset de otro: el par (dataset, hash)
-  sale del listing persistido.
+  sale del listing persistido. Un vendedor sí puede declarar cualquier par en su
+  propio listing, así que la puerta no prueba quién registró el dataset en
+  cadena; solo prueba que el comprador pagó ese par.
 
 **Qué NO protege:**
 - Fugas del propio vendedor: él controla el listing y puede entregar la clave
