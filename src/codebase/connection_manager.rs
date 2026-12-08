@@ -438,14 +438,25 @@ fn test_store_override() -> Option<PathBuf> {
 /// means "not configured", never the current directory.
 fn parse_test_store_override(raw: Option<std::ffi::OsString>) -> Option<PathBuf> {
     let raw = raw?;
-    // `var_os` keeps exotic encodings representable; only the trimmed text is
-    // compared, so a path with surrounding blanks still works.
+    // `var_os` keeps the raw bytes reachable, but the value is read as text: a
+    // non-UTF-8 path is mangled by `to_string_lossy`, and a value that is only
+    // blanks counts as unset. Both fail towards the canonical data dir.
     let text = raw.to_string_lossy();
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
     }
-    Some(PathBuf::from(trimmed))
+    let path = PathBuf::from(trimmed);
+    // A relative root would resolve against the process working directory, the
+    // exact leak this route exists to prevent.
+    if !path.is_absolute() {
+        tracing::warn!(
+            value = %trimmed,
+            "XAVIER_TEST_STORE_DIR is not an absolute path; ignoring it and using the canonical data dir"
+        );
+        return None;
+    }
+    Some(path)
 }
 
 /// Where test-only ids (`conv_test_*`, `test_*`) live when the process is not
@@ -474,8 +485,9 @@ fn canonical_test_store_dir() -> PathBuf {
 ///    still open, so the directory is created once and left for the OS to reap.
 /// 3. Everything else (production, no env var) — `None`, canonical data dir.
 ///
-/// Production ids (`memory`, `metrics`, `security`, `conv_<workspace>`,
-/// `vec_store_*`) never consult this function.
+/// Every id goes through this function; it decides once whether a test-only
+/// route exists, and production ids (memory, metrics, security, conv_<workspace>,
+/// vec_store_*) ignore the answer.
 fn test_store_root() -> Option<PathBuf> {
     if let Some(explicit) = test_store_override() {
         return Some(explicit);
@@ -1130,6 +1142,29 @@ impl ConnectionManager {
         for (id, entry) in victims {
             self.finish_eviction(id, entry, EvictionReason::Lru);
         }
+    }
+}
+
+#[cfg(test)]
+mod test_store_override_tests {
+    use super::parse_test_store_override;
+    use std::ffi::OsString;
+
+    #[test]
+    fn only_an_absolute_test_store_override_is_honoured() {
+        assert_eq!(parse_test_store_override(None), None);
+        assert_eq!(parse_test_store_override(Some(OsString::from(""))), None);
+        assert_eq!(parse_test_store_override(Some(OsString::from("   "))), None);
+        assert_eq!(
+            parse_test_store_override(Some(OsString::from("relative/tests"))),
+            None,
+            "a relative root would resolve against the process working directory"
+        );
+        let absolute = std::env::temp_dir().join("xavier-test-store-abs");
+        assert_eq!(
+            parse_test_store_override(Some(OsString::from(absolute.to_string_lossy().to_string()))),
+            Some(absolute)
+        );
     }
 }
 
