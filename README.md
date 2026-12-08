@@ -17,10 +17,12 @@ Xavier is a **high-performance, Rust-based vector memory runtime for AI agents**
 
 Install Xavier in a single command for your platform:
 
-**Linux / macOS (One-liner):**
+**Linux (One-liner):**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/southwest-ai-labs/xavier/main/packaging/linux/install.sh | sh
 ```
+
+Linux only: `packaging/linux/install.sh` aborts with `this installer targets Linux` on macOS. Mac users take the Apple Silicon tarball below (CLI binary only) or [build from source](#2-build-from-source).
 
 **Windows 11 / 10 (PowerShell One-liner):**
 ```powershell
@@ -31,7 +33,7 @@ irm https://raw.githubusercontent.com/southwest-ai-labs/xavier/main/scripts/inst
 - 🪟 **Windows GUI (Desktop App)**: [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/latest/download/XavierSetup.exe) (with Start Menu & Desktop shortcuts)
 - 🏢 **Windows Enterprise (MSI)**: [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/latest/download/XavierInstaller.msi) (Silent / Machine-wide)
 - 🐧 **Linux AppImage & Packages**: [Latest GitHub Releases](https://github.com/southwest-ai-labs/xavier/releases/latest) (`.AppImage`, `.deb`, `.rpm`, headless tarball)
-- 🍎 **macOS (Apple Silicon)**: [Latest GitHub Releases](https://github.com/southwest-ai-labs/xavier/releases/latest) (`xavier-*-aarch64-apple-darwin.tar.gz`)
+- 🍎 **macOS (Apple Silicon)**: [Latest GitHub Releases](https://github.com/southwest-ai-labs/xavier/releases/latest) (`xavier-*-aarch64-apple-darwin.tar.gz`, CLI binary only — the Web Panel needs a local `panel-ui/build`, see [Downloads](#-downloads))
 
 ---
 
@@ -101,7 +103,7 @@ Before committing changes or triggering releases, verify manifest version sync a
 bash scripts/check-version-sync.sh
 ```
 
-For the full SWAL preflight runner, use the `periferia/swal-preflight` repo directly (it is not published to npm; no `npx` or global install):
+For the full SWAL preflight runner, clone [`southwest-ai-labs/swal-preflight`](https://github.com/southwest-ai-labs/swal-preflight) (it is not published to npm; no `npx` or global install):
 
 ```bash
 git clone https://github.com/southwest-ai-labs/swal-preflight
@@ -221,15 +223,17 @@ Latest release: **[v0.2.25](https://github.com/southwest-ai-labs/xavier/releases
 
 Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25).
 
-> **UI vs CLI**: Starting Xavier with `xavier http 8006` serves the visual Web Panel at **`http://localhost:8006`** (with Brain 2 Living Knowledge Dashboard, PureRAG, and memory explorer) and Model Context Protocol (MCP) server. To run purely in headless mode without UI assets, use `xavier http --no-ui`. For the interactive terminal monitor, run `xavier-tui`.
+> **UI vs CLI**: `xavier http 8006` serves the visual Web Panel at **`http://localhost:8006`** (Brain 2 Living Knowledge Dashboard, PureRAG, and memory explorer) plus the MCP server — **only when `panel-ui/build` is present**. The portable tarballs (`xavier-*` and `xavier-server-*`) contain the `xavier` binary only (the server tarball adds systemd units and `install.sh`), so from a tarball the panel route answers **503 "Panel frontend assets are missing"** (`src/server/panel/assets.rs`). For the Panel UI use a package that bundles the built assets (the Windows EXE/MSI installers and the Docker image do), or build it yourself — `cd panel-ui && pnpm install && pnpm run build` — or point `XAVIER_PANEL_UI_DIR` at an existing build. Headless-only: `xavier http --no-ui`; the terminal monitor `xavier-tui` is not included in the tarballs.
 
 ```bash
-# Linux example
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz -o xavier.tar.gz
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256 -o xavier.sha256
-sha256sum -c xavier.sha256
-tar -xzf xavier.tar.gz && ./xavier --help
+# Linux example — keep the published filename so the .sha256 sidecar matches
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz && ./xavier --help
 ```
+
+The `xavier-server-*.tar.gz` archive is laid out for `/opt`: inside it the binary is at `bin/xavier`, with systemd units under `share/xavier/systemd/`.
 
 Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.25` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
 

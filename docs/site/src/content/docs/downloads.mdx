@@ -5,35 +5,51 @@ description: Download Xavier binaries, Windows installers, and verify checksums
 
 # Downloads
 
-Latest release: **v0.2.19** — [GitHub Releases](https://github.com/southwest-ai-labs/xavier/releases/latest)
+Latest release: **v0.2.25** — [GitHub Releases](https://github.com/southwest-ai-labs/xavier/releases/latest)
 
 ## Windows Installers & Binaries
 
 | Package | Format | Description | Download |
 |---|---|---|---|
-| **Xavier Setup** | `.exe` | Graphical Inno Setup installer with shortcuts & PATH | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/XavierSetup.exe) |
-| **Xavier Enterprise** | `.msi` | WiX machine-wide Windows Installer | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/XavierInstaller.msi) |
-| **Xavier Portable** | `.zip` | Portable CLI binary package (`xavier.exe`) | [xavier-v0.2.19-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/xavier-v0.2.19-x86_64-pc-windows-msvc.zip) |
+| **Xavier Setup** | `.exe` | Graphical Inno Setup installer with shortcuts & PATH (bundles the Panel UI assets) | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierSetup.exe) |
+| **Xavier Enterprise** | `.msi` | WiX machine-wide Windows Installer (bundles the Panel UI assets) | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierInstaller.msi) |
+| **Xavier Portable** | `.zip` | Portable CLI binary package (`xavier.exe`, CLI only) | [xavier-v0.2.25-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-pc-windows-msvc.zip) |
 
 ## Linux & macOS Packages
 
 | OS | Arch | Format | Artifact |
 |---|---|---|---|
-| Linux (Desktop) | x86_64 | AppImage | [Xavier_0.2.19_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/Xavier_0.2.19_amd64.AppImage) |
-| Linux (Debian/Ubuntu) | x86_64 | `.deb` | [Xavier_0.2.19_amd64.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/Xavier_0.2.19_amd64.deb) |
-| Linux (RHEL/Fedora) | x86_64 | `.rpm` | [xavier-server-0.2.19-1.x86_64.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/xavier-server-0.2.19-1.x86_64.rpm) |
-| Linux (Server) | x86_64 | `.tar.gz` | [xavier-server-v0.2.19-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/xavier-server-v0.2.19-x86_64-unknown-linux-gnu.tar.gz) |
-| macOS | Apple Silicon (arm64) | `.tar.gz` | [xavier-v0.2.19-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/xavier-v0.2.19-aarch64-apple-darwin.tar.gz) |
+| Linux (Desktop) | x86_64 | AppImage | [Xavier_0.2.25_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.AppImage) |
+| Linux (Debian/Ubuntu) | x86_64 | `.deb` | [Xavier_0.2.25_amd64.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.deb) |
+| Linux (RHEL/Fedora) | x86_64 | `.rpm` | [xavier-server-0.2.25-1.x86_64.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-0.2.25-1.x86_64.rpm) |
+| Linux (Portable CLI) | x86_64 | `.tar.gz` | [xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux (Server) | x86_64 | `.tar.gz` | [xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz) |
+| macOS | Apple Silicon (arm64) | `.tar.gz` | [xavier-v0.2.25-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-aarch64-apple-darwin.tar.gz) |
+
+Every artifact has a `.sha256` sidecar on the [v0.2.25 release page](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25).
+
+## Verify and Unpack (Linux x86_64)
 
 ```bash
-# Example verification on Linux/macOS
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/xavier-server-v0.2.19-x86_64-unknown-linux-gnu.tar.gz -o xavier.tar.gz
-curl -L https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/xavier-server-v0.2.19-x86_64-unknown-linux-gnu.tar.gz.sha256 -o xavier.sha256
-sha256sum -c xavier.sha256
-tar -xzf xavier.tar.gz
-./xavier --help
+# Keep the published filename: the .sha256 sidecar names that exact file
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz && ./xavier --help
 ```
 
-Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.19` (also `:latest`).
+The `xavier-server-*.tar.gz` archive is laid out for `/opt`: inside it the binary is at `bin/xavier`, with systemd units under `share/xavier/systemd/`.
+
+## Panel UI vs CLI
+
+The portable tarballs (`xavier-*` and `xavier-server-*`) ship the `xavier` binary only — no `panel-ui/build` and no `xavier-tui`. Running `xavier http 8006` from a tarball therefore answers **503 "Panel frontend assets are missing"** at `http://localhost:8006/` (see `src/server/panel/assets.rs`). For the Web Panel:
+
+- use an installer that bundles the built assets (the Windows EXE/MSI installers and the Docker image do), or
+- build it locally: `cd panel-ui && pnpm install && pnpm run build`, or
+- point `XAVIER_PANEL_UI_DIR` at an existing build.
+
+For a headless daemon without UI assets, run `xavier http --no-ui`.
+
+Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.25` (also `:latest`).
 
 See also `README.md` for full quickstart guide and MCP configuration.

@@ -5,7 +5,7 @@
 ### From Source
 
 ```bash
-git clone https://github.com/iberi22/xavier.git
+git clone https://github.com/southwest-ai-labs/xavier.git
 cd xavier
 cargo build --release
 ./target/release/xavier http
@@ -18,19 +18,23 @@ Download from GitHub Releases for your platform.
 ### Docker
 
 ```bash
-docker run -p 8006:8006 ghcr.io/iberi22/xavier:latest
+docker run -p 8006:8006 ghcr.io/southwest-ai-labs/xavier:latest
 ```
 
 ## Preflight Check
 
-Before working on tasks or creating releases, run the SWAL preflight runner using the repo-only path (or shell alias):
+Before working on tasks or creating releases, run the SWAL preflight runner from its repository (it is not published to npm):
 
 ```bash
+# One-time setup
+git clone https://github.com/southwest-ai-labs/swal-preflight
+cd swal-preflight && npm install
+
 # Check version manifest synchronization across repositories
-node ~/proyectosSWAL/periferia/swal-preflight/bin/swal-preflight.js check --cwd .
+node ./bin/swal-preflight.js check --cwd /path/to/xavier
 
 # Run wave preflight scan with JSON output
-node ~/proyectosSWAL/periferia/swal-preflight/bin/swal-preflight.js preflight --wave 10 --json
+node ./bin/swal-preflight.js preflight --wave 10 --json
 ```
 
 ## First Steps
