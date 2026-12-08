@@ -531,6 +531,102 @@ pub(crate) fn allowed_project_roots(workspace: &WorkspaceContext) -> Vec<std::pa
     git_roots
 }
 
+/// Renders the code-graph dump path the way clients see it: relative to the
+/// current directory or to one of the allowed project roots, never absolute.
+fn relative_codegraph_dump_path(
+    dump_path: &std::path::Path,
+    workspace: &WorkspaceContext,
+) -> String {
+    let mut rel = None;
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(p) = dump_path.strip_prefix(&cwd) {
+            rel = Some(p.to_path_buf());
+        }
+    }
+    if rel.is_none() {
+        for root in allowed_project_roots(workspace) {
+            if let Ok(p) = dump_path.strip_prefix(&root) {
+                rel = Some(p.to_path_buf());
+                break;
+            }
+        }
+    }
+    match rel {
+        Some(p) => p.display().to_string(),
+        None => {
+            if dump_path.is_absolute() {
+                ".xavier/codegraph.json".to_string()
+            } else {
+                dump_path.display().to_string()
+            }
+        }
+    }
+}
+
+/// One `hubs[]` entry; both `get_code_graph` branches render entries through it.
+fn code_graph_hub_row(name: &str, file: &str, incoming: u64, outgoing: u64) -> Value {
+    json!({
+        "name": name,
+        "file": file,
+        "incoming": incoming,
+        "outgoing": outgoing,
+    })
+}
+
+/// Totals derived from a portable dump, matching `CodeGraphDB::stats()`:
+/// distinct `file_path`, symbol count, and `Imports` edges.
+fn code_graph_dump_totals(dump: &Value) -> (u64, u64, u64) {
+    let symbols = dump.get("symbols").and_then(Value::as_array);
+    let total_symbols = symbols.map_or(0, |s| s.len() as u64);
+    let total_files = symbols.map_or(0, |s| {
+        s.iter()
+            .filter_map(|sym| sym.get("file_path").and_then(Value::as_str))
+            .collect::<std::collections::HashSet<_>>()
+            .len() as u64
+    });
+    let total_imports = dump
+        .get("edges")
+        .and_then(Value::as_array)
+        .map_or(0, |edges| {
+            edges
+                .iter()
+                .filter(|e| e.get("edge_type").and_then(Value::as_str) == Some("Imports"))
+                .count() as u64
+        });
+    (total_files, total_symbols, total_imports)
+}
+
+/// Builds the `get_code_graph` structured payload. The dump branch and the
+/// live fallback both go through here so their `structuredContent` key set can
+/// never diverge (issue #4235: `dump_path` must be present exactly when the
+/// dump exists).
+fn code_graph_structured_payload(
+    source: &str,
+    dump_present: bool,
+    relative_dump_path: &str,
+    hint: &str,
+    totals: (u64, u64, u64),
+    hubs: Vec<Value>,
+) -> Value {
+    let (total_files, total_symbols, total_imports) = totals;
+    let empty = total_symbols == 0;
+    json!({
+        "source": source,
+        "degraded": empty,
+        "degraded_reason": if empty { Some("empty") } else { None },
+        "warning": if empty { Some(CODEGRAPH_EMPTY_HINT) } else { None },
+        "dump_path": relative_dump_path,
+        "dump_present": dump_present,
+        "hint": hint,
+        "stats": {
+            "total_files": total_files,
+            "total_symbols": total_symbols,
+            "total_imports": total_imports,
+        },
+        "hubs": hubs,
+    })
+}
+
 /// Validates that project_path has no traversal and sits under allowed roots.
 fn resolve_gitcore_project_path(
     workspace: &WorkspaceContext,
@@ -1353,16 +1449,49 @@ async fn handle_core_tool_inner(
                 let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
                 crate::codebase::codegraph_paths::codegraph_dump_path_for(&cwd)
             });
+            let relative_dump_path = relative_codegraph_dump_path(&dump_path, &workspace);
 
             if tokio::fs::try_exists(&dump_path).await.unwrap_or(false) {
                 let json_content = tokio::fs::read_to_string(&dump_path).await?;
                 let dump: Value = serde_json::from_str(&json_content)?;
+                let dump_hubs = dump
+                    .get("hubs")
+                    .and_then(Value::as_array)
+                    .map(|hubs| {
+                        hubs.iter()
+                            .take(10)
+                            .map(|h| {
+                                let symbol = h.get("symbol");
+                                code_graph_hub_row(
+                                    symbol
+                                        .and_then(|s| s.get("name"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or_default(),
+                                    symbol
+                                        .and_then(|s| s.get("file_path"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or_default(),
+                                    h.get("incoming").and_then(Value::as_u64).unwrap_or(0),
+                                    h.get("outgoing").and_then(Value::as_u64).unwrap_or(0),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let summary = code_graph_structured_payload(
+                    "dump",
+                    true,
+                    &relative_dump_path,
+                    "Loaded from the portable dump; run `xavier code scan .` to refresh it",
+                    code_graph_dump_totals(&dump),
+                    dump_hubs,
+                );
                 return Ok(serde_json::to_value(MCPToolResult {
                     content: vec![MCPContent::Text(MCPTextContent {
                         content_type: "text".to_string(),
                         text: serde_json::to_string(&dump)?,
                     })],
-                    structured_content: None,
+                    structured_content: Some(summary),
                     is_error: Some(false),
                 })?);
             }
@@ -1390,54 +1519,24 @@ async fn handle_core_tool_inner(
                 Err(_) => anyhow::bail!("get_code_graph timed out after 20 seconds"),
             };
 
-            let relative_dump_path = {
-                let mut rel = None;
-                if let Ok(cwd) = std::env::current_dir() {
-                    if let Ok(p) = dump_path.strip_prefix(&cwd) {
-                        rel = Some(p.to_path_buf());
-                    }
-                }
-                if rel.is_none() {
-                    for root in allowed_project_roots(&workspace) {
-                        if let Ok(p) = dump_path.strip_prefix(&root) {
-                            rel = Some(p.to_path_buf());
-                            break;
-                        }
-                    }
-                }
-                match rel {
-                    Some(p) => p.display().to_string(),
-                    None => {
-                        if dump_path.is_absolute() {
-                            ".xavier/codegraph.json".to_string()
-                        } else {
-                            dump_path.display().to_string()
-                        }
-                    }
-                }
-            };
-
-            let empty = stats.total_symbols == 0;
-            let summary = json!({
-                "source": "live_db",
-                "degraded": empty,
-                "degraded_reason": if empty { Some("empty") } else { None },
-                "warning": if empty { Some(CODEGRAPH_EMPTY_HINT) } else { None },
-                "dump_path": relative_dump_path,
-                "dump_present": false,
-                "hint": "Run `xavier code dump .` or `xavier code scan .` to refresh the portable dump",
-                "stats": {
-                    "total_files": stats.total_files,
-                    "total_symbols": stats.total_symbols,
-                    "total_imports": stats.total_imports,
-                },
-                "hubs": hubs.iter().take(10).map(|h| json!({
-                    "name": h.symbol.name,
-                    "file": h.symbol.file_path,
-                    "incoming": h.incoming,
-                    "outgoing": h.outgoing,
-                })).collect::<Vec<_>>(),
-            });
+            let summary = code_graph_structured_payload(
+                "live_db",
+                false,
+                &relative_dump_path,
+                "Run `xavier code dump .` or `xavier code scan .` to refresh the portable dump",
+                (stats.total_files, stats.total_symbols, stats.total_imports),
+                hubs.iter()
+                    .take(10)
+                    .map(|h| {
+                        code_graph_hub_row(
+                            &h.symbol.name,
+                            &h.symbol.file_path,
+                            h.incoming,
+                            h.outgoing,
+                        )
+                    })
+                    .collect(),
+            );
             Ok(serde_json::to_value(MCPToolResult::structured(
                 summary, false,
             ))?)
@@ -3758,20 +3857,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn get_code_graph_no_absolute_path() {
-        crate::isolate_test_process!();
-        let (state, workspace) = crate::server::mcp::tests::test_state().await;
-        let claims = admin_claims();
-
-        let output = handle_core_tool(state, workspace, Some(&claims), "get_code_graph", json!({}))
-            .await
-            .expect("get_code_graph succeeds");
-
-        let dump_path = output["structuredContent"]["dump_path"]
-            .as_str()
-            .expect("dump_path in structuredContent");
-
+    fn assert_relative_dump_path(dump_path: &str) {
         assert!(
             !std::path::Path::new(dump_path).is_absolute(),
             "dump_path must not be absolute: {dump_path}"
@@ -3780,6 +3866,127 @@ pub(crate) mod tests {
             !dump_path.starts_with('/'),
             "dump_path must not start with /: {dump_path}"
         );
+    }
+
+    fn sorted_keys(map: &serde_json::Map<String, Value>) -> Vec<String> {
+        let mut keys: Vec<String> = map.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Issue #4235: `get_code_graph` exposes the same `structuredContent` shape
+    /// with a relative `dump_path` whether or not the dump exists. The dump is a
+    /// tempdir fixture, never the checkout's real `.xavier/` (which may hold a
+    /// 400+ MB dump).
+    #[tokio::test]
+    async fn get_code_graph_no_absolute_path() {
+        crate::isolate_test_process!();
+        let claims = admin_claims();
+
+        // Case 1 — no dump: the live fallback answers.
+        let (mut live_state, workspace) = crate::server::mcp::tests::test_state().await;
+        let absent_dir = tempfile::tempdir().expect("tempdir for absent dump");
+        live_state.code_graph_dump_path =
+            Some(absent_dir.path().join(".xavier").join("codegraph.json"));
+        let live = handle_core_tool(
+            live_state,
+            workspace.clone(),
+            Some(&claims),
+            "get_code_graph",
+            json!({}),
+        )
+        .await
+        .expect("get_code_graph succeeds without a dump");
+        let live_sc = live["structuredContent"]
+            .as_object()
+            .expect("structuredContent without a dump");
+        assert_eq!(live_sc["source"], json!("live_db"), "{live_sc:?}");
+        assert_eq!(live_sc["dump_present"], json!(false), "{live_sc:?}");
+        assert_relative_dump_path(
+            live_sc["dump_path"]
+                .as_str()
+                .expect("dump_path in structuredContent without a dump"),
+        );
+
+        // Case 2 — dump present: same shape, relative dump_path, text unchanged.
+        let (mut dump_state, workspace) = crate::server::mcp::tests::test_state().await;
+        let dump_dir = tempfile::tempdir().expect("tempdir for dump");
+        let dump_path = dump_dir.path().join(".xavier").join("codegraph.json");
+        std::fs::create_dir_all(dump_path.parent().unwrap()).expect("dump parent dir");
+        let fixture = json!({
+            "_meta": {
+                "repo": "fixture-repo",
+                "scanned_at": "2026-01-01T00:00:00Z",
+                "total_files": 2,
+                "total_symbols": 3,
+                "total_edges": 1,
+                "version": "1.0"
+            },
+            "symbols": [
+                {"name": "alpha", "file_path": "src/lib.rs"},
+                {"name": "beta", "file_path": "src/lib.rs"},
+                {"name": "gamma", "file_path": "src/main.rs"}
+            ],
+            "edges": [{"edge_type": "Imports"}],
+            "hotspots": [],
+            "hubs": [{
+                "symbol": {"name": "alpha", "file_path": "src/lib.rs"},
+                "incoming": 4,
+                "outgoing": 2,
+                "total": 6
+            }]
+        });
+        std::fs::write(&dump_path, serde_json::to_string(&fixture).unwrap()).expect("write dump");
+        dump_state.code_graph_dump_path = Some(dump_path);
+        let with_dump = handle_core_tool(
+            dump_state,
+            workspace,
+            Some(&claims),
+            "get_code_graph",
+            json!({}),
+        )
+        .await
+        .expect("get_code_graph succeeds with a dump");
+        let dump_sc = with_dump["structuredContent"]
+            .as_object()
+            .expect("structuredContent with a dump");
+        assert_eq!(dump_sc["source"], json!("dump"), "{dump_sc:?}");
+        assert_eq!(dump_sc["dump_present"], json!(true), "{dump_sc:?}");
+        assert_relative_dump_path(
+            dump_sc["dump_path"]
+                .as_str()
+                .expect("dump_path in structuredContent with a dump"),
+        );
+
+        // Same shape: identical key sets on both branches.
+        assert_eq!(
+            sorted_keys(live_sc),
+            sorted_keys(dump_sc),
+            "both branches must expose the same structuredContent keys"
+        );
+        assert_eq!(
+            sorted_keys(live_sc["stats"].as_object().expect("live stats")),
+            sorted_keys(dump_sc["stats"].as_object().expect("dump stats"))
+        );
+        assert_eq!(
+            sorted_keys(dump_sc["hubs"][0].as_object().expect("dump hub row")),
+            vec!["file", "incoming", "name", "outgoing"]
+        );
+
+        // The dump branch reports what the dump contains, not the empty live db.
+        assert_eq!(dump_sc["stats"]["total_files"], json!(2));
+        assert_eq!(dump_sc["stats"]["total_symbols"], json!(3));
+        assert_eq!(dump_sc["stats"]["total_imports"], json!(1));
+        assert_eq!(dump_sc["degraded"], json!(false));
+        assert_eq!(dump_sc["hubs"][0]["name"], json!("alpha"));
+        assert_eq!(dump_sc["hubs"][0]["file"], json!("src/lib.rs"));
+
+        // Text content stays the full dump JSON.
+        let text = with_dump["content"][0]["text"]
+            .as_str()
+            .expect("text content with a dump");
+        let parsed: Value = serde_json::from_str(text).expect("text content is the dump JSON");
+        assert_eq!(parsed["_meta"]["repo"], json!("fixture-repo"));
     }
 
     #[tokio::test]
