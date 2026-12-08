@@ -17,7 +17,7 @@
 //!   types a hash that is unrelated to the bytes.
 //! - **Buyer identity.** [`BuyerIdentity`] derives the X25519 key-wrap key from
 //!   the ed25519 account seed, so the wrap key is the Montgomery form of the
-//!   chain `AccountId` (ADR-053). The buyer then signs every key-reading request
+//!   chain `AccountId` (ADR-054). The buyer then signs every key-reading request
 //!   with that account.
 //! - **Pack verification before opening.** [`verify_and_open_pack`] recomputes
 //!   the content hash over the bytes it received and compares it with the
