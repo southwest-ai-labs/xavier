@@ -2,8 +2,6 @@
 # Exceptions stop applying on their expiry date in UTC.
 
 RUSTSEC-2023-0071 # expires=2026-12-31 rsa 0.9.10 via jsonwebtoken; no compatible patch in 0.9.x.
-RUSTSEC-2026-0194 # expires=2026-12-31 quick-xml is already present in the lockfile; remediation deferred for owner review.
-RUSTSEC-2026-0195 # expires=2026-12-31 quick-xml is already present in the lockfile; remediation deferred for owner review.
 RUSTSEC-2026-0367 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
 RUSTSEC-2026-0368 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
 RUSTSEC-2026-0369 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
