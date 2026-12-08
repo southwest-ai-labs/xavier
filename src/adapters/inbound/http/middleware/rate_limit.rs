@@ -112,8 +112,10 @@ impl RateLimiter {
 /// may make at most `limit` requests in any `window` span, so a burst at the end
 /// of one window plus a burst at the start of the next cannot hand out twice the
 /// configured rate. The log is bounded: expired queues are pruned once the map
-/// grows past `prune_at`, and past `max_keys` an unknown client is refused, so an
-/// attacker cycling addresses cannot grow the map without limit.
+/// grows past `prune_at`, and past `max_keys` an unknown client evicts one
+/// tracked key. Refusing the new client instead would let a single attacker with
+/// an IPv6 /64 (or a spoofed `X-Forwarded-For` behind a trusted proxy) lock every
+/// legitimate client out of the whole API by filling the table.
 pub struct SlidingWindowLimiter {
     limit: u32,
     window: Duration,
@@ -176,7 +178,12 @@ impl SlidingWindowLimiter {
                 });
             }
             if seen.len() >= self.max_keys {
-                return (false, self.window);
+                // Bounded memory without a global lockout: drop one tracked key
+                // (map iteration order is unspecified, so the victim is
+                // unpredictable) and admit the new client.
+                if let Some(victim) = seen.keys().next().cloned() {
+                    seen.remove(&victim);
+                }
             }
         }
         let window = self.window;
@@ -589,16 +596,17 @@ mod tests {
 
     #[test]
     fn test_sliding_window_limiter_is_bounded() {
-        // max_keys == 2: a third distinct client is refused, never stored.
+        // max_keys == 2: a third distinct client evicts one tracked key instead
+        // of being refused; refusing would turn a full table into a global DoS.
         let limiter = SlidingWindowLimiter::with_limits(5, Duration::from_secs(60), 2, 2);
         let now = Instant::now();
         assert!(limiter.try_consume("a", now).0);
         assert!(limiter.try_consume("b", now).0);
         assert!(
-            !limiter.try_consume("c", now).0,
-            "a new client past the cap is refused instead of growing the map"
+            limiter.try_consume("c", now).0,
+            "a new client must not be locked out when the table is full"
         );
-        assert_eq!(limiter.tracked_keys(), 2);
+        assert_eq!(limiter.tracked_keys(), 2, "the map stays bounded");
 
         // Once the tracked windows expire, a new client is admitted again.
         let later = now + Duration::from_secs(61);
