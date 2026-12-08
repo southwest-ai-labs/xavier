@@ -23,6 +23,13 @@ function Write-Log([string]$msg, [string]$color = "White") {
     }
 }
 
+# Write UTF-8 without BOM: a BOM glued to the first XAVIER_* key breaks parsers
+# that read the file as literal KEY=VALUE lines.
+function Write-EnvFile([string]$Path, [string]$Content) {
+    $Encoding = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $Content, $Encoding)
+}
+
 try {
     $ErrorActionPreference = "Stop"
 
@@ -38,6 +45,8 @@ try {
 
     $LocalExe = Join-Path $PSScriptRoot "target\release\xavier.exe"
     $LocalPanel = Join-Path $PSScriptRoot "panel-ui\build"
+    # .env.example shipped inside the release ZIP, read while it is extracted.
+    $BundleEnvExample = $null
 
     Write-Log "=== Xavier Windows Installer ===" "Cyan"
 
@@ -160,6 +169,11 @@ try {
             Write-Log "Extrayendo archivos..." "Yellow"
             Expand-Archive -Path $TempZip -DestinationPath $TempExtract -Force
 
+            # .env.example si el paquete llegara a incluirlo (hoy el ZIP solo trae
+            # xavier.exe). Se lee aquí porque $TempExtract se borra en el finally.
+            $BundleEnv = Get-ChildItem -Path $TempExtract -Filter ".env.example" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($BundleEnv) { $BundleEnvExample = Get-Content -Path $BundleEnv.FullName -Raw }
+
             # Localizar xavier.exe
             $DownloadedExe = Get-ChildItem -Path $TempExtract -Filter "xavier.exe" -Recurse | Select-Object -First 1
             if (-not $DownloadedExe) {
@@ -199,13 +213,36 @@ try {
         }
     }
 
-    # Config de ejemplo
+    # Config de ejemplo. El .env debe quedar creado siempre: bajo 'irm ... | iex'
+    # $PSScriptRoot está vacío y el ZIP de release no incluye .env.example, así
+    # que se resuelve desde el script, el repo, el paquete o un fallback (#4242).
     $ConfigDest = "$ConfigDir\.env"
     if (-not (Test-Path $ConfigDest)) {
-        $LocalEnv = Join-Path $PSScriptRoot ".env.example"
-        if (Test-Path $LocalEnv) {
-            Copy-Item $LocalEnv $ConfigDest
-            Write-Log "  .env.example -> $ConfigDest (EDITALO con tus valores)" "Green"
+        $EnvCandidates = @()
+        if (-not [string]::IsNullOrEmpty($PSScriptRoot)) {
+            # Junto al script (bundle portable) y en la raíz del repo (scripts\..).
+            $EnvCandidates += (Join-Path $PSScriptRoot ".env.example")
+            $EnvCandidates += (Join-Path (Split-Path -Parent $PSScriptRoot) ".env.example")
+        }
+        $EnvSource = $EnvCandidates | Where-Object { (Test-Path -LiteralPath $_) } | Select-Object -First 1
+
+        if ($EnvSource) {
+            Copy-Item $EnvSource $ConfigDest -Force
+            Write-Log "  $EnvSource -> $ConfigDest (EDITALO con tus valores)" "Green"
+        } elseif ($BundleEnvExample) {
+            Write-EnvFile $ConfigDest $BundleEnvExample
+            Write-Log "  .env.example del paquete -> $ConfigDest (EDITALO con tus valores)" "Green"
+        } else {
+            # Fallback mínimo para 'irm ... | iex' y para el ZIP portable.
+            $MinimalEnv = @"
+# Xavier runtime environment (minimal fallback written by scripts/install.ps1)
+# Full reference: https://github.com/southwest-ai-labs/xavier/blob/main/.env.example
+XAVIER_TOKEN=change-me-to-a-long-random-token
+XAVIER_HOST=127.0.0.1
+XAVIER_PORT=8006
+"@
+            Write-EnvFile $ConfigDest $MinimalEnv
+            Write-Log "  .env mínimo escrito en $ConfigDest (ejemplo completo en el repo)" "Yellow"
         }
     } else {
         Write-Log "  Config exists: $ConfigDest (skip)" "Gray"
@@ -222,20 +259,32 @@ try {
         Write-Log "  $BinDir ya está en el PATH" "Gray"
     }
 
-    # Setear XAVIER_TOKEN si no existe
+    # Setear XAVIER_TOKEN si no existe y persistirlo SIEMPRE en el .env
     $CurrentToken = [Environment]::GetEnvironmentVariable("XAVIER_TOKEN", "User")
     if (-not $CurrentToken) {
         $NewToken = -join ((65..90) + (97..122) + (48..57) | Get-Random -Count 32 | % { [char]$_ })
         [Environment]::SetEnvironmentVariable("XAVIER_TOKEN", $NewToken, "User")
+        $CurrentToken = $NewToken
         Write-Log "  XAVIER_TOKEN generado y seteado" "Green"
+    } else {
+        Write-Log "  XAVIER_TOKEN ya existe en el entorno de usuario (reutilizado)" "Gray"
+    }
 
-        # También actualizar en el .env si existe
-        if (Test-Path $ConfigDest) {
-            $EnvContent = Get-Content $ConfigDest -Raw
-            $EnvContent = $EnvContent -replace "XAVIER_TOKEN=.*", "XAVIER_TOKEN=$NewToken"
-            Set-Content $ConfigDest $EnvContent
-            Write-Log "  Token actualizado en $ConfigDest" "Green"
+    if (Test-Path $ConfigDest) {
+        $EnvContent = Get-Content $ConfigDest -Raw
+        if ($null -eq $EnvContent) { $EnvContent = "" }
+        # Escape '$': -replace lo interpreta como referencia de grupo.
+        $TokenLine = "XAVIER_TOKEN=$CurrentToken".Replace('$', '$$')
+        if ($EnvContent -match "(?m)^[ \t]*XAVIER_TOKEN[ \t]*=") {
+            $EnvContent = $EnvContent -replace "(?m)^[ \t]*XAVIER_TOKEN[ \t]*=[^\r\n]*", $TokenLine
+        } else {
+            if ($EnvContent.Length -gt 0 -and -not $EnvContent.EndsWith("`n")) { $EnvContent += "`n" }
+            $EnvContent += "$TokenLine`n"
         }
+        Write-EnvFile $ConfigDest $EnvContent
+        Write-Log "  Token persistido en $ConfigDest" "Green"
+    } else {
+        Write-Log "  ADVERTENCIA: no se pudo crear $ConfigDest; el token vive solo en el entorno de usuario" "Yellow"
     }
 
     # Iniciar servicio automáticamente si se solicitó
