@@ -489,15 +489,34 @@ fn canonical_test_store_dir() -> PathBuf {
 /// route exists, and production ids (memory, metrics, security, conv_<workspace>,
 /// vec_store_*) ignore the answer.
 fn test_store_root() -> Option<PathBuf> {
-    if let Some(explicit) = test_store_override() {
-        return Some(explicit);
-    }
-    test_build_store_root()
+    choose(test_store_override(), build_store_root(TEST_CONFIGURATION))
 }
 
-/// Default test-only root of a test build: a per-process temp dir.
-#[cfg(any(test, feature = "test-utils"))]
-fn test_build_store_root() -> Option<PathBuf> {
+/// True when this build carries test configuration: `cfg(test)` or the
+/// `test-utils` feature linked into out-of-tree test binaries.
+const TEST_CONFIGURATION: bool = cfg!(any(test, feature = "test-utils"));
+
+/// Pure precedence behind [`test_store_root`]: the explicit environment
+/// override wins over the build-time root, and `None` means "canonical data
+/// dir" ([`canonical_test_store_dir`]).
+fn choose(env: Option<PathBuf>, build_root: Option<PathBuf>) -> Option<PathBuf> {
+    env.or(build_root)
+}
+
+/// Build-time test-only root for the given build configuration.
+///
+/// `test_configuration` is [`TEST_CONFIGURATION`] in the running process, but it
+/// stays a parameter (not a `cfg` attribute) so both arms are compiled and
+/// assertable in a normal `cargo test` run: a production build contributes no
+/// root, so the only way to leave the canonical data dir is [`TEST_STORE_ENV`].
+/// A test build owns a per-process temp dir.
+fn build_store_root(test_configuration: bool) -> Option<PathBuf> {
+    if !test_configuration {
+        return None;
+    }
+    // A `OnceLock` on purpose: a per-call `TempDir` would be dropped (and its
+    // files deleted) while a pool built by an earlier test is still open, so
+    // the directory is created once and left for the OS to reap.
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     Some(
         ROOT.get_or_init(|| {
@@ -508,12 +527,6 @@ fn test_build_store_root() -> Option<PathBuf> {
         })
         .clone(),
     )
-}
-
-/// [`test_build_store_root`] in a production build: no build-time override.
-#[cfg(not(any(test, feature = "test-utils")))]
-fn test_build_store_root() -> Option<PathBuf> {
-    None
 }
 
 /// Directory that holds the database files of a test-only id
@@ -1165,6 +1178,61 @@ mod test_store_override_tests {
             parse_test_store_override(Some(OsString::from(absolute.to_string_lossy().to_string()))),
             Some(absolute)
         );
+    }
+}
+
+/// #4239: precedence between the env override and the build-time root is a pure
+/// function, so the production arm (`None`, `None`) is asserted in the same
+/// `cargo test` run that compiles it.
+#[cfg(test)]
+mod test_store_routing_tests {
+    use super::*;
+
+    /// Mutation guard: returning `Some(".xavier/tests")` from the
+    /// `test_configuration = false` arm of [`build_store_root`] — the
+    /// pre-#4146 working-directory-relative branch — turns the first
+    /// assertion red.
+    #[test]
+    #[serial_test::serial]
+    fn production_build_contributes_no_store_root() {
+        assert_eq!(build_store_root(false), None);
+        let route = choose(None, build_store_root(false));
+        assert_eq!(route, None);
+        assert_eq!(
+            test_store_dir(route.as_deref()),
+            canonical_test_store_dir(),
+            "both sources absent must resolve to the canonical data dir"
+        );
+    }
+
+    #[test]
+    fn choose_prefers_the_env_override_then_the_build_root() {
+        let env = PathBuf::from("/tmp/xavier-test-store-env-root");
+        let build = PathBuf::from("/tmp/xavier-test-store-build-root");
+        // The explicit env override wins over the build-time root.
+        assert_eq!(
+            choose(Some(env.clone()), Some(build.clone())),
+            Some(env.clone())
+        );
+        // Either source alone still yields a route.
+        assert_eq!(choose(Some(env.clone()), None), Some(env.clone()));
+        assert_eq!(choose(None, Some(build.clone())), Some(build));
+    }
+
+    #[test]
+    fn test_build_root_is_a_process_scoped_temp_dir() {
+        // `TEST_CONFIGURATION` is `cfg!(test)` here, so this must be a root.
+        let root = build_store_root(TEST_CONFIGURATION)
+            .expect("a `cargo test` build is test configuration and owns a temp root");
+        assert!(root.is_absolute(), "{}", root.display());
+        assert!(root.starts_with(std::env::temp_dir()), "{}", root.display());
+        assert!(
+            root.to_string_lossy()
+                .contains(&format!("xavier-test-store-{}", std::process::id())),
+            "{}",
+            root.display()
+        );
+        assert_eq!(Some(root), build_store_root(true), "one root per process");
     }
 }
 
@@ -2390,13 +2458,28 @@ mod tests {
         std::env::set_var("XAVIER_DATA_DIR", data_dir.path());
         std::env::set_var(TEST_STORE_ENV, store.path());
 
+        // Read the route through the env wiring once, then drop the variable:
+        // every routing assertion below works from `route`, so a concurrently
+        // running test can only observe the override for these two calls
+        // (#4239).
+        let route = test_store_root();
+        let wired = resolve_db_path("test_metrics_01ABCDEF", "/irrelevant/project/root");
+        std::env::remove_var(TEST_STORE_ENV);
+
         // The env var is what `resolve_db_path` consults, and it wins over the
         // build-time root: that is the route an out-of-tree test binary uses.
-        assert_eq!(test_store_root(), Some(store.path().to_path_buf()));
+        assert_eq!(route, Some(store.path().to_path_buf()));
+        assert!(
+            wired
+                .expect("test-only ids always resolve to a path")
+                .starts_with(store.path()),
+            "resolve_db_path must honour the env override"
+        );
 
         for id in ["test_metrics_01ABCDEF", "conv_test_add-fastpath-01ABCDEF"] {
-            let path = resolve_db_path(id, "/irrelevant/project/root")
-                .expect("test-only ids always resolve to a path");
+            let path =
+                resolve_db_path_with_test_store(id, "/irrelevant/project/root", route.as_deref())
+                    .expect("test-only ids always resolve to a path");
             assert!(
                 path.starts_with(store.path()),
                 "{id} must resolve inside the explicit test store {}, got {}",
