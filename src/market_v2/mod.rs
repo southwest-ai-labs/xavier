@@ -523,6 +523,22 @@ async fn create_grant_handler(
             }
             Err(err) => return error_response(err),
         };
+        // Reject non-sellers before the node call: otherwise any keypair can
+        // force a chain query and read the 403 body as a "does this account own
+        // a receipt for this dataset" oracle. The store re-checks ownership
+        // inside create_access_grant; this only shortens the path.
+        if !listing.seller_id.eq_ignore_ascii_case(actor.id()) {
+            return error_status(
+                StatusCode::FORBIDDEN,
+                "only the listing seller can issue access grants",
+            );
+        }
+        if listing.revoked_at_ms.is_some() {
+            return error_status(
+                StatusCode::CONFLICT,
+                format!("listing {} is revoked", payload.listing_id),
+            );
+        }
         let (dataset_id, content_hash) = match listing_chain_binding(&listing) {
             Ok(binding) => binding,
             Err(response) => return response,
@@ -543,10 +559,14 @@ async fn create_grant_handler(
         &payload.signature_hex,
     ) {
         Ok(grant) => {
-            if let Err(err) = store
-                .audit()
-                .append("grant", &serde_json::to_value(&grant).unwrap_or_default())
-            {
+            // The audit chain is public history (GET /v2/marketplace/audit has
+            // no actor signature), so it records the grant without its key
+            // material: a revoked, expired or pre-gate holder could otherwise
+            // read the wrapped key back out of the log.
+            if let Err(err) = store.audit().append(
+                "grant",
+                &serde_json::to_value(grant.sanitized()).unwrap_or_default(),
+            ) {
                 tracing::error!(error = %err, "failed to append grant to audit chain");
                 return error_status(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -891,9 +911,43 @@ async fn get_consent_handler(Query(query): Query<ConsentQuery>) -> Response {
     }
 }
 
+/// Strips grant key material from an audit record before it leaves the process.
+///
+/// New rows are already written sanitized; rows created before that rule (and
+/// any future caller that appends a grant by mistake) still carry the wrapped
+/// key, so the fields are cleared on read. The stored JSON is left untouched on
+/// purpose: [`xavier_market::AuditChain::verify`] hashes the stored bytes.
+fn redact_audit_record(mut record: xavier_market::AuditRecord) -> xavier_market::AuditRecord {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&record.entry_json) else {
+        return record;
+    };
+    if value.get("kind").and_then(serde_json::Value::as_str) != Some("grant") {
+        return record;
+    }
+    let Some(entry) = value
+        .get_mut("entry")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return record;
+    };
+    for field in ["wrapped_key_hex", "ephemeral_pubkey_hex", "nonce_hex"] {
+        if let Some(slot) = entry.get_mut(field) {
+            *slot = serde_json::Value::String(String::new());
+        }
+    }
+    record.entry_json = value.to_string();
+    record
+}
+
 async fn list_audit_handler(Extension(store): StoreExt) -> Response {
     match store.audit().records() {
-        Ok(records) => Json(records).into_response(),
+        Ok(records) => Json(
+            records
+                .into_iter()
+                .map(redact_audit_record)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
         Err(err) => error_status(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to fetch audit records: {err}"),

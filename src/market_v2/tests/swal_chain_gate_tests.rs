@@ -779,3 +779,164 @@ async fn revoke_during_the_list_round_trip_withholds_the_key() {
     assert_eq!(grants[0]["wrapped_key_hex"], "");
     let _ = requests.join();
 }
+
+#[tokio::test]
+async fn audit_log_never_exposes_grant_key_material() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = MockNode::spawn(vec![(
+        200,
+        granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+    )]);
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+
+    let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
+    let wrapped = created["wrapped_key_hex"]
+        .as_str()
+        .expect("wrapped")
+        .to_string();
+    let ephemeral = created["ephemeral_pubkey_hex"]
+        .as_str()
+        .expect("ephemeral")
+        .to_string();
+    let nonce = created["nonce_hex"].as_str().expect("nonce").to_string();
+    assert!(!wrapped.is_empty() && !ephemeral.is_empty() && !nonce.is_empty());
+
+    // The audit route takes no actor signature: anything it returns is public.
+    let (status, audit) = send(
+        &router,
+        json_request(Method::GET, "/v2/marketplace/audit", None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "audit: {audit}");
+    let raw = audit.to_string();
+    for secret in [&wrapped, &ephemeral, &nonce] {
+        assert!(
+            !raw.contains(secret.as_str()),
+            "audit leaked key material: {secret}"
+        );
+    }
+
+    let record = audit
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|record| {
+            record["entry_json"]
+                .as_str()
+                .is_some_and(|json| json.contains("\"kind\":\"grant\""))
+        })
+        .expect("grant audit record");
+    let entry: Value = serde_json::from_str(
+        record["entry_json"]
+            .as_str()
+            .expect("entry_json is a string"),
+    )
+    .expect("entry json");
+    assert_eq!(entry["entry"]["listing_id"], listing_id);
+    assert_eq!(entry["entry"]["wrapped_key_hex"], "");
+    assert_eq!(entry["entry"]["ephemeral_pubkey_hex"], "");
+    assert_eq!(entry["entry"]["nonce_hex"], "");
+    let _ = node.requests.join();
+}
+
+#[tokio::test]
+async fn grant_read_denied_by_the_node_releases_nothing() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = MockNode::spawn(vec![
+        (
+            200,
+            granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+        ),
+        (404, denied_body()),
+    ]);
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+
+    let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
+    let grant_id = created["id"].as_str().expect("grant id");
+
+    let (status, fetched) = send(
+        &router,
+        signed_request(
+            &buyer.signer,
+            Method::GET,
+            &format!("/v2/marketplace/grants/{grant_id}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "read: {fetched}");
+    assert!(
+        fetched.get("wrapped_key_hex").is_none(),
+        "denied read returned a body with key fields: {fetched}"
+    );
+    let _ = node.requests.join();
+}
+
+#[tokio::test]
+async fn create_without_chain_id_is_rejected_before_the_node() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = MockNode::spawn(Vec::new());
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+
+    let mut body = grant_body(&listing_id, &buyer);
+    body.as_object_mut()
+        .expect("object")
+        .remove("buyer_chain_id_hex");
+
+    let (status, out) = post_grant(&router, body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {out}");
+    let requests = node.requests.join().expect("mock node");
+    assert!(
+        requests.is_empty(),
+        "rejected request still queried the node: {requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn unbound_listing_releases_nothing_under_the_gate() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = MockNode::spawn(Vec::new());
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+
+    // Same listing flow, without the on-chain binding.
+    let body = json!({
+        "seller_id": owner().public_key_hex(),
+        "title": "Unbound dataset",
+        "license": "CC-BY-4.0",
+        "price_credits": 25,
+        "consent_ref": "consent-2026-10-07",
+    });
+    let (status, listing) = send(
+        &router,
+        signed_request(
+            &owner(),
+            Method::POST,
+            "/v2/marketplace/listings",
+            Some(body),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "listing: {listing}");
+    let listing_id = listing["id"].as_str().expect("listing id").to_string();
+
+    let (status, out) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {out}");
+    let requests = node.requests.join().expect("mock node");
+    assert!(
+        requests.is_empty(),
+        "unbound listing still queried the node: {requests:?}"
+    );
+}

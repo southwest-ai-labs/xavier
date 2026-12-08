@@ -21,7 +21,9 @@
 //!   with that account.
 //! - **Pack verification before opening.** [`verify_and_open_pack`] recomputes
 //!   the content hash over the bytes it received and compares it with the
-//!   seller's signed listing binding *before* parsing the pack.
+//!   listing binding the server returned *before* parsing the pack. The client
+//!   cannot verify the seller's signature; the server matched that binding
+//!   against the on-chain receipt.
 //!
 //! Transport policy: `http://` is accepted only on loopback hosts (the local
 //! pilot); `https://` is accepted anywhere because the client carries rustls. A
@@ -42,7 +44,7 @@ use super::{ACTOR_KEY_HEADER, ACTOR_SIGNATURE_HEADER, ACTOR_TIMESTAMP_HEADER};
 
 /// Request timeout for one client call. Longer than the gate's node deadline so
 /// a slow receipt check surfaces as the server's `503`, not a client timeout.
-pub const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Longest error body kept in [`ClientError::Status`], to avoid logging whole
 /// responses.
@@ -174,8 +176,8 @@ pub fn pilot_dataset_id(content_hash_hex: &str, creator_account_hex: &str) -> St
 /// pack.
 ///
 /// The expected value must come from the listing (`on_chain_content_hash`),
-/// which the seller signed at creation and the gate matched against the on-chain
-/// receipt. A mismatch is returned before any entry is handed out.
+/// which the server returned for the listing and the gate matched against the
+/// on-chain receipt. The client cannot verify the seller's signature itself. A mismatch is returned before any entry is handed out.
 pub fn verify_and_open_pack(
     downloaded: &[u8],
     meta_utf8: &str,
@@ -393,7 +395,14 @@ impl MarketClient {
         let path = format!("/v2/marketplace/grants/{}", encode(id));
         let (status, bytes) = self.send(reqwest::Method::GET, &path, None, true).await?;
         let grant: AccessGrant = decode_json(status, &bytes)?;
-        verify_released_grant(grant)
+        verify_released_grant(grant, &self.account_wrap_key()?)
+    }
+
+    /// The X25519 wrap key that belongs to this client's account: the Montgomery
+    /// form of its ed25519 verifying key. Fails closed if it cannot be derived.
+    fn account_wrap_key(&self) -> Result<String, ClientError> {
+        crate::market_v2::swal_chain_gate::montgomery_pubkey_hex(&self.signer.public_key_hex())
+            .map_err(ClientError::Identity)
     }
 
     /// Buyer-side: lists the grants wrapped to `buyer_x25519_hex`.
@@ -405,9 +414,18 @@ impl MarketClient {
             "/v2/marketplace/grants?buyer_id={}",
             encode(buyer_x25519_hex)
         );
+        let expected = self.account_wrap_key()?;
+        if !expected.eq_ignore_ascii_case(buyer_x25519_hex) {
+            return Err(ClientError::Identity(
+                "the requested buyer key is not this account's wrap key".to_string(),
+            ));
+        }
         let (status, bytes) = self.send(reqwest::Method::GET, &path, None, true).await?;
         let grants: Vec<AccessGrant> = decode_json(status, &bytes)?;
-        grants.into_iter().map(verify_released_grant).collect()
+        grants
+            .into_iter()
+            .map(|grant| verify_released_grant(grant, &expected))
+            .collect()
     }
 
     /// Signs (when asked) and sends one request. The signed path excludes the
@@ -457,8 +475,19 @@ impl MarketClient {
 
 /// Refuses key material the seller did not sign. Sanitized grants (revoked or
 /// expired) carry no key and are returned as they are.
-fn verify_released_grant(grant: AccessGrant) -> Result<AccessGrant, ClientError> {
+fn verify_released_grant(
+    grant: AccessGrant,
+    expected_buyer_wrap_hex: &str,
+) -> Result<AccessGrant, ClientError> {
     if !grant.wrapped_key_hex.is_empty() {
+        // A released key must be wrapped to this buyer's own account key: the
+        // server must not hand out a grant (or a key) for another account.
+        if !grant.buyer_id.eq_ignore_ascii_case(expected_buyer_wrap_hex) {
+            return Err(ClientError::Identity(format!(
+                "released grant is bound to {}, not to this account's wrap key",
+                grant.buyer_id
+            )));
+        }
         grant.verify_signature().map_err(ClientError::Grant)?;
     }
     Ok(grant)
