@@ -331,9 +331,24 @@ mod tests {
     }
 
     #[test]
-    fn unset_or_empty_rpc_keeps_the_gate_off() {
+    fn unset_rpc_disables_the_gate_but_empty_rpc_fails_closed() {
+        // Ausente = la puerta está apagada a propósito.
         assert!(SwalChainGate::from_values(None, None, false).is_disabled());
-        assert!(SwalChainGate::from_values(Some("   ".into()), None, false).is_disabled());
+
+        // Presente pero vacía o sólo espacios = configuración rota. Antes se
+        // trataba como "apagada", así que un drop-in de systemd con `${VAR}` sin
+        // expandir desactivaba la puerta en silencio. Ahora falla cerrado.
+        for raw in ["", "   "] {
+            let gate = SwalChainGate::from_values(Some(raw.into()), None, false);
+            assert!(
+                !gate.is_disabled(),
+                "empty {raw:?} must not disable the gate"
+            );
+            assert!(
+                gate.invalid_reason().unwrap().contains("empty"),
+                "empty {raw:?} must report a configuration error"
+            );
+        }
     }
 
     #[test]
