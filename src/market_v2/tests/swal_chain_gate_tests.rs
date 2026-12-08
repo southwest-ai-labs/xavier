@@ -884,7 +884,12 @@ async fn grant_read_denied_by_the_node_releases_nothing() {
 async fn create_without_chain_id_is_rejected_before_the_node() {
     let _env = MarketEnv::with_flag(Some("beta"));
     let buyer = buyer();
-    let node = MockNode::spawn(Vec::new());
+    // One queued response so a stray node call is observable: with an empty
+    // queue the mock returns immediately and `requests.is_empty()` proves nothing.
+    let node = MockNode::spawn(vec![(
+        200,
+        granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+    )]);
     set_gate(Some(&node.url));
     let router: axum::Router = mount(Router::new());
     let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
@@ -907,7 +912,10 @@ async fn create_without_chain_id_is_rejected_before_the_node() {
 async fn unbound_listing_releases_nothing_under_the_gate() {
     let _env = MarketEnv::with_flag(Some("beta"));
     let buyer = buyer();
-    let node = MockNode::spawn(Vec::new());
+    let node = MockNode::spawn(vec![(
+        200,
+        granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+    )]);
     set_gate(Some(&node.url));
     let router: axum::Router = mount(Router::new());
 
@@ -938,5 +946,89 @@ async fn unbound_listing_releases_nothing_under_the_gate() {
     assert!(
         requests.is_empty(),
         "unbound listing still queried the node: {requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn legacy_audit_rows_with_key_material_are_redacted_and_the_chain_still_verifies() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = MockNode::spawn(vec![(
+        200,
+        granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+    )]);
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+
+    let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
+    let wrapped = created["wrapped_key_hex"]
+        .as_str()
+        .expect("wrapped")
+        .to_string();
+
+    // Reproduce a row written before the write-side fix: append the full grant
+    // straight to the chain, so the stored hash matches the stored JSON and
+    // `verify` must still pass.
+    let db_path = std::env::var(crate::market_v2::DB_PATH_ENV).expect("db path");
+    let legacy = xavier_market::MarketStore::open(
+        std::path::Path::new(&db_path),
+        xavier_market::MarketConfig::default(),
+    )
+    .expect("open the same store");
+    legacy
+        .audit()
+        .append("grant", &created)
+        .expect("append a legacy grant row");
+
+    let (status, audit) = send(
+        &router,
+        json_request(Method::GET, "/v2/marketplace/audit", None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "audit: {audit}");
+    assert!(
+        !audit.to_string().contains(&wrapped),
+        "a pre-fix audit row still exposes the wrapped key"
+    );
+
+    let (status, verify) = send(
+        &router,
+        json_request(Method::GET, "/v2/marketplace/audit/verify", None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "verify: {verify}");
+    assert_eq!(verify["verified"], true, "verify: {verify}");
+    let _ = node.requests.join();
+}
+
+#[tokio::test]
+async fn a_non_seller_cannot_trigger_the_chain_query() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = MockNode::spawn(vec![(
+        200,
+        granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+    )]);
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+
+    let (status, out) = send(
+        &router,
+        signed_request(
+            &stranger(),
+            Method::POST,
+            "/v2/marketplace/grants",
+            Some(grant_body(&listing_id, &buyer)),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {out}");
+    let requests = node.requests.join().expect("mock node");
+    assert!(
+        requests.is_empty(),
+        "a non-seller forced a node query: {requests:?}"
     );
 }

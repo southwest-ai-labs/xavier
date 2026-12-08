@@ -36,9 +36,10 @@
 //! first verifies an on-chain access receipt (see [`swal_chain_gate`]).
 //! The buyer is the ed25519 `AccountId` of the signed request, and the wrap key
 //! must be that account's Montgomery form; dataset id and content hash come from
-//! the listing, never from the request body. Missing/denied receipts are 403 and
-//! an unreachable or misconfigured node is 503 — no path releases a key without
-//! a positive receipt. With the variable unset the gate is off and behaviour is
+//! the listing, never from the request body. Missing/denied receipts are 403
+//! (the per-buyer list answers 200 with each grant sanitized instead of failing
+//! the whole call) and an unreachable or misconfigured node is 503 — no path
+//! releases a key without a positive receipt. With the variable unset the gate is off and behaviour is
 //! unchanged.
 //!
 //! Grant reads re-read the record after the node round trip, so a revoke or an

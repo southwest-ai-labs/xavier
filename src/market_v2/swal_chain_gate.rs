@@ -9,7 +9,8 @@
 //! of a `swal-node` HTTP endpoint. With the variable unset or empty, behaviour
 //! is exactly the pre-gate one (compatibility with explicit opt-out).
 //!
-//! When the gate is on it fails closed:
+//! When the gate is on it fails closed (the batch list keeps `200` and sanitizes
+//! the grants it cannot verify):
 //! - a missing, denied or mismatching receipt is `403`;
 //! - an unreachable/slow node, a malformed response, or an invalid gate
 //!   configuration is `503`;
