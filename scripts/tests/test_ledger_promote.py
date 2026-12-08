@@ -1190,6 +1190,102 @@ class PlannedBetaPromotionTests(unittest.TestCase):
         self.assertEqual(4, meta.get('total_features', 0))
         self.assertEqual(1, meta.get('features_complete', 0))
 
+    UNSET = object()
+
+    def run_metadata(self, metadata, features, apply, verified_at=UNSET):
+        """Run the promoter against an explicit features map and metadata block."""
+        if metadata is None:
+            self.features.pop('metadata', None)
+        else:
+            self.features['metadata'] = metadata
+        self.features['features'] = features
+        if verified_at is not self.UNSET:
+            if verified_at is None:
+                self.evidence.pop('verified_at', None)
+            else:
+                self.evidence['verified_at'] = verified_at
+        evidence, history = self.root / 'evidence.json', self.root / 'history.json'
+        self.path.write_text(json.dumps(self.features))
+        evidence.write_text(json.dumps(self.evidence))
+        history.write_text(json.dumps(self.history))
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'ledger-promote.py'),
+                                 '--features', str(self.path), '--evidence', str(evidence),
+                                 '--history', str(history)] + (['--apply'] if apply else []),
+                                capture_output=True, text=True, check=True)
+        with open(self.path) as f:
+            data = json.load(f)
+        return json.loads(result.stdout), result.stderr, data
+
+    def stale_metadata(self):
+        return {'project': 'Xavier', 'version': '0.2.25', 'last_verified': '2026-11-17',
+                'total_features': 1, 'features_complete': 1, 'features_stable': 1,
+                'features_deferred': 0, 'overall_progress_pct': 100.0, 'percent': 90.0,
+                'updated': '2026-11-23'}
+
+    def stale_features(self):
+        return {'f1': {'status': 'stable', 'progress_pct': 100},
+                'f2': {'status': 'stable', 'progress_pct': 100},
+                'f3': {'status': 'deferred', 'progress_pct': 40},
+                'f4': {'status': 'beta', 'progress_pct': 50}}
+
+    def test_stale_metadata_corrected_without_any_transition(self):
+        # No feature is eligible, so nothing is promoted; the stale metadata block
+        # must still be rewritten from the features map.
+        features = self.stale_features()
+        report, err, data = self.run_metadata(
+            self.stale_metadata(), features, apply=True,
+            verified_at='2026-12-08T09:00:00Z')
+        meta = data['metadata']
+        self.assertEqual(2, meta['features_stable'])
+        self.assertEqual(1, meta['features_beta'])
+        self.assertEqual(1, meta['features_deferred'])
+        self.assertEqual(2, meta['features_complete'])
+        self.assertEqual(3, meta['total_features'])
+        self.assertEqual(83.3, meta['overall_progress_pct'])
+        self.assertEqual(83.3, meta['percent'])
+        self.assertEqual('2026-12-08', meta['last_verified'])
+        # Provenance keys survive the rewrite and no feature status is touched.
+        self.assertEqual(('Xavier', '0.2.25', '2026-11-23'),
+                         (meta['project'], meta['version'], meta['updated']))
+        self.assertEqual({fid: feat['status'] for fid, feat in features.items()},
+                         {fid: data['features'][fid]['status'] for fid in features})
+        self.assertTrue(report['metadata']['stale'])
+        self.assertTrue(report['metadata']['written'])
+        self.assertIn('## metadata (recomputed)', err)
+        self.assertIn('- percent: 90.0 -> 83.3', err)
+        self.assertIn('- total_features: 1 -> 3', err)
+
+    def test_stale_metadata_without_verified_at_keeps_last_verified(self):
+        # No real verification time in the evidence: the date is never invented.
+        _, _, data = self.run_metadata(self.stale_metadata(), self.stale_features(),
+                                       apply=True, verified_at=None)
+        self.assertEqual('2026-11-17', data['metadata']['last_verified'])
+        self.assertEqual(3, data['metadata']['total_features'])
+
+    def test_stale_metadata_reported_in_dry_run_and_left_unwritten(self):
+        report, err, data = self.run_metadata(self.stale_metadata(), self.stale_features(),
+                                              apply=False)
+        input_bytes = json.dumps(self.features).encode()
+        self.assertEqual(input_bytes, self.path.read_bytes())
+        self.assertTrue(report['metadata']['stale'])
+        self.assertFalse(report['metadata']['written'])
+        self.assertEqual(3, report['metadata']['values']['total_features'])
+        self.assertEqual(83.3, report['metadata']['values']['percent'])
+        self.assertEqual(self.stale_metadata(), data['metadata'])
+        self.assertIn('## metadata (stale: dry run, not written)', err)
+        self.assertIn('- total_features: 1 -> 3', err)
+
+    def test_absent_metadata_document_stays_byte_identical_without_a_transition(self):
+        # Existing behaviour: a document without a metadata block is only rewritten
+        # when a feature actually transitions.
+        features = {'f1': {'status': 'stable', 'progress_pct': 100}}
+        report, err, data = self.run_metadata(None, features, apply=True)
+        self.assertEqual(json.dumps(self.features).encode(), self.path.read_bytes())
+        self.assertNotIn('metadata', data)
+        self.assertFalse(report['metadata']['present'])
+        self.assertFalse(report['metadata']['written'])
+        self.assertIn('## metadata (absent', err)
+
 
 
 class CompletedChainTests(unittest.TestCase):

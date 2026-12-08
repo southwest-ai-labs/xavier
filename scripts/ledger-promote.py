@@ -12,6 +12,9 @@ The planned/in_progress lane evaluates declared tests against the candidate
 lane sets (candidate_passed/candidate_failed) plus the gating sets for test
 names shared with gating features; beta -> stable uses only the gating sets.
 JSON report is stdout; Markdown is stderr. Dry runs never modify either input.
+The metadata block is derived from the features map on every run (dry runs
+included) and reported as `metadata`; only --apply rewrites the document, and
+`last_verified` moves only when the evidence carries a real verification time.
 """
 import argparse
 import datetime as dt
@@ -343,6 +346,53 @@ def evaluate(document, evidence, history, root, streak):
     return results
 
 
+def derive_metadata(document, previous, verified_at):
+    """Recompute every metadata field that is derived from the features map.
+
+    Non-derived keys (project, version, feature_tiers, ...) are preserved
+    verbatim. `total_features` is the stable/in_progress/planned/beta
+    denominator: deferred features are excluded by design. `percent` is a
+    legacy alias of `overall_progress_pct`, rewritten only when the block
+    already carries it. `last_verified` moves only for a run that actually
+    verified something; a date is never invented.
+    """
+    meta = dict(previous) if isinstance(previous, dict) else {}
+    counts = {'stable': 0, 'beta': 0, 'in_progress': 0, 'planned': 0, 'deferred': 0}
+    key_map = {'stable': 'features_stable', 'beta': 'features_beta',
+               'planned': 'features_planned', 'in_progress': 'features_in_progress',
+               'deferred': 'features_deferred'}
+    progress_sum = 0
+    for feature in document['features'].values():
+        status = feature.get('status')
+        if status in counts:
+            counts[status] += 1
+        if status != 'deferred':
+            progress = feature.get('progress_pct')
+            if isinstance(progress, (int, float)) and math.isfinite(progress):
+                progress_sum += progress
+    for status, value in counts.items():
+        meta[key_map[status]] = value
+    # features_complete tracks features_stable.
+    meta['features_complete'] = meta['features_stable']
+    denominator = sum(1 for f in document['features'].values()
+                      if f.get('status') != 'deferred')
+    meta['total_features'] = denominator
+    meta['overall_progress_pct'] = round(progress_sum / denominator, 1) if denominator else 0.0
+    if 'percent' in meta:
+        meta['percent'] = meta['overall_progress_pct']
+    if isinstance(verified_at, str) and verified_at.strip():
+        meta['last_verified'] = verified_at[:10]
+    return meta
+
+
+def metadata_drift(previous, current):
+    """Field-level diff of the derived metadata, for the report and dry runs."""
+    if previous is None:
+        return {}
+    return {key: {'from': previous.get(key), 'to': value}
+            for key, value in current.items() if previous.get(key) != value}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('features', 'evidence', 'history'):
@@ -363,6 +413,16 @@ def main():
         root = root.parent
     results = evaluate(document, evidence, history, root, args.streak)
     eligible = [fid for fid, result in results.items() if result['eligible']]
+    old_meta = document.get('metadata') if isinstance(document.get('metadata'), dict) else None
+    verified_at = evidence.get('verified_at')
+    if not isinstance(verified_at, str) or not verified_at.strip():
+        verified_at = None
+    # Metadata is recomputed on every run, dry run included, so drift between the
+    # ledger and its own features map is reported even when nothing is promoted.
+    # Only --apply writes it; a dry run never modifies either input.
+    input_meta = derive_metadata(document, old_meta, verified_at)
+    meta = input_meta  # replaced by a post-transition recompute in --apply mode
+    metadata_written = False
     demotions_applied = []
     if getattr(args, 'apply', False):
         changed = False
@@ -397,37 +457,15 @@ def main():
                         status='beta', passes=False,
                         notes=(str(prior) + '\n' if prior else '') + note)
 
-        # Metadata is recomputed on every --apply run, independent of transitions, so a
-        # data-only change (e.g. features marked deferred in a separate PR) still fixes
-        # the denominator and counts.
-        old_meta = document.get('metadata') if isinstance(document.get('metadata'), dict) else None
-        meta = dict(old_meta) if old_meta is not None else {}
-        counts = {'stable': 0, 'beta': 0, 'in_progress': 0, 'planned': 0, 'deferred': 0}
-        key_map = {'stable': 'features_stable', 'beta': 'features_beta', 'planned': 'features_planned',
-                   'in_progress': 'features_in_progress', 'deferred': 'features_deferred'}
-        progress_sum = 0
-        for feat in document['features'].values():
-            s = feat.get('status')
-            if s in counts:
-                counts[s] += 1
-            if s != 'deferred':
-                p = feat.get('progress_pct')
-                if isinstance(p, (int, float)) and math.isfinite(p):
-                    progress_sum += p
-        for k, v in counts.items():
-            meta[key_map[k]] = v
-        # features_complete tracks features_stable.
-        meta['features_complete'] = meta['features_stable']
-        num_feats = sum(1 for f in document['features'].values() if f.get('status') != 'deferred')
-        meta['total_features'] = num_feats
-        meta['overall_progress_pct'] = round(progress_sum / num_feats, 1) if num_feats else 0.0
-        if changed and evidence.get('verified_at'):
-            meta['last_verified'] = evidence['verified_at'][:10]
+        # Transitions above may have changed statuses or progress, so the derived
+        # counters are rebuilt from the map as it will be written.
+        meta = derive_metadata(document, old_meta, verified_at)
         # A document without a metadata block is left byte-identical unless a feature
         # transitioned; an existing block is rewritten whenever it is stale.
         if changed or (old_meta is not None and meta != old_meta):
             document['metadata'] = meta
             write(args.features, document)
+            metadata_written = True
     promotions = {}
     for fid in eligible:
         promotions.setdefault(results[fid].get('transition'), []).append(fid)
@@ -441,6 +479,12 @@ def main():
                   dry_run=not getattr(args, 'apply', False),
                   promotions=promotions, review=review_dict, features=results)
     report['demotions_applied'] = demotions_applied
+    report['metadata'] = dict(
+        present=old_meta is not None,
+        stale=old_meta is not None and input_meta != old_meta,
+        written=metadata_written,
+        values=meta,
+        drift=metadata_drift(old_meta, meta))
 
     print(json.dumps(report, indent=2, sort_keys=True))
     print('# Ledger promotion\n', file=sys.stderr)
@@ -448,6 +492,20 @@ def main():
     print(f"Main HEAD SHA: {evidence.get('main_head')}", file=sys.stderr)
     print('Skipped pending SHAs: ' + (', '.join(evidence.get('skipped_pending_shas', [])) or 'none'),
           file=sys.stderr)
+    if metadata_written:
+        print('## metadata (recomputed)', file=sys.stderr)
+        drift = metadata_drift(old_meta, meta)
+    elif old_meta is None:
+        print('## metadata (absent: created only when a feature transitions)', file=sys.stderr)
+        drift = {}
+    elif input_meta != old_meta:
+        print('## metadata (stale: dry run, not written)', file=sys.stderr)
+        drift = metadata_drift(old_meta, input_meta)
+    else:
+        print('## metadata (up to date)', file=sys.stderr)
+        drift = {}
+    for key, change in sorted(drift.items()):
+        print(f"- {key}: {change['from']} -> {change['to']}", file=sys.stderr)
     for transition in ('beta->stable', 'planned->beta', 'in_progress->beta'):
         members = sorted(fid for fid in eligible
                          if results[fid].get('transition') == transition)
