@@ -290,7 +290,9 @@ A `GITHUB_TOKEN` lease is taken for the duration of the call via the `KeyLending
 
 Input: none. Reads the dump path from server state, falling back to `codegraph_dump_path_for(cwd)`.
 
-Output: when the dump file exists, the raw dump JSON as the text content (with no `structuredContent`); `isError: false`. When it is missing or stale, a live fallback summary is returned instead of a false "not found": `source: "live_db"`, `dump_path`, `dump_present: false`, a `hint` to run `xavier code dump .` or `xavier code scan .`, `stats` (`total_files`, `total_symbols`, `total_imports`) and up to 10 `hubs` (`name`, `file`, `incoming`, `outgoing`). An unreadable or malformed dump file surfaces as a tool error.
+Output: both branches return the same `structuredContent` shape - `source` (`"dump"` or `"live_db"`), `dump_present`, `dump_path` (always relative), `degraded`, `degraded_reason`, `warning`, `hint`, `stats` (`total_files`, `total_symbols`, `total_imports`) and up to 10 `hubs` (`name`, `file`, `incoming`, `outgoing`) - so a client can read the same keys whether or not the dump exists.
+
+When the dump file exists, the **text content** is still the raw dump JSON and `structuredContent` carries the summary derived from it; the two differ on purpose, because the summary is small and the dump can be hundreds of megabytes. When the dump is missing, the summary comes from the live database (`source: "live_db"`, `dump_present: false`) with a `hint` to run `xavier code dump .` or `xavier code scan .`. An unreadable or malformed dump file surfaces as a tool error.
 
 #### `codegraph_explore`
 
