@@ -3919,7 +3919,7 @@ pub(crate) mod tests {
                 "scanned_at": "2026-01-01T00:00:00Z",
                 "total_files": 2,
                 "total_symbols": 3,
-                "total_edges": 1,
+                "total_edges": 2,
                 "version": "1.0"
             },
             "symbols": [
@@ -3927,7 +3927,7 @@ pub(crate) mod tests {
                 {"name": "beta", "file_path": "src/lib.rs"},
                 {"name": "gamma", "file_path": "src/main.rs"}
             ],
-            "edges": [{"edge_type": "Imports"}],
+            "edges": [{"edge_type": "Imports"}, {"edge_type": "Calls"}],
             "hotspots": [],
             "hubs": [{
                 "symbol": {"name": "alpha", "file_path": "src/lib.rs"},
@@ -3980,6 +3980,10 @@ pub(crate) mod tests {
         assert_eq!(dump_sc["degraded"], json!(false));
         assert_eq!(dump_sc["hubs"][0]["name"], json!("alpha"));
         assert_eq!(dump_sc["hubs"][0]["file"], json!("src/lib.rs"));
+        assert_eq!(dump_sc["hubs"][0]["incoming"], json!(4));
+        assert_eq!(dump_sc["hubs"][0]["outgoing"], json!(2));
+        // Only Imports edges count: the Calls edge must not be added to it.
+        assert_eq!(dump_sc["stats"]["total_imports"], json!(1));
 
         // Text content stays the full dump JSON.
         let text = with_dump["content"][0]["text"]
@@ -3987,6 +3991,21 @@ pub(crate) mod tests {
             .expect("text content with a dump");
         let parsed: Value = serde_json::from_str(text).expect("text content is the dump JSON");
         assert_eq!(parsed["_meta"]["repo"], json!("fixture-repo"));
+    }
+
+    #[tokio::test]
+    async fn cwd_relative_dump_path_is_reported_relative() {
+        // The daemon hands the state a `workspace_dir/.xavier/codegraph.json`, and
+        // that is the branch `strip_prefix(cwd)` resolves. The fixture-driven test
+        // never reaches it, because its temp dir sits outside every root.
+        let (_, workspace) = crate::server::mcp::tests::test_state().await;
+        let cwd = std::env::current_dir().expect("cwd");
+        let absolute = cwd.join(".xavier").join("codegraph.json");
+        assert_eq!(
+            ".xavier/codegraph.json",
+            super::relative_codegraph_dump_path(&absolute, &workspace),
+            "a dump under the current directory must be reported relative to it"
+        );
     }
 
     #[tokio::test]
