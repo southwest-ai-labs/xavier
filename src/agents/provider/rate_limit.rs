@@ -83,17 +83,18 @@ impl RateLimitManager {
 
         ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
-                let count: i64 = conn
-                    .query_row(
-                        "SELECT COUNT(*) FROM rate_limit_usage
+                // A failed read must not become "0 requests used": that is the
+                // same fail-open the lease call site now refuses to make.
+                // Propagate the error and let the caller decide.
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM rate_limit_usage
                  WHERE provider = ?1 AND timestamp > ?2",
-                        params![
-                            identifier,
-                            minute_ago.strftime("%Y-%m-%d %H:%M:%S%.f").to_string()
-                        ],
-                        |row| row.get(0),
-                    )
-                    .unwrap_or(0);
+                    params![
+                        identifier,
+                        minute_ago.strftime("%Y-%m-%d %H:%M:%S%.f").to_string()
+                    ],
+                    |row| row.get(0),
+                )?;
 
                 Ok(count < limit as i64)
             })

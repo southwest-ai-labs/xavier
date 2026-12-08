@@ -172,6 +172,45 @@ impl ProxyUseCase {
         }
     }
 
+    /// Lease budget: at most this many proxied requests per lease per minute.
+    const LEASE_RPM_LIMIT: usize = 100;
+
+    /// Fail-closed lease admission.
+    ///
+    /// `check_lease_rate_limit` answers `Ok(true)` (allow) or `Ok(false)`
+    /// (budget exhausted). An `Err` means the counter could not be read, so the
+    /// ceiling cannot be enforced; `unwrap_or(true)` used to turn that into a
+    /// silent allow. Every answer except an explicit `Ok(true)` denies.
+    async fn check_lease_admission(&self, token: &str) -> Result<(), ProxyError> {
+        match self
+            .rate_manager
+            .check_lease_rate_limit(token, Self::LEASE_RPM_LIMIT)
+            .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ProxyError::RateLimited),
+            Err(err) => Err(ProxyError::RateLimitUnavailable(format!(
+                "lease rate limiter could not verify the budget: {err}"
+            ))),
+        }
+    }
+
+    /// Fail-closed lease accounting.
+    ///
+    /// The row written here is what the next `check_lease_rate_limit` counts.
+    /// Discarding the error (`let _ = ...`) let the budget drift upward while
+    /// every request still looked admitted, so a write failure denies now.
+    async fn record_lease_usage(&self, token: &str) -> Result<(), ProxyError> {
+        self.rate_manager
+            .track_request(&format!("lease:{}", token), 0, 200, 0.0, false)
+            .await
+            .map_err(|err| {
+                ProxyError::RateLimitUnavailable(format!(
+                    "lease usage could not be recorded: {err}"
+                ))
+            })
+    }
+
     /// Execute generic.
     pub async fn execute_generic(
         &self,
@@ -308,24 +347,15 @@ impl ProxyUseCase {
                 }
             }
 
-            // Rate-limiting by lease_token: máx 100 requests/min por lease
-            if !self
-                .rate_manager
-                .check_lease_rate_limit(token, 100)
-                .await
-                .unwrap_or(true)
-            {
-                return Err(ProxyError::RateLimited);
-            }
+            // Rate-limiting by lease_token: máx 100 requests/min por lease.
+            // Fail-closed: sin contador fiable no hay límite, así que se deniega.
+            self.check_lease_admission(token).await?;
 
             // Log de cada request proxy (audit trail)
             secrets_engine.log_proxy_use(&agent_id, token, &req.url);
 
-            // Track usage for this lease
-            let _ = self
-                .rate_manager
-                .track_request(&format!("lease:{}", token), 0, 200, 0.0, false)
-                .await;
+            // Track usage for this lease: a lost row would under-count the budget.
+            self.record_lease_usage(token).await?;
         }
 
         // Set body
@@ -574,24 +604,15 @@ impl ProxyUseCase {
                 };
             }
 
-            // Rate-limiting by lease_token: máx 100 requests/min por lease
-            if !self
-                .rate_manager
-                .check_lease_rate_limit(token, 100)
-                .await
-                .unwrap_or(true)
-            {
-                return Err(ProxyError::RateLimited);
-            }
+            // Rate-limiting by lease_token: máx 100 requests/min por lease.
+            // Fail-closed: sin contador fiable no hay límite, así que se deniega.
+            self.check_lease_admission(token).await?;
 
             // Log de cada request proxy (audit trail)
             secrets_engine.log_proxy_use(&agent_id, token, "/v1/chat/completions");
 
-            // Track usage for this lease
-            let _ = self
-                .rate_manager
-                .track_request(&format!("lease:{}", token), 0, 200, 0.0, false)
-                .await;
+            // Track usage for this lease: a lost row would under-count the budget.
+            self.record_lease_usage(token).await?;
 
             config = config.with_api_key(Some(secret));
         }
@@ -821,6 +842,7 @@ impl ProxyUseCase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codebase::connection_manager::ConnectionManager;
     use crate::coordination::KeyLendingEngine;
     use crate::domain::proxy::{GenericProxyRequest, ProxyError};
     use crate::secrets::lending::AuditLogger;
@@ -1074,5 +1096,127 @@ mod tests {
                 if message == "No configured or reachable LLM provider available"),
             "Expected an unavailable provider error, got {result:?}"
         );
+    }
+
+    /// Fail-closed regression: when the lease counter cannot be read, the
+    /// request is denied. `unwrap_or(true)` used to let it through silently.
+    #[tokio::test]
+    async fn test_lease_rate_limit_check_failure_denies_request() {
+        let project = "test_gate_lease_check_failure";
+        let rate_manager = Arc::new(RateLimitManager::new_with_project(project));
+        rate_manager.init_schema_async().await.unwrap();
+        // Break only the read side: the counter table disappears.
+        ConnectionManager::global()
+            .with_conn(project, |conn| {
+                conn.execute(
+                    "ALTER TABLE rate_limit_usage RENAME TO rate_limit_usage_off",
+                    (),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/gate")
+            .expect(0)
+            .with_status(200)
+            .create_async()
+            .await;
+
+        let proxy = ProxyUseCase::new(rate_manager, Arc::new(Mutex::new(HashMap::new())))
+            .with_loopback_egress(true);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let lease = secrets_engine
+            .lend("provider-key", Some("sk-gate-secret"), "gate-agent", 3600)
+            .await
+            .unwrap();
+
+        let req = GenericProxyRequest {
+            url: format!("{}/gate", server.url()),
+            method: "POST".to_string(),
+            headers: HashMap::new(),
+            body: None,
+            lease_token: Some(lease.token),
+            secret_injection_strategy: None,
+        };
+        let result = proxy.execute_generic(req, secrets_engine).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ProxyError::RateLimitUnavailable(msg))
+                    if msg.contains("could not verify the budget")
+            ),
+            "a limiter that cannot read the counter must deny the request, got {result:?}"
+        );
+        // Nothing reached the provider: the denial happened before the send.
+        mock.assert_async().await;
+    }
+
+    /// Fail-closed regression: if the usage row cannot be written, the request
+    /// is denied instead of being forwarded uncounted (`let _ = ...` before).
+    #[tokio::test]
+    async fn test_lease_usage_tracking_failure_denies_request() {
+        let project = "test_gate_lease_tracking_failure";
+        let rate_manager = Arc::new(RateLimitManager::new_with_project(project));
+        rate_manager.init_schema_async().await.unwrap();
+        ConnectionManager::global()
+            .with_conn(project, |conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER gate_deny_usage BEFORE INSERT ON rate_limit_usage
+                     BEGIN SELECT RAISE(ABORT, 'gate: usage write blocked'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // The read side still allows, so the denial below can only come from
+        // the tracking write.
+        assert!(
+            rate_manager
+                .check_lease_rate_limit("gate-probe", 100)
+                .await
+                .unwrap(),
+            "the check side must still allow"
+        );
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/gate")
+            .expect(0)
+            .with_status(200)
+            .create_async()
+            .await;
+
+        let proxy = ProxyUseCase::new(rate_manager, Arc::new(Mutex::new(HashMap::new())))
+            .with_loopback_egress(true);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let lease = secrets_engine
+            .lend("provider-key", Some("sk-gate-secret"), "gate-agent", 3600)
+            .await
+            .unwrap();
+
+        let req = GenericProxyRequest {
+            url: format!("{}/gate", server.url()),
+            method: "POST".to_string(),
+            headers: HashMap::new(),
+            body: None,
+            lease_token: Some(lease.token),
+            secret_injection_strategy: None,
+        };
+        let result = proxy.execute_generic(req, secrets_engine).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ProxyError::RateLimitUnavailable(msg))
+                    if msg.contains("could not be recorded")
+            ),
+            "a request whose usage cannot be recorded must be denied, got {result:?}"
+        );
+        mock.assert_async().await;
     }
 }

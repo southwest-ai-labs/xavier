@@ -23,13 +23,17 @@ async fn test_proxy_lending_zero_trust_flow() -> Result<()> {
     logger.init_schema_async().await?;
 
     let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(QmdAuditLogger::new()), None));
+    // Leased proxy requests are rate-limited fail-closed, so the usage store
+    // must exist before the first request (the server bootstrap does the same).
+    let rate_manager = Arc::new(xavier::agents::rate_limit::RateLimitManager::new());
+    rate_manager.init_schema_async().await?;
     let strict_proxy_use_case = Arc::new(ProxyUseCase::new(
-        Arc::new(xavier::agents::rate_limit::RateLimitManager::new()),
+        rate_manager.clone(),
         Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
     ));
     let proxy_use_case = Arc::new(
         ProxyUseCase::new(
-            Arc::new(xavier::agents::rate_limit::RateLimitManager::new()),
+            rate_manager,
             Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
         )
         .with_loopback_egress(true),
