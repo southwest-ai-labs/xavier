@@ -8,6 +8,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 use std::sync::RwLock;
 
@@ -31,12 +32,17 @@ impl NonceBytes {
         Self(nonce)
     }
 
-    /// Create from DEK bytes (for encrypting DEK with KEK)
-    /// Safe because each DEK is unique - nonce is derived deterministically
+    /// Derive a deterministic 96-bit nonce from a DEK via domain-separated SHA-256.
+    ///
+    /// Never copies raw DEK bytes into the plaintext nonce so the wrapped blob
+    /// does not leak key material.
     pub fn from_dek(dek: &[u8; 32]) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"XAVIER_DEK_NONCE_V1:");
+        hasher.update(dek);
+        let digest = hasher.finalize();
         let mut nonce = [0u8; NONCE_SIZE];
-        // Use first NONCE_SIZE bytes of DEK as nonce
-        nonce.copy_from_slice(&dek[..NONCE_SIZE]);
+        nonce.copy_from_slice(&digest[..NONCE_SIZE]);
         Self(nonce)
     }
 
@@ -130,7 +136,10 @@ static SESSION_KEY: LazyLock<RwLock<SessionKeyManager>> =
 
 /// Get node session key.
 pub fn get_node_session_key() -> [u8; AES_KEY_SIZE] {
-    *SESSION_KEY.read().unwrap().get_key()
+    *SESSION_KEY
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_key()
 }
 
 /// Encrypt data using the node-specific session key
@@ -351,7 +360,7 @@ mod tests {
         };
 
         let nonce = NonceBytes::from_dek(&dek);
-        assert_eq!(nonce.0, dek[..12]);
+        assert_ne!(nonce.0, dek[..12], "nonce must never leak raw DEK bytes");
 
         // Same DEK always produces same nonce
         let nonce2 = NonceBytes::from_dek(&dek);

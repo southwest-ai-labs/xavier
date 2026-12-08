@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 // use crate::cli::server::CliState;
 
+/// Upper bound on distinct client keys tracked in memory to prevent OOM under
+/// spoofed `X-Forwarded-For` floods.
+const MAX_TRACKED_KEYS: usize = 10_000;
+
 pub struct RateLimiter {
     requests: RwLock<HashMap<String, Vec<Instant>>>,
     max_requests: usize,
@@ -30,10 +34,24 @@ impl RateLimiter {
     pub async fn check(&self, ip: String) -> bool {
         let mut requests = self.requests.write().await;
         let now = Instant::now();
-        let window_start = now - self.window;
+        let window_start = now.checked_sub(self.window);
 
-        let ip_requests = requests.entry(ip).or_insert_with(Vec::new);
-        ip_requests.retain(|&time| time > window_start);
+        if requests.len() >= MAX_TRACKED_KEYS && !requests.contains_key(&ip) {
+            if let Some(cutoff) = window_start {
+                requests.retain(|_, times| {
+                    times.retain(|&time| time > cutoff);
+                    !times.is_empty()
+                });
+            }
+            if requests.len() >= MAX_TRACKED_KEYS {
+                return false;
+            }
+        }
+
+        let ip_requests = requests.entry(ip).or_default();
+        if let Some(cutoff) = window_start {
+            ip_requests.retain(|&time| time > cutoff);
+        }
 
         if ip_requests.len() >= self.max_requests {
             false

@@ -95,10 +95,24 @@ impl OrtEmbedder {
             ])
             .map_err(|e| EmbedOrtError::Ort(e.to_string()))?;
 
-        let (shape, data) = outputs["last_hidden_state"]
+        let output_tensor = outputs.get("last_hidden_state").ok_or_else(|| {
+            EmbedOrtError::Ort("missing 'last_hidden_state' output tensor".to_string())
+        })?;
+        let (shape, data) = output_tensor
             .try_extract_tensor::<f32>()
             .map_err(|e| EmbedOrtError::Ort(e.to_string()))?;
-        let hidden_size = shape[2] as usize;
+        let hidden_dim = shape.get(2).copied().ok_or_else(|| {
+            EmbedOrtError::Ort(format!(
+                "expected 3D output tensor for 'last_hidden_state', got rank {}",
+                shape.len()
+            ))
+        })?;
+        if hidden_dim <= 0 {
+            return Err(EmbedOrtError::Ort(format!(
+                "invalid hidden_size dimension: {hidden_dim}"
+            )));
+        }
+        let hidden_size = hidden_dim as usize;
 
         let pooled = pooling::mean_pooling(data, &attention_mask, seq_length, hidden_size);
         let normalized = pooling::l2_normalize(pooled);

@@ -157,6 +157,9 @@ pub fn evaluate(
     decisions: &[VoteDecision],
     quorum_permille: u32,
 ) -> RequestStatus {
+    if validators == 0 {
+        return RequestStatus::QuorumNotMet;
+    }
     let assigned = validators as u64;
     let quorum = u64::from(quorum_permille);
     let count = |wanted: VoteDecision| decisions.iter().filter(|d| **d == wanted).count() as u64;

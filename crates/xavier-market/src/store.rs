@@ -293,6 +293,12 @@ impl MarketStore {
         }
         if let Some(price) = update.price_credits {
             check_credits(price)?;
+            if price < self.config.price_floor_credits {
+                return Err(MarketError::InvalidInput(format!(
+                    "price_credits {price} is below the floor {}",
+                    self.config.price_floor_credits
+                )));
+            }
         }
 
         let mut conn = self.conn();

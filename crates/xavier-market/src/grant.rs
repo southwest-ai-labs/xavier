@@ -199,6 +199,11 @@ pub fn wrap_key_for_buyer(
 
     // ECDH shared secret
     let shared_secret = ephemeral_secret.diffie_hellman(&buyer_public);
+    if !shared_secret.was_contributory() {
+        return Err(GrantError::InvalidKey(
+            "non-contributory X25519 shared secret".to_string(),
+        ));
+    }
 
     // Key derivation using SHA-256 domain
     let mut hasher = Sha256::new();
@@ -262,6 +267,11 @@ pub fn unwrap_key_as_buyer(
     let buyer_public = X25519PublicKey::from(&buyer_secret);
 
     let shared_secret = buyer_secret.diffie_hellman(&ephemeral_public);
+    if !shared_secret.was_contributory() {
+        return Err(GrantError::InvalidKey(
+            "non-contributory X25519 shared secret".to_string(),
+        ));
+    }
 
     let mut hasher = Sha256::new();
     hasher.update(b"XAVIER_MARKET_ACCESS_GRANT_KEY_WRAP_V1:");
@@ -371,6 +381,13 @@ impl MarketStore {
             .try_into()
             .map_err(|_| MarketError::InvalidInput("signature length mismatch".to_string()))?;
         let signature = Signature::from_bytes(&sig_arr);
+
+        // Canonicalize hex fields to lowercase so SQLite uniqueness checks cannot be bypassed via case variance.
+        let buyer_pub_hex = hex::encode(&buyer_bytes);
+        let ephemeral_pubkey_hex = hex::encode(&eph_bytes);
+        let nonce_hex = hex::encode(&nonce_bytes);
+        let wrapped_key_hex = hex::encode(&wrapped_bytes);
+        let signature_hex = hex::encode(sig_arr);
 
         // Validate expiry against server time
         let created_at = now_ms();
