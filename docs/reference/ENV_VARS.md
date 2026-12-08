@@ -429,6 +429,9 @@
 | `XAVIER_SUPABASE_KEY_2` | `string` |  | Internal | ✅ |
 | `XAVIER_SUPABASE_URL` | `string` |  | Internal | ❌ |
 | `XAVIER_SUPABASE_URL_2` | `string` |  | Internal | ❌ |
+| `XAVIER_SWAL_CHAIN_ALLOW_PLAINTEXT_REMOTE` | `bool` | `false` | Allow a plaintext http:// swal-node that is not on loopback. Only for a trusted private network; unset by default. | ❌ |
+| `XAVIER_SWAL_CHAIN_RPC` | `string` |  | Base URL of the swal-node HTTP API for the sovereign DEK gate, e.g. http://127.0.0.1:8545. Unset disables the gate; set but empty or non-UTF-8 fails closed with 503. https:// is always rejected and remote plaintext needs the explicit opt-in. | ❌ |
+| `XAVIER_SWAL_CHAIN_TIMEOUT_MS` | `integer` | `5000` | Per-operation timeout in milliseconds for the swal-node access check (100-30000). The gate deadline is 3x this plus 500 ms. | ❌ |
 | `XAVIER_SWAL_DIR` | `string` |  | Internal | ❌ |
 | `XAVIER_SWAL_WORKSPACE` | `string` |  | Internal | ❌ |
 | `XAVIER_SYNC_CLEARANCE_CEILING` | `string` |  | Internal | ❌ |

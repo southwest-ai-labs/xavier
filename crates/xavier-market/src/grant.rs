@@ -81,6 +81,16 @@ impl AccessGrant {
         self.revoked_at_ms.is_none() && now_ms < self.expires_at_ms
     }
 
+    /// Returns a copy of this grant with all key material
+    /// (`wrapped_key_hex`, `ephemeral_pubkey_hex`, `nonce_hex`) stripped.
+    pub fn sanitized(&self) -> Self {
+        let mut sanitized = self.clone();
+        sanitized.wrapped_key_hex.clear();
+        sanitized.ephemeral_pubkey_hex.clear();
+        sanitized.nonce_hex.clear();
+        sanitized
+    }
+
     /// Returns a sanitized copy of this grant where key material
     /// (`wrapped_key_hex`, `ephemeral_pubkey_hex`, `nonce_hex`) is stripped (empty)
     /// if the grant is revoked or expired at `now_ms`.
@@ -88,11 +98,7 @@ impl AccessGrant {
         if self.is_active_at(now_ms) {
             self.clone()
         } else {
-            let mut sanitized = self.clone();
-            sanitized.wrapped_key_hex.clear();
-            sanitized.ephemeral_pubkey_hex.clear();
-            sanitized.nonce_hex.clear();
-            sanitized
+            self.sanitized()
         }
     }
 
@@ -760,6 +766,8 @@ mod tests {
                     title: "Encrypted dataset".to_string(),
                     license: License::CcBy40,
                     price_credits: 10,
+                    on_chain_dataset_id: None,
+                    on_chain_content_hash: None,
                 },
             )
             .unwrap();
@@ -899,6 +907,8 @@ mod tests {
                     title: "Encrypted dataset 2".to_string(),
                     license: License::CcBy40,
                     price_credits: 10,
+                    on_chain_dataset_id: None,
+                    on_chain_content_hash: None,
                 },
             )
             .unwrap();
@@ -941,7 +951,7 @@ mod tests {
     #[test]
     fn test_create_grant_input_validation() {
         let store = MarketStore::open_in_memory(MarketConfig::default()).unwrap();
-        let (seller_key, seller_actor) = test_seller();
+        let (_seller_key, seller_actor) = test_seller();
         let (_buyer_sec, _buyer_pub_bytes, buyer_pub_hex) = test_buyer();
 
         let listing = store
@@ -952,6 +962,8 @@ mod tests {
                     title: "Encrypted dataset 3".to_string(),
                     license: License::CcBy40,
                     price_credits: 10,
+                    on_chain_dataset_id: None,
+                    on_chain_content_hash: None,
                 },
             )
             .unwrap();

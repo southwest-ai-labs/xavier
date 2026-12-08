@@ -19,7 +19,7 @@ use crate::error::MarketError;
 use crate::model::{Listing, ListingUpdate, NewListing, NewReceipt, Receipt};
 
 /// Version written to `PRAGMA user_version` by this build.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE IF NOT EXISTS market_listings (
@@ -103,8 +103,16 @@ CREATE INDEX IF NOT EXISTS market_access_grants_buyer ON market_access_grants (b
 CREATE INDEX IF NOT EXISTS market_access_grants_listing ON market_access_grants (listing_id);
 ";
 
+/// MKT-09/ADR-009: listing to `swal-chain` dataset binding. Rows written before
+/// this migration read as unbound (`NULL`), which the sovereign gate treats as
+/// "cannot release a DEK".
+const SCHEMA_V5: &str = "
+ALTER TABLE market_listings ADD COLUMN on_chain_dataset_id TEXT;
+ALTER TABLE market_listings ADD COLUMN on_chain_content_hash TEXT;
+";
+
 /// Migration steps in order. Step `n` (zero-based) brings the schema to `n + 1`.
-const MIGRATIONS: [&str; 4] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
+const MIGRATIONS: [&str; 5] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
 
 const _: () = assert!(MIGRATIONS.len() as i64 == SCHEMA_VERSION);
 /// Durable marketplace store. Every write is committed before the call returns,
@@ -220,6 +228,10 @@ impl MarketStore {
         let title = non_empty("title", &new.title)?;
         self.ensure_license_enabled(new.license)?;
         check_credits(new.price_credits)?;
+        let (on_chain_dataset_id, on_chain_content_hash) = chain_binding(
+            new.on_chain_dataset_id.as_deref(),
+            new.on_chain_content_hash.as_deref(),
+        )?;
 
         if new.price_credits < self.config.price_floor_credits {
             return Err(MarketError::InvalidInput(format!(
@@ -236,10 +248,14 @@ impl MarketStore {
             price_credits: new.price_credits,
             created_at_ms: now_ms(),
             revoked_at_ms: None,
+            on_chain_dataset_id,
+            on_chain_content_hash,
         };
         self.conn().execute(
-            "INSERT INTO market_listings (id, seller_id, title, license, price_credits, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO market_listings (
+                id, seller_id, title, license, price_credits, created_at_ms,
+                on_chain_dataset_id, on_chain_content_hash
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 listing.id,
                 listing.seller_id,
@@ -247,6 +263,8 @@ impl MarketStore {
                 listing.license.as_str(),
                 listing.price_credits as i64,
                 listing.created_at_ms,
+                listing.on_chain_dataset_id,
+                listing.on_chain_content_hash,
             ],
         )?;
         Ok(listing)
@@ -332,7 +350,8 @@ impl MarketStore {
     pub fn list_listings(&self) -> Result<Vec<Listing>, MarketError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, seller_id, title, license, price_credits, created_at_ms, revoked_at_ms
+            "SELECT id, seller_id, title, license, price_credits, created_at_ms, revoked_at_ms,
+                    on_chain_dataset_id, on_chain_content_hash
              FROM market_listings ORDER BY created_at_ms, rowid",
         )?;
         let rows = stmt
@@ -467,7 +486,8 @@ impl MarketStore {
 fn query_listing(conn: &Connection, id: &str) -> Result<Option<Listing>, MarketError> {
     let row = conn
         .query_row(
-            "SELECT id, seller_id, title, license, price_credits, created_at_ms, revoked_at_ms
+            "SELECT id, seller_id, title, license, price_credits, created_at_ms, revoked_at_ms,
+                    on_chain_dataset_id, on_chain_content_hash
              FROM market_listings WHERE id = ?1",
             params![id],
             raw_listing,
@@ -497,6 +517,8 @@ struct RawListing {
     price_credits: i64,
     created_at_ms: i64,
     revoked_at_ms: Option<i64>,
+    on_chain_dataset_id: Option<String>,
+    on_chain_content_hash: Option<String>,
 }
 
 fn raw_listing(row: &Row<'_>) -> rusqlite::Result<RawListing> {
@@ -508,6 +530,8 @@ fn raw_listing(row: &Row<'_>) -> rusqlite::Result<RawListing> {
         price_credits: row.get(4)?,
         created_at_ms: row.get(5)?,
         revoked_at_ms: row.get(6)?,
+        on_chain_dataset_id: row.get(7)?,
+        on_chain_content_hash: row.get(8)?,
     })
 }
 
@@ -523,6 +547,8 @@ impl RawListing {
             price_credits: self.price_credits as u64,
             created_at_ms: self.created_at_ms,
             revoked_at_ms: self.revoked_at_ms,
+            on_chain_dataset_id: self.on_chain_dataset_id,
+            on_chain_content_hash: self.on_chain_content_hash,
         })
     }
 }
@@ -591,6 +617,39 @@ fn check_credits(price: u64) -> Result<(), MarketError> {
     Ok(())
 }
 
+/// Validates one `swal-chain` `Hash32` field (64 hex chars) and returns it in
+/// canonical lowercase. `None` and an empty string are both "not set".
+fn optional_hash32(field: &str, value: Option<&str>) -> Result<Option<String>, MarketError> {
+    let Some(raw) = value.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.len() != 64 || !lower.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(MarketError::InvalidInput(format!(
+            "{field} must be a 64-character hex value"
+        )));
+    }
+    Ok(Some(lower))
+}
+
+/// Both halves of the on-chain binding travel together, so a listing can never
+/// claim a dataset without the content hash the receipt is checked against.
+fn chain_binding(
+    dataset_id: Option<&str>,
+    content_hash: Option<&str>,
+) -> Result<(Option<String>, Option<String>), MarketError> {
+    match (
+        optional_hash32("on_chain_dataset_id", dataset_id)?,
+        optional_hash32("on_chain_content_hash", content_hash)?,
+    ) {
+        (None, None) => Ok((None, None)),
+        (Some(dataset), Some(hash)) => Ok((Some(dataset), Some(hash))),
+        _ => Err(MarketError::InvalidInput(
+            "on_chain_dataset_id and on_chain_content_hash must be set together".to_string(),
+        )),
+    }
+}
+
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -620,6 +679,8 @@ mod tests {
             title: "Weather station logs".to_string(),
             license: License::CcBy40,
             price_credits: price,
+            on_chain_dataset_id: None,
+            on_chain_content_hash: None,
         }
     }
 
@@ -915,6 +976,8 @@ mod tests {
         let legacy = store.get_listing("legacy").unwrap().unwrap();
         assert_eq!(legacy.price_credits, 7);
         assert_eq!(legacy.revoked_at_ms, None);
+        assert_eq!(legacy.on_chain_dataset_id, None);
+        assert_eq!(legacy.on_chain_content_hash, None);
         assert!(store
             .revoke_listing(&owner(), "legacy")
             .unwrap()
@@ -927,6 +990,49 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn chain_binding_requires_both_hash32_fields() {
+        let store = MarketStore::open_in_memory(MarketConfig::default()).unwrap();
+        let dataset = "A".repeat(64);
+        let hash = "b".repeat(64);
+
+        let half = NewListing {
+            on_chain_dataset_id: Some(dataset.clone()),
+            ..new_listing(1)
+        };
+        assert!(matches!(
+            store.create_listing(&owner(), half),
+            Err(MarketError::InvalidInput(_))
+        ));
+
+        let bad_hex = NewListing {
+            on_chain_dataset_id: Some("zz".repeat(32)),
+            on_chain_content_hash: Some(hash.clone()),
+            ..new_listing(1)
+        };
+        assert!(matches!(
+            store.create_listing(&owner(), bad_hex),
+            Err(MarketError::InvalidInput(_))
+        ));
+
+        let bound = NewListing {
+            on_chain_dataset_id: Some(dataset.clone()),
+            on_chain_content_hash: Some(hash.clone()),
+            ..new_listing(1)
+        };
+        let listing = store.create_listing(&owner(), bound).unwrap();
+        // Stored in canonical lowercase so the receipt comparison matches.
+        let expected_dataset = "a".repeat(64);
+        assert_eq!(
+            listing.on_chain_dataset_id.as_deref(),
+            Some(expected_dataset.as_str())
+        );
+        assert_eq!(
+            listing.on_chain_content_hash.as_deref(),
+            Some(hash.as_str())
+        );
     }
 
     #[test]

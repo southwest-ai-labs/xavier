@@ -27,9 +27,30 @@
 //! listing with a `provenance` credential, signed by the node key in
 //! `XAVIER_MARKET_V2_ISSUER_SEED` (64 hex chars). Without that variable a fresh
 //! key is generated per process. `GET /v2/marketplace/listings?q=` ranks by text.
+//!
+//! ## Sovereign DEK gate
+//!
+//! With `XAVIER_SWAL_CHAIN_RPC` pointing at a `swal-node`, every route that can
+//! return a wrapped dataset key (`POST /v2/marketplace/grants`,
+//! `GET /v2/marketplace/grants/{id}`, `GET /v2/marketplace/grants?buyer_id=`)
+//! first verifies an on-chain access receipt (see [`swal_chain_gate`]).
+//! The buyer is the ed25519 `AccountId` of the signed request, and the wrap key
+//! must be that account's Montgomery form; dataset id and content hash come from
+//! the listing, never from the request body. Missing/denied receipts are 403
+//! (the per-buyer list answers 200 with each grant sanitized instead of failing
+//! the whole call) and an unreachable or misconfigured node is 503 — no path
+//! releases a key without a positive receipt. With the variable unset the gate is off and behaviour is
+//! unchanged.
+//!
+//! Grant reads re-read the record after the node round trip, so a revoke or an
+//! expiry that lands while the receipt is being checked returns the grant
+//! sanitized instead of releasing its key. [`client`] is the reference buyer
+//! and seller client for these routes.
 
+pub mod client;
 pub mod ivn;
 pub mod listing_policy;
+mod swal_chain_gate;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
@@ -38,6 +59,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::polygon_anchor::{
     AnchorReceipt, AnchorTransport, MockAnchorTransport, DEFAULT_CHAIN_ID_AMOY,
 };
+use swal_chain_gate::{GateError, SwalChainGate};
 
 use axum::{
     body::Bytes,
@@ -209,14 +231,16 @@ where
         .merge(ivn::routes())
         .layer(Extension(store))
         .layer(Extension(Arc::new(issuer)))
+        .layer(Extension(Arc::new(SwalChainGate::from_env())))
 }
 
 type StoreExt = Extension<Arc<MarketStore>>;
 type IssuerExt = Extension<Arc<SigningKey>>;
+type GateExt = Extension<Arc<SwalChainGate>>;
 
 /// Listing create body: the listing fields plus the consent reference the
 /// privacy gate requires. The reference is checked, not stored.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CreateListingPayload {
     #[serde(flatten)]
     pub listing: NewListing,
@@ -406,10 +430,48 @@ pub struct CreateGrantPayload {
     pub expires_at_ms: i64,
     /// Hex-encoded 64-byte Ed25519 signature by the seller over the canonical grant fields.
     pub signature_hex: String,
+    /// Buyer's `swal-chain` account id: the ed25519 public key in lowercase hex.
+    /// Required when the sovereign gate is on, and then `buyer_x25519_pubkey_hex`
+    /// must be this account's Montgomery form (the cryptographic link).
+    #[serde(default)]
+    pub buyer_chain_id_hex: Option<String>,
+}
+
+/// Dataset id and content hash a listing is sold under, or a fail-closed
+/// response when the listing carries no on-chain binding.
+#[allow(clippy::result_large_err)]
+fn listing_chain_binding(listing: &xavier_market::Listing) -> Result<(&str, &str), Response> {
+    match (
+        listing.on_chain_dataset_id.as_deref(),
+        listing.on_chain_content_hash.as_deref(),
+    ) {
+        (Some(dataset), Some(hash)) => Ok((dataset, hash)),
+        _ => Err(error_status(
+            StatusCode::CONFLICT,
+            format!(
+                "listing {} has no on-chain dataset binding; refusing to release key material",
+                listing.id
+            ),
+        )),
+    }
+}
+
+fn gate_error_response(err: GateError) -> Response {
+    match err {
+        GateError::Denied(reason) => error_status(StatusCode::FORBIDDEN, reason),
+        GateError::Unavailable(reason) => error_status(StatusCode::SERVICE_UNAVAILABLE, reason),
+    }
+}
+
+/// Checks that the grant's wrap key belongs to `account_hex`. Any error in the
+/// ed25519→X25519 derivation is a refusal, never a bypass.
+fn wrap_key_bound_to_account(account_hex: &str, wrap_key_hex: &str) -> bool {
+    swal_chain_gate::wrap_key_matches_account(account_hex, wrap_key_hex).unwrap_or(false)
 }
 
 async fn create_grant_handler(
     Extension(store): StoreExt,
+    Extension(gate): GateExt,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -424,6 +486,69 @@ async fn create_grant_handler(
         Err(response) => return response,
     };
 
+    if !gate.is_disabled() {
+        let Some(chain_buyer) = payload
+            .buyer_chain_id_hex
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return error_status(
+                StatusCode::BAD_REQUEST,
+                "buyer_chain_id_hex is required while the swal-chain gate is enabled",
+            );
+        };
+        // Normalizar y validar aquí. Un id en mayúsculas llegaba hasta el
+        // verificador, que lo rechazaba con `InvalidHexId`, y eso se reportaba
+        // como 503 (nodo caído) en vez de 400.
+        let chain_buyer = chain_buyer.to_ascii_lowercase();
+        if chain_buyer.len() != 64 || !chain_buyer.chars().all(|c| c.is_ascii_hexdigit()) {
+            return error_status(
+                StatusCode::BAD_REQUEST,
+                "buyer_chain_id_hex must be 64 hexadecimal characters",
+            );
+        }
+        if !wrap_key_bound_to_account(&chain_buyer, &payload.buyer_x25519_pubkey_hex) {
+            return error_status(
+                StatusCode::FORBIDDEN,
+                "buyer_x25519_pubkey_hex is not the Montgomery form of buyer_chain_id_hex",
+            );
+        }
+        let listing = match store.get_listing(&payload.listing_id) {
+            Ok(Some(listing)) => listing,
+            Ok(None) => {
+                return error_status(
+                    StatusCode::NOT_FOUND,
+                    format!("listing {} not found", payload.listing_id),
+                )
+            }
+            Err(err) => return error_response(err),
+        };
+        // Reject non-sellers before the node call: otherwise any keypair can
+        // force a chain query and read the 403 body as a "does this account own
+        // a receipt for this dataset" oracle. The store re-checks ownership
+        // inside create_access_grant; this only shortens the path.
+        if !listing.seller_id.eq_ignore_ascii_case(actor.id()) {
+            return error_status(
+                StatusCode::FORBIDDEN,
+                "only the listing seller can issue access grants",
+            );
+        }
+        if listing.revoked_at_ms.is_some() {
+            return error_status(
+                StatusCode::CONFLICT,
+                format!("listing {} is revoked", payload.listing_id),
+            );
+        }
+        let (dataset_id, content_hash) = match listing_chain_binding(&listing) {
+            Ok(binding) => binding,
+            Err(response) => return response,
+        };
+        if let Err(err) = gate.authorize(dataset_id, &chain_buyer, content_hash).await {
+            return gate_error_response(err);
+        }
+    }
+
     match store.create_access_grant(
         &actor,
         &payload.listing_id,
@@ -435,10 +560,14 @@ async fn create_grant_handler(
         &payload.signature_hex,
     ) {
         Ok(grant) => {
-            if let Err(err) = store
-                .audit()
-                .append("grant", &serde_json::to_value(&grant).unwrap_or_default())
-            {
+            // The audit chain is public history (GET /v2/marketplace/audit has
+            // no actor signature), so it records the grant without its key
+            // material: a revoked, expired or pre-gate holder could otherwise
+            // read the wrapped key back out of the log.
+            if let Err(err) = store.audit().append(
+                "grant",
+                &serde_json::to_value(grant.sanitized()).unwrap_or_default(),
+            ) {
                 tracing::error!(error = %err, "failed to append grant to audit chain");
                 return error_status(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -453,13 +582,59 @@ async fn create_grant_handler(
 
 async fn get_grant_handler(
     Extension(store): StoreExt,
+    Extension(gate): GateExt,
     PathParam(id): PathParam<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
-    match store.get_access_grant(&id) {
-        Ok(Some(grant)) => {
-            let sanitized = grant.sanitized_if_inactive(now_ms());
-            Json(sanitized).into_response()
+    let grant = match store.get_access_grant(&id) {
+        Ok(Some(grant)) => grant,
+        Ok(None) => return error_status(StatusCode::NOT_FOUND, format!("grant {id} not found")),
+        Err(err) => return error_response(err),
+    };
+    let now = now_ms();
+    if !grant.is_active_at(now) {
+        // Revoked or expired: the sanitized record carries no key material.
+        return Json(grant.sanitized_if_inactive(now)).into_response();
+    }
+    if gate.is_disabled() {
+        return Json(grant).into_response();
+    }
+
+    let actor = match authenticate(&method, &uri, &headers, &body) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    if !wrap_key_bound_to_account(actor.id(), &grant.buyer_id) {
+        return error_status(
+            StatusCode::FORBIDDEN,
+            "grant is not bound to the requesting account",
+        );
+    }
+    let listing = match store.get_listing(&grant.listing_id) {
+        Ok(Some(listing)) => listing,
+        Ok(None) => {
+            return error_status(
+                StatusCode::NOT_FOUND,
+                format!("listing {} not found", grant.listing_id),
+            )
         }
+        Err(err) => return error_response(err),
+    };
+    let (dataset_id, content_hash) = match listing_chain_binding(&listing) {
+        Ok(binding) => binding,
+        Err(response) => return response,
+    };
+    if let Err(err) = gate.authorize(dataset_id, actor.id(), content_hash).await {
+        return gate_error_response(err);
+    }
+    // The grant was read before the node round trip. A revoke or an expiry can
+    // land while the receipt is being checked, so re-read before handing out
+    // key material: a positive receipt does not make a dead grant live.
+    match store.get_access_grant(&id) {
+        Ok(Some(fresh)) => Json(fresh.sanitized_if_inactive(now_ms())).into_response(),
         Ok(None) => error_status(StatusCode::NOT_FOUND, format!("grant {id} not found")),
         Err(err) => error_response(err),
     }
@@ -471,12 +646,9 @@ struct GrantFilterQuery {
     listing_id: Option<String>,
 }
 
-async fn list_grants_handler(
-    Extension(store): StoreExt,
-    Query(query): Query<GrantFilterQuery>,
-) -> Response {
+fn list_grants_unscoped(store: &MarketStore, query: &GrantFilterQuery) -> Response {
     let now = now_ms();
-    if let Some(buyer_id) = query.buyer_id.filter(|s| !s.trim().is_empty()) {
+    if let Some(buyer_id) = query.buyer_id.as_deref().filter(|s| !s.trim().is_empty()) {
         match store.list_grants_for_buyer(buyer_id.trim()) {
             Ok(grants) => {
                 let sanitized: Vec<_> = grants
@@ -487,7 +659,7 @@ async fn list_grants_handler(
             }
             Err(err) => error_response(err),
         }
-    } else if let Some(listing_id) = query.listing_id.filter(|s| !s.trim().is_empty()) {
+    } else if let Some(listing_id) = query.listing_id.as_deref().filter(|s| !s.trim().is_empty()) {
         match store.list_grants_for_listing(listing_id.trim()) {
             Ok(grants) => {
                 let sanitized: Vec<_> = grants
@@ -496,6 +668,127 @@ async fn list_grants_handler(
                     .collect();
                 Json(sanitized).into_response()
             }
+            Err(err) => error_response(err),
+        }
+    } else {
+        error_status(
+            StatusCode::BAD_REQUEST,
+            "either buyer_id or listing_id query parameter is required",
+        )
+    }
+}
+
+async fn list_grants_handler(
+    Extension(store): StoreExt,
+    Extension(gate): GateExt,
+    Query(query): Query<GrantFilterQuery>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if gate.is_disabled() {
+        return list_grants_unscoped(&store, &query);
+    }
+
+    let actor = match authenticate(&method, &uri, &headers, &body) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+
+    if let Some(buyer_id) = query.buyer_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        // A buyer may only list grants wrapped to their own account key.
+        if !wrap_key_bound_to_account(actor.id(), buyer_id.trim()) {
+            return error_status(
+                StatusCode::FORBIDDEN,
+                "buyer_id is not the requesting account's key-wrap key",
+            );
+        }
+        let grants = match store.list_grants_for_buyer(buyer_id.trim()) {
+            Ok(grants) => grants,
+            Err(err) => return error_response(err),
+        };
+        let now = now_ms();
+        let mut checks: std::collections::HashMap<(String, String), Result<(), GateError>> =
+            std::collections::HashMap::new();
+        let mut out = Vec::with_capacity(grants.len());
+        for grant in grants {
+            if !grant.is_active_at(now) {
+                out.push(grant.sanitized_if_inactive(now));
+                continue;
+            }
+            let listing = match store.get_listing(&grant.listing_id) {
+                Ok(Some(listing)) => listing,
+                Ok(None) => {
+                    out.push(grant.sanitized());
+                    continue;
+                }
+                Err(err) => return error_response(err),
+            };
+            let (dataset_id, content_hash) = match listing_chain_binding(&listing) {
+                Ok((dataset, hash)) => (dataset.to_string(), hash.to_string()),
+                // Unbound listing: withhold the key instead of releasing it.
+                Err(_) => {
+                    out.push(grant.sanitized());
+                    continue;
+                }
+            };
+            let cache_key = (dataset_id.clone(), content_hash.clone());
+            if !checks.contains_key(&cache_key) {
+                if checks.len() >= swal_chain_gate::MAX_VERIFICATIONS_PER_REQUEST {
+                    out.push(grant.sanitized());
+                    continue;
+                }
+                let result = gate.authorize(&dataset_id, actor.id(), &content_hash).await;
+                checks.insert(cache_key.clone(), result);
+            }
+            match checks.get(&cache_key) {
+                Some(Ok(())) => {
+                    // Same race as the single-grant read: the batch authorize
+                    // awaited the node, so a revoke/expiry may have landed.
+                    match store.get_access_grant(&grant.id) {
+                        Ok(Some(fresh)) => out.push(fresh.sanitized_if_inactive(now_ms())),
+                        Ok(None) => out.push(grant.sanitized()),
+                        Err(err) => return error_response(err),
+                    }
+                }
+                Some(Err(GateError::Denied(_))) => out.push(grant.sanitized()),
+                Some(Err(GateError::Unavailable(reason))) => {
+                    return error_status(StatusCode::SERVICE_UNAVAILABLE, reason.clone());
+                }
+                None => out.push(grant.sanitized()),
+            }
+        }
+        return Json(out).into_response();
+    }
+
+    if let Some(listing_id) = query.listing_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let listing = match store.get_listing(listing_id.trim()) {
+            Ok(Some(listing)) => listing,
+            Ok(None) => {
+                return error_status(
+                    StatusCode::NOT_FOUND,
+                    format!("listing {listing_id} not found"),
+                )
+            }
+            Err(err) => return error_response(err),
+        };
+        if listing.seller_id != actor.id() {
+            return error_status(
+                StatusCode::FORBIDDEN,
+                "only the listing seller may list its grants",
+            );
+        }
+        match store.list_grants_for_listing(listing_id.trim()) {
+            // The seller cannot prove every buyer's chain account, so this view
+            // never returns wrapped key material while the gate is on.
+            Ok(grants) => Json(
+                grants
+                    .into_iter()
+                    .map(|g| g.sanitized())
+                    .collect::<Vec<_>>(),
+            )
+            .into_response(),
             Err(err) => error_response(err),
         }
     } else {
@@ -619,9 +912,43 @@ async fn get_consent_handler(Query(query): Query<ConsentQuery>) -> Response {
     }
 }
 
+/// Strips grant key material from an audit record before it leaves the process.
+///
+/// New rows are already written sanitized; rows created before that rule (and
+/// any future caller that appends a grant by mistake) still carry the wrapped
+/// key, so the fields are cleared on read. The stored JSON is left untouched on
+/// purpose: [`xavier_market::AuditChain::verify`] hashes the stored bytes.
+fn redact_audit_record(mut record: xavier_market::AuditRecord) -> xavier_market::AuditRecord {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&record.entry_json) else {
+        return record;
+    };
+    if value.get("kind").and_then(serde_json::Value::as_str) != Some("grant") {
+        return record;
+    }
+    let Some(entry) = value
+        .get_mut("entry")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return record;
+    };
+    for field in ["wrapped_key_hex", "ephemeral_pubkey_hex", "nonce_hex"] {
+        if let Some(slot) = entry.get_mut(field) {
+            *slot = serde_json::Value::String(String::new());
+        }
+    }
+    record.entry_json = value.to_string();
+    record
+}
+
 async fn list_audit_handler(Extension(store): StoreExt) -> Response {
     match store.audit().records() {
-        Ok(records) => Json(records).into_response(),
+        Ok(records) => Json(
+            records
+                .into_iter()
+                .map(redact_audit_record)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
         Err(err) => error_status(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to fetch audit records: {err}"),
@@ -1122,6 +1449,9 @@ mod tests {
                 "XAVIER_MARKET_IVN_QUORUM_RATIO",
                 "XAVIER_MARKET_IVN_VALIDATORS_PER_REQUEST",
                 ISSUER_SEED_ENV,
+                swal_chain_gate::RPC_ENV,
+                swal_chain_gate::TIMEOUT_ENV,
+                swal_chain_gate::ALLOW_PLAINTEXT_REMOTE_ENV,
             ];
             let saved = names
                 .iter()
@@ -1152,6 +1482,9 @@ mod tests {
             }
         }
     }
+
+    mod client_pilot_tests;
+    mod swal_chain_gate_tests;
 
     /// The publisher who owns the listings in these tests.
     fn owner() -> Signer {

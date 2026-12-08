@@ -118,6 +118,15 @@ impl Signer {
             signature_hex: hex::encode(self.key.sign(&message).to_bytes()),
         }
     }
+
+    /// Signs already domain-separated bytes with the same key, returning hex.
+    ///
+    /// Only for protocol messages that carry their own domain tag (e.g.
+    /// [`crate::grant::grant_signing_bytes`]); request signatures must go
+    /// through [`Signer::sign`] so the method, path and body stay covered.
+    pub fn sign_message_hex(&self, message: &[u8]) -> String {
+        hex::encode(self.key.sign(message).to_bytes())
+    }
 }
 
 fn decode_fixed<const N: usize>(what: &str, value: &str) -> Result<[u8; N], MarketError> {
@@ -243,5 +252,21 @@ mod tests {
         headers.public_key_hex = headers.public_key_hex.to_uppercase();
         let actor = verify_with(&headers, "POST", PATH, b"", NOW).unwrap();
         assert_eq!(actor.id(), key.public_key_hex());
+    }
+
+    #[test]
+    fn raw_message_signatures_only_verify_over_the_same_bytes() {
+        let key = signer(4);
+        let message = b"xavier-market:access-grant:v1\nlisting\nbuyer";
+        let signature = key.sign_message_hex(message);
+
+        let verifying = VerifyingKey::from_bytes(&key.key.verifying_key().to_bytes()).unwrap();
+        let sig: [u8; 64] = hex::decode(&signature).unwrap().try_into().unwrap();
+        assert!(verifying
+            .verify_strict(message, &Signature::from_bytes(&sig))
+            .is_ok());
+        assert!(verifying
+            .verify_strict(b"another message", &Signature::from_bytes(&sig))
+            .is_err());
     }
 }

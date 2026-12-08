@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- **Sovereign DEK gate for `market-v2`** (`XAVIER_SWAL_CHAIN_RPC`): grant creation and both grant-read routes verify a `swal-chain` access receipt before returning a wrapped dataset key. The buyer is the signed request's ed25519 `AccountId` and the wrap key must be its Montgomery form; dataset id and content hash come from the listing (`on_chain_dataset_id`, `on_chain_content_hash`). Missing receipt → 403, node down/invalid config → 503, no key without a positive receipt. Off when the variable is unset. See ADR-053.
+- **`market_v2::client` — the missing grants client for the local pilot.** `MarketClient` signs every call with the caller's ed25519 account, `BuyerIdentity` derives the X25519 wrap key from that account (Montgomery link), `publish_pack_listing` derives the on-chain binding from the pack bytes, and `verify_and_open_pack` recomputes the content hash over the downloaded bytes before parsing the pack. Plaintext `http://` stays on loopback; `https://` uses rustls. End-to-end pilot test: publish → receipt → grant → signed read → unwrap → verified pack → local decrypt, with a loopback `swal-node` stub and no funds.
+- `Signer::sign_message_hex` in `xavier-market` for protocol messages that carry their own domain tag (the access-grant bytes).
+
+### Fixed
+- **Revoked or expired grants no longer release a key after a slow chain check.** The grant read re-reads the record from the store after the node round trip, so a revoke or expiry that lands during the `await` returns the sanitized grant. Covered by three regression tests (single read, buyer list, expiry) that fail without the re-read.
+
+### Removed
+- `xavier-market` `settlement` module (unused Amoy settlement/escrow planning); `market.settlement=on_chain` and `market.anchor_mode=live_amoy` are still rejected at startup.
+
 ## [0.2.25] — 2026-12-06
 
 ### Added
