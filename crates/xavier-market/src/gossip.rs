@@ -102,6 +102,8 @@ mod tests {
             price_credits: price,
             created_at_ms: time,
             revoked_at_ms: None,
+            on_chain_dataset_id: None,
+            on_chain_content_hash: None,
         }
     }
 
@@ -113,8 +115,8 @@ mod tests {
         let l1 = test_listing("l1", 10, 100);
         let l2 = test_listing("l2", 20, 200);
 
-        a.add_listings(&[l1.clone()]);
-        b.add_listings(&[l2.clone()]);
+        a.add_listings(std::slice::from_ref(&l1));
+        b.add_listings(std::slice::from_ref(&l2));
 
         exchange(&mut a, &mut b);
 
@@ -138,7 +140,7 @@ mod tests {
         let mut b = OfferBook::new();
 
         let l1 = test_listing("l1", 10, 100);
-        a.add_listings(&[l1.clone()]);
+        a.add_listings(std::slice::from_ref(&l1));
 
         exchange(&mut a, &mut b);
         let changes_a = a.merge(b.offers());
