@@ -106,6 +106,113 @@ impl RateLimiter {
     }
 }
 
+/// Thread-safe per-IP sliding-window counter.
+///
+/// Unlike [`TokenBucket`], the allowance is a log of request timestamps: a client
+/// may make at most `limit` requests in any `window` span, so a burst at the end
+/// of one window plus a burst at the start of the next cannot hand out twice the
+/// configured rate. The log is bounded: expired queues are pruned once the map
+/// grows past `prune_at`, and past `max_keys` an unknown client is refused, so an
+/// attacker cycling addresses cannot grow the map without limit.
+pub struct SlidingWindowLimiter {
+    limit: u32,
+    window: Duration,
+    max_keys: usize,
+    prune_at: usize,
+    seen: Mutex<std::collections::HashMap<String, std::collections::VecDeque<Instant>>>,
+}
+
+/// Most clients tracked by one [`SlidingWindowLimiter`] at once.
+const SLIDING_WINDOW_MAX_KEYS: usize = 100_000;
+/// Above this size, expired windows are pruned on each new client.
+const SLIDING_WINDOW_PRUNE_AT: usize = 10_000;
+
+impl SlidingWindowLimiter {
+    /// Create a limiter that allows `limit` requests per `window` per key.
+    pub fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit,
+            window,
+            max_keys: SLIDING_WINDOW_MAX_KEYS,
+            prune_at: SLIDING_WINDOW_PRUNE_AT,
+            seen: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// [`SlidingWindowLimiter::new`] with explicit bounds, so the eviction path
+    /// can be tested without a hundred thousand clients.
+    #[cfg(test)]
+    pub fn with_limits(limit: u32, window: Duration, max_keys: usize, prune_at: usize) -> Self {
+        Self {
+            limit,
+            window,
+            max_keys,
+            prune_at,
+            seen: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Drop timestamps that already left the window.
+    fn expire(queue: &mut std::collections::VecDeque<Instant>, now: Instant, window: Duration) {
+        while let Some(front) = queue.front() {
+            if now.duration_since(*front) >= window {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Try to consume one request for `key`.
+    /// Returns `(true, Duration::ZERO)` if allowed, or `(false, retry_after)`.
+    pub fn try_consume(&self, key: &str, now: Instant) -> (bool, Duration) {
+        let mut seen = self.seen.lock();
+        if !seen.contains_key(key) {
+            if seen.len() >= self.prune_at {
+                let window = self.window;
+                seen.retain(|_, queue| {
+                    Self::expire(queue, now, window);
+                    !queue.is_empty()
+                });
+            }
+            if seen.len() >= self.max_keys {
+                return (false, self.window);
+            }
+        }
+        let window = self.window;
+        let queue = seen.entry(key.to_string()).or_default();
+        Self::expire(queue, now, window);
+        let used = u32::try_from(queue.len()).unwrap_or(u32::MAX);
+        if used < self.limit {
+            queue.push_back(now);
+            (true, Duration::ZERO)
+        } else {
+            let retry_after = queue
+                .front()
+                .map(|oldest| (*oldest + window).saturating_duration_since(now))
+                .unwrap_or(window);
+            (false, retry_after)
+        }
+    }
+
+    /// Requests counted for `key` inside the current window.
+    pub fn hits(&self, key: &str, now: Instant) -> usize {
+        let mut seen = self.seen.lock();
+        match seen.get_mut(key) {
+            Some(queue) => {
+                Self::expire(queue, now, self.window);
+                queue.len()
+            }
+            None => 0,
+        }
+    }
+
+    /// Clients currently tracked.
+    pub fn tracked_keys(&self) -> usize {
+        self.seen.lock().len()
+    }
+}
+
 /// Thread-safe per-IP rate limiter using token bucket strategy.
 pub struct IpRateLimiter {
     capacity: f64,
@@ -276,23 +383,28 @@ pub fn memory_write_caller_key(
     }
 }
 
-static GLOBAL_IP_RATE_LIMITER: std::sync::LazyLock<IpRateLimiter> =
-    std::sync::LazyLock::new(|| IpRateLimiter::new(100.0, 1.0));
-
-/// Cubo de tasa ESPECIFICO de `/auth/*`, mas estricto que el general.
+/// Sliding-window limiter for every route that is not `/auth/*`.
 ///
-/// El general tiene capacidad 100 y recarga 1/s: medido en vivo, 60 intentos de login seguidos no
-/// llegaban a agotarlo y no aparecia ni un 429, con lo que la puerta de la fuerza bruta quedaba
-/// abierta. Aqui se usa XAVIER_AUTH_RATE_LIMIT (defecto 20 por minuto): capacidad = ese numero y
-/// recarga = numero/60 por segundo, es decir el mismo tope repartido en la ventana de un minuto.
-static AUTH_IP_RATE_LIMITER: std::sync::LazyLock<IpRateLimiter> = std::sync::LazyLock::new(|| {
-    let rpm = std::env::var("XAVIER_AUTH_RATE_LIMIT")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|v: &f64| *v > 0.0)
-        .unwrap_or(20.0);
-    IpRateLimiter::new(rpm, rpm / 60.0)
-});
+/// 100 requests per 60 s per client, the same budget the previous token bucket
+/// advertised, but counted as a real sliding window so two bursts cannot add up.
+static GLOBAL_HTTP_WINDOW: std::sync::LazyLock<SlidingWindowLimiter> =
+    std::sync::LazyLock::new(|| SlidingWindowLimiter::new(100, Duration::from_secs(60)));
+
+/// Sliding-window limiter ESPECIFICO de `/auth/*`, mas estricto que el general.
+///
+/// El general permite 100 por minuto: medido en vivo, 60 intentos de login seguidos no llegaban a
+/// agotarlo y no aparecia ni un 429, con lo que la puerta de la fuerza bruta quedaba abierta. Aqui
+/// se usa XAVIER_AUTH_RATE_LIMIT (defecto 20 por minuto): como mucho ese numero de intentos en
+/// cualquier ventana de 60 s.
+static AUTH_HTTP_WINDOW: std::sync::LazyLock<SlidingWindowLimiter> =
+    std::sync::LazyLock::new(|| {
+        let rpm = std::env::var("XAVIER_AUTH_RATE_LIMIT")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|v: &u32| *v > 0)
+            .unwrap_or(20);
+        SlidingWindowLimiter::new(rpm, Duration::from_secs(60))
+    });
 
 /// Whether `peer_ip` is listed in `XAVIER_TRUSTED_PROXIES`.
 pub fn is_trusted_proxy(peer_ip: std::net::IpAddr) -> bool {
@@ -306,8 +418,14 @@ pub fn is_trusted_proxy(peer_ip: std::net::IpAddr) -> bool {
 
 /// Axum rate-limiting middleware mounted by default on API routes.
 ///
-/// Throttles requests per IP (100 capacity, 60 req/min refill rate).
-/// Returns HTTP status 429 Too Many Requests with Retry-After header when exceeded.
+/// Throttles requests per IP with in-memory sliding-window counters: 100 requests
+/// per 60 s for regular routes and `XAVIER_AUTH_RATE_LIMIT` (default 20) per 60 s
+/// for `/auth/*`. Returns HTTP status 429 Too Many Requests with a Retry-After
+/// header when exceeded.
+///
+/// Each decision is also counted in memory by
+/// [`crate::observability::usage_counters`], which persists at most one
+/// aggregated row per provider per minute instead of one row per request.
 pub async fn rate_limit_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -383,13 +501,23 @@ pub async fn rate_limit_middleware(
             .unwrap_or_else(|| "127.0.0.1".to_string())
     };
 
-    // /auth/* va contra el cubo estricto; el resto contra el general.
-    let limiter = if req.uri().path().starts_with("/auth/") {
-        &AUTH_IP_RATE_LIMITER
+    // /auth/* va contra la ventana estricta; el resto contra la general.
+    let (usage_provider, limiter) = if req.uri().path().starts_with("/auth/") {
+        (
+            crate::observability::usage_counters::HTTP_AUTH_USAGE_PROVIDER,
+            &*AUTH_HTTP_WINDOW,
+        )
     } else {
-        &GLOBAL_IP_RATE_LIMITER
+        (
+            crate::observability::usage_counters::HTTP_API_USAGE_PROVIDER,
+            &*GLOBAL_HTTP_WINDOW,
+        )
     };
-    let (allowed, retry_after) = limiter.try_consume(&client_ip, 1.0);
+    let (allowed, retry_after) = limiter.try_consume(&client_ip, Instant::now());
+    // Count the decision in memory (allowed and rejected alike) so the usage
+    // table gets one aggregated row per minute instead of one row per request.
+    // Recording also arms the flush/retention loop.
+    crate::observability::usage_counters::record_request_usage(usage_provider, 0, !allowed);
     if !allowed {
         let retry_secs = retry_after.as_secs().max(1);
         let mut response = (
@@ -433,6 +561,120 @@ mod tests {
         assert!(limiter.check("caller-b").is_ok());
         assert!(limiter.check("caller-b").is_ok());
         assert!(limiter.check("caller-b").is_err());
+    }
+
+    #[test]
+    fn test_sliding_window_limiter_allows_limit_and_recovers_after_the_window() {
+        let limiter = SlidingWindowLimiter::new(3, Duration::from_secs(60));
+        let start = Instant::now();
+        for _ in 0..3 {
+            assert!(limiter.try_consume("client", start).0);
+        }
+        let (allowed, retry_after) = limiter.try_consume("client", start);
+        assert!(!allowed, "the fourth request in the window is refused");
+        assert!(retry_after > Duration::ZERO && retry_after <= Duration::from_secs(60));
+        assert_eq!(limiter.hits("client", start), 3);
+
+        // A different client has its own budget.
+        assert!(limiter.try_consume("other", start).0);
+
+        // Once the window passes, the same client is allowed again.
+        assert!(
+            limiter
+                .try_consume("client", start + Duration::from_secs(61))
+                .0
+        );
+        assert_eq!(limiter.hits("client", start + Duration::from_secs(61)), 1);
+    }
+
+    #[test]
+    fn test_sliding_window_limiter_is_bounded() {
+        // max_keys == 2: a third distinct client is refused, never stored.
+        let limiter = SlidingWindowLimiter::with_limits(5, Duration::from_secs(60), 2, 2);
+        let now = Instant::now();
+        assert!(limiter.try_consume("a", now).0);
+        assert!(limiter.try_consume("b", now).0);
+        assert!(
+            !limiter.try_consume("c", now).0,
+            "a new client past the cap is refused instead of growing the map"
+        );
+        assert_eq!(limiter.tracked_keys(), 2);
+
+        // Once the tracked windows expire, a new client is admitted again.
+        let later = now + Duration::from_secs(61);
+        assert!(limiter.try_consume("c", later).0);
+    }
+
+    /// 1000 requests through the real middleware are counted in memory and the
+    /// aggregated flush keeps at most one row per provider per minute.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_middleware_1000_requests_aggregate_into_few_rows() {
+        use crate::observability::usage_counters;
+
+        let app = Router::new()
+            .route("/v1/aggregate", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(rate_limit_middleware));
+
+        let provider = usage_counters::HTTP_API_USAGE_PROVIDER;
+        let before = usage_counters::minute_usage().total(provider).requests;
+        let ip = format!("10.66.77.{}", ulid::Ulid::new());
+        for _ in 0..1_000 {
+            let req = Request::builder()
+                .uri("/v1/aggregate")
+                .header("x-forwarded-for", &ip)
+                .body(Body::empty())
+                .unwrap();
+            let _ = app.clone().oneshot(req).await.unwrap();
+        }
+        let after = usage_counters::minute_usage().total(provider).requests;
+        assert!(
+            after - before >= 1_000,
+            "every request must be counted in memory, allowed or not (delta {})",
+            after - before
+        );
+
+        // Flush everything that is complete by two minutes from now into a
+        // temporary database and check the row invariants.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn =
+            rusqlite::Connection::open(dir.path().join("rate-limit-usage.db")).expect("temp db");
+        let minute = usage_counters::epoch_minute(std::time::SystemTime::now()) + 2;
+        let flush_at = std::time::UNIX_EPOCH
+            + Duration::from_secs(u64::try_from(minute).expect("non-negative minute") * 60);
+        usage_counters::flush_usage(
+            &conn,
+            &usage_counters::minute_usage(),
+            flush_at,
+            usage_counters::DEFAULT_USAGE_RETENTION_DAYS,
+            true,
+        )
+        .expect("aggregated flush");
+
+        let duplicated_minutes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM (
+                     SELECT minute_epoch FROM rate_limit_usage_minute
+                     WHERE provider = ?1 GROUP BY minute_epoch HAVING COUNT(*) > 1
+                 )",
+                [provider],
+                |row| row.get(0),
+            )
+            .expect("duplicate check");
+        assert_eq!(duplicated_minutes, 0, "one row per provider per minute");
+
+        let requests: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(requests), 0) FROM rate_limit_usage_minute
+                 WHERE provider = ?1",
+                [provider],
+                |row| row.get(0),
+            )
+            .expect("sum requests");
+        assert!(
+            requests >= 1_000,
+            "the 1000 counted requests must reach the database, got {requests}"
+        );
     }
 
     #[test]

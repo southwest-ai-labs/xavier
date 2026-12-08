@@ -115,6 +115,12 @@
 |----------|------|---------|-------------|--------|
 | `XAVIER_DESKTOP_NOTIFY` | `bool` | `false` | Enable native desktop notifications via notify-send on Linux | ❌ |
 
+## Observability
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `XAVIER_RATE_LIMIT_RETENTION_DAYS` | `integer` | `7` | Days of aggregated per-minute rate-limit usage rows kept in the metrics database (0 keeps them forever) | ❌ |
+
 ## Retrieval
 
 | Variable | Type | Default | Description | Secret |

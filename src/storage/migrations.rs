@@ -17,6 +17,8 @@
 //! - **v5** — session token table recreation (with `id` PK) and recovery/auth
 //!   tables (`users`, `backup_codes`).
 //! - **v6** — skill usage telemetry events (`skill_usage_events`).
+//! - **v7** — aggregated rate-limit usage rows (`rate_limit_usage_minute`) and
+//!   the index their retention sweep needs.
 //!
 //! Legacy databases that predate this system (tables present, no
 //! `schema_migrations`) are detected and backfilled to the latest version by
@@ -33,7 +35,7 @@ use crate::storage::{table_has_column, LegacyMigration, Migration, MigrationRunn
 // Struct-based baseline migrations (v1–v6).
 // ---------------------------------------------------------------------------
 
-/// All baseline migrations v1–v6, in version order.
+/// All baseline migrations v1–v7, in version order.
 ///
 /// Use with [`MigrationRunner::new`] (or `MigrationRunner::run` directly on a
 /// fresh connection).
@@ -45,6 +47,7 @@ pub fn baseline_migrations() -> Vec<Migration> {
         Migration::new(4, "graph_timeline_utils", V4_UP),
         Migration::new(5, "sessions_and_recovery", V5_UP),
         Migration::new(6, "skill_usage_events", V6_UP),
+        Migration::new(7, "rate_limit_usage_retention", RATE_LIMIT_USAGE_MINUTE_DDL),
     ]
 }
 
@@ -415,7 +418,34 @@ pub fn ensure_skill_usage_events_schema(conn: &Connection) -> rusqlite::Result<(
 }
 
 // ===========================================================================
-// v7 — Embedding model metadata tracking.
+// v7 — Aggregated rate-limit usage rows (issue #4148).
+//
+// One row per provider per minute instead of one row per request, plus the
+// `minute_epoch` index the retention sweep needs. The primary key leads with
+// `provider`, so it cannot serve `WHERE minute_epoch < ?` on its own: without
+// this index the hourly sweep is a full scan of the whole table.
+//
+// This is the struct-based baseline numbering. The legacy trait-based migrations
+// below keep their own, already-published version numbers.
+// ===========================================================================
+pub const RATE_LIMIT_USAGE_MINUTE_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS rate_limit_usage_minute (
+    provider TEXT NOT NULL,
+    minute_epoch INTEGER NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, minute_epoch)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_usage_minute_retention
+    ON rate_limit_usage_minute (minute_epoch);
+"#;
+
+// ===========================================================================
+// Legacy trait numbering v7 — Embedding model metadata tracking.
+//
+// This is `MigrationV7EmbeddingModelMeta` below; it is NOT the baseline v7
+// (that one is the aggregated usage rows above).
 // ===========================================================================
 const V7_UP: &str = r#"
 CREATE TABLE IF NOT EXISTS embedding_model_meta (
@@ -846,7 +876,7 @@ mod tests {
     fn fresh_db_migrates_to_latest_version() {
         let conn = mem_conn();
         run(&conn).expect("baseline migration failed");
-        assert_version(&conn, 6);
+        assert_version(&conn, 7);
         // The latest migration should have created the recovery tables.
         let users: i64 = conn
             .query_row(
@@ -873,8 +903,8 @@ mod tests {
             .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(
-            recorded, 6,
-            "exactly 6 migration rows after idempotent re-run"
+            recorded, 7,
+            "exactly 7 migration rows after idempotent re-run"
         );
     }
 
@@ -937,7 +967,7 @@ mod tests {
             .collect();
         assert_eq!(
             versions,
-            vec![1, 2, 3, 4, 5, 6],
+            vec![1, 2, 3, 4, 5, 6, 7],
             "applied in ascending order"
         );
     }
@@ -965,7 +995,7 @@ mod tests {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         for (v, name) in &rows {
             assert_eq!(
                 name, "legacy-backfill",
@@ -973,7 +1003,7 @@ mod tests {
                 v
             );
         }
-        assert_version(&conn, 6);
+        assert_version(&conn, 7);
 
         // Re-running must be a no-op (now that the bookkeeping table exists,
         // the DB is no longer "legacy").
@@ -982,7 +1012,7 @@ mod tests {
             .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(
-            recorded, 6,
+            recorded, 7,
             "no duplicate rows after re-run on backfilled db"
         );
     }
@@ -999,7 +1029,7 @@ mod tests {
                 version INTEGER PRIMARY KEY,
                 applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
-            INSERT INTO schema_migrations (version) VALUES (1),(2),(3),(4),(5),(6);",
+            INSERT INTO schema_migrations (version) VALUES (1),(2),(3),(4),(5),(6),(7);",
         )
         .expect("seed old schema_migrations");
 
@@ -1016,7 +1046,7 @@ mod tests {
             has_name, 1,
             "name column must exist after ensure_migration_table"
         );
-        assert_version(&conn, 6);
+        assert_version(&conn, 7);
     }
 
     #[test]
@@ -1082,8 +1112,9 @@ mod tests {
             (4, "graph_timeline_utils"),
             (5, "sessions_and_recovery"),
             (6, "skill_usage_events"),
+            (7, "rate_limit_usage_retention"),
         ];
-        assert_eq!(rows.len(), expected.len(), "6 rows recorded");
+        assert_eq!(rows.len(), expected.len(), "7 rows recorded");
         for ((v, name, ts), (ev, ename)) in rows.iter().zip(expected.iter()) {
             assert_eq!(v, ev, "version mismatch");
             assert_eq!(name, ename, "name mismatch for v{}", v);
@@ -1145,7 +1176,7 @@ mod tests {
     fn v6_skill_usage_events_round_trip() {
         let conn = mem_conn();
         run(&conn).expect("baseline migration failed");
-        assert_version(&conn, 6);
+        assert_version(&conn, 7);
 
         let columns: String = conn
             .query_row(
@@ -1206,6 +1237,46 @@ mod tests {
         );
     }
 
+    /// v7: the aggregated usage table and the index its retention sweep needs.
+    #[test]
+    fn v7_rate_limit_usage_retention_schema() {
+        let conn = mem_conn();
+        run(&conn).expect("baseline migration failed");
+        assert_version(&conn, 7);
+        assert!(
+            table_exists(&conn, "rate_limit_usage_minute").unwrap(),
+            "v7 must create the aggregated usage table"
+        );
+        let index: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type='index' AND name='idx_rate_limit_usage_minute_retention'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1, "v7 must create the retention index");
+
+        // Seed rows so the planner has a real table to plan against, then check
+        // that the retention sweep reaches rows through the index.
+        conn.execute_batch(
+            "INSERT INTO rate_limit_usage_minute (provider, minute_epoch, requests)
+             VALUES ('p0', 10, 1), ('p1', 11, 1), ('p2', 12, 1), ('p3', 13, 1)",
+        )
+        .unwrap();
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN DELETE FROM rate_limit_usage_minute WHERE minute_epoch < 0",
+                [],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("idx_rate_limit_usage_minute_retention"),
+            "retention query must use the index, plan was: {plan}"
+        );
+    }
+
     /// A legacy database is backfilled to v6 without executing the v6 DDL, so
     /// the telemetry writer repairs it through the shared helper. The repair is
     /// idempotent and never adds a bookkeeping row.
@@ -1214,7 +1285,7 @@ mod tests {
         let conn = mem_conn();
         conn.execute_batch(V1_UP).expect("seed legacy tables");
         run(&conn).expect("legacy backfill");
-        assert_version(&conn, 6);
+        assert_version(&conn, 7);
         assert!(
             !table_exists(&conn, "skill_usage_events").unwrap(),
             "legacy backfill records v6 without running its DDL"
@@ -1238,6 +1309,6 @@ mod tests {
         let recorded: i64 = conn
             .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(recorded, 6, "the repair must not add a migration row");
+        assert_eq!(recorded, 7, "the repair must not add a migration row");
     }
 }

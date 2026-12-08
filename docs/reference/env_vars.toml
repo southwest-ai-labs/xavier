@@ -2129,6 +2129,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_RATE_LIMIT_RETENTION_DAYS"
+type = "integer"
+default = "7"
+description = "Days of aggregated per-minute rate-limit usage rows kept in the metrics database (0 keeps them forever)"
+category = "Observability"
+secret = false
+
+[[variables]]
 name = "XAVIER_RECORD_KEY"
 type = "string"
 default = ""
