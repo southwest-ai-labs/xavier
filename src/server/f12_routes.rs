@@ -161,7 +161,19 @@ impl IntoResponse for RegistryUnavailable {
 struct LoadFailure {
     error: RegistryUnavailable,
     stamp: Option<FileStamp>,
+    failed_at: std::time::Instant,
 }
+
+/// How long a cached failure is trusted even when the file stamp did not move.
+/// Some failures never touch the file (a missing file that cannot be created
+/// because the disk is full, or a permission error fixed with `chmod`, which
+/// only changes ctime), so a pure stamp comparison would keep answering 503
+/// until the process restarts.
+#[cfg(not(test))]
+const LOAD_FAILURE_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// Same policy, short enough to assert in a test.
+#[cfg(test)]
+const LOAD_FAILURE_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Cheap file identity: length plus modification time.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,7 +204,8 @@ fn load_state<T>(
 ) -> Result<T, RegistryUnavailable> {
     let stamp = FileStamp::of(path);
     if let Some(failure) = failures.get(registry) {
-        if failure.stamp == stamp {
+        let retry_due = failure.failed_at.elapsed() >= LOAD_FAILURE_RETRY_AFTER;
+        if failure.stamp == stamp && !retry_due {
             return Err(failure.error.clone());
         }
     }
@@ -204,12 +217,15 @@ fn load_state<T>(
             Ok(state)
         }
         Err(e) => {
-            let error = RegistryUnavailable::new(registry, path, e);
+            // `{e:#}` keeps the anyhow chain: the outer message alone drops the
+            // parse position that makes a corrupt file diagnosable.
+            let error = RegistryUnavailable::new(registry, path, format!("{e:#}"));
             failures.insert(
                 registry,
                 LoadFailure {
                     error: error.clone(),
                     stamp,
+                    failed_at: std::time::Instant::now(),
                 },
             );
             Err(error)
@@ -3599,5 +3615,47 @@ mod tests {
         set_mtime(&path, stamp + std::time::Duration::from_secs(1));
         let resp = get_uri(&app, "/v1/f12/networks").await;
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod load_failure_cache_tests {
+    use super::{load_state, LOAD_FAILURE_RETRY_AFTER};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_cached_failure_is_retried_after_the_window_even_without_a_stamp_change() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("registry.json");
+        std::fs::write(&path, b"not json").expect("write");
+
+        let mut failures = HashMap::new();
+        let fail = |_p: &std::path::Path| -> anyhow::Result<u32> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Err(anyhow::anyhow!("corrupt"))
+        };
+
+        assert!(load_state(&mut failures, "test registry", &path, fail).is_err());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+
+        // Same stamp, inside the window: served from the cache, no new read.
+        assert!(load_state(&mut failures, "test registry", &path, fail).is_err());
+        assert_eq!(
+            CALLS.load(Ordering::SeqCst),
+            1,
+            "cached failure must not re-read"
+        );
+
+        // Same stamp, after the window: retried, so a fix that does not touch
+        // the file (permissions, disk full) recovers without a restart.
+        std::thread::sleep(LOAD_FAILURE_RETRY_AFTER + std::time::Duration::from_millis(20));
+        assert!(load_state(&mut failures, "test registry", &path, fail).is_err());
+        assert_eq!(
+            CALLS.load(Ordering::SeqCst),
+            2,
+            "failure must be retried after the window"
+        );
     }
 }
