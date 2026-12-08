@@ -288,6 +288,12 @@ fn build_export(
                     StatusCode::BAD_REQUEST,
                     "source 'memory' requires 'workspace'".to_string(),
                 ))?;
+                crate::server::v1_api::validate_workspace_id(&workspace).map_err(|msg| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid 'workspace': {msg}"),
+                    )
+                })?;
                 let store = sources.memory_store.clone().ok_or((
                     StatusCode::SERVICE_UNAVAILABLE,
                     "memory source is not available on this node".to_string(),

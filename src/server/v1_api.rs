@@ -27,6 +27,41 @@ use crate::{
     workspace::WorkspaceContext,
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Boundary validation
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Longest workspace id accepted at the HTTP boundary.
+///
+/// Workspace ids become file names (`tests/<id>.db`, `conversations/<id>.db`),
+/// so the bound sits well below the 255-byte name limit of the usual
+/// filesystems while leaving room for the prefix and extension.
+pub const MAX_WORKSPACE_ID_LEN: usize = 128;
+
+/// Validate a workspace id against the fixed character set
+/// `[A-Za-z0-9_-]` and [`MAX_WORKSPACE_ID_LEN`] before it can reach a storage
+/// path, a SQL value or a log line.
+///
+/// Rejects empty ids, ids longer than the bound, and anything outside the
+/// character set — `/`, `\`, `.`, `..`, whitespace, control bytes and
+/// non-ASCII included — so a caller cannot steer an id out of the directory
+/// that owns it.
+pub fn validate_workspace_id(raw: &str) -> Result<(), &'static str> {
+    if raw.is_empty() {
+        return Err("workspace id is empty");
+    }
+    if raw.len() > MAX_WORKSPACE_ID_LEN {
+        return Err("workspace id exceeds the maximum length of 128 bytes");
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("workspace id may only contain ASCII letters, digits, '-' and '_'");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct V1Message {
     pub role: String,
@@ -3440,6 +3475,36 @@ mod tests {
             .expect("system time should not be before UNIX epoch")
             .as_nanos();
         std::env::temp_dir().join(format!("{prefix}-{unique}-{suffix}"))
+    }
+
+    #[test]
+    fn workspace_id_accepts_the_fixed_charset() {
+        for id in ["default", "workspace-123", "WS_9", "a"] {
+            assert!(
+                validate_workspace_id(id).is_ok(),
+                "{id} is inside [A-Za-z0-9_-] and must be accepted"
+            );
+        }
+        let longest = "a".repeat(MAX_WORKSPACE_ID_LEN);
+        assert!(validate_workspace_id(&longest).is_ok());
+    }
+
+    #[test]
+    fn workspace_id_rejects_traversal_and_out_of_charset_ids() {
+        for id in [
+            "", "../etc", "..", "a/b", "a\\b", "a b", "~", "a.b", "a\0b", "café", "$(id)",
+        ] {
+            assert!(
+                validate_workspace_id(id).is_err(),
+                "{id:?} is outside the workspace id contract and must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_id_rejects_ids_over_the_length_bound() {
+        let too_long = "a".repeat(MAX_WORKSPACE_ID_LEN + 1);
+        assert!(validate_workspace_id(&too_long).is_err());
     }
 
     async fn test_state() -> (AppState, WorkspaceContext) {

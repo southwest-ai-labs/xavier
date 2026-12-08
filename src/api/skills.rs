@@ -328,6 +328,15 @@ pub async fn skill_usage_scoped(
 }
 
 async fn usage_response(workspace: Option<String>) -> axum::response::Response {
+    if let Some(workspace) = workspace.as_deref() {
+        if let Err(msg) = crate::server::v1_api::validate_workspace_id(workspace) {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": format!("invalid 'workspace': {msg}")})),
+            )
+                .into_response();
+        }
+    }
     match tokio::task::spawn_blocking(move || {
         usage_summary_for(&skill_usage_db_path(), workspace.as_deref())
     })
@@ -583,6 +592,18 @@ pub(crate) fn seed_usage_fixture(db: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn skill_usage_rejects_an_invalid_workspace_id() {
+        for bad in ["../etc", "a b", "ws;drop"] {
+            let response = super::usage_response(Some(bad.to_string())).await;
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::BAD_REQUEST,
+                "workspace {bad:?} must be rejected before any query"
+            );
+        }
+    }
+
     use super::*;
     use crate::agents::RuntimeConfig;
     use crate::memory::store::MemoryBackend;

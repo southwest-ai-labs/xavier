@@ -12,7 +12,7 @@ use rusqlite::{Connection, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::num::IntErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -421,30 +421,83 @@ fn is_test_only_id(project_id: &str) -> bool {
     project_id.starts_with("conv_test_") || project_id.starts_with("test_")
 }
 
-/// Root directory under which test-only ids (`conv_test_*`, `test_*`) resolve
-/// their database files, as an `Option` so that both cfg variants share one
-/// signature.
+/// Explicit, runtime opt-in for the separate test-only storage location:
+/// `XAVIER_TEST_STORE_DIR=<dir>` sends every test-only id to `<dir>`.
 ///
-/// Every caller of these ids passes `project_root = "."`, so before this
-/// override the path branch in [`ConnectionManager::connect`] produced
-/// `<cwd>/.xavier/tests/<id>.db` — i.e. **inside the repository**, because
-/// `cargo test` runs with the crate root as cwd. One `cargo test` run therefore
-/// left a `conv_test_<ULID>.db` plus its `-shm`/`-wal` trio per test, and
-/// `.xavier/tests/` had accumulated 27.618 files (825 MB) before it was cleared.
+/// This is the only way a production build can be routed away from the
+/// canonical data dir, and it exists so an out-of-tree test binary can point
+/// the test store somewhere disposable without a special build.
+pub const TEST_STORE_ENV: &str = "XAVIER_TEST_STORE_DIR";
+
+/// Value of [`TEST_STORE_ENV`], if the variable holds a non-empty path.
+fn test_store_override() -> Option<PathBuf> {
+    parse_test_store_override(std::env::var_os(TEST_STORE_ENV))
+}
+
+/// Pure parser behind [`test_store_override`]: an absent, empty or blank value
+/// means "not configured", never the current directory.
+fn parse_test_store_override(raw: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let raw = raw?;
+    // `var_os` keeps the raw bytes reachable, but the value is read as text: a
+    // non-UTF-8 path is mangled by `to_string_lossy`, and a value that is only
+    // blanks counts as unset. Both fail towards the canonical data dir.
+    let text = raw.to_string_lossy();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    // A relative root would resolve against the process working directory, the
+    // exact leak this route exists to prevent.
+    if !path.is_absolute() {
+        tracing::warn!(
+            value = %trimmed,
+            "XAVIER_TEST_STORE_DIR is not an absolute path; ignoring it and using the canonical data dir"
+        );
+        return None;
+    }
+    Some(path)
+}
+
+/// Where test-only ids (`conv_test_*`, `test_*`) live when the process is not
+/// running under test configuration, i.e. the production mapping.
 ///
-/// This mirrors the `MultiDbManager::with_root` fix (T1): the id→path mapping
-/// is unchanged, only the root it resolves against moves out of the repo and
-/// into the system temp dir. The root is a process-lifetime `OnceLock` on
-/// purpose — a per-call `TempDir` would be dropped (and its files deleted)
-/// while a pool built by an earlier test is still open, so the directory is
-/// created once and left for the OS to reap. Production ids (`memory`,
-/// `metrics`, `security`, `conv_<workspace>`, `vec_store_*`) are untouched.
+/// A `tests` directory under the configured data dir — the same canonical root
+/// every other id resolves against, never the process working directory. The
+/// historical `<project_root>/.xavier/tests` branch was cwd-relative for every
+/// caller (they all pass `project_root = "."`), so `cargo test` wrote into the
+/// repository: 27.618 files / 825 MB had accumulated in `.xavier/tests/`.
+fn canonical_test_store_dir() -> PathBuf {
+    crate::settings::XavierSettings::resolve_data_dir().join("tests")
+}
+
+/// Root directory that test-only ids ([`is_test_only_id`]) resolve their
+/// database files under, or `None` when the process must use the canonical data
+/// dir ([`canonical_test_store_dir`]).
 ///
-/// Returns `None` in a production build, so the production path resolution is
-/// provably unchanged (the `test-utils` feature keeps the override on, which is
-/// why its callers are the ones under `#[cfg(test)]`).
-#[cfg(any(test, feature = "test-utils"))]
+/// Precedence, highest first:
+/// 1. [`TEST_STORE_ENV`] — explicit, per-process route; honoured by any build.
+/// 2. Test configuration — `cfg(test)` or the `test-utils` feature that is
+///    linked into out-of-tree test binaries: a process-lifetime temp dir, so a
+///    test run never writes into the repository even without an env var.
+///    The root is a `OnceLock` on purpose: a per-call `TempDir` would be
+///    dropped (and its files deleted) while a pool built by an earlier test is
+///    still open, so the directory is created once and left for the OS to reap.
+/// 3. Everything else (production, no env var) — `None`, canonical data dir.
+///
+/// Every id goes through this function; it decides once whether a test-only
+/// route exists, and production ids (memory, metrics, security, conv_<workspace>,
+/// vec_store_*) ignore the answer.
 fn test_store_root() -> Option<PathBuf> {
+    if let Some(explicit) = test_store_override() {
+        return Some(explicit);
+    }
+    test_build_store_root()
+}
+
+/// Default test-only root of a test build: a per-process temp dir.
+#[cfg(any(test, feature = "test-utils"))]
+fn test_build_store_root() -> Option<PathBuf> {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     Some(
         ROOT.get_or_init(|| {
@@ -457,31 +510,42 @@ fn test_store_root() -> Option<PathBuf> {
     )
 }
 
-/// [`test_store_root`] in a production build: always `None`.
+/// [`test_build_store_root`] in a production build: no build-time override.
 #[cfg(not(any(test, feature = "test-utils")))]
-fn test_store_root() -> Option<PathBuf> {
+fn test_build_store_root() -> Option<PathBuf> {
     None
 }
 
 /// Directory that holds the database files of a test-only id
 /// ([`is_test_only_id`]: `conv_test_*`, `test_*`).
 ///
-/// In a test/test-utils build this is always inside [`test_store_root`],
-/// never the repo. In a production build `test_store_root` is `None` and this
-/// is exactly the historical `<project_root>/.xavier/tests`.
-fn test_store_dir(project_root: &str) -> PathBuf {
-    test_store_root().unwrap_or_else(|| PathBuf::from(project_root).join(".xavier").join("tests"))
+/// `test_store` is [`test_store_root`]: `Some(root)` routes the id into that
+/// root, `None` keeps it under the canonical data dir.
+fn test_store_dir(test_store: Option<&Path>) -> PathBuf {
+    test_store
+        .map(Path::to_path_buf)
+        .unwrap_or_else(canonical_test_store_dir)
 }
 
-/// The single id→path mapping of [`ConnectionManager::connect`], extracted so
-/// it can be unit-tested without opening a pool.
-///
-/// The mapping itself is byte-for-byte the pre-existing one. The only
-/// behavioural difference is the root that the test-only branches
-/// (`conv_test_*`, `test_*`) resolve against — see [`test_store_root`]. Branch
-/// order matters: `conv_test_*` is tested before `conv_*`, and `memory` /
-/// `vec_store` / `metrics` / `security` before both prefixes.
+/// The single id→path mapping of [`ConnectionManager::connect`], resolved with
+/// this process's test-store route ([`test_store_root`]).
 fn resolve_db_path(project_id: &str, project_root: &str) -> Result<PathBuf> {
+    resolve_db_path_with_test_store(project_id, project_root, test_store_root().as_deref())
+}
+
+/// [`resolve_db_path`] with the test-store route made explicit.
+///
+/// Production runs this with `test_store = None` (see [`test_store_root`]),
+/// which is the arm the production-mapping test pins; test builds pass the
+/// temp/override root. Branch order matters: `memory` / `vec_store` /
+/// `metrics` / `security` come before the id prefixes, and the test-only ids
+/// ([`is_test_only_id`]) are matched before the `conv_` workspace branch, since
+/// `conv_test_*` also starts with `conv_`.
+fn resolve_db_path_with_test_store(
+    project_id: &str,
+    project_root: &str,
+    test_store: Option<&Path>,
+) -> Result<PathBuf> {
     let db_path = if project_id == "memory" {
         crate::settings::XavierSettings::resolve_data_dir().join("xavier_memory.db")
     } else if project_id == "vec_store" {
@@ -492,8 +556,8 @@ fn resolve_db_path(project_id: &str, project_root: &str) -> Result<PathBuf> {
         PathBuf::from(project_root)
             .join(".xavier")
             .join("security.db")
-    } else if project_id.starts_with("conv_test_") {
-        test_store_dir(project_root).join(format!("{}.db", project_id))
+    } else if is_test_only_id(project_id) {
+        test_store_dir(test_store).join(format!("{}.db", project_id))
     } else if project_id.starts_with("conv_") {
         let pid = project_id
             .strip_prefix("conv_")
@@ -503,8 +567,6 @@ fn resolve_db_path(project_id: &str, project_root: &str) -> Result<PathBuf> {
             .join(".xavier")
             .join("conversations")
             .join(format!("{}.db", pid))
-    } else if project_id.starts_with("test_") {
-        test_store_dir(project_root).join(format!("{}.db", project_id))
     } else {
         PathBuf::from(project_root)
             .join(".xavier")
@@ -1080,6 +1142,29 @@ impl ConnectionManager {
         for (id, entry) in victims {
             self.finish_eviction(id, entry, EvictionReason::Lru);
         }
+    }
+}
+
+#[cfg(test)]
+mod test_store_override_tests {
+    use super::parse_test_store_override;
+    use std::ffi::OsString;
+
+    #[test]
+    fn only_an_absolute_test_store_override_is_honoured() {
+        assert_eq!(parse_test_store_override(None), None);
+        assert_eq!(parse_test_store_override(Some(OsString::from(""))), None);
+        assert_eq!(parse_test_store_override(Some(OsString::from("   "))), None);
+        assert_eq!(
+            parse_test_store_override(Some(OsString::from("relative/tests"))),
+            None,
+            "a relative root would resolve against the process working directory"
+        );
+        let absolute = std::env::temp_dir().join("xavier-test-store-abs");
+        assert_eq!(
+            parse_test_store_override(Some(OsString::from(absolute.to_string_lossy().to_string()))),
+            Some(absolute)
+        );
     }
 }
 
@@ -2238,6 +2323,117 @@ mod tests {
         );
 
         cm.shutdown();
+    }
+
+    /// #4146: a production build resolves test-only ids under the **canonical
+    /// data dir**, never relative to the process working directory.
+    ///
+    /// `project_root` is a temp dir on purpose: it stands in for whatever the
+    /// caller passes, and the assertion is that the result does not follow it.
+    ///
+    /// Mutation check (per the issue): making the `None` arm of
+    /// [`test_store_dir`] return `<project_root>/.xavier/tests` — the pre-#4146
+    /// working-directory-relative branch — makes this test fail.
+    #[test]
+    #[serial_test::serial]
+    fn test_only_ids_resolve_under_the_canonical_data_dir_in_production() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("XAVIER_DATA_DIR", data_dir.path());
+        std::env::remove_var(TEST_STORE_ENV);
+
+        let project_root = tempfile::tempdir().expect("tempdir");
+        let project_root = project_root.path().to_str().expect("utf-8 tempdir");
+
+        for id in ["test_metrics_01ABCDEF", "conv_test_default"] {
+            let path = resolve_db_path_with_test_store(id, project_root, None)
+                .expect("test-only ids always resolve to a path");
+
+            assert!(
+                path.starts_with(data_dir.path()),
+                "{id} must resolve under the canonical data dir {} in production, got {}",
+                data_dir.path().display(),
+                path.display()
+            );
+            assert!(
+                !path.starts_with(project_root),
+                "{id} resolved against the caller's project root ({}), which is the \
+                 working-directory-relative branch #4146 removes",
+                path.display()
+            );
+            assert!(
+                path.ends_with(Path::new("tests").join(format!("{id}.db"))),
+                "{id} must keep its file name under the data dir's tests/, got {}",
+                path.display()
+            );
+        }
+
+        // Production ids are untouched by the test-store route.
+        let prod = resolve_db_path_with_test_store("conv_some_workspace", project_root, None)
+            .expect("production conversations id resolves");
+        assert!(
+            prod.ends_with(Path::new("conversations").join("some_workspace.db")),
+            "production conversations path changed unexpectedly: {}",
+            prod.display()
+        );
+    }
+
+    /// #4146: the separate test-only location is reachable only through
+    /// [`TEST_STORE_ENV`] (or test configuration); when it is set, every
+    /// test-only id goes there and the data dir is left alone.
+    #[test]
+    #[serial_test::serial]
+    fn explicit_test_store_routes_test_only_ids_out_of_the_data_dir() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let store = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("XAVIER_DATA_DIR", data_dir.path());
+        std::env::set_var(TEST_STORE_ENV, store.path());
+
+        // The env var is what `resolve_db_path` consults, and it wins over the
+        // build-time root: that is the route an out-of-tree test binary uses.
+        assert_eq!(test_store_root(), Some(store.path().to_path_buf()));
+
+        for id in ["test_metrics_01ABCDEF", "conv_test_add-fastpath-01ABCDEF"] {
+            let path = resolve_db_path(id, "/irrelevant/project/root")
+                .expect("test-only ids always resolve to a path");
+            assert!(
+                path.starts_with(store.path()),
+                "{id} must resolve inside the explicit test store {}, got {}",
+                store.path().display(),
+                path.display()
+            );
+            assert!(
+                !path.starts_with(data_dir.path()),
+                "{id} leaked into the canonical data dir {}",
+                path.display()
+            );
+        }
+
+        // A production id is not redirected by the test store.
+        let prod = resolve_db_path("conv_some_workspace", "/irrelevant/project/root")
+            .expect("production conversations id resolves");
+        assert!(
+            !prod.starts_with(store.path()),
+            "the test store must not capture production ids: {}",
+            prod.display()
+        );
+    }
+
+    /// Empty/blank values must mean "not configured": `PathBuf::from("")`
+    /// would otherwise resolve test ids against the current directory, which is
+    /// exactly the branch #4146 removes.
+    #[test]
+    fn test_store_override_ignores_absent_and_blank_values() {
+        use std::ffi::OsString;
+
+        assert_eq!(parse_test_store_override(None), None);
+        assert_eq!(parse_test_store_override(Some(OsString::from(""))), None);
+        assert_eq!(parse_test_store_override(Some(OsString::from("   "))), None);
+        assert_eq!(
+            parse_test_store_override(Some(OsString::from("  /tmp/xavier-test-store  "))),
+            Some(PathBuf::from("/tmp/xavier-test-store"))
+        );
     }
 
     #[test]
