@@ -574,7 +574,34 @@ mod tests {
 
     #[tokio::test]
     async fn poisoned_cache_lock_does_not_panic_or_drop_the_registry() {
-        let manager = AppRegistryManager::with_path("non_existent_path.json");
+        // A file with a custom app: the default registry also contains "xavier",
+        // so asserting on it could not tell "recovered the guard" apart from
+        // "silently fell back to the built-in default".
+        let custom = AppRegistry {
+            version: "2.0".to_string(),
+            updated_at: "2026-07-15T12:00:00Z".to_string(),
+            apps: vec![AppRegistryEntry {
+                app_id: "test-app".to_string(),
+                name: "Test App".to_string(),
+                role: "Testing".to_string(),
+                description: "Test description".to_string(),
+                repository: RepositoryInfo {
+                    repo: "org/test-app".to_string(),
+                    state: "beta".to_string(),
+                    dod_score: 100.0,
+                },
+                license: LicenseInfo {
+                    name: "AGPL-3.0".to_string(),
+                    spdx_id: "AGPL-3.0-only".to_string(),
+                    url: None,
+                },
+                namespaces: vec![],
+                metadata: None,
+            }],
+        };
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(temp_file.path(), serde_json::to_string(&custom).unwrap()).unwrap();
+        let manager = AppRegistryManager::with_path(temp_file.path());
         let state = manager.state.clone();
         let poisoner = std::thread::spawn(move || {
             let _guard = state.write().expect("test-only poison setup");
@@ -588,15 +615,18 @@ mod tests {
         let cached = manager
             .get_cached()
             .expect("a poisoned lock must be recovered, not panic");
-        assert!(cached
-            .registry
-            .apps
-            .iter()
-            .any(|app| app.app_id == "xavier"));
+        assert!(
+            cached
+                .registry
+                .apps
+                .iter()
+                .any(|app| app.app_id == "test-app"),
+            "the loaded registry must survive the poison, not fall back to the default"
+        );
 
         let app = router(manager);
         let req = Request::builder()
-            .uri("/v1/maloca/registry")
+            .uri("/v1/maloca/registry/test-app")
             .body(axum::body::Body::empty())
             .unwrap();
         let response = app.oneshot(req).await.unwrap();

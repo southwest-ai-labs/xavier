@@ -1,5 +1,4 @@
 pub mod clearance;
-pub mod panic_guard;
 pub mod rate_limit;
 pub mod rbac;
 pub mod timeout;
