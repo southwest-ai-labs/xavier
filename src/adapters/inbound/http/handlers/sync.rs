@@ -540,10 +540,9 @@ fn is_peer_allowed_by_env(peer_url: &str, host_str: &str) -> bool {
 
 /// Validate that a workspace ID does not contain path traversal sequences (`..`, `/`, `\`).
 pub fn validate_workspace_id(workspace_id: &str) -> Result<(), &'static str> {
-    if workspace_id.contains("..") || workspace_id.contains('/') || workspace_id.contains('\\') {
-        return Err("Invalid workspace_id: path traversal sequences are forbidden");
-    }
-    Ok(())
+    // One validator for every entry point: the strict charset and length check
+    // also rejects path traversal (`/`, `\\` and `..` are outside the charset).
+    crate::server::v1_api::validate_workspace_id(workspace_id)
 }
 
 /// Parse an optional `since` cursor into a `SystemTime`.
@@ -929,6 +928,13 @@ mod tests {
         assert!(validate_workspace_id("foo/bar").is_err());
         assert!(validate_workspace_id("foo\\bar").is_err());
         assert!(validate_workspace_id("..").is_err());
+
+        // The strict validator also rejects what traversal checks miss.
+        assert!(validate_workspace_id("a b").is_err());
+        assert!(validate_workspace_id("ws;drop").is_err());
+        assert!(validate_workspace_id("tab\tid").is_err());
+        assert!(validate_workspace_id(&"x".repeat(129)).is_err());
+        assert!(validate_workspace_id(&"x".repeat(128)).is_ok());
     }
 
     #[tokio::test]

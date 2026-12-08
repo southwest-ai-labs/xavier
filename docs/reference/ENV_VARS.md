@@ -174,6 +174,12 @@
 | `XAVIER_TRUSTED_PROXIES` | `string` |  | Comma-separated IP addresses of reverse proxies trusted for client IP headers used by rate limiting | ❌ |
 | `XAVIER_URL` | `string` | `"http://localhost:8006"` | Full URL for client, verification, and sync connections | ❌ |
 
+## Storage / Testing
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `XAVIER_TEST_STORE_DIR` | `string` | (unset: test-only ids resolve under the canonical data dir) | Explicit root for the test-only storage route: database files of `test_*` / `conv_test_*` ids go there instead of the canonical data dir. Honoured by production builds too, and it is the only way to redirect them outside a test build. | ❌ |
+
 ## Sync & Cloud
 
 | Variable | Type | Default | Description | Secret |
