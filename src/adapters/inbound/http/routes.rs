@@ -302,6 +302,18 @@ pub fn create_router_with_agent_registry(agent_registry: Arc<dyn AgentLifecycleP
         .route("/plugins/health", get(plugins_health_handler))
         .route("/plugins/sync", post(plugins_sync_handler));
 
+    apply_global_layers(router).with_state(agent_registry)
+}
+
+/// Applies the global request layers in one place.
+///
+/// Order matters: the last layer added is the outermost one, so the panic
+/// guard also covers failures raised inside the timeout and rate-limit
+/// middleware.
+fn apply_global_layers<S>(router: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
     // Global request timeout middleware (configurable via XAVIER_HTTP_TIMEOUT_SECS, default 10s).
     let router = router.layer(axum::middleware::from_fn(
         crate::adapters::inbound::http::middleware::timeout::timeout_middleware,
@@ -310,7 +322,8 @@ pub fn create_router_with_agent_registry(agent_registry: Arc<dyn AgentLifecycleP
     // Global rate limiting middleware (token_bucket per IP: 100 capacity, 60 req/min refill rate).
     let router = router.layer(axum::middleware::from_fn(rate_limit_middleware));
 
-    router.with_state(agent_registry)
+    // Last resort: a panicking handler must answer a generic 500, never abort the request.
+    router.layer(crate::adapters::inbound::http::middleware::panic_guard::panic_guard_layer())
 }
 
 #[derive(Debug, Serialize)]
@@ -3858,5 +3871,36 @@ mod verify_save_route_tests {
         )
         .await;
         assert_eq!(res_rem.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[cfg(test)]
+mod panic_guard_layer_tests {
+    use super::apply_global_layers;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn panicking_route_in_the_layered_router_returns_500() {
+        async fn boom() -> &'static str {
+            panic!("handler failure")
+        }
+
+        let before = crate::adapters::inbound::http::middleware::panic_guard::panic_count();
+        let app = apply_global_layers(Router::new().route("/boom", get(boom)));
+
+        let response = app
+            .oneshot(Request::get("/boom").body(Body::empty()).unwrap())
+            .await
+            .expect("the panic guard must convert the panic into a response");
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            crate::adapters::inbound::http::middleware::panic_guard::panic_count() > before,
+            "the panic counter must increase"
+        );
     }
 }
