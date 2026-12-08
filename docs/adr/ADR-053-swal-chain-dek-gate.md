@@ -15,7 +15,7 @@ lectura de un grant y listado de grants. Antes de esta decisión ninguna de ella
 consultaba la cadena: el comprador, el dataset y el `content_hash` eran
 afirmaciones del cliente sin autenticar o, directamente, no existían.
 
-`sval-chain` autoriza un `AccountId`, que es la clave pública **ed25519** del
+`swal-chain` autoriza un `AccountId`, que es la clave pública **ed25519** del
 comprador (`cores/swal-chain/src/rpc.rs`, `marketplace.rs`). La clave envuelta,
 en cambio, se cifra a una clave **X25519**. Son representaciones distintas y no
 hay endpoint que las relacione.
@@ -86,9 +86,12 @@ Se adopta **B**, con los siguientes términos:
 - Los grants creados antes de esta decisión con claves no derivadas siguen
   existiendo pero no liberan clave bajo la puerta.
 - El vendedor sigue controlando qué `content_hash` declara al crear el listing;
-  la puerta garantiza que el recibo corresponde a *ese* listing y a *ese*
-  comprador, no que el contenido servido coincida con el hash. Esa segunda
-  comprobación vive en el cliente: [`market_v2::client`](../../src/market_v2/client.rs)
+  la puerta garantiza que el recibo corresponde a *ese par* `(dataset_id,
+  content_hash)` y a *ese* comprador, no que el contenido servido coincida con
+  el hash. El binding es por par, no por listing: cualquier listing, de
+  cualquier vendedor, que declare el mismo par queda cubierto por el mismo
+  recibo. Esa segunda comprobación vive en el cliente:
+  [`market_v2::client`](../../src/market_v2/client.rs)
   recalcula el hash sobre los bytes descargados y solo entonces abre el pack.
   **Límite conocido:** ese hash se contrasta contra el `on_chain_content_hash`
   que el propio Xavier devuelve, no contra el recibo de la cadena, y la
@@ -97,6 +100,11 @@ Se adopta **B**, con los siguientes términos:
   comprometido podría servir listing y pack coherentes entre sí y distintos de
   la cadena. Cerrarlo exige que el cliente consulte el recibo y que el binding
   entre en la credencial firmada.
+- El log de auditoría no es una cuarta vía de liberación: se escribe con el
+  grant **saneado** y, además, se redacta al leerlo, porque una fila escrita
+  antes de esta regla seguiría conteniendo la clave. El hash de la cadena se
+  calcula sobre el JSON almacenado, así que la redacción de lectura no rompe
+  `verify`.
 
 ## Modelo de amenaza
 
@@ -156,8 +164,10 @@ una DEK envuelta. El cliente real del piloto pasa a ser
   Montgomery de su cuenta ed25519 y falla cerrado si no coinciden, así que el
   comprador no puede construir un par que la puerta vaya a rechazar.
 - `verify_and_open_pack` recalcula el hash sobre los bytes recibidos, lo compara
-  con `on_chain_content_hash` del listing firmado y solo entonces parsea el
-  pack. Un cuerpo alterado nunca llega al parser.
+  con `on_chain_content_hash` del listing que devuelve Xavier y solo entonces
+  parsea el pack. El cliente no verifica la firma del listing: el binding lo
+  contrastó la puerta contra el recibo; aquí solo se comprueba que el cuerpo
+  descargado corresponde al hash declarado. Un cuerpo alterado nunca llega al parser.
 
 Transporte remoto del piloto: `http://` en loopback, o un túnel autenticado
 (`ssh -L 8545:127.0.0.1:8545 …`) que mantenga el salto en loopback. No se
