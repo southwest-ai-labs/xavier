@@ -19,6 +19,6 @@
     "ufo": "^1.6.3"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8"
+    "@biomejs/biome": "^2.6.10"
   }
 }
