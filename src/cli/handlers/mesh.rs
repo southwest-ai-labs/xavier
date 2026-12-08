@@ -276,8 +276,13 @@ pub async fn generate_pairing_code_handler(
     );
 
     let now = jiff::Timestamp::now().as_second().max(0) as u64;
-    if let Ok(mut secret_registry) = xavier::mesh::pairing_registry::PairingSecretRegistry::load() {
-        let _ = secret_registry.register_secret(secret.clone(), now + 3600);
+    // Canonical data-dir registry: the same file the join route reads (#4237).
+    if let Err(error) =
+        xavier::mesh::pairing_registry::PairingSecretRegistry::mint(&secret, now + 3600)
+    {
+        // The code is still returned (the caller may already hold it), but a
+        // secret that never landed cannot be redeemed by a join.
+        tracing::warn!(error = %error, "failed to persist the minted pairing secret");
     }
 
     Json(PairingCodeResponse { code, secret }).into_response()

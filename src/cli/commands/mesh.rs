@@ -398,10 +398,10 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
                 xavier::crypto::hex_encode(&identity.public_key),
             );
 
-            // Register the secret locally
-            let mut secret_registry = PairingSecretRegistry::load()?;
+            // Register the secret locally (canonical data-dir registry: the one
+            // the join route reads, #4237).
             let expires_at = xavier::mesh::pairing::decode_pairing_code(&code)?.expires_at;
-            secret_registry.register_secret(secret.clone(), expires_at)?;
+            PairingSecretRegistry::mint(&secret, expires_at)?;
 
             println!("✨ Xavier Mesh Pairing Code generated (valid for 1 hour):");
             println!("\n  {}\n", code);

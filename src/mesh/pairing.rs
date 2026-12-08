@@ -13,6 +13,11 @@ pub struct PairingCodeData {
 }
 
 /// Generate pairing code.
+///
+/// The returned secret must be persisted with
+/// [`PairingSecretRegistry::mint`](crate::mesh::pairing_registry::PairingSecretRegistry::mint)
+/// so the node that verifies the join reads it from the canonical registry
+/// (#4237).
 pub fn generate_pairing_code(
     node_id: NodeId,
     endpoint: String,

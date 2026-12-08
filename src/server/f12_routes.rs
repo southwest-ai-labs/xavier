@@ -25,7 +25,7 @@ use crate::curation::CurationQueue;
 use crate::mesh::join::JoinDecision;
 use crate::mesh::node::{NodeId, NodeIdentity};
 use crate::mesh::pairing::verify_join_decision;
-use crate::mesh::pairing_registry::PairingSecretRegistry;
+use crate::mesh::pairing_registry::{registry_path_in, PairingSecretRegistry};
 use crate::mesh::private_mesh::{
     validate_node_public_key, PrivateMemoryDelta, PrivateMeshRegistry, PrivateSyncError,
     PrivateSyncPayload, WalletNode, MESH_SYNC_DEFAULT_WORKSPACE,
@@ -401,14 +401,17 @@ impl F12State {
         }
     }
 
-    /// Reads `<data_dir>/mesh/pairing-secrets.json` once per request: secrets are
-    /// minted and consumed at runtime, so the registry is not cached. A failing
-    /// read is cached by file stamp and never retried against the same file.
+    /// Reads the canonical `<data_dir>/mesh/pairing-secrets.json` once per
+    /// request: secrets are minted and consumed at runtime, so the registry is
+    /// not cached. The path comes from the same helper minting uses (#4237), so
+    /// a minted secret is always redeemable here; a legacy config-dir file is
+    /// still read once by `load_at_registry_path`. A failing read is cached by
+    /// file stamp and never retried against the same file.
     fn pairing_secrets(&self) -> Result<PairingSecretRegistry, RegistryUnavailable> {
-        let path = self.data_dir.join("mesh/pairing-secrets.json");
+        let path = registry_path_in(&self.data_dir);
         let mut reg = self.registry.lock();
         load_state(&mut reg.load_failures, PAIRING_SECRETS, &path, |p| {
-            PairingSecretRegistry::load_from(p.to_path_buf())
+            PairingSecretRegistry::load_at_registry_path(p.to_path_buf())
         })
     }
 }
@@ -3204,6 +3207,100 @@ mod tests {
         let other = NodeIdentity::generate();
         let other_wallet = derive_wallet_id(&other.public_key);
         let resp = sync_request(&app, &other_wallet, &other, "xv1-b").await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// #4237, shipped wiring: minting through the CLI/HTTP entry point resolves
+    /// the same directory `xavier serve` hands to `F12State`
+    /// (`<memory.workspace_dir>/data`), so the join route redeems the secret.
+    #[tokio::test]
+    async fn cli_minted_secret_joins_through_the_served_wiring() {
+        // Exactly what `xavier serve` builds: F12State over the settings data dir.
+        let served_data_dir = crate::mesh::pairing_registry::f12_data_dir();
+        let state = F12State::new(served_data_dir.clone());
+        let app = router(state.clone());
+
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks",
+            r#"{"id":"net-cli-1","name":"CLI Mint Net","owner_node":"node-owner"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        let secret = format!("secret-minted-via-cli-{}", ulid::Ulid::new());
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // The entry point `xavier mesh pairing-code` and the HTTP mint endpoint use.
+        PairingSecretRegistry::mint(&secret, now_secs + 3600)
+            .expect("mint through the CLI entry point");
+
+        assert_eq!(
+            crate::mesh::pairing_registry::registry_path_in(&state.data_dir),
+            crate::mesh::pairing_registry::registry_path_in(&served_data_dir),
+            "minting and the served join route must resolve one registry file"
+        );
+
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks/net-cli-1/join",
+            &format!(r#"{{"node_id":"node-cli-1","pairing_secret":"{secret}"}}"#),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// #4237: a secret minted through the shared helper (the one the CLI
+    /// `mesh pairing-code` command and the HTTP mint endpoint call) is accepted
+    /// by the join route. Before the fix minting wrote the config dir while this
+    /// route read the data dir, so the join always answered 403.
+    #[tokio::test]
+    async fn join_accepts_a_secret_minted_through_the_shared_helper() {
+        let state = test_state();
+        let app = router(state.clone());
+
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks",
+            r#"{"id":"net-mint-1","name":"Mint Test Net","owner_node":"node-owner"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        let secret = "secret-minted-by-cli-helper-4237";
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        PairingSecretRegistry::mint_at_data_dir(&state.data_dir, secret, now_secs + 3600)
+            .expect("mint pairing secret into the canonical data-dir registry");
+        let canonical = crate::mesh::pairing_registry::registry_path_in(&state.data_dir);
+        assert!(
+            canonical.exists(),
+            "minting must write the file the join route reads: {}",
+            canonical.display()
+        );
+
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks/net-mint-1/join",
+            &format!(r#"{{"node_id":"node-mint-1","pairing_secret":"{secret}"}}"#),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let net: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(net["id"], "net-mint-1");
+
+        // Single use: the same secret cannot join a second time.
+        let resp = post_json(
+            &app,
+            "/v1/f12/networks/net-mint-1/join",
+            &format!(r#"{{"node_id":"node-mint-2","pairing_secret":"{secret}"}}"#),
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 

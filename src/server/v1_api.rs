@@ -689,6 +689,8 @@ pub async fn v1_mesh_handshake(
     }
 
     // 2. Verify Pairing Secret if provided
+    // The canonical data-dir registry (`<data_dir>/mesh/pairing-secrets.json`),
+    // i.e. the file minting writes (#4237).
     let mut auto_register = false;
     if let Some(secret) = payload.pairing_secret {
         match crate::mesh::pairing_registry::PairingSecretRegistry::load() {
