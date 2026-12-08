@@ -85,8 +85,12 @@ pub struct SwalChainGate {
 impl SwalChainGate {
     /// Reads the gate configuration from the process environment.
     pub fn from_env() -> Self {
+        // `var_os` + `into_string().unwrap_or_default()` distingue "no está" de
+        // "está pero no es UTF-8 válido": lo primero desactiva la puerta, lo
+        // segundo la deja en `Invalid` y responde 503. Con `var(..).ok()` ambos
+        // casos se confundían y un valor corrupto apagaba la puerta en silencio.
         Self::from_values(
-            std::env::var(RPC_ENV).ok(),
+            std::env::var_os(RPC_ENV).map(|value| value.into_string().unwrap_or_default()),
             std::env::var(TIMEOUT_ENV).ok(),
             std::env::var(ALLOW_PLAINTEXT_REMOTE_ENV).is_ok_and(|value| truthy(&value)),
         )
@@ -104,8 +108,13 @@ impl SwalChainGate {
             };
         };
         if raw.is_empty() {
+            // Presente pero vacío no es lo mismo que ausente. Un drop-in de
+            // systemd con `${VAR}` sin expandir dejaba la puerta apagada sin
+            // avisar; ahora falla cerrado. Para desactivarla, quitar la variable.
             return Self {
-                mode: Mode::Disabled,
+                mode: Mode::Invalid(format!(
+                    "{RPC_ENV} is set but empty; unset it to disable the swal-chain gate"
+                )),
             };
         }
         let timeout = match timeout_ms

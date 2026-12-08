@@ -116,6 +116,17 @@ impl SwalChainHttpTransport for StdHttpTransport {
 
         let mut last_err = None;
         let mut connected = None;
+        // `localhost` se valida por nombre en la puerta; aquí se comprueba la
+        // dirección ya resuelta. Un /etc/hosts o un DNS manipulado podía apuntar
+        // `localhost` a un host remoto y saltarse la política de loopback.
+        if host.eq_ignore_ascii_case("localhost") {
+            if let Some(bad) = addrs.iter().find(|addr| !addr.ip().is_loopback()) {
+                return Err(SwalChainVerifyError::NodeUnreachable {
+                    url: url.to_string(),
+                    reason: format!("localhost resolved to a non-loopback address: {}", bad.ip()),
+                });
+            }
+        }
         for sock_addr in addrs {
             match TcpStream::connect_timeout(&sock_addr, self.timeout) {
                 Ok(stream) => {

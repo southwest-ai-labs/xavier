@@ -65,9 +65,14 @@ Se adopta **B**, con los siguientes términos:
 6. La consulta al nodo corre en `spawn_blocking` con deadline; nodo caído,
    timeout, respuesta inválida o configuración inválida → `503`; recibo ausente
    o discordante → `403`. Nunca se libera clave sin recibo positivo.
-7. Origen seguro: solo `http://` en loopback por defecto. `https://` requiere un
-   transporte TLS inyectado (el verificador `std` no lo trae) y `http://` remoto
-   exige `XAVIER_SWAL_CHAIN_ALLOW_PLAINTEXT_REMOTE=1`.
+7. Origen seguro: solo `http://` en loopback. Un `https://` **se rechaza
+   siempre**: `Mode::Ready` está atado a `SwalChainVerifier<StdHttpTransport>`,
+   que no trae cliente TLS, y no existe punto de inyección. `http://` remoto
+   exige `XAVIER_SWAL_CHAIN_ALLOW_PLAINTEXT_REMOTE=1` y viaja en claro.
+   `localhost` se valida por nombre al configurar y por dirección resuelta al
+   conectar, para que un `/etc/hosts` manipulado no desvíe la consulta.
+   Una variable presente pero vacía o no UTF-8 deja la puerta en `Invalid`
+   (503), no en `Disabled`: para apagarla hay que **quitar** la variable.
 8. La lectura del grant se relee del store **después** de esperar al nodo: una
    revocación o una expiración que ocurra durante esa espera devuelve el grant
    saneado (sin `wrapped_key_hex`, `ephemeral_pubkey_hex` ni `nonce_hex`). Un
@@ -85,6 +90,41 @@ Se adopta **B**, con los siguientes términos:
   comprador, no que el contenido servido coincida con el hash. Esa segunda
   comprobación vive en el cliente: [`market_v2::client`](../../src/market_v2/client.rs)
   recalcula el hash sobre los bytes descargados y solo entonces abre el pack.
+  **Límite conocido:** ese hash se contrasta contra el `on_chain_content_hash`
+  que el propio Xavier devuelve, no contra el recibo de la cadena, y la
+  credencial del listing (`ListingCredential::content_hash`) **no** cubre los
+  campos del binding ni el `meta` que entra en el hash. Un nodo de mercado
+  comprometido podría servir listing y pack coherentes entre sí y distintos de
+  la cadena. Cerrarlo exige que el cliente consulte el recibo y que el binding
+  entre en la credencial firmada.
+
+## Modelo de amenaza
+
+**Qué protege la puerta:**
+- A un vendedor automatizado frente a compradores que no pagaron: sin recibo
+  positivo no hay clave.
+- A los grants ya existentes frente a un comprador que presenta un `buyer` o un
+  `content_hash` inventados.
+- Frente a un cliente que declara el dataset de otro: el par (dataset, hash)
+  sale del listing persistido.
+
+**Qué NO protege:**
+- Fugas del propio vendedor: él controla el listing y puede entregar la clave
+  por otra vía.
+- Un nodo de mercado comprometido (ver el límite conocido del cliente).
+- Una cadena o un `swal-node` locales comprometidos: en loopback no hay TLS y
+  las respuestas no van firmadas. La única defensa es que el proceso local no
+  esté comprometido.
+
+## Costes asumidos de la opción B
+
+La X25519 se deriva del escalar de firma ed25519 (mismo patrón que
+`libsodium sk_to_curve25519`). Consecuencias que la decisión acepta:
+
+- No funciona con wallets hardware ni con KMS que no exporten el escalar.
+- No permite rotar la clave de cifrado sin rotar la cuenta.
+- Comprometer la cuenta compromete todos los grants históricos.
+- El escalar derivado no se borra de memoria con `zeroize`.
 - Una revocación o expiración concurrente con la consulta al nodo retiene la
   clave: la lectura se relee del store después del `await` y se devuelve
   saneada. El coste es una lectura SQLite extra por grant liberado.

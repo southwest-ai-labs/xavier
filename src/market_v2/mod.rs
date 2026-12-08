@@ -497,7 +497,17 @@ async fn create_grant_handler(
                 "buyer_chain_id_hex is required while the swal-chain gate is enabled",
             );
         };
-        if !wrap_key_bound_to_account(chain_buyer, &payload.buyer_x25519_pubkey_hex) {
+        // Normalizar y validar aquí. Un id en mayúsculas llegaba hasta el
+        // verificador, que lo rechazaba con `InvalidHexId`, y eso se reportaba
+        // como 503 (nodo caído) en vez de 400.
+        let chain_buyer = chain_buyer.to_ascii_lowercase();
+        if chain_buyer.len() != 64 || !chain_buyer.chars().all(|c| c.is_ascii_hexdigit()) {
+            return error_status(
+                StatusCode::BAD_REQUEST,
+                "buyer_chain_id_hex must be 64 hexadecimal characters",
+            );
+        }
+        if !wrap_key_bound_to_account(&chain_buyer, &payload.buyer_x25519_pubkey_hex) {
             return error_status(
                 StatusCode::FORBIDDEN,
                 "buyer_x25519_pubkey_hex is not the Montgomery form of buyer_chain_id_hex",
@@ -517,7 +527,7 @@ async fn create_grant_handler(
             Ok(binding) => binding,
             Err(response) => return response,
         };
-        if let Err(err) = gate.authorize(dataset_id, chain_buyer, content_hash).await {
+        if let Err(err) = gate.authorize(dataset_id, &chain_buyer, content_hash).await {
             return gate_error_response(err);
         }
     }
