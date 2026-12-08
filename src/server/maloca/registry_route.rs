@@ -6,15 +6,16 @@
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path as StdPath, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 /// Information about a repository in the SWAL ecosystem.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -211,10 +212,52 @@ impl CachedRegistry {
     }
 }
 
+/// Typed failure raised when the on-disk registry cannot be loaded.
+///
+/// The registry route handler turns this into `503 Service Unavailable`
+/// instead of aborting the request, and the details stay in the error log.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RegistryLoadError {
+    /// The state file exists but could not be read.
+    #[error("app registry at {} could not be read: {reason}", path.display())]
+    Unreadable {
+        /// Path of the state file that failed.
+        path: PathBuf,
+        /// Underlying I/O error.
+        reason: String,
+    },
+    /// The state file exists but is not a valid registry document.
+    #[error("app registry at {} is not valid JSON: {reason}", path.display())]
+    Invalid {
+        /// Path of the state file that failed.
+        path: PathBuf,
+        /// Underlying JSON error.
+        reason: String,
+    },
+}
+
+impl RegistryLoadError {
+    /// Path of the state file that failed to load.
+    pub fn path(&self) -> &StdPath {
+        match self {
+            Self::Unreadable { path, .. } | Self::Invalid { path, .. } => path,
+        }
+    }
+}
+
+/// Outcome of the single registry load, cached for the process lifetime.
+#[derive(Debug, Clone)]
+enum RegistryState {
+    /// The registry was loaded (or the documented built-in fallback applied).
+    Loaded(CachedRegistry),
+    /// The state file exists but could not be loaded.
+    Failed(RegistryLoadError),
+}
+
 /// In-memory manager for loading, serving, and caching SWAL app registry.
 #[derive(Clone, Debug)]
 pub struct AppRegistryManager {
-    cache: Arc<RwLock<CachedRegistry>>,
+    state: Arc<RwLock<RegistryState>>,
     file_path: PathBuf,
 }
 
@@ -228,46 +271,64 @@ impl AppRegistryManager {
     /// Constructs a manager initialized with the specified file path or canonical fallback.
     pub fn with_path(path: impl Into<PathBuf>) -> Self {
         let file_path = path.into();
-        let cache = Arc::new(RwLock::new(Self::load_or_fallback(&file_path)));
-        Self { cache, file_path }
+        let state = Arc::new(RwLock::new(Self::load(&file_path)));
+        Self { state, file_path }
     }
 
-    /// Attempts to load registry from file; falls back to default if file missing or unparseable.
-    fn load_or_fallback(path: &StdPath) -> CachedRegistry {
-        if path.exists() {
-            if let Ok(content) = fs::read_to_string(path) {
-                if let Ok(registry) = serde_json::from_str::<AppRegistry>(&content) {
-                    return CachedRegistry::new(registry);
-                }
+    /// Loads the registry exactly once.
+    ///
+    /// A missing file keeps the documented built-in fallback. Any other failure
+    /// is recorded as a typed error instead of being retried or silently
+    /// replaced by the default registry, so request handlers can answer 503.
+    fn load(path: &StdPath) -> RegistryState {
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return RegistryState::Loaded(CachedRegistry::new(AppRegistry::default()));
             }
+            Err(err) => {
+                return RegistryState::Failed(RegistryLoadError::Unreadable {
+                    path: path.to_path_buf(),
+                    reason: err.to_string(),
+                });
+            }
+        };
+        match serde_json::from_str::<AppRegistry>(&content) {
+            Ok(registry) => RegistryState::Loaded(CachedRegistry::new(registry)),
+            Err(err) => RegistryState::Failed(RegistryLoadError::Invalid {
+                path: path.to_path_buf(),
+                reason: err.to_string(),
+            }),
         }
-        CachedRegistry::new(AppRegistry::default())
     }
 
     /// Forces a refresh from disk.
     pub fn reload(&self) {
-        let updated = Self::load_or_fallback(&self.file_path);
-        if let Ok(mut guard) = self.cache.write() {
-            *guard = updated;
+        let updated = Self::load(&self.file_path);
+        let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = updated;
+    }
+
+    /// Gets the current cached registry, or the typed load failure.
+    ///
+    /// A poisoned lock is recovered instead of panicking; there is no second
+    /// load attempt on the request path.
+    pub fn get_cached(&self) -> Result<CachedRegistry, RegistryLoadError> {
+        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        match &*guard {
+            RegistryState::Loaded(cached) => Ok(cached.clone()),
+            RegistryState::Failed(err) => Err(err.clone()),
         }
     }
 
-    /// Gets current cached registry object.
-    pub fn get_cached(&self) -> CachedRegistry {
-        self.cache
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|_| CachedRegistry::new(AppRegistry::default()))
-    }
-
     /// Looks up a single app entry by `app_id`.
-    pub fn get_app(&self, app_id: &str) -> Option<AppRegistryEntry> {
-        let cached = self.get_cached();
-        cached
+    pub fn get_app(&self, app_id: &str) -> Result<Option<AppRegistryEntry>, RegistryLoadError> {
+        let cached = self.get_cached()?;
+        Ok(cached
             .registry
             .apps
             .into_iter()
-            .find(|app| app.app_id.eq_ignore_ascii_case(app_id))
+            .find(|app| app.app_id.eq_ignore_ascii_case(app_id)))
     }
 }
 
@@ -277,12 +338,31 @@ pub struct RegistryErrorResponse {
     pub error: String,
 }
 
+/// Builds the generic 503 response used when the registry state cannot be loaded.
+fn registry_unavailable(err: &RegistryLoadError) -> Response {
+    tracing::error!(
+        path = %err.path().display(),
+        error = %err,
+        "app registry state could not be loaded; serving 503"
+    );
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(RegistryErrorResponse {
+            error: "App registry is temporarily unavailable".to_string(),
+        }),
+    )
+        .into_response()
+}
+
 /// GET `/v1/maloca/registry`: Full JSON registry of SWAL repositories, roles, licenses, and namespace mappings.
 pub async fn get_registry_handler(
     State(manager): State<AppRegistryManager>,
     headers: HeaderMap,
-) -> impl IntoResponse {
-    let cached = manager.get_cached();
+) -> Response {
+    let cached = match manager.get_cached() {
+        Ok(cached) => cached,
+        Err(err) => return registry_unavailable(&err),
+    };
     let etag = cached.etag;
 
     // Check If-None-Match header for ETag matching
@@ -314,16 +394,17 @@ pub async fn get_registry_handler(
 pub async fn get_app_entry_handler(
     State(manager): State<AppRegistryManager>,
     Path(app_id): Path<String>,
-) -> impl IntoResponse {
+) -> Response {
     match manager.get_app(&app_id) {
-        Some(entry) => (StatusCode::OK, Json(entry)).into_response(),
-        None => (
+        Ok(Some(entry)) => (StatusCode::OK, Json(entry)).into_response(),
+        Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(RegistryErrorResponse {
                 error: format!("App entry with ID '{}' not found", app_id),
             }),
         )
             .into_response(),
+        Err(err) => registry_unavailable(&err),
     }
 }
 
@@ -456,5 +537,99 @@ mod tests {
         let entry: AppRegistryEntry = serde_json::from_slice(&body).unwrap();
         assert_eq!(entry.app_id, "test-app");
         assert_eq!(entry.repository.dod_score, 100.0);
+    }
+
+    #[tokio::test]
+    async fn corrupt_state_file_returns_503_with_json_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("registry.json");
+        fs::write(&state_path, b"{ this is not a registry }").unwrap();
+
+        let manager = AppRegistryManager::with_path(&state_path);
+        assert!(manager.get_cached().is_err());
+
+        let app = router(manager);
+
+        let req = Request::builder()
+            .uri("/v1/maloca/registry")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let error: RegistryErrorResponse = serde_json::from_slice(&body).unwrap();
+        assert!(error.error.contains("unavailable"));
+
+        let req_entry = Request::builder()
+            .uri("/v1/maloca/registry/xavier")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response_entry = app.oneshot(req_entry).await.unwrap();
+        assert_eq!(
+            response_entry.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the single-entry endpoint must share the 503 contract"
+        );
+    }
+
+    #[tokio::test]
+    async fn poisoned_cache_lock_does_not_panic_or_drop_the_registry() {
+        // A file with a custom app: the default registry also contains "xavier",
+        // so asserting on it could not tell "recovered the guard" apart from
+        // "silently fell back to the built-in default".
+        let custom = AppRegistry {
+            version: "2.0".to_string(),
+            updated_at: "2026-07-15T12:00:00Z".to_string(),
+            apps: vec![AppRegistryEntry {
+                app_id: "test-app".to_string(),
+                name: "Test App".to_string(),
+                role: "Testing".to_string(),
+                description: "Test description".to_string(),
+                repository: RepositoryInfo {
+                    repo: "org/test-app".to_string(),
+                    state: "beta".to_string(),
+                    dod_score: 100.0,
+                },
+                license: LicenseInfo {
+                    name: "AGPL-3.0".to_string(),
+                    spdx_id: "AGPL-3.0-only".to_string(),
+                    url: None,
+                },
+                namespaces: vec![],
+                metadata: None,
+            }],
+        };
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(temp_file.path(), serde_json::to_string(&custom).unwrap()).unwrap();
+        let manager = AppRegistryManager::with_path(temp_file.path());
+        let state = manager.state.clone();
+        let poisoner = std::thread::spawn(move || {
+            let _guard = state.write().expect("test-only poison setup");
+            panic!("poison the registry lock");
+        });
+        assert!(
+            poisoner.join().is_err(),
+            "the helper thread must have panicked"
+        );
+
+        let cached = manager
+            .get_cached()
+            .expect("a poisoned lock must be recovered, not panic");
+        assert!(
+            cached
+                .registry
+                .apps
+                .iter()
+                .any(|app| app.app_id == "test-app"),
+            "the loaded registry must survive the poison, not fall back to the default"
+        );
+
+        let app = router(manager);
+        let req = Request::builder()
+            .uri("/v1/maloca/registry/test-app")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
