@@ -1,8 +1,8 @@
-# ADR-053 — Sovereign DEK gate: on-chain receipt before releasing a wrapped key
+# ADR-054 — Sovereign DEK gate: on-chain receipt before releasing a wrapped key
 
 | Campo | Valor |
 |-------|--------|
-| **ID** | ADR-053 |
+| **ID** | ADR-054 |
 | **Estado** | Propuesto |
 | **Fecha** | 2026-12-07 |
 | **Autores** | Xavier architecture contributors |
