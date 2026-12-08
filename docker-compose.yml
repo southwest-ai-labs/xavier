@@ -4,8 +4,16 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: xavier:${XAVIER_IMAGE_TAG:-0.0.1}
+    # Published image: the `docker-publish` job in .github/workflows/release.yml
+    # pushes ghcr.io/<owner>/xavier:<version> and :latest on every v* tag.
+    # Override the tag with XAVIER_IMAGE_TAG, e.g. XAVIER_IMAGE_TAG=0.2.25.
+    image: ghcr.io/southwest-ai-labs/xavier:${XAVIER_IMAGE_TAG:-latest}
     container_name: xavier
+    # Docker Desktop (macOS/Windows) resolves host.docker.internal on its own;
+    # on Linux the name only exists when mapped to the host gateway, which the
+    # default Ollama URLs below rely on.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     ports:
       - "127.0.0.1:8006:8006"
@@ -23,7 +31,8 @@ services:
       - XAVIER_MEMORY_SQLITE_PATH=/data/memory-store.sqlite3
       - XAVIER_MEMORY_VEC_PATH=/data/vec-store.sqlite3
       # Embeddings: Use local Ollama (no Docker network dependency)
-      # For Mac/Windows: host.docker.internal. For Linux: set OLLAMA_HOST to host IP
+      # host.docker.internal reaches the host through extra_hosts above; point
+      # XAVIER_EMBEDDING_URL elsewhere (e.g. a LAN Ollama) to override.
       - XAVIER_EMBEDDING_URL=${XAVIER_EMBEDDING_URL:-http://host.docker.internal:11434/api/embed}
       - XAVIER_EMBEDDING_MODEL=${XAVIER_EMBEDDING_MODEL:-nomic-embed-text}
       # LLM: Use local Ollama fallback
@@ -60,7 +69,7 @@ services:
       retries: 3
       start_period: 15s
     labels:
-      - "xavier.version=${XAVIER_IMAGE_TAG:-0.1.0}"
+      - "xavier.version=${XAVIER_IMAGE_TAG:-latest}"
       - "xavier.service=memory"
     logging:
       driver: json-file
