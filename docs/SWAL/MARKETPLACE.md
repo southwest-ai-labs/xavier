@@ -25,3 +25,17 @@ Defaults for v1:
 | `XAVIER_MARKET_V2` | `off` |
 
 Keys are defined by ADR-046. Implementation lands in the `xavier-market` crate (MKT-02 onward).
+
+## Clients and the sovereign DEK gate
+
+There was no grants client: the Maloca panel (`panel-ui/src/maloca/api.ts`) reads listings, receipts and consent, and `@swal/chain-client` talks to the chain. Neither signs with an ed25519 account nor holds a wrapped DEK.
+
+`src/market_v2/client.rs` is the reference client:
+
+- `MarketClient` signs every mutation and every key-reading request with the caller's ed25519 account; `BuyerIdentity` derives the X25519 wrap key as the Montgomery form of that account (ADR-053).
+- `publish_pack_listing` derives `on_chain_content_hash` from the pack bytes with `polygon_anchor::sealed_pack_content_hash`; `pilot_dataset_id` derives a dataset id from the content for the local pilot only.
+- `verify_and_open_pack` recomputes the hash over the downloaded bytes and compares it with the signed listing before parsing the pack.
+- Transport: plaintext `http://` only on loopback, `https://` anywhere (rustls). A remote pilot uses an authenticated tunnel that keeps the last hop on loopback; `http://` remote stays disabled.
+
+The pilot test `src/market_v2/tests/client_pilot_tests.rs` runs publish → receipt → grant → signed read → unwrap → verified pack → local decrypt against loopback stubs. It uses no funds and does not touch a real `swal-node`.
+

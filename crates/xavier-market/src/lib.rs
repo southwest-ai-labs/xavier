@@ -20,9 +20,9 @@ pub mod merkle;
 mod model;
 pub mod pack;
 pub mod ranking;
-pub mod settlement;
 pub mod signed_receipt;
 mod store;
+pub mod swal_chain_verifier;
 pub mod telemetry_gate;
 pub mod terms;
 
@@ -54,6 +54,10 @@ pub use pack::{
     write_pack_with_namespace, NamespacePack, PackEntry, PackError, PACK_MAGIC,
 };
 pub use store::{MarketStore, SCHEMA_VERSION};
+pub use swal_chain_verifier::{
+    HttpGetResponse, MarketplaceAccessResponse, OnChainAccessReceipt, StdHttpTransport,
+    SwalChainHttpTransport, SwalChainVerifier, SwalChainVerifyError, DEFAULT_SWAL_NODE_TIMEOUT,
+};
 pub use telemetry_gate::{
     sanitize, AggregateRow, Sample, Sanitized, TelemetryError, TelemetryStore, INTERNAL_FIELDS,
 };
