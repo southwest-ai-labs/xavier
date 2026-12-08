@@ -1697,6 +1697,30 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_SWAL_CHAIN_RPC"
+type = "string"
+default = ""
+description = "Base URL of the swal-node HTTP API for the sovereign DEK gate, e.g. http://127.0.0.1:8545. Unset disables the gate; set but empty or non-UTF-8 fails closed with 503. https:// is always rejected and remote plaintext needs the explicit opt-in."
+category = "Uncategorized"
+secret = false
+
+[[variables]]
+name = "XAVIER_SWAL_CHAIN_TIMEOUT_MS"
+type = "integer"
+default = "5000"
+description = "Per-operation timeout in milliseconds for the swal-node access check (100-30000). The gate deadline is 3x this plus 500 ms."
+category = "Uncategorized"
+secret = false
+
+[[variables]]
+name = "XAVIER_SWAL_CHAIN_ALLOW_PLAINTEXT_REMOTE"
+type = "bool"
+default = "false"
+description = "Allow a plaintext http:// swal-node that is not on loopback. Only for a trusted private network; unset by default."
+category = "Uncategorized"
+secret = false
+
+[[variables]]
 name = "XAVIER_MASTER_KEY_NAME"
 type = "string"
 default = ""
