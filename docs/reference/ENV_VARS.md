@@ -178,7 +178,7 @@
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
-| `XAVIER_TEST_STORE_DIR` | `string` | (unset: test-only ids resolve under the data dir; set in test builds to a temp dir) | Explicit root for the test-only storage route: database files of `test_*` / `conv_test_*` ids go there instead of the canonical data dir. Honoured by production builds too, and it is the only way to redirect them outside a test build. | ❌ |
+| `XAVIER_TEST_STORE_DIR` | `string` | (unset: test-only ids resolve under the canonical data dir) | Explicit root for the test-only storage route: database files of `test_*` / `conv_test_*` ids go there instead of the canonical data dir. Honoured by production builds too, and it is the only way to redirect them outside a test build. | ❌ |
 
 ## Sync & Cloud
 
