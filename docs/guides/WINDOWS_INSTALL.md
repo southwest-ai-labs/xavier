@@ -13,9 +13,9 @@ Prebuilt official installers are published with every release on [GitHub Release
 
 | Installer | Format | Best For | Description |
 |---|---|---|---|
-| **[XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/XavierSetup.exe)** | `.exe` (Inno Setup) | Desktop users & Developers | Full graphical setup wizard. Installs `xavier.exe`, `xavier-tui.exe`, and Panel Web UI assets. Automatically creates Start Menu shortcuts and configures PATH. |
-| **[XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/XavierInstaller.msi)** | `.msi` (WiX) | Enterprise & Automated CI | Machine-wide MSI installer with support for silent GPO/MDM deployment (`msiexec /i XavierInstaller.msi /qn`). |
-| **[xavier-v0.2.19-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.19/xavier-v0.2.19-x86_64-pc-windows-msvc.zip)** | `.zip` | Portable / Ad-hoc | Unpack and run `xavier.exe` without installation. |
+| **[XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierSetup.exe)** | `.exe` (Inno Setup) | Desktop users & Developers | Full graphical setup wizard. Installs `xavier.exe`, `xavier-tui.exe`, and Panel Web UI assets. Automatically creates Start Menu shortcuts and configures PATH. |
+| **[XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierInstaller.msi)** | `.msi` (WiX) | Enterprise & Automated CI | Machine-wide MSI installer with support for silent GPO/MDM deployment (`msiexec /i XavierInstaller.msi /qn`). |
+| **[xavier-v0.2.25-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-pc-windows-msvc.zip)** | `.zip` | Portable / Ad-hoc | Unpack and run `xavier.exe` without installation. |
 
 ### How Xavier Runs in Windows (CLI vs Web Panel)
 
