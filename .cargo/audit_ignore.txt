@@ -1,16 +1,36 @@
 # RustSec findings in the existing lockfiles at CI rollout (2026-11-30).
-# Exceptions stop applying on their expiry date in UTC.
+# Exceptions stop applying on their expiry date in UTC: scripts/audit-cargo.sh
+# adds an entry only while today < expires, so the last day it is honoured is the
+# day before. Renewed 2026-12-08 to 2027-03-31; the two quick-xml entries were
+# fixed instead of renewed (plist 1.10.0 + quick-xml 0.41.0 in panel-ui/src-tauri)
+# and removed from this file.
+#
+# Three chains, three fixes, one date (2027-03-31) so the review is one event:
+#   group A (#4249) - jsonwebtoken 12.0.0 + rsa 0.10 + ed25519-dalek 3.0.0 clears
+#                     rsa and curve25519-dalek. This is our migration; every crate
+#                     involved is released.
+#   group B (#4250) - alloy moving to a k256 built on crypto-bigint >= 0.7, or
+#                     dropping dao-evm, clears crypto-bigint. jsonwebtoken 12 does
+#                     NOT touch this chain.
+#   group C - a gllm release on burn >= 0.22 / candle >= 0.11.1 clears zip
+#             (those burn releases drop zip entirely; candle 0.11.1 uses zip ^9).
 
-RUSTSEC-2023-0071 # expires=2026-12-31 rsa 0.9.10 via jsonwebtoken; no compatible patch in 0.9.x.
-RUSTSEC-2026-0194 # expires=2026-12-31 quick-xml is already present in the lockfile; remediation deferred for owner review.
-RUSTSEC-2026-0195 # expires=2026-12-31 quick-xml is already present in the lockfile; remediation deferred for owner review.
-RUSTSEC-2026-0367 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0368 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0369 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0387 # expires=2026-12-31 crypto-bigint is already present in the lockfile; remediation deferred for owner review.
-RUSTSEC-2026-0429 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0545 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0546 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0547 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0548 # expires=2026-12-31 Transitive zip versions are required by the production local-gllm build.
-RUSTSEC-2026-0620 # expires=2026-12-31 curve25519-dalek is already present in the lockfile; remediation deferred for owner review.
+# Group A - the jsonwebtoken 10.x generation: rsa 0.9, elliptic-curve 0.13, ed25519-dalek 2.
+RUSTSEC-2023-0071 # expires=2027-03-31 rsa 0.9.10 via jsonwebtoken 10.4.0 and a direct dependency; 0.9.10 is the last 0.9.x and the advisory is patched only in >= 0.10.0. Cleared by the jsonwebtoken 12.0.0 migration (rsa ^0.10). Not reachable in this workspace: it needs a PKCS#1 v1.5 decryption oracle and there is no RSA decrypt path here (keygen, PEM export, blinded RS256 signing and public-key verification only).
+RUSTSEC-2026-0387 # expires=2027-03-31 crypto-bigint 0.5.5 via elliptic-curve 0.13.8 on two chains: (1) ecdsa/p256/p384 <- jsonwebtoken 10.4.0, (2) k256 0.13.4 <- alloy-signer/alloy-consensus <- alloy <- the dao-evm feature. 0.5.5 is the last 0.5.x and the fix needs crypto-bigint 0.7. The jsonwebtoken 12 migration clears only chain 1; chain 2 needs alloy on a k256 built on 0.7, or dao-evm dropped (#4250). Not reachable in default, release-safe or the Docker image: the app configures RS256 and HS256, so no secret-dependent ECDSA scalar operation runs. Reachable under --features dao-evm: PrivateKeySigner signs secp256k1 with a configured key (src/mesh/governance/onchain.rs, src/polygon_anchor/broadcast.rs).
+RUSTSEC-2026-0620 # expires=2027-03-31 curve25519-dalek 4.1.3 via ed25519-dalek 2.2.0 (xavier, xavier-crypto, xavier-market, jsonwebtoken); every 1.1.0-5.0.0 release is affected. Cleared by ed25519-dalek 3.0.0 (curve25519-dalek ^5), which jsonwebtoken 12.0.0 requires anyway. Not reachable in this workspace: the AVX-512 backend compiles only under cfg(curve25519_dalek_backend=simd, nightly) plus avx512ifma/avx512vl at runtime, and every build here is stable with no target-cpu flags.
+
+# Group C - zip 1.1.4 and 7.2.0, reached through local-gllm
+# (gllm 0.10.6 -> candle-core 0.9.1 / burn-import+burn-store 0.20.1). local-gllm IS
+# compiled into the published GHCR image (Dockerfile defaults FEATURES=local-gllm) and
+# into the production build; it is not in release-safe. Unreachable by call site in
+# those crates: extract()/ZipStreamReader are never called, no *_decrypt call exists,
+# and the legacy-zip decoders are off.
+RUSTSEC-2026-0367 # expires=2027-03-31 zip 1.1.4 and 7.2.0 (setuid/setgid bits kept on extraction). Only zip < 9 is pulled, by gllm 0.10.6 -> candle-core 0.9.1 / burn-import+burn-store 0.20.1, and local-gllm ships in the GHCR image and the production build. Not reachable: extract()/ZipStreamReader are never called in those crates. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
+RUSTSEC-2026-0368 # expires=2027-03-31 zip 1.1.4 and 7.2.0 (extract() creates symlinks pointing outside the destination). Only zip < 9 is pulled, by gllm 0.10.6 -> candle-core 0.9.1 / burn-import+burn-store 0.20.1, and local-gllm ships in the GHCR image and the production build. Not reachable: extract()/ZipStreamReader are never called in those crates. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
+RUSTSEC-2026-0369 # expires=2027-03-31 zip 1.1.4 and 7.2.0 (extract() applies Unix permissions through symlinks). Only zip < 9 is pulled, by gllm 0.10.6 -> candle-core 0.9.1 / burn-import+burn-store 0.20.1, and local-gllm ships in the GHCR image and the production build. Not reachable: extract()/ZipStreamReader are never called in those crates. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
+RUSTSEC-2026-0429 # expires=2027-03-31 zip 1.1.4 and 7.2.0 (extract() aborts on a symlink entry with a large declared size). Only zip < 9 is pulled, by gllm 0.10.6 -> candle-core 0.9.1 / burn-import+burn-store 0.20.1, and local-gllm ships in the GHCR image and the production build. Not reachable: extract()/ZipStreamReader are never called in those crates. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
+RUSTSEC-2026-0545 # expires=2027-03-31 zip 1.1.4 and 7.2.0 (AES entries returned without checking the authentication code). Only zip < 9 is pulled, by gllm 0.10.6 -> candle-core 0.9.1 / burn-import+burn-store 0.20.1, and local-gllm is not part of release-safe. Not reachable here: the advisory lives in by_name_decrypt and there is no *_decrypt call in those crates; extract()/ZipStreamReader are never called either. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
+RUSTSEC-2026-0546 # expires=2027-03-31 zip 7.2.0 (extract() writes outside the destination through absolute or chained symlinks). Only zip < 9 is pulled, by burn-import+burn-store 0.20.1 <- gllm 0.10.6, and local-gllm ships in the GHCR image and the production build. Not reachable: extract()/ZipStreamReader are never called in those crates. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
+RUSTSEC-2026-0547 # expires=2027-03-31 zip 7.2.0 (legacy Shrink/Reduce/Implode decoders preallocate the declared size). Only zip < 9 is pulled, by burn-import+burn-store 0.20.1 <- gllm 0.10.6, and local-gllm is not part of release-safe. Not reachable here: the advisory lives in the legacy-zip Shrink/Reduce/Implode decoders, which would run on any read, but legacy-zip is off (no bitstream-io in the lock) and gllm never opens a ZIP archive at all. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
+RUSTSEC-2026-0548 # expires=2027-03-31 zip 1.1.4 and 7.2.0 (ZipStreamReader extracts entries under local-header names; patched at >= 9.0.5). Only zip < 9 is pulled, by gllm 0.10.6 -> candle-core 0.9.1 / burn-import+burn-store 0.20.1, and local-gllm is not part of release-safe. Not reachable: ZipStreamReader is never called in those crates. Cleared when gllm moves to burn >= 0.22 / candle >= 0.11.1.
