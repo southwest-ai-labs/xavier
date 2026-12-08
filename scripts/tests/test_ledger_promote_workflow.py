@@ -1,5 +1,26 @@
+import re
 import unittest
 from pathlib import Path
+
+# Report/output identifiers the propose condition reads, mapped to the Python
+# names used to evaluate it. Any other identifier left in the condition raises
+# NameError, so a rewritten gate cannot pass this test silently.
+_PROPOSE_SYMBOLS = {
+    'needs.evaluate.outputs.mode': 'mode',
+    'needs.evaluate.outputs.eligible_count': 'eligible_count',
+    'needs.evaluate.outputs.metadata_stale': 'metadata_stale',
+    'needs.evaluate.outputs.demotion_count': 'demotion_count',
+    'github.event_name': 'event_name',
+    'inputs.apply_demotions': 'apply_demotions',
+}
+
+# Metadata fields derived by scripts/ledger-promote.py. The workflow must consume
+# `metadata.stale` from the report instead of recomputing any of these.
+_DERIVED_METADATA_FIELDS = (
+    'features_stable', 'features_beta', 'features_in_progress', 'features_planned',
+    'features_deferred', 'features_complete', 'total_features',
+    'overall_progress_pct', 'percent', 'last_verified',
+)
 
 class TestLedgerPromoteWorkflow(unittest.TestCase):
     def setUp(self):
@@ -33,13 +54,107 @@ class TestLedgerPromoteWorkflow(unittest.TestCase):
         self.assertIn('completed', triggers['workflow_run']['types'])
         self.assertEqual(triggers['schedule'][0]['cron'], '17 */6 * * *')
 
+    def _propose_condition(self):
+        propose = self.workflow['jobs'].get('propose', {})
+        condition = propose.get('if', '')
+        self.assertTrue(condition, "propose job has no if: condition")
+        return condition.strip()
+
+    def propose_runs(self, **overrides):
+        """Evaluate the propose job's `if:` with stubbed evaluate outputs.
+
+        GitHub expression operators are translated to their Python equivalents
+        (same precedence: && binds tighter than ||) and every identifier must be
+        one of _PROPOSE_SYMBOLS; anything else raises NameError on purpose.
+        """
+        values = dict(mode='apply', eligible_count='0', metadata_stale='false',
+                      demotion_count='0', event_name='schedule',
+                      apply_demotions=False)
+        unknown = set(overrides) - set(values)
+        self.assertFalse(unknown, f"unknown propose inputs: {sorted(unknown)}")
+        values.update(overrides)
+        expression = self._propose_condition().replace('${{', ' ').replace('}}', ' ')
+        for token in sorted(_PROPOSE_SYMBOLS, key=len, reverse=True):
+            expression = expression.replace(token, _PROPOSE_SYMBOLS[token])
+        expression = expression.replace('&&', ' and ').replace('||', ' or ')
+        expression = re.sub(r'(?<![\w.])!(?!=)', ' not ', expression)
+        # Boolean literals only outside quotes: the quoted report values ('0',
+        # 'true') are compared as strings and must keep their case.
+        expression = re.sub(r"(?<!['\"])\btrue\b(?!['\"])", 'True', expression)
+        expression = re.sub(r"(?<!['\"])\bfalse\b(?!['\"])", 'False', expression)
+        return bool(eval(expression, {'__builtins__': {}}, dict(values)))
+
     def test_propose_condition(self):
         if not self.yaml_available:
             self.skipTest("PyYAML not available")
-        propose = self.workflow['jobs'].get('propose', {})
-        condition = propose.get('if', '')
+        condition = self._propose_condition()
         self.assertIn("needs.evaluate.outputs.mode == 'apply'", condition)
-        self.assertIn("needs.evaluate.outputs.eligible_count", condition)
+        self.assertIn("needs.evaluate.outputs.eligible_count != '0'", condition)
+        self.assertIn("needs.evaluate.outputs.metadata_stale == 'true'", condition)
+        # The metadata arm is OR'd in beside the promotion arm, not nested under it.
+        self.assertRegex(
+            condition,
+            re.escape("needs.evaluate.outputs.eligible_count != '0' || ")
+            + re.escape("needs.evaluate.outputs.metadata_stale == 'true'"),
+        )
+
+    def test_propose_condition_truth_table(self):
+        if not self.yaml_available:
+            self.skipTest("PyYAML not available")
+        # Neither promotions nor metadata drift: no bot PR (issue #4246 regression).
+        self.assertFalse(self.propose_runs(eligible_count='0', metadata_stale='false'))
+        # Metadata-only drift, zero promotions: the PR must open.
+        self.assertTrue(self.propose_runs(eligible_count='0', metadata_stale='true'))
+        # Promotions still open the PR with or without drift.
+        self.assertTrue(self.propose_runs(eligible_count='2', metadata_stale='false'))
+        self.assertTrue(self.propose_runs(eligible_count='2', metadata_stale='true'))
+        # Dry runs never open it, whatever the report says.
+        self.assertFalse(self.propose_runs(mode='dry', metadata_stale='true'))
+        self.assertFalse(self.propose_runs(mode='dry', eligible_count='2'))
+        # Demotions keep their manual-only arm.
+        self.assertFalse(self.propose_runs(event_name='schedule', demotion_count='1'))
+        self.assertFalse(self.propose_runs(event_name='workflow_dispatch',
+                                          apply_demotions=False, demotion_count='1'))
+        self.assertTrue(self.propose_runs(event_name='workflow_dispatch',
+                                         apply_demotions=True, demotion_count='1'))
+
+    def test_metadata_stale_comes_from_the_report(self):
+        if not self.yaml_available:
+            self.skipTest("PyYAML not available")
+        outputs = self.workflow['jobs']['evaluate']['outputs']
+        self.assertEqual('${{ steps.counts.outputs.metadata_stale }}',
+                         outputs.get('metadata_stale'))
+        # One source only: the promoter's report, read from its metadata block.
+        self.assertEqual(1, self.workflow_content.count('metadata_stale='))
+        self.assertIn(
+            "echo \"metadata_stale=$(jq -r '.metadata.stale == true' /tmp/ledger-report.json)\"",
+            self.workflow_content,
+        )
+        self.assertIn('--features .gitcore/features.json', self.workflow_content)
+
+    def test_workflow_does_not_rederive_metadata(self):
+        # A metadata-only PR must carry exactly what scripts/ledger-promote.py
+        # derived: the workflow reads `stale` and never names a derived field.
+        for field in _DERIVED_METADATA_FIELDS:
+            self.assertFalse(field in self.workflow_content,
+                             f"workflow re-derives metadata field {field}")
+        # features.json has a single writer: the promoter script under --apply.
+        allowed = (
+            'python3 scripts/ledger-promote.py --features .gitcore/features.json',
+            'git diff --quiet -- .gitcore/features.json docs/FEATURE_STATUS.md',
+            "grep -v -E '^(\\.gitcore/features\\.json|docs/FEATURE_STATUS\\.md)$'",
+            'git add .gitcore/features.json',
+        )
+        for line in self.workflow_content.splitlines():
+            if '.gitcore/features.json' not in line:
+                continue
+            self.assertTrue(any(fragment in line for fragment in allowed),
+                            f"unexpected writer/reader of features.json: {line.strip()}")
+        self.assertNotIn('sed -i', self.workflow_content)
+        # The PR diff stays confined to the ledger and its docs mirror.
+        self.assertIn('UNEXPECTED_DIFF=$(git diff HEAD --name-only | grep -v -E', self.workflow_content)
+        self.assertIn('git diff --quiet -- .gitcore/features.json docs/FEATURE_STATUS.md && exit 0',
+                      self.workflow_content)
 
     def _propose_block(self):
         lines = []

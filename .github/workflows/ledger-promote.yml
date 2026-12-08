@@ -36,6 +36,7 @@ jobs:
       main_head: ${{ steps.snapshot.outputs.main_head }}
       mode: ${{ steps.resolve.outputs.mode }}
       eligible_count: ${{ steps.counts.outputs.eligible_count }}
+      metadata_stale: ${{ steps.counts.outputs.metadata_stale }}
       demotion_count: ${{ steps.counts.outputs.demotion_count }}
     steps:
       - name: Resolve run mode
@@ -115,6 +116,9 @@ jobs:
         id: counts
         run: |
           echo "eligible_count=$(jq '[.features[] | select(.eligible == true)] | length' /tmp/ledger-report.json)" >> "$GITHUB_OUTPUT"
+          # Taken from the report, never recomputed here: the promoter owns the
+          # derived metadata and reports drift only when a counter moved.
+          echo "metadata_stale=$(jq -r '.metadata.stale == true' /tmp/ledger-report.json)" >> "$GITHUB_OUTPUT"
           echo "demotion_count=$(jq '[.features[] | select(.review_flagged == true)] | length' /tmp/ledger-report.json)" >> "$GITHUB_OUTPUT"
       - name: Preserve evidence and report
         if: steps.resolve.outputs.skip != 'true'
@@ -127,7 +131,11 @@ jobs:
 
   propose:
     needs: evaluate
-    if: needs.evaluate.outputs.mode == 'apply' && (needs.evaluate.outputs.eligible_count != '0' || (github.event_name == 'workflow_dispatch' && inputs.apply_demotions == true && needs.evaluate.outputs.demotion_count != '0'))
+    # A metadata-only correction is a real ledger change: the promoter recomputes
+    # the derived block on every run and reports drift only when a counter moved
+    # (the verification date is excluded, so it cannot open a PR on its own).
+    # Both arms use this same bot-PR path and its gates.
+    if: needs.evaluate.outputs.mode == 'apply' && (needs.evaluate.outputs.eligible_count != '0' || needs.evaluate.outputs.metadata_stale == 'true' || (github.event_name == 'workflow_dispatch' && inputs.apply_demotions == true && needs.evaluate.outputs.demotion_count != '0'))
     permissions:
       contents: write
       pull-requests: write
