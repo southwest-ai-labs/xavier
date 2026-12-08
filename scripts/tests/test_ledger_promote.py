@@ -1149,6 +1149,8 @@ class PlannedBetaPromotionTests(unittest.TestCase):
         self.assertEqual(1, meta['features_deferred'])
         self.assertEqual(0, meta['total_features'])
         self.assertEqual(0.0, meta['overall_progress_pct'])
+        # `percent` is an alias, not a derived key: absent stays absent.
+        self.assertNotIn('percent', meta)
 
     def test_metadata_all_deferred_absent_metadata_keys(self):
         # Metadata block without the count keys (never synced): they are filled in.
@@ -1635,3 +1637,31 @@ class TestLedgerPromoteEvidence(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+    def test_failed_ledger_run_does_not_advance_last_verified(self):
+        # A completed run that failed still carries an updated_at; it must not be
+        # recorded as a verification.
+        self.evidence['ledger_run_conclusion'] = 'failure'
+        _, _, data = self.run_metadata(self.stale_metadata(), self.stale_features(),
+                                       apply=True, verified_at='2026-12-08T09:00:00Z')
+        self.assertEqual('2026-11-17', data['metadata']['last_verified'])
+        # The counters are still corrected; only the unverified date is withheld.
+        self.assertEqual(3, data['metadata']['total_features'])
+
+    def test_last_verified_never_moves_backwards(self):
+        meta = dict(self.stale_metadata(), last_verified='2026-12-01')
+        _, _, data = self.run_metadata(meta, self.stale_features(), apply=True,
+                                       verified_at='2026-11-01T00:00:00Z')
+        self.assertEqual('2026-12-01', data['metadata']['last_verified'])
+
+    def test_clean_metadata_is_not_rewritten_for_the_run_date_alone(self):
+        # Prevents the loop a metadata-only gate would otherwise create: when the
+        # counters already match, a new verification date must not open a write.
+        features = self.stale_features()
+        _, _, first = self.run_metadata(self.stale_metadata(), features, apply=True,
+                                        verified_at='2026-12-01T00:00:00Z')
+        report, _, second = self.run_metadata(first['metadata'], features, apply=True,
+                                              verified_at='2026-12-08T00:00:00Z')
+        self.assertFalse(report['metadata']['written'])
+        self.assertFalse(report['metadata']['stale'])
+        self.assertEqual('2026-12-01', second['metadata']['last_verified'])

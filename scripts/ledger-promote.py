@@ -354,7 +354,9 @@ def derive_metadata(document, previous, verified_at):
     denominator: deferred features are excluded by design. `percent` is a
     legacy alias of `overall_progress_pct`, rewritten only when the block
     already carries it. `last_verified` moves only for a run that actually
-    verified something; a date is never invented.
+    verified something; a date is never invented, and it never moves backwards.
+    Only the counters are derived here; the other `features_*` keys are left as
+    the document carries them.
     """
     meta = dict(previous) if isinstance(previous, dict) else {}
     counts = {'stable': 0, 'beta': 0, 'in_progress': 0, 'planned': 0, 'deferred': 0}
@@ -381,7 +383,11 @@ def derive_metadata(document, previous, verified_at):
     if 'percent' in meta:
         meta['percent'] = meta['overall_progress_pct']
     if isinstance(verified_at, str) and verified_at.strip():
-        meta['last_verified'] = verified_at[:10]
+        candidate = verified_at[:10]
+        previous = meta.get('last_verified')
+        # ISO dates compare correctly as strings; never move the date backwards.
+        if not (isinstance(previous, str) and previous >= candidate):
+            meta['last_verified'] = candidate
     return meta
 
 
@@ -391,6 +397,35 @@ def metadata_drift(previous, current):
         return {}
     return {key: {'from': previous.get(key), 'to': value}
             for key, value in current.items() if previous.get(key) != value}
+
+
+def meaningful_drift(previous, current):
+    """Drift that justifies writing the block.
+
+    `last_verified` is excluded on purpose: it moves on every run that verified
+    something, and a gate keyed on it would open a metadata-only bot PR forever.
+    The block is written when a counter changed or a feature transitioned, and
+    the date rides along; on a clean run the file stays untouched.
+    """
+    return {key: change for key, change in metadata_drift(previous, current).items()
+            if key != 'last_verified'}
+
+
+def verified_at_from(evidence):
+    """A timestamp only counts when the ledger run actually passed.
+
+    The evidence generator records the run's `updated_at` for any completed run,
+    including failed or cancelled ones. When the conclusion is present it must be
+    `success`; when it is absent (older evidence, manual probe) the timestamp is
+    trusted only for a document the generator marked complete.
+    """
+    raw = evidence.get('verified_at')
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    conclusion = evidence.get('ledger_run_conclusion')
+    if conclusion is not None:
+        return raw if conclusion == 'success' else None
+    return raw if evidence.get('evidence_complete') else None
 
 
 def main():
@@ -414,9 +449,7 @@ def main():
     results = evaluate(document, evidence, history, root, args.streak)
     eligible = [fid for fid, result in results.items() if result['eligible']]
     old_meta = document.get('metadata') if isinstance(document.get('metadata'), dict) else None
-    verified_at = evidence.get('verified_at')
-    if not isinstance(verified_at, str) or not verified_at.strip():
-        verified_at = None
+    verified_at = verified_at_from(evidence)
     # Metadata is recomputed on every run, dry run included, so drift between the
     # ledger and its own features map is reported even when nothing is promoted.
     # Only --apply writes it; a dry run never modifies either input.
@@ -462,7 +495,7 @@ def main():
         meta = derive_metadata(document, old_meta, verified_at)
         # A document without a metadata block is left byte-identical unless a feature
         # transitioned; an existing block is rewritten whenever it is stale.
-        if changed or (old_meta is not None and meta != old_meta):
+        if changed or (old_meta is not None and meaningful_drift(old_meta, meta)):
             document['metadata'] = meta
             write(args.features, document)
             metadata_written = True
@@ -481,7 +514,7 @@ def main():
     report['demotions_applied'] = demotions_applied
     report['metadata'] = dict(
         present=old_meta is not None,
-        stale=old_meta is not None and input_meta != old_meta,
+        stale=old_meta is not None and bool(meaningful_drift(old_meta, input_meta)),
         written=metadata_written,
         values=meta,
         drift=metadata_drift(old_meta, meta))
@@ -493,7 +526,8 @@ def main():
     print('Skipped pending SHAs: ' + (', '.join(evidence.get('skipped_pending_shas', [])) or 'none'),
           file=sys.stderr)
     if metadata_written:
-        print('## metadata (recomputed)', file=sys.stderr)
+        print('## metadata (created)' if old_meta is None else '## metadata (recomputed)',
+              file=sys.stderr)
         drift = metadata_drift(old_meta, meta)
     elif old_meta is None:
         print('## metadata (absent: created only when a feature transitions)', file=sys.stderr)
