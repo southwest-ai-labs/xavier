@@ -591,6 +591,35 @@ mod tests {
         );
     }
 
+    /// Regression: with `validators = 0` the old arithmetic evaluated
+    /// `approvals * 1000 >= quorum * 0` as `0 >= 0`, so an empty quorum
+    /// reported `Passed`. A request nobody was assigned to cannot pass.
+    #[test]
+    fn evaluate_with_zero_validators_never_passes() {
+        use VoteDecision::{Abstain, Check, Reject};
+        for quorum in [0u32, 1, 500, 999, 1000] {
+            assert_ne!(
+                evaluate(0, &[], quorum),
+                RequestStatus::Passed,
+                "zero validators must never reach Passed (quorum={quorum})"
+            );
+            // Stray votes for a request with no assigned validators are not a
+            // quorum either.
+            assert_ne!(
+                evaluate(0, &[Check], quorum),
+                RequestStatus::Passed,
+                "zero validators must never reach Passed (quorum={quorum})"
+            );
+            assert_eq!(
+                evaluate(0, &[Check, Reject, Abstain], quorum),
+                RequestStatus::QuorumNotMet,
+                "zero validators is an unmet quorum (quorum={quorum})"
+            );
+        }
+        // The exact case from the report.
+        assert_eq!(evaluate(0, &[], 500), RequestStatus::QuorumNotMet);
+    }
+
     #[test]
     fn state_survives_a_restart_and_voting_resumes() {
         let dir = tempfile::tempdir().unwrap();

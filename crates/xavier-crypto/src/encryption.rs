@@ -376,6 +376,53 @@ mod tests {
         assert_ne!(nonce.0, nonce3.0);
     }
 
+    /// Regression: the old derivation copied `dek[..12]` straight into the
+    /// nonce, so the wrapped blob published the first 96 bits of the key it
+    /// protects. Two DEKs sharing that prefix must not collide, and the nonce
+    /// must never be a prefix of the DEK.
+    #[test]
+    fn nonce_from_dek_is_not_the_dek_prefix() {
+        let prefix = [0xABu8; 12];
+
+        let mut dek_a = [0u8; 32];
+        dek_a[..12].copy_from_slice(&prefix);
+        dek_a[12..].copy_from_slice(&[0x11u8; 20]);
+
+        let mut dek_b = [0u8; 32];
+        dek_b[..12].copy_from_slice(&prefix);
+        dek_b[12..].copy_from_slice(&[0x22u8; 20]);
+
+        // The bug under test: identical first 12 bytes used to mean an
+        // identical nonce, which also equals the leaked key prefix.
+        assert_eq!(
+            &dek_a[..12],
+            &dek_b[..12],
+            "fixture must share the 12-byte prefix"
+        );
+        let nonce_a = NonceBytes::from_dek(&dek_a);
+        let nonce_b = NonceBytes::from_dek(&dek_b);
+        assert_ne!(
+            nonce_a.0, nonce_b.0,
+            "DEKs sharing their first 12 bytes must not share a nonce"
+        );
+        assert_ne!(
+            nonce_a.0, prefix,
+            "nonce must never reproduce the raw DEK prefix"
+        );
+        assert_ne!(
+            nonce_b.0, prefix,
+            "nonce must never reproduce the raw DEK prefix"
+        );
+        assert!(
+            !dek_a.starts_with(&nonce_a.0),
+            "nonce must not be a prefix of the DEK"
+        );
+        assert!(
+            !dek_b.starts_with(&nonce_b.0),
+            "nonce must not be a prefix of the DEK"
+        );
+    }
+
     #[test]
     fn test_empty_plaintext() {
         let key = {
