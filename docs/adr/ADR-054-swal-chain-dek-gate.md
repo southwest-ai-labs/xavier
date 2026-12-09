@@ -93,19 +93,27 @@ Se adopta **B**, con los siguientes términos:
   cualquier vendedor, que declare el mismo par queda cubierto por el mismo
   recibo. Esa segunda comprobación vive en el cliente:
   [`market_v2::client`](../../src/market_v2/client.rs).
-  **M2, cerrado el 2026-12-08:** el cliente ya no se ancla al listing.
-  `verify_and_open_pack_against_receipt` recalcula el hash sobre los bytes
-  descargados y lo compara con el `content_hash` del recibo que el comprador lee
-  de `swal-node` con `fetch_access_receipt`; un Xavier comprometido que sirva
-  listing y pack coherentes entre sí pero distintos de la cadena es rechazado.
-  `verify_and_open_pack` (hash procedente del listing) sigue pública por
-  compatibilidad y queda documentada como **no** anclada a la cadena.
-  **Límite conocido restante:** la credencial firmada del listing
-  (`ListingCredential::content_hash`) no cubre `on_chain_dataset_id`,
-  `on_chain_content_hash` ni el `meta` que entra en el hash. Un consumidor que
-  confíe en la credencial para esos campos —en vez de en el recibo— sigue sin
-  poder detectar a un nodo de mercado comprometido. Cerrarlo exige que el
-  binding entre en la credencial firmada; no se hizo en este cambio.
+  **M2, API disponible desde el 2026-12-08; ningún llamador de producción la
+  usa todavía.** `verify_and_open_pack_against_receipt` recalcula el hash sobre
+  los bytes descargados y lo compara con el `content_hash` del recibo que el
+  comprador lee de `swal-node` con `fetch_access_receipt`; el cliente de
+  referencia lo usa en el piloto. Un Xavier comprometido que sirva listing y pack
+  coherentes entre sí pero distintos de la cadena es rechazado.
+  `verify_and_open_pack` (hash procedente del listing) queda `pub(crate)`: fuera
+  del crate nadie puede usarlo por accidente, y los tests lo conservan para
+  ejercitar el hueco.
+  **Límites conocidos restantes:**
+  (a) la credencial firmada del listing (`ListingCredential::content_hash`) no
+  cubre `on_chain_dataset_id`, `on_chain_content_hash` ni el `meta` que entra en
+  el hash. Un consumidor que confíe en la credencial para esos campos —en vez de
+  en el recibo— sigue sin poder detectar a un nodo de mercado comprometido.
+  Cerrarlo exige que el binding entre en la credencial firmada.
+  (b) El recibo **no va firmado**. En loopback, cualquier proceso local que
+  ocupe el puerto del nodo mientras este está caído puede servir un recibo falso
+  con el hash de un pack manipulado; no hace falta comprometer ningún proceso.
+  Solo lo evita que el nodo esperado esté vivo en ese puerto y que el proceso
+  local no esté comprometido. Firmar el recibo (o usar TLS) queda pendiente.
+  Ninguno de los dos se cerró en este cambio.
 - El log de auditoría no es una cuarta vía de liberación: se escribe con el
   grant **saneado** y, además, se redacta al leerlo, porque una fila escrita
   antes de esta regla seguiría conteniendo la clave. El hash de la cadena se
@@ -130,7 +138,11 @@ Se adopta **B**, con los siguientes términos:
 - Un nodo de mercado comprometido que sirva listing y pack coherentes entre sí:
   un cliente que verifique contra el recibo de `swal-node` lo detecta (M2); uno
   que siga usando el hash del listing, no. La credencial firmada del listing
-  todavía no cubre los campos del binding.
+  todavía no cubre los campos del binding. Si el listing apunta a otro dataset
+  D′ que el comprador también posee, el mercado puede servir el pack y el grant
+  genuinos de D′: el contenido es real y verifica, pero no es el que el listing
+  anunciaba. Los metadatos del listing y la identidad del dataset no están
+  autenticados por esta ruta.
 - Una cadena o un `swal-node` locales comprometidos: en loopback no hay TLS y
   las respuestas no van firmadas. La única defensa es que el proceso local no
   esté comprometido.
@@ -146,10 +158,16 @@ La X25519 se deriva del escalar de firma ed25519 (mismo patrón que
 - El escalar derivado no se borra de memoria con `zeroize`.
 - Una revocación concurrente con la consulta al nodo retiene la clave: la
   lectura se relee del store después del `await`, porque el snapshot previo no
-  lleva `revoked_at_ms`. Una expiración concurrente se sanea con el reloj fresco:
-  el snapshot ya lleva `expires_at_ms`, así que la relectura solo es
-  imprescindible para la revocación. El coste es una lectura SQLite extra por
-  grant liberado.
+  lleva `revoked_at_ms`. Una expiración concurrente se sanea con un reloj
+  **fresco** posterior al `await`: el snapshot ya lleva `expires_at_ms`, así que
+  la relectura no es lo que la salva, pero reutilizar el `now` previo sí dejaría
+  salir la clave. Dos tests deterministas
+  (`expiry_during_the_node_round_trip_uses_a_fresh_clock` y
+  `expiry_during_the_list_round_trip_uses_a_fresh_clock`) paran el nodo, esperan
+  a que el grant expire (5 s para llegar al nodo, expiración + 500 ms de holgura
+  y timeout del verificador elevado a 10 s en esos tests) y exigen que no salga
+  material de clave; fallan si la ruta reutiliza el reloj anterior al `await`. El
+  coste es una lectura SQLite extra por grant liberado.
 - `crates/xavier-market/src/settlement.rs` (planificación de settlement Amoy y
   escrow) se retira: no tenía consumidores en el workspace y ADR-046 mantiene el
   settlement on-chain fuera de v1. La configuración `market.settlement=on_chain`
@@ -193,9 +211,13 @@ El comprador consulta `swal-node` directamente, nunca a través de Xavier:
 en `spawn_blocking` y valida `has_access`, el eco de `dataset_id`/`buyer`, el
 estado HTTP y que `content_hash` sea hex de 64 caracteres. El `dataset_id` que
 usa como clave de consulta puede venir del listing (es solo una clave de
-búsqueda): si el listing miente, el recibo devuelto no corresponderá al pack que
-el nodo de mercado sirva y la verificación falla. El comprador configura la URL
-del nodo por su cuenta y `fetch_access_receipt` solo acepta `http://` en
+búsqueda). Si el listing miente, el recibo corresponde a *otro* dataset D′; si el
+comprador también posee D′, un mercado comprometido puede servir el pack y el
+grant **genuinos** de D′ y todo verifica. El comprador recibe contenido que
+efectivamente pagó, pero no el que el listing anunciaba: la verificación ancla
+el contenido a un recibo del comprador, no la identidad ni los metadatos del
+listing, que siguen siendo una afirmación del servidor. El comprador configura
+la URL del nodo por su cuenta y `fetch_access_receipt` solo acepta `http://` en
 loopback: un nodo remoto exige un túnel autenticado que mantenga el último salto
 en loopback, porque el transporte `std` del verificador no trae TLS.
 
@@ -213,10 +235,12 @@ puerta apagada y el caso M2: listing y pack coherentes entre sí pero con un has
 distinto al del recibo son rechazados. La prueba de la puerta
 (`src/market_v2/tests/swal_chain_gate_tests.rs`) cubre 409 por listing sin
 binding en creación y lectura, 400 sin `buyer_chain_id_hex`, 403 por X25519 que
-no es la forma Montgomery del `AccountId`, timeout del nodo y 503 en creación,
-lectura y listado. El nodo `swal-node` es un stub de loopback: no hay fondos ni
-transacciones reales, y el piloto contra un `swal-node` real aislado sigue
-pendiente.
+no es la forma Montgomery del `AccountId`, timeout de lectura del nodo en la
+creación (100 ms) y 503 con el nodo caído (conexión rechazada) en creación,
+lectura y listado —el timeout no se prueba en lectura ni listado—, y la
+expiración durante la consulta al nodo en lectura y listado con reloj fresco. El
+nodo `swal-node` es un stub de loopback: no hay fondos ni transacciones reales, y
+el piloto contra un `swal-node` real aislado sigue pendiente.
 
 ## Simulación
 
