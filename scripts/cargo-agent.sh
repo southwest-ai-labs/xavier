@@ -24,6 +24,11 @@ fi
 CMD="$1"
 shift
 
+# Paquete objetivo. El script nació atado a `xavier`, lo que impedía correr los
+# tests de los otros crates del workspace; los agentes acababan llamando a
+# `cargo` directo y saltándose el semáforo. Ahora:
+#   SWAL_CARGO_PACKAGE=xavier-crypto scripts/cargo-agent.sh test
+PKG="${SWAL_CARGO_PACKAGE:-xavier}"
 FEATURES=(--features ci-safe)
 
 # ── Semáforo de build ────────────────────────────────────────────────────────
@@ -142,10 +147,10 @@ case "$CMD" in
         run_step fmt cargo fmt --all -- --check
         ;;
     check)
-        run_step check cargo check --package xavier --all-targets "${FEATURES[@]}" --message-format=short
+        run_step check cargo check --package "$PKG" --all-targets "${FEATURES[@]}" --message-format=short
         ;;
     clippy)
-        run_step clippy cargo clippy --package xavier --all-targets "${FEATURES[@]}" --message-format=short -- -D warnings
+        run_step clippy cargo clippy --package "$PKG" --all-targets "${FEATURES[@]}" --message-format=short -- -D warnings
         ;;
     test)
         # Split optional filter args before '--' and extra libtest args after '--'
@@ -163,17 +168,17 @@ case "$CMD" in
                 post_args+=("$arg")
             fi
         done
-        run_step test cargo test --package xavier --lib "${FEATURES[@]}" "${pre_args[@]}" -- "${post_args[@]}"
+        run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" "${pre_args[@]}" -- "${post_args[@]}"
         ;;
     all)
         filter="${1:-}"
         run_step fmt cargo fmt --all -- --check || exit $?
-        run_step check cargo check --package xavier --all-targets "${FEATURES[@]}" --message-format=short || exit $?
-        run_step clippy cargo clippy --package xavier --all-targets "${FEATURES[@]}" --message-format=short -- -D warnings || exit $?
+        run_step check cargo check --package "$PKG" --all-targets "${FEATURES[@]}" --message-format=short || exit $?
+        run_step clippy cargo clippy --package "$PKG" --all-targets "${FEATURES[@]}" --message-format=short -- -D warnings || exit $?
         if [[ -n "$filter" ]]; then
-            run_step test cargo test --package xavier --lib "${FEATURES[@]}" "$filter" -- --test-threads=1 || exit $?
+            run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" "$filter" -- --test-threads=1 || exit $?
         else
-            run_step test cargo test --package xavier --lib "${FEATURES[@]}" -- --test-threads=1 || exit $?
+            run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" -- --test-threads=1 || exit $?
         fi
         ;;
     -h|--help|help)
