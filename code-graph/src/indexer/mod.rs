@@ -328,10 +328,20 @@ impl Indexer {
     /// Unlike [`Indexer::index`] (mtime walk), this always reindexes the given
     /// paths. Used by `xavier code sync --git`.
     ///
+    /// Interruption safety (issue #4201): the whole batch is parsed **before**
+    /// any row is deleted, and a file is deleted only once its replacement is
+    /// already in memory. A parse error, a timeout or a crash during the parse
+    /// phase leaves the previous graph untouched instead of leaving files that
+    /// never come back — the sync checkpoint is written only after success, so
+    /// the next run re-diffs the same paths.
+    ///
     /// Edge repair:
     /// 1. Collect stable_ids for files about to be deleted/reparsed.
     /// 2. Delete **incident** edges (from or to those ids).
     /// 3. Reparse one-hop caller files that previously pointed at those ids.
+    ///    Callers are reparsed but never deleted: their structural ids are
+    ///    unchanged, so the upsert refreshes them in place and only the
+    ///    incident edges dropped in (2) need rebuilding.
     /// 4. After persist, prune dangling edges to missing symbol ids.
     ///
     /// Structural `stable_id` (v2) excludes `start_line`, so intra-file moves
@@ -346,6 +356,7 @@ impl Indexer {
 
         let mut delete_paths: Vec<String> = Vec::new();
         let mut index_rel_paths: Vec<String> = Vec::new();
+        let mut renames: Vec<(String, String)> = Vec::new();
 
         for change in changes {
             let path = normalize_rel_path(&change.path);
@@ -358,9 +369,11 @@ impl Indexer {
                     delete_paths.push(path);
                 }
                 PathChangeKind::Renamed { from } => {
-                    delete_paths.push(normalize_rel_path(from));
+                    let from = normalize_rel_path(from);
+                    delete_paths.push(from.clone());
                     delete_paths.push(path.clone());
-                    index_rel_paths.push(path);
+                    index_rel_paths.push(path.clone());
+                    renames.push((from, path));
                 }
             }
         }
@@ -370,30 +383,17 @@ impl Indexer {
         index_rel_paths.sort();
         index_rel_paths.dedup();
 
-        // Incident-edge cleanup + one-hop caller reparsing.
+        // Incident-edge cleanup + one-hop caller reparsing. The caller set is
+        // read from the rows still in the graph, so it must run before the
+        // parse (nothing is deleted yet at this point either).
         let old_stable_ids = self.db.stable_ids_for_files(&delete_paths)?;
         let mut caller_files = self.db.files_with_edges_to(&old_stable_ids)?;
         caller_files.retain(|p| !delete_paths.contains(p) && !index_rel_paths.contains(p));
         for caller in &caller_files {
-            delete_paths.push(caller.clone());
             index_rel_paths.push(caller.clone());
         }
-        delete_paths.sort();
-        delete_paths.dedup();
         index_rel_paths.sort();
         index_rel_paths.dedup();
-
-        if !old_stable_ids.is_empty() {
-            let removed = self.db.delete_edges_referencing_symbols(&old_stable_ids)?;
-            if removed > 0 {
-                debug!(
-                    "Removed {} incident edges targeting reindexed symbols",
-                    removed
-                );
-            }
-        }
-
-        self.db.batch_delete_file_data(&delete_paths)?;
 
         let mut files_to_index = Vec::new();
         let mut files_to_mtime = HashMap::new();
@@ -416,40 +416,60 @@ impl Indexer {
             files_to_index.push(abs);
         }
 
+        // Parse the whole batch first: no row is deleted until every
+        // replacement is in memory (#4201).
+        let batch = self.parse_files(root, files_to_index, files_to_mtime).await;
+
+        // A file whose replacement failed to parse keeps its previous rows:
+        // stale beats missing, and its old mtime is left untouched so the next
+        // incremental walk retries it.
+        let mut unparsed: HashSet<String> = HashSet::new();
+        for rel in &index_rel_paths {
+            if !batch.sources.contains_key(rel) {
+                unparsed.insert(rel.clone());
+            }
+        }
+        // Rename sources whose target did not parse stay as well: the content
+        // still exists, only its path moved.
+        let keep_sources: HashSet<String> = renames
+            .iter()
+            .filter(|(_, to)| unparsed.contains(to))
+            .map(|(from, _)| from.clone())
+            .collect();
+        let effective_delete: Vec<String> = delete_paths
+            .iter()
+            .filter(|path| !unparsed.contains(*path) && !keep_sources.contains(*path))
+            .cloned()
+            .collect();
+
+        // Incident edges are dropped only for ids whose rows really go away;
+        // kept files keep their incoming edges untouched.
+        let stale_stable_ids = if effective_delete.len() == delete_paths.len() {
+            old_stable_ids
+        } else {
+            self.db.stable_ids_for_files(&effective_delete)?
+        };
+
         info!(
-            "apply_paths: {} deletes, {} files to parse ({} caller rebuilds)",
-            delete_paths.len(),
-            files_to_index.len(),
+            "apply_paths: {} deletes ({} kept unparsed), {} files parsed ({} caller rebuilds)",
+            effective_delete.len(),
+            delete_paths.len() - effective_delete.len(),
+            batch.sources.len(),
             caller_files.len()
         );
 
-        if files_to_index.is_empty() {
-            let pruned = self.db.prune_dangling_edges().unwrap_or(0);
-            if pruned > 0 {
-                debug!("Pruned {} dangling edges after path deletes", pruned);
-            }
-            // O4: deletes already pruned hashes via batch_delete_file_data;
-            // parity sweep drops rows for files vanished off-track.
-            let parity = self.verify_hash_parity(root)?;
-            debug!(
-                "Hash parity after deletes: {} checked, {} matched, {} rehashed, {} pruned",
-                parity.checked, parity.matched, parity.rehashed, parity.pruned_missing
-            );
-            let mut stats = self.db.stats()?;
-            stats.duration_ms = start.elapsed().as_millis() as u64;
-            return Ok(stats);
-        }
-
         let mut stats = self
-            .parse_and_persist(root, files_to_index, files_to_mtime, true)
+            .persist_parsed(root, batch, &effective_delete, &stale_stable_ids, true)
             .await?;
         let pruned = self.db.prune_dangling_edges().unwrap_or(0);
         if pruned > 0 {
             debug!("Pruned {} dangling edges after apply_paths", pruned);
         }
         // O4: re-parsed files flushed fresh hashes; sweep the rest so the
-        // cache agrees with disk before the next hash-skip walk.
-        let parity = self.verify_hash_parity(root)?;
+        // cache agrees with disk before the next hash-skip walk. Files kept
+        // after a failed parse are skipped: refreshing their hash would let
+        // the next walk hash-skip content that was never indexed.
+        let parity = self.verify_hash_parity_skipping(root, &unparsed)?;
         debug!(
             "Hash parity after apply_paths: {} checked, {} matched, {} rehashed, {} pruned",
             parity.checked, parity.matched, parity.rehashed, parity.pruned_missing
@@ -469,15 +489,29 @@ impl Indexer {
 
     /// O4: reconcile `file_hashes` with disk truth (hash parity).
     ///
-    /// `index()` hash-skips and `apply_paths()` deletes-then-reparses, but a
-    /// file can change (or vanish) on disk without any `PathChange` ever
-    /// arriving. This walk makes the hash cache agree with the filesystem
-    /// again: mismatches are re-hashed in place (symbols stay untouched —
-    /// the next `index()` walk will see the fresh hash and skip correctly),
-    /// missing files lose their stale hash row (their index rows were
-    /// already pruned by [`crate::db::CodeGraphDB::batch_delete_file_data`]
-    /// whenever the delete went through a tracked path).
+    /// `index()` hash-skips and `apply_paths()` reparses, but a file can change
+    /// (or vanish) on disk without any `PathChange` ever arriving. This walk
+    /// makes the hash cache agree with the filesystem again: mismatches are
+    /// re-hashed in place (symbols stay untouched — the next `index()` walk
+    /// will see the fresh hash and skip correctly), missing files lose their
+    /// stale hash row (their index rows were already pruned by
+    /// [`crate::db::CodeGraphDB::batch_delete_file_data`] whenever the delete
+    /// went through a tracked path).
     pub fn verify_hash_parity(&self, root: &Path) -> Result<ParityReport> {
+        self.verify_hash_parity_skipping(root, &HashSet::new())
+    }
+
+    /// [`Indexer::verify_hash_parity`], excluding `skip` from the sweep.
+    ///
+    /// `apply_paths` passes files whose replacement failed to parse: their
+    /// stored hash still describes the indexed content, and refreshing it to
+    /// the unparsed bytes would make the next walk hash-skip work that was
+    /// never done.
+    fn verify_hash_parity_skipping(
+        &self,
+        root: &Path,
+        skip: &HashSet<String>,
+    ) -> Result<ParityReport> {
         let resolved_root = if self.project_id != "default" {
             self.project_id.clone()
         } else {
@@ -492,7 +526,7 @@ impl Indexer {
             .unwrap_or_default();
 
         let mut stored = self.db.get_all_file_hashes()?;
-        stored.retain(|k, _| project_paths.contains(k));
+        stored.retain(|k, _| project_paths.contains(k) && !skip.contains(k));
 
         let mut report = ParityReport {
             checked: stored.len(),
@@ -526,14 +560,18 @@ impl Indexer {
         Ok(report)
     }
 
-    /// Shared parse → edges → persist pipeline used by full and path-list index.
-    async fn parse_and_persist(
+    /// Batch parsed into memory but not yet written.
+    ///
+    /// `apply_paths` parses every file of the delta **before** deleting
+    /// anything (issue #4201): only files present in `sources` are handed to
+    /// the delete step, so a failed or interrupted parse leaves the previous
+    /// rows in place.
+    async fn parse_files(
         &self,
         root: &Path,
         files_to_index: Vec<PathBuf>,
         files_to_mtime: HashMap<String, i64>,
-        incremental: bool,
-    ) -> Result<IndexStats> {
+    ) -> ParsedBatch {
         let semaphore = Arc::new(Semaphore::new(self.max_concurrent));
         let mut handles = Vec::new();
 
@@ -548,37 +586,92 @@ impl Indexer {
             handles.push(handle);
         }
 
-        let mut new_symbols = Vec::new();
-        let mut sources = HashMap::new();
+        let mut batch = ParsedBatch::default();
         for handle in handles {
             match handle.await {
                 Ok(Ok(parsed)) => {
-                    sources.insert(parsed.file_path.clone(), parsed.source);
-                    new_symbols.extend(parsed.symbols);
+                    // mtime rows are written only for files that parsed: a
+                    // failed parse keeps its old mtime so the next walk
+                    // retries instead of hash-skipping unindexed content.
+                    if let Some(mtime) = files_to_mtime.get(&parsed.file_path) {
+                        batch.mtimes.insert(parsed.file_path.clone(), *mtime);
+                    }
+                    batch
+                        .sources
+                        .insert(parsed.file_path.clone(), parsed.source);
+                    batch.symbols.extend(parsed.symbols);
                 }
                 Ok(Err(error)) => warn!("Failed to parse file: {}", error),
                 Err(error) => error!("Task failed: {}", error),
             }
         }
+        batch
+    }
 
-        assign_stable_ids(&mut new_symbols, &self.project_id);
+    /// Shared parse → edges → persist pipeline used by full and path-list index.
+    ///
+    /// `apply_paths` calls [`Indexer::parse_files`] first and then this with
+    /// the parsed batch; `index()` keeps its own delete-before-parse order and
+    /// passes empty delete sets.
+    async fn parse_and_persist(
+        &self,
+        root: &Path,
+        files_to_index: Vec<PathBuf>,
+        files_to_mtime: HashMap<String, i64>,
+        incremental: bool,
+    ) -> Result<IndexStats> {
+        let batch = self.parse_files(root, files_to_index, files_to_mtime).await;
+        self.persist_parsed(root, batch, &[], &[], incremental)
+            .await
+    }
 
-        let all_symbols = if incremental && !new_symbols.is_empty() {
+    /// Persist a parsed batch: incident-edge cleanup, file delete, insert.
+    ///
+    /// The delete runs here, after every file of the batch is already parsed,
+    /// and immediately before the insert so the window that could drop rows
+    /// without replacing them is as small as the API allows (#4201).
+    async fn persist_parsed(
+        &self,
+        root: &Path,
+        batch: ParsedBatch,
+        delete_paths: &[String],
+        stale_stable_ids: &[String],
+        incremental: bool,
+    ) -> Result<IndexStats> {
+        let ParsedBatch {
+            sources,
+            mut symbols,
+            mtimes,
+        } = batch;
+
+        assign_stable_ids(&mut symbols, &self.project_id);
+
+        let all_symbols = if incremental && !symbols.is_empty() {
             let mut all = self.db.get_all_symbols()?;
-            all.extend(new_symbols.clone());
+            // Rows of files being deleted or replaced are dropped from the
+            // snapshot so resolution sees the post-delete view, exactly like
+            // the previous delete-before-parse order. Callers are reparsed but
+            // never deleted, so they must be filtered too or their symbols
+            // would be resolved twice.
+            let deleting: HashSet<&str> = delete_paths.iter().map(String::as_str).collect();
+            all.retain(|symbol| {
+                !deleting.contains(symbol.file_path.as_str())
+                    && !sources.contains_key(&symbol.file_path)
+            });
+            all.extend(symbols.clone());
             all
         } else {
-            new_symbols.clone()
+            symbols.clone()
         };
 
-        let edges = build_edges(&new_symbols, &all_symbols, &sources, &self.project_id);
+        let edges = build_edges(&symbols, &all_symbols, &sources, &self.project_id);
         let edges_len = edges.len();
-        let new_symbols_len = new_symbols.len();
+        let new_symbols_len = symbols.len();
 
         // Generate embeddings for new symbols if embedder is configured
         let mut symbol_embeddings = Vec::new();
         if let Some(ref embedder) = self.embedder {
-            for symbol in &new_symbols {
+            for symbol in &symbols {
                 if let Some(ref stable_id) = symbol.stable_id {
                     let text_to_embed = format!(
                         "{} {} {}",
@@ -607,7 +700,7 @@ impl Indexer {
         let rewire_rows: Vec<(String, String, String)> = if self.project_id == "default" {
             Vec::new()
         } else {
-            new_symbols
+            symbols
                 .iter()
                 .filter_map(|symbol| {
                     let current = symbol.stable_id.clone()?;
@@ -624,14 +717,31 @@ impl Indexer {
                 .map(|p| p.to_string_lossy().into_owned())
         };
         if let Some(ref r_root) = resolved_root {
-            for symbol in &mut new_symbols {
+            for symbol in &mut symbols {
                 if symbol.project_root.is_none() {
                     symbol.project_root = Some(r_root.clone());
                 }
             }
         }
+        let delete_paths = delete_paths.to_vec();
+        let stale_stable_ids = stale_stable_ids.to_vec();
         let stats = tokio::task::spawn_blocking(move || {
-            db.insert_symbols_with_root(&new_symbols, resolved_root.as_deref())?;
+            // #4201: incident edges and file rows are dropped only now, with
+            // the replacement symbols already in memory, and the insert runs
+            // right after the delete.
+            if !stale_stable_ids.is_empty() {
+                let removed = db.delete_edges_referencing_symbols(&stale_stable_ids)?;
+                if removed > 0 {
+                    debug!(
+                        "Removed {} incident edges targeting reindexed symbols",
+                        removed
+                    );
+                }
+            }
+            if !delete_paths.is_empty() {
+                db.batch_delete_file_data(&delete_paths)?;
+            }
+            db.insert_symbols_with_root(&symbols, resolved_root.as_deref())?;
             db.insert_edges(&edges)?;
             if !symbol_embeddings.is_empty() {
                 let batch_refs: Vec<(&str, &[f32])> = symbol_embeddings
@@ -640,7 +750,7 @@ impl Indexer {
                     .collect();
                 let _ = db.insert_symbol_embeddings_batch(&batch_refs);
             }
-            db.batch_upsert_file_metadata(files_to_mtime)?;
+            db.batch_upsert_file_metadata(mtimes)?;
             db.batch_upsert_file_hashes(&parsed_hashes)?;
             db.record_stable_id_rewrites(&rewire_rows)?;
             db.checkpoint_wal()?;
@@ -754,6 +864,19 @@ impl Indexer {
 
         Ok((files, skips))
     }
+}
+
+/// Files of one delta parsed into memory, before any row is touched.
+///
+/// `sources` doubles as the "parsed successfully" set: `apply_paths` deletes a
+/// file only when it appears here (issue #4201).
+#[derive(Default)]
+struct ParsedBatch {
+    /// Relative path → source, for every file that parsed.
+    sources: HashMap<String, String>,
+    symbols: Vec<Symbol>,
+    /// mtime rows, only for files that parsed.
+    mtimes: HashMap<String, i64>,
 }
 
 struct ParsedFile {
@@ -1443,12 +1566,17 @@ mod tests {
         // fixture indexes code-graph/src itself, so any change to that tree
         // moves them: this commit's security fixes to main.rs and
         // plugin/manager.rs are the +3 symbols / +72 edges over 2855/16927.
+        // Re-measured 2026-12-09 on fix/issue-4201-apply-paths-atomic
+        // (2858/16999 verified green on pristine origin/main): the #4201 fix
+        // adds parse_files/persist_parsed/verify_hash_parity_skipping, the
+        // ParsedBatch struct and two regression tests to this fixture tree,
+        // which is the +20 symbols / +194 edges measured below.
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2858, "symbol count mismatch");
-        assert_eq!(edges_count, 16999, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2878, "symbol count mismatch");
+        assert_eq!(edges_count, 17193, "edge count mismatch");
     }
 
     #[tokio::test]
@@ -1529,6 +1657,120 @@ mod tests {
         assert_eq!(stats3.total_files, 1);
         let symbols = db.get_all_symbols().expect("symbols");
         assert!(symbols.iter().all(|s| s.file_path == "a.rs"));
+    }
+
+    /// Regression for #4201: a delta whose replacement cannot be parsed must
+    /// leave the previous rows in place. Before the fix `apply_paths` deleted
+    /// first, so an interrupted or failed parse removed the file for good.
+    ///
+    /// The failure is injected through the existing explicit-path seam: a file
+    /// grown past [`DEFAULT_MAX_FILE_SIZE`] makes `parse_file` return
+    /// `Skipped` before any read, exactly like a parse that never completes.
+    #[tokio::test]
+    async fn apply_paths_keeps_previous_rows_when_replacement_fails_to_parse() {
+        let dir = TempDir::new().expect("temp dir");
+        let a = dir.path().join("a.rs");
+        let b = dir.path().join("b.rs");
+        std::fs::write(&a, "fn alpha() {}\n").expect("write a");
+        std::fs::write(&b, "fn beta() {}\n").expect("write b");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("db"));
+        let indexer = Indexer::new(db.clone());
+        indexer
+            .apply_paths(
+                dir.path(),
+                &[PathChange::added("a.rs"), PathChange::added("b.rs")],
+            )
+            .await
+            .expect("initial");
+        assert_eq!(db.stats().expect("stats").total_files, 2);
+        let hashes_before = db.get_all_file_hashes().expect("hashes");
+
+        // Interruption: the replacement for a.rs can never be parsed.
+        std::fs::File::create(&a)
+            .expect("truncate a")
+            .set_len(DEFAULT_MAX_FILE_SIZE + 1)
+            .expect("sparse grow");
+
+        indexer
+            .apply_paths(dir.path(), &[PathChange::modified("a.rs")])
+            .await
+            .expect("delta");
+
+        let stats = db.stats().expect("stats");
+        assert_eq!(stats.total_files, 2, "failed parse must not drop the file");
+        let symbols = db.get_all_symbols().expect("symbols");
+        assert!(
+            symbols
+                .iter()
+                .any(|s| s.file_path == "a.rs" && s.name == "alpha"),
+            "previous rows must survive a failed replacement, got {symbols:?}"
+        );
+        assert!(
+            symbols.iter().any(|s| s.file_path == "b.rs"),
+            "untouched file must stay"
+        );
+        assert_eq!(
+            db.get_all_file_hashes().expect("hashes").get("a.rs"),
+            hashes_before.get("a.rs"),
+            "hash row must still describe the indexed content so the next walk retries"
+        );
+    }
+
+    /// Regression for #4201: the one-hop caller files are reparsed for edge
+    /// repair but must never be deleted — they are not in the git diff, so the
+    /// next sync could never rebuild them. Before the fix a failed parse of
+    /// the changed file took the caller down with it.
+    #[tokio::test]
+    async fn apply_paths_keeps_one_hop_caller_rows_when_reparse_fails() {
+        let dir = TempDir::new().expect("temp dir");
+        let lib = dir.path().join("lib.rs");
+        let main = dir.path().join("main.rs");
+        std::fs::write(&lib, "pub fn helper() {}\n").expect("write lib");
+        std::fs::write(&main, "fn main() { helper(); }\n").expect("write main");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("db"));
+        let indexer = Indexer::new(db.clone());
+        indexer
+            .index(dir.path(), false)
+            .await
+            .expect("initial index");
+        let call_edges = db
+            .get_all_edges()
+            .expect("edges")
+            .into_iter()
+            .filter(|e| e.edge_type == EdgeType::Calls)
+            .count();
+        assert!(
+            call_edges > 0,
+            "fixture needs a call edge so main.rs is discovered as a caller"
+        );
+
+        // Interruption: the changed file cannot be reparsed.
+        std::fs::File::create(&lib)
+            .expect("truncate lib")
+            .set_len(DEFAULT_MAX_FILE_SIZE + 1)
+            .expect("sparse grow");
+
+        indexer
+            .apply_paths(dir.path(), &[PathChange::modified("lib.rs")])
+            .await
+            .expect("delta");
+
+        let symbols = db.get_all_symbols().expect("symbols");
+        assert!(
+            symbols
+                .iter()
+                .any(|s| s.file_path == "lib.rs" && s.name == "helper"),
+            "changed file rows must survive"
+        );
+        assert!(
+            symbols
+                .iter()
+                .any(|s| s.file_path == "main.rs" && s.name == "main"),
+            "caller rows must survive a failed reparse, got {symbols:?}"
+        );
+        assert_eq!(db.stats().expect("stats").total_files, 2);
     }
 
     #[tokio::test]
