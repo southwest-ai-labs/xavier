@@ -34,7 +34,7 @@ There was no grants client: the Maloca panel (`panel-ui/src/maloca/api.ts`) read
 
 - `MarketClient` signs every mutation and every key-reading request with the caller's ed25519 account; `BuyerIdentity` derives the X25519 wrap key as the Montgomery form of that account (ADR-054).
 - `publish_pack_listing` derives `on_chain_content_hash` from the pack bytes with `polygon_anchor::sealed_pack_content_hash`; `pilot_dataset_id` derives a dataset id from the content for the local pilot only.
-- `verify_and_open_pack` recomputes the hash over the downloaded bytes and compares it with the listing binding the server returned before parsing the pack. The client cannot verify the seller's signature; the server matched that binding against the on-chain receipt.
+- `verify_and_open_pack_against_receipt` recomputes the hash over the downloaded bytes and compares it with the `content_hash` of the on-chain receipt the buyer reads from `swal-node` (`fetch_access_receipt`), before parsing the pack. Anchoring to the receipt is what rejects a compromised market node that serves a listing and a pack coherent with each other but not with the chain. `verify_and_open_pack` remains public for callers that already hold a trusted hash; its docs state it is not chain-anchored.
 - Transport: plaintext `http://` only on loopback, `https://` anywhere (rustls). A remote pilot uses an authenticated tunnel that keeps the last hop on loopback; `http://` remote stays disabled.
 
 The pilot test `src/market_v2/tests/client_pilot_tests.rs` runs publish → receipt → grant → signed read → unwrap → verified pack → local decrypt against loopback stubs. It uses no funds and does not touch a real `swal-node`.
