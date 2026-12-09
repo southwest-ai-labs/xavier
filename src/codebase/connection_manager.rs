@@ -440,7 +440,7 @@ fn parse_test_store_override(raw: Option<std::ffi::OsString>) -> Option<PathBuf>
     let raw = raw?;
     // `var_os` keeps the raw bytes reachable, but the value is read as text: a
     // non-UTF-8 path is mangled by `to_string_lossy`, and a value that is only
-    // blanks counts as unset. Both fail towards the canonical data dir.
+    // blanks counts as unset. Both fail towards the canonical storage path.
     let text = raw.to_string_lossy();
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -452,28 +452,17 @@ fn parse_test_store_override(raw: Option<std::ffi::OsString>) -> Option<PathBuf>
     if !path.is_absolute() {
         tracing::warn!(
             value = %trimmed,
-            "XAVIER_TEST_STORE_DIR is not an absolute path; ignoring it and using the canonical data dir"
+            "XAVIER_TEST_STORE_DIR is not an absolute path; ignoring it and using the canonical storage path"
         );
         return None;
     }
     Some(path)
 }
 
-/// Where test-only ids (`conv_test_*`, `test_*`) live when the process is not
-/// running under test configuration, i.e. the production mapping.
-///
-/// A `tests` directory under the configured data dir — the same canonical root
-/// every other id resolves against, never the process working directory. The
-/// historical `<project_root>/.xavier/tests` branch was cwd-relative for every
-/// caller (they all pass `project_root = "."`), so `cargo test` wrote into the
-/// repository: 27.618 files / 825 MB had accumulated in `.xavier/tests/`.
-fn canonical_test_store_dir() -> PathBuf {
-    crate::settings::XavierSettings::resolve_data_dir().join("tests")
-}
-
 /// Root directory that test-only ids ([`is_test_only_id`]) resolve their
-/// database files under, or `None` when the process must use the canonical data
-/// dir ([`canonical_test_store_dir`]).
+/// database files under, or `None` when no test-only route exists (production:
+/// the id falls through to its normal branch in
+/// [`resolve_db_path_with_test_store`]).
 ///
 /// Precedence, highest first:
 /// 1. [`TEST_STORE_ENV`] — explicit, per-process route; honoured by any build.
@@ -483,7 +472,9 @@ fn canonical_test_store_dir() -> PathBuf {
 ///    The root is a `OnceLock` on purpose: a per-call `TempDir` would be
 ///    dropped (and its files deleted) while a pool built by an earlier test is
 ///    still open, so the directory is created once and left for the OS to reap.
-/// 3. Everything else (production, no env var) — `None`, canonical data dir.
+/// 3. Everything else (production, no env var) — `None`: there is no test-only
+///    route, so every id resolves through its normal branch (see
+///    [`resolve_db_path_with_test_store`]).
 ///
 /// Every id goes through this function; it decides once whether a test-only
 /// route exists, and production ids (memory, metrics, security, conv_<workspace>,
@@ -497,8 +488,7 @@ fn test_store_root() -> Option<PathBuf> {
 const TEST_CONFIGURATION: bool = cfg!(any(test, feature = "test-utils"));
 
 /// Pure precedence behind [`test_store_root`]: the explicit environment
-/// override wins over the build-time root, and `None` means "canonical data
-/// dir" ([`canonical_test_store_dir`]).
+/// override wins over the build-time root, and `None` means no test-only route.
 fn choose(env: Option<PathBuf>, build_root: Option<PathBuf>) -> Option<PathBuf> {
     env.or(build_root)
 }
@@ -529,17 +519,6 @@ fn build_store_root(test_configuration: bool) -> Option<PathBuf> {
     )
 }
 
-/// Directory that holds the database files of a test-only id
-/// ([`is_test_only_id`]: `conv_test_*`, `test_*`).
-///
-/// `test_store` is [`test_store_root`]: `Some(root)` routes the id into that
-/// root, `None` keeps it under the canonical data dir.
-fn test_store_dir(test_store: Option<&Path>) -> PathBuf {
-    test_store
-        .map(Path::to_path_buf)
-        .unwrap_or_else(canonical_test_store_dir)
-}
-
 /// The single id→path mapping of [`ConnectionManager::connect`], resolved with
 /// this process's test-store route ([`test_store_root`]).
 fn resolve_db_path(project_id: &str, project_root: &str) -> Result<PathBuf> {
@@ -550,9 +529,14 @@ fn resolve_db_path(project_id: &str, project_root: &str) -> Result<PathBuf> {
 ///
 /// Production runs this with `test_store = None` (see [`test_store_root`]),
 /// which is the arm the production-mapping test pins; test builds pass the
-/// temp/override root. Branch order matters: `memory` / `vec_store` /
-/// `metrics` / `security` come before the id prefixes, and the test-only ids
-/// ([`is_test_only_id`]) are matched before the `conv_` workspace branch, since
+/// temp/override root. The test-only route therefore exists only when a root
+/// is present (`is_test_only_id(id) && test_store.is_some()`): in production
+/// `conv_test_<workspace>` falls through to the `conv_` branch and a plain
+/// `test_*` codebase id resolves as a per-id file directly under the canonical
+/// data dir — never under `<project_root>/.xavier/tests`, never against the
+/// process working directory. Branch order matters: `memory` / `vec_store` /
+/// `metrics` / `security` come before the id prefixes, and the gated
+/// test-only branch is matched before the `conv_` workspace branch, since
 /// `conv_test_*` also starts with `conv_`.
 fn resolve_db_path_with_test_store(
     project_id: &str,
@@ -569,8 +553,8 @@ fn resolve_db_path_with_test_store(
         PathBuf::from(project_root)
             .join(".xavier")
             .join("security.db")
-    } else if is_test_only_id(project_id) {
-        test_store_dir(test_store).join(format!("{}.db", project_id))
+    } else if let Some(root) = test_store.filter(|_| is_test_only_id(project_id)) {
+        root.join(format!("{}.db", project_id))
     } else if project_id.starts_with("conv_") {
         let pid = project_id
             .strip_prefix("conv_")
@@ -580,6 +564,12 @@ fn resolve_db_path_with_test_store(
             .join(".xavier")
             .join("conversations")
             .join(format!("{}.db", pid))
+    } else if is_test_only_id(project_id) {
+        // Production, plain `test_*` codebase id: no test-only route exists, so
+        // the id keeps its own file directly under the canonical data dir
+        // instead of collapsing into the shared catch-all `codebase.db` (or,
+        // historically, `<project_root>/.xavier/tests/<id>.db`).
+        crate::settings::XavierSettings::resolve_data_dir().join(format!("{}.db", project_id))
     } else {
         PathBuf::from(project_root)
             .join(".xavier")
@@ -1197,11 +1187,9 @@ mod test_store_routing_tests {
     fn production_build_contributes_no_store_root() {
         assert_eq!(build_store_root(false), None);
         let route = choose(None, build_store_root(false));
-        assert_eq!(route, None);
         assert_eq!(
-            test_store_dir(route.as_deref()),
-            canonical_test_store_dir(),
-            "both sources absent must resolve to the canonical data dir"
+            route, None,
+            "both sources absent must leave no test-only route (production fall-through)"
         );
     }
 
@@ -2393,15 +2381,21 @@ mod tests {
         cm.shutdown();
     }
 
-    /// #4146: a production build resolves test-only ids under the **canonical
-    /// data dir**, never relative to the process working directory.
+    /// #4146: with no test configuration and no [`TEST_STORE_ENV`], there is no
+    /// test-only route in production: a plain `test_*` id resolves as a per-id
+    /// file directly under the **canonical data dir**, and `conv_test_*` falls
+    /// through to the normal `conv_` branch — never relative to the caller's
+    /// project root / process working directory, and never under a `tests/`
+    /// diversion.
     ///
-    /// `project_root` is a temp dir on purpose: it stands in for whatever the
-    /// caller passes, and the assertion is that the result does not follow it.
+    /// `project_root` and `XAVIER_DATA_DIR` are temp dirs on purpose: they stand
+    /// in for whatever the caller passes and for the configured data dir, and
+    /// the assertions are that the result follows the canonical roots, not the
+    /// project root.
     ///
-    /// Mutation check (per the issue): making the `None` arm of
-    /// [`test_store_dir`] return `<project_root>/.xavier/tests` — the pre-#4146
-    /// working-directory-relative branch — makes this test fail.
+    /// Mutation check (per the issue): restoring the working-directory-relative
+    /// branch (`<project_root>/.xavier/tests/<id>.db`, or the `<data dir>/tests/`
+    /// diversion) for `test_store = None` makes this test fail.
     #[test]
     #[serial_test::serial]
     fn test_only_ids_resolve_under_the_canonical_data_dir_in_production() {
@@ -2413,14 +2407,42 @@ mod tests {
         let project_root = tempfile::tempdir().expect("tempdir");
         let project_root = project_root.path().to_str().expect("utf-8 tempdir");
 
-        for id in ["test_metrics_01ABCDEF", "conv_test_default"] {
+        // Plain `test_*` codebase id: its own file directly under the canonical
+        // data dir (temporary data directory per the issue), not in `tests/`
+        // and not under the caller's project root.
+        let plain = resolve_db_path_with_test_store("test_metrics_01ABCDEF", project_root, None)
+            .expect("test-only ids always resolve to a path");
+        assert_eq!(
+            plain,
+            data_dir.path().join("test_metrics_01ABCDEF.db"),
+            "production plain test_* id must resolve directly under the canonical \
+             data dir {}, got {}",
+            data_dir.path().display(),
+            plain.display()
+        );
+        assert!(
+            !plain.starts_with(project_root),
+            "plain test_* id resolved against the caller's project root ({}), which is \
+             the working-directory-relative branch #4146 removes",
+            plain.display()
+        );
+
+        for (id, workspace) in [
+            ("conv_test_default", "test_default"),
+            ("conv_test_acme", "test_acme"),
+        ] {
             let path = resolve_db_path_with_test_store(id, project_root, None)
                 .expect("test-only ids always resolve to a path");
 
             assert!(
-                path.starts_with(data_dir.path()),
-                "{id} must resolve under the canonical data dir {} in production, got {}",
-                data_dir.path().display(),
+                path.ends_with(Path::new("conversations").join(format!("{workspace}.db"))),
+                "{id} must fall through to the canonical conversations path for \
+                 workspace {workspace} in production, got {}",
+                path.display()
+            );
+            assert!(
+                !path.ends_with(Path::new("tests").join(format!("{id}.db"))),
+                "{id} was diverted to the test-only tests/ location in production: {}",
                 path.display()
             );
             assert!(
@@ -2430,8 +2452,8 @@ mod tests {
                 path.display()
             );
             assert!(
-                path.ends_with(Path::new("tests").join(format!("{id}.db"))),
-                "{id} must keep its file name under the data dir's tests/, got {}",
+                !path.starts_with(data_dir.path()),
+                "{id} leaked into the data dir's test diversion {}",
                 path.display()
             );
         }
@@ -2444,6 +2466,45 @@ mod tests {
             "production conversations path changed unexpectedly: {}",
             prod.display()
         );
+    }
+
+    /// #4146 regression (H2): a production workspace literally named `test_*`
+    /// (`conv_test_acme`) is a production workspace, not a test id: with no
+    /// test-store route it must resolve exactly like `conv_<workspace>` —
+    /// `conversations/test_acme.db` — and only a present test-store root may
+    /// divert it. Restoring the unconditional `is_test_only_id` branch sends
+    /// it to `<data dir>/tests/conv_test_acme.db` (or the cwd-relative
+    /// `<project_root>/.xavier/tests/…`) and turns this test red.
+    #[test]
+    #[serial_test::serial]
+    fn test_prefixed_workspace_is_not_diverted_in_production() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("XAVIER_DATA_DIR", data_dir.path());
+        std::env::remove_var(TEST_STORE_ENV);
+
+        let project_root = tempfile::tempdir().expect("tempdir");
+        let project_root = project_root.path().to_str().expect("utf-8 tempdir");
+
+        let prod = resolve_db_path_with_test_store("conv_test_acme", project_root, None)
+            .expect("production conversations id resolves");
+        assert!(
+            prod.ends_with(Path::new("conversations").join("test_acme.db")),
+            "conv_test_acme must resolve to conversations/test_acme.db in production, got {}",
+            prod.display()
+        );
+        assert!(
+            !prod.starts_with(project_root),
+            "conv_test_acme followed the caller's project root: {}",
+            prod.display()
+        );
+
+        // Same id, explicit test-store route present: diversion is opt-in only.
+        let store = tempfile::tempdir().expect("tempdir");
+        let routed =
+            resolve_db_path_with_test_store("conv_test_acme", project_root, Some(store.path()))
+                .expect("test-routed id resolves");
+        assert_eq!(routed, store.path().join("conv_test_acme.db"));
     }
 
     /// #4146: the separate test-only location is reachable only through
