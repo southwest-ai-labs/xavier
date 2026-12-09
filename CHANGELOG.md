@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.2.29] — 2026-12-09
+
+### Fixed
+- **The detached updater unit is handed the SHA it must install** (#4267). The earlier hook chain set `XAVIER_TARGET_SHA` with `Command::env`, but `systemd-run` does not forward the client environment to the transient unit it starts, so the only production path saw no target: the 2026-12-09 end-to-end run left no fast-forward line in the deploy log and stamped the checkout's `HEAD` instead of the target SHA, making the guard inert where it mattered. `build_hook_command` now also passes `--setenv=XAVIER_TARGET_SHA=<sha>` alongside `.env()`, and the hook args test pins `--property=Type=exec`, `--same-dir`, `--expand-environment=no` and the `--setenv` value that the merged test had dropped. The auto-update suite (33 tests) covers both the detached command and the recorded SHA.
+
 ## [0.2.28] — 2026-12-09
 
 ### Fixed
