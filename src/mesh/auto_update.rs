@@ -971,36 +971,51 @@ pub fn tokenize_command(cmd: &str) -> Result<Vec<String>, String> {
 /// guarantee when the hook is detached.
 fn program_resolves(program: &str) -> bool {
     if program.contains('/') {
-        return std::fs::metadata(program)
-            .map(|m| m.is_file())
-            .unwrap_or(false);
+        return is_executable_file(std::path::Path::new(program));
     }
     std::env::var_os("PATH")
         .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| {
-                std::fs::metadata(dir.join(program))
-                    .map(|m| m.is_file())
-                    .unwrap_or(false)
-            })
+            std::env::split_paths(&paths).any(|dir| is_executable_file(&dir.join(program)))
         })
         .unwrap_or(false)
 }
 
+/// A hook is only usable when it is a regular file with an execute bit. Checking
+/// `is_file()` alone let a 0644 script pass, which is the exact defect that kept
+/// this node on the old binary: `systemd-run` reports a successful start on fork
+/// even when the command cannot be executed.
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// Like [`execute_update_hook`], but detaches the hook from this process's cgroup
 /// when a user systemd bus is available, and refuses a program that cannot run.
-fn execute_update_hook_detached(hook_cmd: &str) -> Option<u32> {
+fn execute_update_hook_detached(hook_cmd: &str) -> bool {
     let tokens = match validate_and_tokenize_hook(hook_cmd) {
         Ok(tokens) => tokens,
         Err(err) => {
             warn!("XAVIER_UPDATE_HOOK rejected: {err}: hook_cmd='{hook_cmd}'");
-            return None;
+            return false;
         }
     };
     let program = tokens[0].clone();
     let args = tokens[1..].to_vec();
     if !program_resolves(&program) {
         warn!("XAVIER_UPDATE_HOOK program cannot be executed: '{program}'");
-        return None;
+        return false;
     }
     let detached = systemd_run_available();
     let unit = format!(
@@ -1016,18 +1031,41 @@ fn execute_update_hook_detached(hook_cmd: &str) -> Option<u32> {
         program,
         args.len()
     );
-    match build_hook_command(detached, &unit, &program, &args).spawn() {
-        Ok(child) => {
-            info!(
-                "Update hook spawned successfully: program='{}', child_pid={}",
-                program,
-                child.id()
-            );
-            Some(child.id())
+    let mut command = build_hook_command(detached, &unit, &program, &args);
+    if detached {
+        // Type=exec returns once the unit's command has been executed, so a
+        // permission or exec failure is visible here; the unit keeps running.
+        match command.status() {
+            Ok(status) if status.success() => {
+                info!("Update hook started as unit '{unit}' (program='{program}')");
+                true
+            }
+            Ok(status) => {
+                warn!(
+                    "Update hook unit '{unit}' could not start: systemd-run exited with {status}"
+                );
+                false
+            }
+            Err(err) => {
+                warn!("Update hook unit '{unit}' could not start: {err}");
+                false
+            }
         }
-        Err(err) => {
-            warn!("Failed to spawn custom update hook '{program}': {err}");
-            None
+    } else {
+        // No user bus: run it directly. Only the start can be observed here.
+        match command.spawn() {
+            Ok(child) => {
+                info!(
+                    "Update hook spawned directly: program='{}', child_pid={}",
+                    program,
+                    child.id()
+                );
+                true
+            }
+            Err(err) => {
+                warn!("Failed to spawn custom update hook '{program}': {err}");
+                false
+            }
         }
     }
 }
@@ -1042,11 +1080,12 @@ fn run_update_hook_or_fail(hook_cmd: Option<String>) -> anyhow::Result<()> {
     let Some(cmd) = hook_cmd else {
         return Ok(());
     };
-    match execute_update_hook_detached(&cmd) {
-        Some(_pid) => Ok(()),
-        None => Err(anyhow::anyhow!(
+    if execute_update_hook_detached(&cmd) {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
             "update hook could not be started ({cmd}); the update was not applied"
-        )),
+        ))
     }
 }
 
@@ -1081,6 +1120,12 @@ fn build_hook_command(
             "--user",
             "--collect",
             "--quiet",
+            // Type=exec makes systemd-run wait until the command is actually
+            // executed, so a non-executable or missing program fails here
+            // instead of being reported as a successful start.
+            "--property=Type=exec",
+            "--same-dir",
+            "--expand-environment=no",
             &format!("--unit={unit}"),
             "--",
             program,
@@ -1868,12 +1913,30 @@ mod tests {
     #[test]
     fn update_hook_fails_closed_when_the_program_cannot_start() {
         assert!(run_update_hook_or_fail(None).is_ok());
-        assert!(run_update_hook_or_fail(Some("true".to_string())).is_ok());
-        let err = run_update_hook_or_fail(Some("/nonexistent/xavier-update-hook".to_string()))
-            .expect_err("a hook that cannot start must not count as applied");
+
+        let missing = run_update_hook_or_fail(Some("/nonexistent/xavier-update-hook".to_string()))
+            .expect_err("a hook that does not exist must not count as applied");
         assert!(
-            err.to_string().contains("was not applied"),
-            "unexpected error: {err}"
+            missing.to_string().contains("was not applied"),
+            "unexpected error: {missing}"
+        );
+
+        // The real incident: the script existed but was not executable, and the
+        // old is_file() check plus systemd-run's fork-based success reported it
+        // as applied.
+        let dir = tempfile::tempdir().unwrap();
+        let hook = dir.path().join("deploy.sh");
+        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let not_executable = run_update_hook_or_fail(Some(hook.display().to_string()))
+            .expect_err("a 0644 hook must not count as applied");
+        assert!(
+            not_executable.to_string().contains("was not applied"),
+            "unexpected error: {not_executable}"
         );
     }
 
@@ -1959,6 +2022,7 @@ mod tests {
         let mut env = EnvVarGuard::new();
         env.set("XAVIER_DATA_DIR", temp_dir.path());
         env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+        env.remove("XAVIER_UPDATE_HOOK");
 
         let commit = MainCommitInfo {
             sha: "fe4125ca7abcdef1234567890".to_string(),
@@ -1985,6 +2049,50 @@ mod tests {
         assert_eq!(
             report.commit_url,
             "https://github.com/southwest-ai-labs/xavier/commit/fe4125ca7abcdef1234567890"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hook_that_cannot_start_does_not_record_the_sha_as_applied() {
+        // Wiring test for the incident: apply_silent_update must fail before
+        // saving the last-known SHA when the hook cannot start, so the next tick
+        // retries instead of reporting a silent update that never ran.
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+
+        let hook = temp_dir.path().join("deploy.sh");
+        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
+
+        let commit = MainCommitInfo {
+            sha: "deadbeefcafebabe1234567890".to_string(),
+            short_sha: "deadbee".to_string(),
+            title: "test: a hook that cannot start".to_string(),
+            improvements: Vec::new(),
+            commit_url: "https://github.com/southwest-ai-labs/xavier/commit/deadbeef".to_string(),
+            author: "test".to_string(),
+            date: "2026-12-09T00:00:00Z".to_string(),
+        };
+        let service = AutoUpdateService::with_current_version("0.2.27");
+        let err = service
+            .apply_silent_update(&commit)
+            .await
+            .expect_err("a hook that cannot start must not be reported as applied");
+        assert!(
+            err.to_string().contains("was not applied"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !temp_dir.path().join(".last_main_sha").exists(),
+            "the last-known SHA must not advance when the update did not run"
         );
     }
 
