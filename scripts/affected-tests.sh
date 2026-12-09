@@ -12,10 +12,19 @@
 #     old target name to its suite, and a change to a suite file runs that whole suite;
 #   - a warning for changed Rust modules with no #[test] at all (add real tests).
 # The root Cargo.toml / Cargo.lock only run `cargo check`. A change under a workspace
-# member outside the root package (code-graph/, crates/<member>/, code-graph/parsers/*)
-# runs that member's `cargo test -p <name>`; the package name is read from the member's
-# Cargo.toml and an unresolvable name fails closed. Docs, panel-ui, workflows and other
+# member outside the root package (code-graph/, crates/<member>/, codegraph-types/,
+# vendor/maloca-core/, code-graph/parsers/*) also runs that member's tests. The member
+# list and package names come from `cargo metadata --no-deps`, the same resolver the
+# build uses, so implicit members (a path dependency outside [workspace] members) are
+# included; any metadata failure or malformed row is fatal (exit 2), never a partial
+# list. Such a change also sets CHECK_ONLY, because bumping a member can break the root
+# package (a type change in crates/xavier-crypto). Docs, panel-ui, workflows and other
 # non-Rust files run nothing.
+#
+# Test seams (used by scripts/tests/affected-tests-batch-test.sh; leave unset normally):
+#   AFFECTED_TESTS_CARGO  binary used for `cargo metadata` (default: cargo)
+#   AFFECTED_TESTS_JQ     binary used to parse it (default: jq)
+#   AFFECTED_TESTS_SCRIPT target of the batch-test harness, not this script
 #
 # Usage:
 #   scripts/affected-tests.sh                      # files staged in git (pre-commit)
@@ -51,58 +60,74 @@ fi
 # shellcheck source=xavier-test-target.sh
 source "$ROOT/scripts/xavier-test-target.sh"
 
-# Workspace members outside the root package. The member list is read from the root
-# Cargo.toml (so a new member is never silently skipped); each member's package name
-# is read from its own Cargo.toml and a missing name is a hard failure, not a skip.
-_workspace_member_dirs() {
-    awk -v q="\"'" '
-        /^\[workspace\][[:space:]]*$/ { in_ws = 1; next }
-        /^\[/ { in_ws = 0; in_members = 0 }
-        in_ws && /^members[[:space:]]*=/ { in_members = 1 }
-        in_members {
-            line = $0
-            sub(/#.*/, "", line)
-            closing = (line ~ /\]/)
-            while (match(line, "[" q "][^" q "]+[" q "]")) {
-                print substr(line, RSTART + 1, RLENGTH - 2)
-                line = substr(line, RSTART + RLENGTH)
-            }
-            if (closing) in_members = 0
-        }
-    ' Cargo.toml
-}
-
+# Workspace members outside the root package, read from `cargo metadata --no-deps`:
+# the manifest-based list misses implicit members (codegraph-types is a path dependency
+# of code-graph, vendor/maloca-core of xavier) and would run no test for them.
 MEMBER_DIRS=()
-while IFS= read -r _member_dir; do
-    [ -n "$_member_dir" ] && MEMBER_DIRS+=("$_member_dir")
-done < <(_workspace_member_dirs)
+declare -A MEMBER_PKG=()
 
-_member_pkg_name() {
-    local dir="$1" name
-    if [ ! -f "$dir/Cargo.toml" ]; then
-        echo "❌ affected-tests: workspace member '$dir' has no Cargo.toml; cannot resolve its package" >&2
+# Fills MEMBER_DIRS (repo-relative) and MEMBER_PKG (dir -> package name). Excludes the
+# root package: its dir is "", which would prefix-match every path. Any doubt is fatal.
+_load_workspace_members() {
+    local cargo_bin="${AFFECTED_TESTS_CARGO:-cargo}"
+    local jq_bin="${AFFECTED_TESTS_JQ:-jq}"
+    local meta rows name manifest dir rel
+
+    if ! command -v "$jq_bin" >/dev/null 2>&1; then
+        echo "❌ affected-tests: '$jq_bin' not found; cannot read workspace members from cargo metadata. Refusing to run a partial gate." >&2
         return 1
     fi
-    name="$(awk -v q="\"'" '
-        /^[[:space:]]*name[[:space:]]*=/ {
-            line = $0
-            sub(/^[^=]*=[[:space:]]*/, "", line)
-            if (match(line, "[" q "][^" q "]*[" q "]")) {
-                print substr(line, RSTART + 1, RLENGTH - 2)
-                exit
-            }
-        }
-    ' "$dir/Cargo.toml")"
-    if [ -z "$name" ]; then
-        echo "❌ affected-tests: cannot resolve package name from $dir/Cargo.toml; refusing to skip its tests" >&2
+
+    meta="$(mktemp -t affected-meta.XXXXXX)" || return 1
+    if ! "$cargo_bin" metadata --no-deps --format-version 1 --offline >"$meta" 2>"$meta.err"; then
+        echo "❌ affected-tests: 'cargo metadata --no-deps' failed; cannot determine the workspace members. Refusing to run a partial gate (a missed member means its tests never run):" >&2
+        sed -n '1,5p' "$meta.err" >&2 2>/dev/null || true
+        rm -f "$meta" "$meta.err"
         return 1
     fi
-    printf '%s\n' "$name"
+    if ! rows="$("$jq_bin" -r '.packages[] | "\(.name // "")\u001f\(.manifest_path // "")"' "$meta")"; then
+        echo "❌ affected-tests: cannot parse 'cargo metadata' output; refusing to run a partial gate." >&2
+        rm -f "$meta" "$meta.err"
+        return 1
+    fi
+    rm -f "$meta" "$meta.err"
+
+    # Unit separator, not a tab: tab is IFS whitespace, so `read` would collapse an
+    # empty name field and the missing-name guard below could never fire.
+    while IFS=$'\x1f' read -r name manifest; do
+        if [ -z "$name" ]; then
+            echo "❌ affected-tests: a workspace package (${manifest:-unknown manifest}) has no resolvable package name; refusing to skip its tests." >&2
+            return 1
+        fi
+        if [ -z "$manifest" ]; then
+            echo "❌ affected-tests: workspace package '$name' has no manifest_path; refusing to skip its tests." >&2
+            return 1
+        fi
+        dir="${manifest%/*}"
+        case "$dir" in
+            "$ROOT") continue ;;   # root package: covers the whole tree
+            "$ROOT"/*) rel="${dir#"$ROOT"/}" ;;
+            *)
+                echo "❌ affected-tests: workspace member '$name' is outside $ROOT ($manifest); refusing to guess its paths." >&2
+                return 1 ;;
+        esac
+        MEMBER_DIRS+=("$rel")
+        MEMBER_PKG["$rel"]="$name"
+    done <<< "$rows"
+
+    if [ "${#MEMBER_DIRS[@]}" -eq 0 ]; then
+        echo "❌ affected-tests: cargo metadata reported no workspace member outside the root package; refusing to run a partial gate." >&2
+        return 1
+    fi
 }
+
+if ! _load_workspace_members; then
+    exit 2
+fi
 
 # Prints the package name for a changed path under a member, or nothing when the path
 # is not inside a member. Longest prefix wins so code-graph/parsers/parser-rust maps to
-# parser-rust, not code-graph. Returns non-zero when the member exists but is broken.
+# parser-rust, not code-graph. Returns non-zero when the member has no package name.
 _member_pkg_for_path() {
     local f="$1" dir best="" pkg
     for dir in "${MEMBER_DIRS[@]}"; do
@@ -113,7 +138,11 @@ _member_pkg_for_path() {
         fi
     done
     [ -n "$best" ] || return 0
-    pkg="$(_member_pkg_name "$best")" || return 1
+    pkg="${MEMBER_PKG[$best]-}"
+    if [ -z "$pkg" ]; then
+        echo "❌ affected-tests: workspace member '$best' has no package name; refusing to skip its tests." >&2
+        return 1
+    fi
     printf '%s\n' "$pkg"
 }
 
@@ -189,6 +218,9 @@ done
 SORTED_PKGS=()
 if [ "${#AFFECTED_PKGS[@]}" -gt 0 ]; then
     mapfile -t SORTED_PKGS < <(printf '%s\n' "${!AFFECTED_PKGS[@]}" | sort)
+    # A member bump can break the root package (e.g. a type change in crates/xavier-crypto
+    # that xavier uses), and that only surfaces when the root crate is compiled.
+    CHECK_ONLY=1
 fi
 
 # Concurrency & slot configuration
@@ -529,16 +561,16 @@ if [ "$HAS_TESTS" -eq 1 ]; then
 fi
 
 # 2b. Tests for workspace members outside the root package: a change under a member
-# path runs that crate's whole test suite (`cargo test -p <name>`), so a broken
-# code-graph, xavier-crypto or parser crate can no longer pass behind a green hook.
+# path runs that member's test suite (`cargo test -p <name>`), so a broken code-graph,
+# xavier-crypto or parser crate can no longer pass behind a green hook.
+# Build and run use ONE identical package set: running each package alone afterwards
+# resolves different feature unification and recompiles outside the build slot.
 if [ "${#SORTED_PKGS[@]}" -gt 0 ]; then
     echo "affected-tests: workspace member changed → cargo test -p ${SORTED_PKGS[*]}"
-    PKG_BUILD_ARGS=()
-    for pkg in "${SORTED_PKGS[@]}"; do PKG_BUILD_ARGS+=("-p" "$pkg"); done
-    if run_build test --no-run "${PKG_BUILD_ARGS[@]}"; then
-        for pkg in "${SORTED_PKGS[@]}"; do
-            run_test_unlocked cargo test -p "$pkg" -- --test-threads=1 || RC=1
-        done
+    PKG_ARGS=()
+    for pkg in "${SORTED_PKGS[@]}"; do PKG_ARGS+=("-p" "$pkg"); done
+    if run_build test --no-run "${PKG_ARGS[@]}"; then
+        run_test_unlocked cargo test --no-fail-fast "${PKG_ARGS[@]}" -- --test-threads=1 || RC=1
     else
         RC=1
     fi
