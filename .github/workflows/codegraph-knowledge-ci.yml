@@ -9,12 +9,25 @@ on:
       - 'code-graph/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+  # Same paths as push: a docs-only PR cannot change the knowledge base.
   pull_request:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'code-graph/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# PRs: one group per PR, so a newer push cancels the superseded 28-min run.
+# Pushes and manual runs: one group per commit SHA and never cancelled.
+concurrency:
+  group: codegraph-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-knowledge-base:

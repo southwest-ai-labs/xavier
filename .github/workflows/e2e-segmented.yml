@@ -14,10 +14,20 @@ name: E2E Segmented
 
 on:
   workflow_dispatch:
+  # Same paths as pull_request: a docs/UI/ledger-only merge cannot change what
+  # the 143 E2E targets exercise.
   push:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/e2e-segmented.yml'
+      - 'scripts/e2e-wave-target.sh'
+      - 'scripts/e2e-failure-incident.sh'
   # PRs into integration/** skip E2E (fast lane only); the integration -> main
-  # PR and the main push run it in full.
+  # PR and the main push run it in full, within the paths above.
   pull_request:
     branches-ignore:
       - 'integration/**'

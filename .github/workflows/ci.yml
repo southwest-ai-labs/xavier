@@ -1,8 +1,18 @@
 name: Xavier CI / CD
 
 on:
+  # Docs-only pushes to main cannot change compiled behaviour, so they do not
+  # start this workflow at all; the heavy jobs are still individually filtered
+  # by the `changes` job for mixed changes.
+  # `.gitcore/**` is deliberately NOT ignored: ledger verification must run.
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.jules/**'
   pull_request:
     branches: [main, 'sprint/**', 'integration/**']
     types: [opened, synchronize, reopened, labeled]
