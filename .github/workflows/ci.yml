@@ -74,6 +74,7 @@ jobs:
               - 'crates/**'
               - 'code-graph/**'
               - 'vendor/maloca-core/**'
+              - 'codegraph-types/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'code-graph/**/Cargo.toml'
