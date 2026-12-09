@@ -44,6 +44,11 @@ pub struct GitSyncResult {
     pub duration_ms: u64,
     pub dump_path: Option<String>,
     pub checkpoint: String,
+    /// Files of the delta whose replacement did not parse this run. Their
+    /// previous rows were kept and the checkpoint was left untouched, so the
+    /// next `code sync --git` re-diffs them. Absent when all files parsed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unparsed_files: Option<usize>,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_upserts: Option<usize>,
@@ -142,6 +147,9 @@ pub async fn sync_codegraph_with_state(
     let head = git_rev_parse(&repo_root, "HEAD")?;
     let stats_before = state.db.stats()?;
     let empty_graph = stats_before.total_symbols == 0 || stats_before.total_files == 0;
+    // Files whose replacement did not parse. Non-empty means the delta is
+    // partial and the checkpoint must not cover it.
+    let mut unparsed_paths: Vec<String> = Vec::new();
 
     let (mode, base_label, changes, stats) = if empty_graph {
         info!(
@@ -163,7 +171,12 @@ pub async fn sync_codegraph_with_state(
             s.duration_ms = 0;
             s
         } else {
-            state.indexer.apply_paths(&repo_root, &changes).await?
+            let report = state
+                .indexer
+                .apply_paths_with_report(&repo_root, &changes)
+                .await?;
+            unparsed_paths = report.unparsed_paths;
+            report.stats
         };
         ("git_delta".to_string(), base, changes, stats)
     };
@@ -197,7 +210,21 @@ pub async fn sync_codegraph_with_state(
                 }
             }
         };
-    write_checkpoint(&repo_root, &head)?;
+    // A partial batch keeps the previous checkpoint (and writes none when
+    // there was none): apply_paths kept the stale rows of the files that did
+    // not parse, and `resolve_base_commit` reads this file, so the next
+    // `code sync --git` diffs from the same base and retries those paths.
+    // Writing HEAD here would hide them until a full `code scan`.
+    if unparsed_paths.is_empty() {
+        write_checkpoint(&repo_root, &head)?;
+    } else {
+        tracing::warn!(
+            head = %head,
+            unparsed = unparsed_paths.len(),
+            paths = %unparsed_paths.join(", "),
+            "Sync parcial: checkpoint no avanzado; el próximo `code sync --git` reintenta esos archivos"
+        );
+    }
 
     let change_labels: Vec<String> = changes.iter().map(format_change).collect();
     let memory_upserts = if opts.with_memory {
@@ -225,7 +252,16 @@ pub async fn sync_codegraph_with_state(
         duration_ms: stats.duration_ms,
         dump_path: dump_path.map(|p| p.display().to_string()),
         checkpoint: checkpoint_path(&repo_root).display().to_string(),
-        message: format_sync_message(&stats, empty_graph),
+        unparsed_files: (!unparsed_paths.is_empty()).then_some(unparsed_paths.len()),
+        message: if unparsed_paths.is_empty() {
+            format_sync_message(&stats, empty_graph)
+        } else {
+            format!(
+                "{} · {} archivos sin re-parsear; checkpoint sin avanzar (se reintentan en el próximo sync)",
+                format_sync_message(&stats, empty_graph),
+                unparsed_paths.len()
+            )
+        },
         memory_upserts,
         dump_error,
         dump_skipped,
@@ -633,5 +669,109 @@ mod tests {
         assert!(!shared.exists(), "shared graph must not be written");
         let db = CodeGraphDB::new(&repo_db).unwrap();
         assert!(!db.find_by_name("synced_fn", 1).unwrap().is_empty());
+    }
+
+    /// Regression for the checkpoint half of #4201. `apply_paths` keeps the
+    /// previous rows of a file whose replacement did not parse, but the sync
+    /// still wrote HEAD as the checkpoint, so the next run diffed from HEAD and
+    /// the unparsed path was never retried until a full `code scan`.
+    ///
+    /// The failure is injected through content: invalid UTF-8 makes
+    /// `parse_file` fail on `read_to_string` (the bytes carry no NUL, so the
+    /// binary sniff lets them through), exactly like a file the parser cannot
+    /// read.
+    #[tokio::test]
+    async fn unparsed_path_keeps_previous_checkpoint_and_clean_delta_advances() {
+        let _env = crate::settings::tests::TempEnv::new();
+        // Under git hooks these point at the real checkout; never inherit them.
+        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            std::env::remove_var(var);
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/lib.rs"), "pub fn alpha() {}\n").unwrap();
+        // Keep the repo graph (`.xavier/`) out of the commits: it changes on
+        // every sync and the delta must only carry source paths.
+        std::fs::write(repo.join(".gitignore"), ".xavier/\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=xavier-test",
+                    "-c",
+                    "user.email=xavier-test@invalid",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .expect("git")
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let sync = |repo: std::path::PathBuf| async move {
+            sync_codegraph_from_git(GitSyncOptions {
+                workspace: repo,
+                ..Default::default()
+            })
+            .await
+            .expect("sync")
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let first = sync(repo.clone()).await;
+        assert_eq!(first.mode, "full_scan");
+        assert_eq!(first.unparsed_files, None);
+        let checkpoint = read_checkpoint(&repo).expect("checkpoint after a clean run");
+        assert_eq!(checkpoint, first.head);
+
+        // A file that cannot be read back as source: previous rows stay and
+        // the checkpoint must stay with them.
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            b"pub fn alpha() {}\npub fn broken() {}\n\xff\xfe",
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "break lib"]);
+
+        let partial = sync(repo.clone()).await;
+        assert_eq!(partial.mode, "git_delta");
+        assert_eq!(
+            partial.unparsed_files,
+            Some(1),
+            "the unreadable file must be reported: {partial:?}"
+        );
+        assert_eq!(
+            read_checkpoint(&repo),
+            Some(checkpoint.clone()),
+            "a partial batch must not advance the checkpoint"
+        );
+
+        // Same HEAD again: the diff still starts at the old checkpoint, so the
+        // unparsed path is retried instead of disappearing.
+        let retry = sync(repo.clone()).await;
+        assert_eq!(retry.mode, "git_delta");
+        assert!(
+            retry.changes.iter().any(|c| c == "M\tsrc/lib.rs"),
+            "unparsed path must be re-diffed, got {:?}",
+            retry.changes
+        );
+        assert_eq!(read_checkpoint(&repo), Some(checkpoint));
+
+        // Once the file parses, the clean delta advances the checkpoint.
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn alpha() {}\npub fn fixed() {}\n",
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "fix lib"]);
+
+        let clean = sync(repo.clone()).await;
+        assert_eq!(clean.unparsed_files, None);
+        assert_eq!(read_checkpoint(&repo), Some(clean.head));
     }
 }

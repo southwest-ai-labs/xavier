@@ -40,6 +40,22 @@ pub struct ParityReport {
     pub pruned_missing: usize,
 }
 
+/// Outcome of [`Indexer::apply_paths_with_report`].
+///
+/// `stats` is the graph totals after the batch; `unparsed_paths` are the files
+/// of the delta whose replacement did not parse, whose previous rows were kept
+/// on purpose (stale beats missing) and that stay stale until a later run
+/// re-indexes them.
+///
+/// It also covers one-hop caller rebuilds that failed to reparse: their rows
+/// survive, but the incident edges of the replaced symbols could not be
+/// rebuilt.
+#[derive(Debug, Clone)]
+pub struct PathApplyReport {
+    pub stats: IndexStats,
+    pub unparsed_paths: Vec<String>,
+}
+
 /// Kind of path-level change for [`Indexer::apply_paths`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathChangeKind {
@@ -332,8 +348,10 @@ impl Indexer {
     /// any row is deleted, and a file is deleted only once its replacement is
     /// already in memory. A parse error, a timeout or a crash during the parse
     /// phase leaves the previous graph untouched instead of leaving files that
-    /// never come back — the sync checkpoint is written only after success, so
-    /// the next run re-diffs the same paths.
+    /// never come back. The checkpoint only advances when every file of the
+    /// delta parsed: callers use [`Indexer::apply_paths_with_report`] and hold
+    /// the previous checkpoint while [`PathApplyReport::unparsed_paths`] is
+    /// non-empty, so the next run re-diffs the same paths.
     ///
     /// Edge repair:
     /// 1. Collect stable_ids for files about to be deleted/reparsed.
@@ -347,11 +365,29 @@ impl Indexer {
     /// Structural `stable_id` (v2) excludes `start_line`, so intra-file moves
     /// keep identity; renames still change path and therefore the id.
     pub async fn apply_paths(&self, root: &Path, changes: &[PathChange]) -> Result<IndexStats> {
+        Ok(self.apply_paths_with_report(root, changes).await?.stats)
+    }
+
+    /// [`Indexer::apply_paths`], also reporting the files whose replacement
+    /// did not parse and therefore kept their previous rows.
+    ///
+    /// Deliberately a separate method instead of widening [`IndexStats`]: that
+    /// type is serialized to the panel UI and built by callers that have no use
+    /// for a failure list, while only checkpoint-owning callers (the git sync)
+    /// need to know whether the batch was partial.
+    pub async fn apply_paths_with_report(
+        &self,
+        root: &Path,
+        changes: &[PathChange],
+    ) -> Result<PathApplyReport> {
         let start = Instant::now();
         if changes.is_empty() {
             let mut stats = self.db.stats()?;
             stats.duration_ms = start.elapsed().as_millis() as u64;
-            return Ok(stats);
+            return Ok(PathApplyReport {
+                stats,
+                unparsed_paths: Vec::new(),
+            });
         }
 
         let mut delete_paths: Vec<String> = Vec::new();
@@ -458,6 +494,12 @@ impl Indexer {
             caller_files.len()
         );
 
+        // Reported to the caller so a checkpoint never covers a file whose
+        // replacement did not parse. Sorted for deterministic logs and tests.
+        let mut unparsed_paths = batch.failed.clone();
+        unparsed_paths.sort();
+        unparsed_paths.dedup();
+
         let mut stats = self
             .persist_parsed(root, batch, &effective_delete, &stale_stable_ids, true)
             .await?;
@@ -475,7 +517,10 @@ impl Indexer {
             parity.checked, parity.matched, parity.rehashed, parity.pruned_missing
         );
         stats.duration_ms = start.elapsed().as_millis() as u64;
-        Ok(stats)
+        Ok(PathApplyReport {
+            stats,
+            unparsed_paths,
+        })
     }
 
     /// Alias for [`Indexer::apply_paths`].
@@ -578,16 +623,17 @@ impl Indexer {
         for file_path in files_to_index {
             let sem = semaphore.clone();
             let root = root.to_path_buf();
+            let rel = relative_path(&root, &file_path);
             let plugin_host = self.plugin_host.clone();
             let handle = tokio::spawn(async move {
                 let _permit = sem.acquire().await.expect("semaphore should be open");
                 parse_file(&root, &file_path, Some(&*plugin_host)).await
             });
-            handles.push(handle);
+            handles.push((rel, handle));
         }
 
         let mut batch = ParsedBatch::default();
-        for handle in handles {
+        for (rel, handle) in handles {
             match handle.await {
                 Ok(Ok(parsed)) => {
                     // mtime rows are written only for files that parsed: a
@@ -601,8 +647,16 @@ impl Indexer {
                         .insert(parsed.file_path.clone(), parsed.source);
                     batch.symbols.extend(parsed.symbols);
                 }
-                Ok(Err(error)) => warn!("Failed to parse file: {}", error),
-                Err(error) => error!("Task failed: {}", error),
+                Ok(Err(error)) => {
+                    warn!("Failed to parse file: {}", error);
+                    batch.failed.push(rel);
+                }
+                Err(error) => {
+                    // A panicked or cancelled parse task never produced a
+                    // replacement either; report it like a parse error.
+                    error!("Task failed: {}", error);
+                    batch.failed.push(rel);
+                }
             }
         }
         batch
@@ -642,6 +696,8 @@ impl Indexer {
             sources,
             mut symbols,
             mtimes,
+            // Reported by `apply_paths_with_report` before the batch lands here.
+            failed: _,
         } = batch;
 
         assign_stable_ids(&mut symbols, &self.project_id);
@@ -877,6 +933,9 @@ struct ParsedBatch {
     symbols: Vec<Symbol>,
     /// mtime rows, only for files that parsed.
     mtimes: HashMap<String, i64>,
+    /// Relative paths whose parse failed (or was skipped), so their previous
+    /// rows were kept. Reported by [`Indexer::apply_paths_with_report`].
+    failed: Vec<String>,
 }
 
 struct ParsedFile {
@@ -923,11 +982,7 @@ async fn parse_file(
         )));
     }
     let source = std::fs::read_to_string(file_path).map_err(GraphError::Io)?;
-    let relative_path = file_path
-        .strip_prefix(root)
-        .unwrap_or(file_path)
-        .to_string_lossy()
-        .replace('\\', "/");
+    let relative_path = relative_path(root, file_path);
     // The deprecated PluginHost wraps a PluginManager; unwrap it so parse_source
     // receives the fallback-chain-aware manager. When no host is supplied we
     // fall back to the built-in native parsers.
@@ -1187,12 +1242,20 @@ pub fn hash_unchanged(known: Option<&String>, content: &[u8]) -> bool {
     known.map(|h| h == &content_hash(content)).unwrap_or(false)
 }
 
-fn get_file_info(root: &Path, file_path: &Path) -> (String, i64) {
-    let relative_path = file_path
+/// Repo-relative, forward-slash path used as the graph key.
+///
+/// `parse_files` and `get_file_info` must derive the same key or the mtime and
+/// hash rows stop matching the symbols they describe.
+fn relative_path(root: &Path, file_path: &Path) -> String {
+    file_path
         .strip_prefix(root)
         .unwrap_or(file_path)
         .to_string_lossy()
-        .replace('\\', "/");
+        .replace('\\', "/")
+}
+
+fn get_file_info(root: &Path, file_path: &Path) -> (String, i64) {
+    let rel = relative_path(root, file_path);
 
     let mtime = std::fs::metadata(file_path)
         .and_then(|m| m.modified())
@@ -1203,7 +1266,7 @@ fn get_file_info(root: &Path, file_path: &Path) -> (String, i64) {
         })
         .unwrap_or(0);
 
-    (relative_path, mtime)
+    (rel, mtime)
 }
 
 fn normalize_rel_path(path: &str) -> String {
@@ -1561,22 +1624,19 @@ mod tests {
         );
         // Baseline counts for the code-graph/src fixture. Measured with
         // `cargo test -p code-graph --lib test_fixture_index_output_identity
-        // -- --nocapture` on branch fix/n1-crypto-hardening (2026-12-08); the
+        // -- --nocapture` on branch fix/issue-4201-apply-paths-atomic; the
         // printed `Fixture stats:` line is the source of these numbers. The
         // fixture indexes code-graph/src itself, so any change to that tree
-        // moves them: this commit's security fixes to main.rs and
-        // plugin/manager.rs are the +3 symbols / +72 edges over 2855/16927.
-        // Re-measured 2026-12-09 on fix/issue-4201-apply-paths-atomic
-        // (2858/16999 verified green on pristine origin/main): the #4201 fix
-        // adds parse_files/persist_parsed/verify_hash_parity_skipping, the
-        // ParsedBatch struct and two regression tests to this fixture tree,
-        // which is the +20 symbols / +194 edges measured below.
+        // moves them. History: pristine origin/main 2858/16999; the #4201
+        // parse-before-delete fix 2878/17193 (+20 symbols / +194 edges); this
+        // change adds PathApplyReport, apply_paths_with_report and the
+        // relative_path helper for 2884/17227 (+6 / +34).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2878, "symbol count mismatch");
-        assert_eq!(edges_count, 17193, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2884, "symbol count mismatch");
+        assert_eq!(edges_count, 17227, "edge count mismatch");
     }
 
     #[tokio::test]
