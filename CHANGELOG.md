@@ -97,38 +97,52 @@
 ## [0.2.24] — 2026-11-22
 
 ### Added
-- Encrypted P2P chat, isolated file sandbox and DAO governance (`telecom`).
-- V1.0 sanitization and MCP transport isolation.
+- **Encrypted P2P chat, isolated file sandbox and DAO governance** (`telecom`): `DirectChatView` carries encrypted peer chat with attachments and clearance levels, `FileSandboxModal` an isolated file-transfer surface, `ShareContextModal` RAG/code/config/graph context sharing, and `MeshHubView` a `DaoGovernancePanel` with proposals, for/against/abstain votes and validator penalty metrics.
+- **V1.0 sanitization and MCP transport isolation**: the hardcoded root license signing seed (`SWAL-COMMERCIAL-LICENSE-KEY-2026`) is gone from production code (the literal survives only as a test fixture), so a license can no longer be forged from source, shell-execution MCP tools are restricted to local Stdio IPC, and the deprecated `serde_yaml` is replaced by `serde_yml` 0.0.12.
 
 ### Fixed
-- Panel session hash hydration with operator role restored; P2P memory sync routes preserved; D-Bus keyring tests isolated; manifests synchronized to 0.2.24.
+- Panel session hash hydration restored synchronously with the operator role; P2P memory sync routes keep direct peer invocation behind the SSRF/traversal guards; D-Bus keyring tests run against a dead bus address so Secret Service autolaunch no longer stalls the suite; manifests synchronized to 0.2.24, env vars documented, Windows symlink mode fixed and the wallet rollup trigger restored.
+
+### Security
+- SSRF and path-traversal defences on the memory sync endpoints, the Cloudflare Pages proxy hardened, panel-UI hash privilege escalation closed, fake UI counters and `setTimeout` latency mocks removed, and poisoned mutexes handled across the HTTP handlers.
 
 ## [0.2.23] — 2026-11-22
 
 ### Changed
-- Workspace migrated from `chrono` to `jiff` and `croner` (#4080).
+- **Workspace migrated from `chrono` to `jiff` and `croner`** (#4080) across 12 commits: core-logic and satellite crates (`code-graph`, `xavier-crypto`, `xavier-wasm`), mesh/sync/api/auth2/recovery, memory consolidation/decay/access telemetry, QMD search and hybrid ranking, belief graph and retrieval navigation, retrieval gating, security/enterprise/timeline/agent registry, server routes/MCP tools/session modules, TGD/checkpoint/cycle breaks, and the espacio and HTTP adapters.
 
 ### Fixed
-- Test isolation for D-Bus keystore tests and env-mutating nextest groups.
+- Telegram login and memory-record creation use `jiff` timestamps.
+- D-Bus isolated in `test_mesh_keystore`, affected-tests suite targets resolved, and the nextest serial-group override fixed for the environment-mutating tests.
 
 ## [0.2.22] — 2026-11-21
 
 ### Added
+- **Resilient auto-update proof of concept**: blue-green A/B binary slots, a `RollbackSentinel` canary health gate and a 500 ms startup check.
+- **Security sanitization**: a committed Telegram bot token purged, local MCP secrets scrubbed, the corrupted RustSec advisory mappings fixed and `scripts/audit-cargo.sh` added.
 - Method homonym collision guard and SQLite fallback in the wiki linter (#4072).
-- Panel theme token unification and session resilience; resilient auto-update proof of concept.
-- One-line installers and coding-agent prompt in the docs (#4071).
+- Panel theme token unification and session resilience.
+- One-line installers and coding-agent prompt in the docs (#4071), with release reusable-workflow permissions fixed.
 
 ### Changed
-- `sysinfo` 0.40.4 and MSRV 1.95 (#4076); routine dependency bumps.
+- `sysinfo` 0.40.4 and MSRV 1.95 (#4076); `@tauri-apps/api` and `@tauri-apps/cli` 2.12.5, `@biomejs/biome` 2.6.8, `motion` 14.14.0, `lucide-react` 1.73.0, `jsdom` 31.0.1, `postcss` 8.5.33 and `@playwright/test` 1.65.1 (#4047, #4048, #4049, #4053, #4069, #4078, #4085, #4086), the 11-crate rust-minor group (#4051), and `actions/checkout` 4 → 7 (#4084) with `actions/upload-artifact` 4 → 7 (#4083).
+- Version strings synced to 0.2.21 in `Cargo.toml` and both `package.json` files, then to 0.2.22 with the Tauri manifests; verified ledger features promoted (#4070) and the chrono → jiff migration recorded as an audit backlog item.
 
 ### Fixed
-- `aarch64-apple-darwin` release runner (#4073) and AppImage repack permissions (#4077).
-- Test isolation preserves test-owned environment directories.
+- **Audit gap remediation**: permissive CORS replaced by an origin allowlist, admin endpoints protected, security-header middleware added, shell injection in `XAVIER_UPDATE_HOOK` closed with safe tokenization and metacharacter validation, capacity enforcement and idle-key eviction added to `TelecomRateLimiter`, telemetry sample/key eviction scheduled in the daemon, and `project_root` propagated through the AST parsers for multi-project code-graph isolation.
+- Vesting cliff month-rollover logic and the inverted queue-depth metrics corrected; canonical terminal glassmorphism restored, top-navigation margin collisions and mobile status-bar overflow fixed, fake simulation loops removed, and the notifications dropdown date guard fixed.
+- `aarch64-apple-darwin` release runner moved to `macos-latest` (#4073) and AppImage repack squashfs permissions fixed (#4077).
+- Test isolation preserves test-owned environment directories; the panel-UI theme notification contrast test and typecheck pass.
 
 ## [0.2.21] — 2026-11-18
 
 ### Added
-- CodeGraph knowledge pipeline CI and Brain 2 VRAM dashboard (#4065).
+- **CodeGraph knowledge pipeline CI and Brain 2 VRAM dashboard** (#4065): the living wiki engine, its SQLite container and the VRAM Graph-RAG dashboard in `panel-ui`, with the knowledge-packaging pipeline in CI.
+- **Native desktop automation** (#4065): a computer-use visual UI capture skill, a shortcut-terminal launch fix and desktop session persistence.
+
+### Fixed
+- Panel UI keeps `chat` as the default top tab while still honouring a URL or stored Brain 2 selection, and the wallet `genesisNode` domain is restored to `xaviercloud.swal.network`.
+- CI jobs pass again: GPU VRAM test link types, auth domain mock, sync test timeout, clippy struct defaults, W30.11 dossier guard, memory symbol candidate links, wiki MCP tool contract and frontend e2e timeout.
 
 ## [0.2.20] — 2026-11-18
 
