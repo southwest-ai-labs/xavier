@@ -2,17 +2,39 @@ name: Xavier CI / CD
 
 on:
   # Docs-only pushes to main cannot change compiled behaviour, so they do not
-  # start this workflow at all; the heavy jobs are still individually filtered
-  # by the `changes` job for mixed changes.
-  # `.gitcore/**` is deliberately NOT ignored: ledger verification must run.
+  # start the heavy Rust/frontend jobs; those stay individually filtered by the
+  # `changes` job for mixed changes.
+  # `.gitcore/**` is deliberately NOT excluded: ledger verification must run.
+  #
+  # `paths` instead of `paths-ignore`: patterns are last-match-wins, so a
+  # negation can be undone for the handful of docs that tests actually read.
+  # This matters because the integration suites run on PRs only with the
+  # `full-ci` label, so the main push is their ONLY run: if this workflow does
+  # not start, those tests never execute anywhere.
+  # The re-included paths are exactly the inputs of
+  # tests/mcp_surface_split_doc.rs (docs/MCP_CONTRACT.md),
+  # tests/oss_scanner_config.rs (.oss-scanner/**, including its Dockerfile) and
+  # tests/docs_adr.rs (docs/adr/ADR-030*, docs/adr/ADR-031*,
+  # docs/SRS/REQUIREMENTS.md, docs/SRC.md, docs/site/**).
+  # MAINTENANCE: a new test that reads documentation must add that path here,
+  # or the edit that breaks it will never run CI.
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.jules/**'
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!LICENSE'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.jules/**'
+      # Re-included below: read by tests, so they must still start CI.
+      - 'docs/MCP_CONTRACT.md'
+      - 'docs/SRS/REQUIREMENTS.md'
+      - 'docs/SRC.md'
+      - 'docs/adr/ADR-030*'
+      - 'docs/adr/ADR-031*'
+      - 'docs/site/**'
+      - '.oss-scanner/**'
   pull_request:
     branches: [main, 'sprint/**', 'integration/**']
     types: [opened, synchronize, reopened, labeled]

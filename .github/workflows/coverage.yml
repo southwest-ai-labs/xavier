@@ -1,19 +1,26 @@
 name: Panel UI Coverage
 
 on:
-  # Panel-UI coverage only depends on the panel-ui package tree and its
-  # workspace/lockfile wiring; a Rust- or docs-only change cannot alter it.
+  # Panel-UI coverage depends on the panel-ui package tree, its workspace
+  # wiring (including the vendor/packages/* workspace glob) and the lockfile;
+  # a Rust- or docs-only change cannot alter it.
   push:
     branches: [main]
     paths:
       - 'panel-ui/**'
+      - 'vendor/packages/**'
       - 'pnpm-workspace.yaml'
+      - 'pnpm-lock.yaml'
+      - 'package.json'
       - '.github/workflows/coverage.yml'
   pull_request:
     branches: [main]
     paths:
       - 'panel-ui/**'
+      - 'vendor/packages/**'
       - 'pnpm-workspace.yaml'
+      - 'pnpm-lock.yaml'
+      - 'package.json'
       - '.github/workflows/coverage.yml'
   workflow_dispatch:
 

@@ -15,14 +15,22 @@ name: E2E Segmented
 on:
   workflow_dispatch:
   # Same paths as pull_request: a docs/UI/ledger-only merge cannot change what
-  # the 143 E2E targets exercise.
+  # the 143 E2E targets exercise, but anything that recompiles the binary does
+  # (crates/, code-graph/, the path crates, build scripts, .cargo/ config).
   push:
     branches: [main]
     paths:
       - 'src/**'
+      - 'crates/**'
+      - 'code-graph/**'
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
+      - '.cargo/**'
       - 'tests/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'build.rs'
+      - '**/build.rs'
       - '.github/workflows/e2e-segmented.yml'
       - 'scripts/e2e-wave-target.sh'
       - 'scripts/e2e-failure-incident.sh'
@@ -33,9 +41,16 @@ on:
       - 'integration/**'
     paths:
       - 'src/**'
+      - 'crates/**'
+      - 'code-graph/**'
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
+      - '.cargo/**'
       - 'tests/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'build.rs'
+      - '**/build.rs'
       - '.github/workflows/e2e-segmented.yml'
       - 'scripts/e2e-wave-target.sh'
       - 'scripts/e2e-failure-incident.sh'

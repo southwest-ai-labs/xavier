@@ -7,17 +7,28 @@ on:
       - 'src/**'
       - 'crates/**'
       - 'code-graph/**'
+      # Path crates of xavier/code-graph and the cargo config that shapes the
+      # release build this job performs.
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
+      - '.cargo/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-  # Same paths as push: a docs-only PR cannot change the knowledge base.
+      - '.github/workflows/codegraph-knowledge-ci.yml'
+  # Same paths as push: a docs-only PR cannot change the knowledge base, but
+  # anything that recompiles code-graph or xavier can.
   pull_request:
     branches: [main]
     paths:
       - 'src/**'
       - 'crates/**'
       - 'code-graph/**'
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
+      - '.cargo/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.github/workflows/codegraph-knowledge-ci.yml'
   workflow_dispatch:
 
 permissions:
