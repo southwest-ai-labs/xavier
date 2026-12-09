@@ -7,14 +7,38 @@ on:
       - 'src/**'
       - 'crates/**'
       - 'code-graph/**'
+      # Path crates of xavier/code-graph and the cargo config that shapes the
+      # release build this job performs.
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
+      - '.cargo/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.github/workflows/codegraph-knowledge-ci.yml'
+  # Same paths as push: a docs-only PR cannot change the knowledge base, but
+  # anything that recompiles code-graph or xavier can.
   pull_request:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'code-graph/**'
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/codegraph-knowledge-ci.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# PRs: one group per PR, so a newer push cancels the superseded 28-min run.
+# Pushes and manual runs: one group per commit SHA and never cancelled.
+concurrency:
+  group: codegraph-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-knowledge-base:

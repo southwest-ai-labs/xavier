@@ -189,6 +189,11 @@ jobs:
     permissions:
       checks: read
       contents: read
+    # This job requires a completed "CI Gate" AND "Full Ledger Verification"
+    # check-run on github.sha. A docs-only commit (CHANGELOG.md, docs/**) is
+    # excluded from ci.yml's push paths, so that SHA has neither and this gate
+    # fails. If HEAD is a docs-only commit with no CI run, tag the release
+    # commit or dispatch ci.yml for that SHA first.
     steps:
       - name: Check that "CI Gate" succeeded for ${{ github.sha }}
         env:
