@@ -1141,6 +1141,9 @@ fn build_hook_command(
         ])
         .args(args);
         if let Some(sha) = target_sha {
+            // systemd-run does not forward the client's environment to the unit,
+            // so `.env()` alone never reaches the hook there. Pass it explicitly.
+            cmd.arg(format!("--setenv=XAVIER_TARGET_SHA={sha}"));
             cmd.env("XAVIER_TARGET_SHA", sha);
         }
         cmd
@@ -1922,6 +1925,17 @@ mod tests {
             .collect();
         assert!(args.iter().any(|a| a == "--user"));
         assert!(args.iter().any(|a| a == "--collect"));
+        // Type=exec is what makes a non-executable hook fail closed; the other
+        // two keep the hook in the repo directory without $VAR expansion.
+        assert!(args.iter().any(|a| a == "--property=Type=exec"));
+        assert!(args.iter().any(|a| a == "--same-dir"));
+        assert!(args.iter().any(|a| a == "--expand-environment=no"));
+        // systemd-run does not forward the client environment to the unit.
+        assert!(
+            args.iter()
+                .any(|a| a == "--setenv=XAVIER_TARGET_SHA=abc123"),
+            "the detached unit must receive XAVIER_TARGET_SHA via --setenv: {args:?}"
+        );
         assert!(args
             .windows(2)
             .any(|w| w[0] == "--" && w[1] == "/opt/deploy.sh"));
