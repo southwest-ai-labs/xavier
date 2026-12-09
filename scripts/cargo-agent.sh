@@ -110,7 +110,11 @@ extract_diagnostics() {
 run_step() {
     local kind="$1"
     shift
-    local log="/tmp/cargo-agent-${kind}.log"
+    # Ruta UNICA por invocacion. Antes era /tmp/cargo-agent-<kind>.log, asi que
+    # dos sesiones que corrian el mismo subcomando se pisaban el log y una podia
+    # leer los tests de la otra creyendo que eran los suyos (paso el 2026-12-08).
+    local log
+    log="$(mktemp -t "cargo-agent-${kind}.XXXXXX.log" 2>/dev/null)" || log="/tmp/cargo-agent-${kind}.$$.log"
     local start end rc dur
     start=$(date +%s)
     # fd 3 conserva la terminal: el aviso de "esperando slot" no debe acabar en
@@ -134,6 +138,7 @@ run_step() {
         else
             echo "OK: ${kind} (${dur}s)"
         fi
+        rm -f "$log" 2>/dev/null || true
         return 0
     fi
 
