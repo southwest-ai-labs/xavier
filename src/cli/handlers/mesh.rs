@@ -261,9 +261,11 @@ pub async fn generate_pairing_code_handler(
     let identity = match NodeIdentity::load_or_create() {
         Ok(id) => id,
         Err(e) => {
+            // The path/IO detail stays in the log; the response is generic.
+            tracing::error!(error = %e, "failed to load the node identity for minting");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
+                Json(serde_json::json!({ "error": "Failed to load the node identity" })),
             )
                 .into_response();
         }

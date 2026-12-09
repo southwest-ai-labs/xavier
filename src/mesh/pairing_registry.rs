@@ -11,7 +11,11 @@
 //! F12 join route both resolve [`registry_path_in`] over [`f12_data_dir`], the
 //! directory `xavier serve` hands to `F12State` (`<memory.workspace_dir>/data`,
 //! `~/.local/share/xavier/workspaces/data` by default) — *not* the bare
-//! `XAVIER_DATA_DIR`, which is only the parent of the workspace dir.
+//! `XAVIER_DATA_DIR`, which is only the parent of the workspace dir. The
+//! settings loader already resolves a relative `XAVIER_WORKSPACE_DIR` against
+//! `XAVIER_DATA_DIR`, so the registry lives at
+//! `<XAVIER_DATA_DIR>/<rel>/data/mesh/pairing-secrets.json`; only an empty
+//! workspace dir falls back to `<XAVIER_DATA_DIR>/mesh/pairing-secrets.json`.
 //!
 //! - **Canonical** — the only file this module ever writes:
 //!   `<f12_data_dir>/mesh/pairing-secrets.json`, created `0600` and replaced
@@ -29,7 +33,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Canonical registry file, relative to the F12 mesh data directory.
@@ -51,21 +55,30 @@ pub fn registry_path_in(data_dir: &Path) -> PathBuf {
 /// `memory.workspace_dir`), so a separate CLI process mints into exactly the
 /// directory the running server reads (#4237). Both sides resolve the same
 /// settings file and the same `XAVIER_WORKSPACE_DIR` override.
-///
-/// An empty or relative `memory.workspace_dir` (an empty `XAVIER_WORKSPACE_DIR`,
-/// or a config that blanks the key) would otherwise resolve to a `data` path
-/// relative to the *process* cwd, which the CLI and the daemon do not share.
-/// Those values are rejected in favour of the resolved data root.
 pub fn f12_data_dir() -> PathBuf {
-    let configured = PathBuf::from(
+    f12_data_dir_for(&PathBuf::from(
         crate::settings::XavierSettings::current()
             .memory
             .workspace_dir,
-    );
-    if configured.as_os_str().is_empty() || configured.is_relative() {
+    ))
+}
+
+/// F12 mesh data directory for `workspace`, without reading the process env.
+///
+/// `xavier serve` mounts F12 on `f12_data_dir_for(&state.workspace_dir)`, so the
+/// served root follows the CLI state the router was built with instead of
+/// ambient settings (a test that builds the production router must not write
+/// into the registry a packaged daemon reads).
+///
+/// An empty or relative `workspace` (an empty `XAVIER_WORKSPACE_DIR`, or a
+/// config that blanks the key) would otherwise resolve to a `data` path relative
+/// to the *process* cwd, which the CLI and the daemon do not share. Those values
+/// are rejected in favour of the resolved data root.
+pub fn f12_data_dir_for(workspace: &Path) -> PathBuf {
+    if workspace.as_os_str().is_empty() || workspace.is_relative() {
         return crate::settings::serialization::resolve_data_dir();
     }
-    configured.join("data")
+    workspace.join("data")
 }
 
 /// Canonical registry file for the current settings.
@@ -108,6 +121,18 @@ fn warn_legacy_unusable_once(legacy: &Path, canonical: &Path, cause: &anyhow::Er
              recover."
         );
     });
+}
+
+/// Serializes the load → modify → save cycle inside this process, so a mint and
+/// a consume cannot both read the registry and let the later write erase the
+/// other's change. Both callers are synchronous, so the lock is never held
+/// across an `.await`.
+static REGISTRY_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn registry_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    REGISTRY_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn hash_pairing_secret(secret: &str) -> String {
@@ -248,7 +273,25 @@ impl PairingSecretRegistry {
     /// through here, so minting and joining cannot drift onto different files
     /// again (#4237).
     pub fn mint_at_data_dir(data_dir: &Path, secret: &str, expires_at: u64) -> Result<()> {
+        let _write = registry_write_lock();
         let mut registry = Self::load_at_data_dir(data_dir)?;
+        registry.register_secret(secret.to_string(), expires_at)
+    }
+
+    /// Mint into the canonical registry of `data_dir` *without* reading or
+    /// retiring the legacy config-dir file.
+    ///
+    /// The CLI's no-daemon fallback uses this: the daemon may still be reading
+    /// the pre-#4237 file (it is down only from the CLI's point of view), so a
+    /// fallback mint must not rename it to `*.migrated` and strand the secrets
+    /// the daemon still needs (#4237 review L2).
+    pub fn mint_at_data_dir_without_legacy(
+        data_dir: &Path,
+        secret: &str,
+        expires_at: u64,
+    ) -> Result<()> {
+        let _write = registry_write_lock();
+        let mut registry = Self::load_from(registry_path_in(data_dir))?;
         registry.register_secret(secret.to_string(), expires_at)
     }
 
@@ -312,6 +355,7 @@ impl PairingSecretRegistry {
 
     /// Verify and remove.
     pub fn verify_and_remove(&mut self, secret: &str) -> Result<bool> {
+        let _write = registry_write_lock();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -548,10 +592,8 @@ mod tests {
     fn data_dir_rejects_empty_and_relative_workspace_dir() {
         let _env = crate::settings::tests::TempEnv::new();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var(
-            "XAVIER_DATA_DIR",
-            tmp.path().join("data-root").to_string_lossy().to_string(),
-        );
+        let data_root = tmp.path().join("data-root");
+        std::env::set_var("XAVIER_DATA_DIR", &data_root);
 
         std::env::set_var("XAVIER_WORKSPACE_DIR", "");
         let empty = f12_data_dir();
@@ -575,6 +617,43 @@ mod tests {
             canonical_registry_path(),
             tmp.path().join("workspace/data/mesh/pairing-secrets.json")
         );
+
+        // The pure helper behind `f12_data_dir`: the production router mounts
+        // F12 on this call, so it must apply the same guard without the env.
+        assert_eq!(f12_data_dir_for(Path::new("")), data_root);
+        assert_eq!(f12_data_dir_for(Path::new("relative/workspace")), data_root);
+        assert_eq!(
+            f12_data_dir_for(&tmp.path().join("workspace")),
+            tmp.path().join("workspace/data")
+        );
+    }
+
+    /// #4237 review L2: the CLI's no-daemon fallback must not retire the shared
+    /// legacy file, because the daemon it cannot reach may still need it.
+    #[test]
+    fn fallback_mint_does_not_retire_the_legacy_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let legacy = dir.path().join("config/mesh_pairing_secrets.json");
+        let secret = fixture_secret("fallback-mint");
+        let mut old = PairingSecretRegistry::load_from(legacy.clone()).unwrap();
+        old.register_secret(fixture_secret("pre-4237"), now_secs() + 600)
+            .unwrap();
+
+        PairingSecretRegistry::mint_at_data_dir_without_legacy(
+            &data_dir,
+            &secret,
+            now_secs() + 600,
+        )
+        .unwrap();
+
+        assert!(
+            legacy.exists(),
+            "the fallback mint must leave the legacy file for the daemon"
+        );
+        assert!(!legacy.with_extension("json.migrated").exists());
+        let mut canonical = PairingSecretRegistry::load_from(registry_path_in(&data_dir)).unwrap();
+        assert!(canonical.verify_and_remove(&secret).unwrap());
     }
 
     /// Minting never writes the legacy config-dir path.

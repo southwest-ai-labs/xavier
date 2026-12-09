@@ -261,10 +261,17 @@ impl F12State {
         }
     }
 
-    /// State as the server builds it. With the `mesh` feature and an identity,
-    /// one Iroh endpoint backed by `store` sends private sync and also runs the
-    /// receiver, which accepts sync only from nodes registered under the same
-    /// wallet as this node. Without them, sync answers 503.
+    /// State as `xavier serve` builds it.
+    ///
+    /// With the `mesh` feature and an identity, one Iroh endpoint backed by
+    /// `store` sends private sync and also runs the receiver, which accepts sync
+    /// only from nodes registered under the same wallet as this node. Without
+    /// them, sync answers 503.
+    ///
+    /// The production router passes
+    /// `f12_data_dir_for(&state.workspace_dir)` as `data_dir` — the helper the
+    /// CLI `mesh pairing-code` command and the HTTP mint endpoint write through —
+    /// so the daemon always reads the pairing registry a mint wrote (#4237).
     pub fn for_server(
         data_dir: PathBuf,
         identity: Option<Arc<NodeIdentity>>,
@@ -275,25 +282,6 @@ impl F12State {
             Some(identity) => start_private_sync(state, identity, store),
             None => state,
         }
-    }
-
-    /// State exactly as `xavier serve` mounts it.
-    ///
-    /// The registry root is
-    /// [`crate::mesh::pairing_registry::f12_data_dir`] — the helper the CLI
-    /// `mesh pairing-code` command and the HTTP mint endpoint write through — so
-    /// the daemon always reads the pairing registry a mint wrote (#4237).
-    /// [`for_server`](Self::for_server) stays the generic constructor for a
-    /// caller that owns its data dir (tests, embedders).
-    pub fn for_serve(
-        identity: Option<Arc<NodeIdentity>>,
-        store: Arc<dyn crate::memory::store::MemoryStore>,
-    ) -> Self {
-        Self::for_server(
-            crate::mesh::pairing_registry::f12_data_dir(),
-            identity,
-            store,
-        )
     }
 
     /// Waits until the receiver has started (or failed) and returns its status.
@@ -3237,14 +3225,35 @@ mod tests {
     /// the same directory `xavier serve` hands to `F12State`, so the join route
     /// redeems the secret.
     ///
-    /// The state comes from `F12State::for_serve` — the constructor the
-    /// served app mounts — not from a data dir this test picks, so a served path
-    /// that drifts from the minting helper turns this red.
+    /// The state is built from `f12_data_dir_for(&workspace)` — the call the
+    /// production router makes with the CLI state's root — while the secret is
+    /// minted through `f12_data_dir()` (settings). The equality assertion is the
+    /// agreement this test is about, not a restatement of a constructor body
+    /// (#4237 review M3).
     #[tokio::test]
     async fn cli_minted_secret_joins_through_the_served_wiring() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        std::env::set_var("XAVIER_WORKSPACE_DIR", &workspace);
+
+        let mut settings = crate::settings::XavierSettings::default();
+        settings.license.mesh_accepted = true;
+        let config_path = tmp.path().join("xavier.config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
         let store: Arc<dyn crate::memory::store::MemoryStore> =
             Arc::new(crate::memory::store::InMemoryMemoryStore::default());
-        let served = F12State::for_serve(None, store);
+        let served = F12State::for_server(
+            crate::mesh::pairing_registry::f12_data_dir_for(&workspace),
+            None,
+            store,
+        );
         let app = router(served.clone());
 
         assert_eq!(

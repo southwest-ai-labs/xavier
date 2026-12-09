@@ -391,8 +391,7 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
         }
         MeshCommand::PairingCode { endpoint } => {
             let endpoint = endpoint.unwrap_or_else(|| "http://localhost:8006".to_string());
-            let port = settings.server.port;
-            let daemon_url = format!("http://127.0.0.1:{}", port);
+            let daemon_url = local_daemon_base_url();
 
             let mint = mint_pairing_code(&daemon_url, &endpoint).await?;
             let (code, secret) = match &mint {
@@ -410,9 +409,10 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
                     eprintln!("    Registry written: {}", registry.display());
                     eprintln!(
                         "    The node that redeems this code must read that file. A packaged/systemd \
-                         node takes its data dir from the unit's XAVIER_DATA_DIR (usually in \
-                         /etc/xavier/xavier.env, which this CLI does not read): run the daemon and \
-                         retry so it mints into the registry it reads."
+                         node takes its workspace dir from the unit's XAVIER_CONFIG_PATH and \
+                         XAVIER_DATA_DIR / XAVIER_WORKSPACE_DIR (usually in /etc/xavier/xavier.env, \
+                         which this CLI does not read): run the daemon and retry so it mints into \
+                         the registry it reads."
                     );
                     (code.clone(), secret.clone())
                 }
@@ -502,6 +502,18 @@ enum PairingCodeMint {
     },
 }
 
+/// Base URL of the local daemon, resolved the way `xavier serve` binds it.
+///
+/// `XAVIER_PORT` wins over `settings.server.port` (`xavier serve` binds
+/// `port.unwrap_or_else(resolve_http_port)`), so a dev instance running beside a
+/// packaged one on 8006 is not contacted at the wrong port (#4237 review M2).
+fn local_daemon_base_url() -> String {
+    format!(
+        "http://127.0.0.1:{}",
+        crate::cli::config::resolve_http_port()
+    )
+}
+
 /// Mints a pairing code through the local daemon when it answers (#4237).
 ///
 /// The daemon is the only process that knows the data dir it serves the join
@@ -509,17 +521,34 @@ enum PairingCodeMint {
 /// `XAVIER_WORKSPACE_DIR`, which a plain CLI invocation does not read. Minting
 /// locally in that case writes a registry the daemon never opens, and the join
 /// answers 401 with a code that looks valid. So the CLI asks the daemon first
-/// and only mints locally when nothing answers on the port.
+/// and only mints locally when nothing accepts the connection.
 ///
 /// A daemon that *answers* is authoritative: a refusal (a 403 license gate, a
-/// 401 token mismatch, a 500 write failure) is returned as an error instead of
-/// being papered over with a locally minted, unredeemable code.
+/// 401 token mismatch, a 404, a 500 write failure) and every transport error
+/// other than a failed connect (a timeout, a reset, a listener that does not
+/// speak HTTP) are returned as errors instead of being papered over with a
+/// locally minted, unredeemable code (#4237 review M1).
 async fn mint_pairing_code(base_url: &str, endpoint: &str) -> Result<PairingCodeMint> {
+    mint_pairing_code_with_client(
+        &crate::cli::commands::enums::CLI_HTTP_CLIENT,
+        base_url,
+        endpoint,
+    )
+    .await
+}
+
+/// [`mint_pairing_code`] with an explicit client, so a test can bound the
+/// per-request timeout instead of waiting out the CLI's 30 seconds.
+async fn mint_pairing_code_with_client(
+    client: &reqwest::Client,
+    base_url: &str,
+    endpoint: &str,
+) -> Result<PairingCodeMint> {
     let url = format!(
         "{}/v1/mesh/peers/generate-code",
         base_url.trim_end_matches('/')
     );
-    let mut request = crate::cli::commands::enums::CLI_HTTP_CLIENT
+    let mut request = client
         .post(&url)
         .json(&serde_json::json!({ "endpoint": endpoint }));
     if let Ok(token) = resolve_http_token() {
@@ -530,8 +559,19 @@ async fn mint_pairing_code(base_url: &str, endpoint: &str) -> Result<PairingCode
 
     let response = match request.send().await {
         Ok(response) => response,
-        // No HTTP response at all: the daemon is not running here.
-        Err(error) => return mint_pairing_code_locally(endpoint, error.to_string()),
+        // Only a failed *connect* means no daemon is listening here. A timeout,
+        // a reset or a port that is not HTTP is a daemon that did not answer
+        // this request: minting locally would hand out a code it never reads.
+        Err(error) if error.is_connect() => {
+            return mint_pairing_code_locally(endpoint, error.to_string())
+        }
+        Err(error) => bail!(
+            "❌ The local daemon at {base_url} accepted the connection but did not answer the \
+             pairing-code request: {error}\n\
+             Nothing was minted. Check that the process on that port is this daemon (XAVIER_PORT) \
+             and retry, or stop it and run `xavier mesh pairing-code` with no daemon to mint into \
+             the local registry."
+        ),
     };
 
     let status = response.status();
@@ -580,9 +620,15 @@ fn mint_pairing_code_locally(endpoint: &str, reason: String) -> Result<PairingCo
         xavier::crypto::hex_encode(&identity.public_key),
     );
 
-    // Canonical data-dir registry: the file the join route reads (#4237).
+    // Canonical data-dir registry: the file the join route reads (#4237). The
+    // legacy config-dir file stays untouched: the daemon this CLI could not
+    // reach may still be reading it (#4237 review L2).
     let expires_at = xavier::mesh::pairing::decode_pairing_code(&code)?.expires_at;
-    PairingSecretRegistry::mint(&secret, expires_at)?;
+    PairingSecretRegistry::mint_at_data_dir_without_legacy(
+        &xavier::mesh::pairing_registry::f12_data_dir(),
+        &secret,
+        expires_at,
+    )?;
 
     Ok(PairingCodeMint::LocalFallback {
         code,
@@ -672,6 +718,119 @@ mod tests {
         assert!(private_sync_body(&key, &own_wallet, "node-b", &challenge).is_err());
     }
 
+    /// #4237 review M1: a daemon that accepts the TCP connection but never
+    /// answers (slow, resetting, or not HTTP) must be an error, not a local mint
+    /// the daemon will never read.
+    #[tokio::test]
+    async fn pairing_code_does_not_mint_locally_when_the_daemon_never_answers() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempdir().expect("tempdir");
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+
+        let base_url = silent_listener().await;
+        // Long enough that a slow loopback connect cannot be mistaken for the
+        // silent listener, short enough to keep the test quick.
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+            .expect("short-timeout client");
+
+        let error = mint_pairing_code_with_client(&client, &base_url, "http://localhost:8006")
+            .await
+            .expect_err("a daemon that never answers must not mint locally");
+
+        let message = error.to_string();
+        assert!(
+            message.contains("did not answer"),
+            "the error must say the daemon accepted but did not answer: {message}"
+        );
+        assert!(
+            !message.contains("No local daemon answered"),
+            "a timeout is not the no-daemon case: {message}"
+        );
+        assert!(
+            !xavier::mesh::pairing_registry::canonical_registry_path().exists(),
+            "the failed request must not write a local pairing secret"
+        );
+    }
+
+    /// #4237 review L6: every non-2xx answer the daemon can give (an expired or
+    /// missing token, an unmounted route, a write failure) surfaces as an error
+    /// with the status, and none of them mints locally.
+    #[tokio::test]
+    async fn pairing_code_surfaces_daemon_401_404_500() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempdir().expect("tempdir");
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+
+        for (status, body) in [
+            (axum::http::StatusCode::UNAUTHORIZED, "token mismatch"),
+            (axum::http::StatusCode::NOT_FOUND, "route not mounted"),
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "registry write failed",
+            ),
+        ] {
+            let base_url = stub_daemon(StubAnswer::Refused {
+                status,
+                body: body.to_string(),
+            })
+            .await;
+
+            let error = mint_pairing_code(&base_url, "http://localhost:8006")
+                .await
+                .expect_err("a daemon refusal must not mint locally");
+
+            let message = error.to_string();
+            assert!(
+                message.contains(&status.as_u16().to_string()) && message.contains(body),
+                "the failure must report HTTP {status} and the daemon's detail: {message}"
+            );
+        }
+
+        assert!(
+            !xavier::mesh::pairing_registry::canonical_registry_path().exists(),
+            "a refused request must not write a local pairing secret"
+        );
+    }
+
+    /// #4237 review M2: the CLI resolves the daemon the way `xavier serve` binds
+    /// it, so `XAVIER_PORT` wins over the settings port.
+    #[tokio::test]
+    async fn pairing_code_targets_the_port_xavier_port_selects() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempdir().expect("tempdir");
+        let mut settings = xavier::settings::XavierSettings::default();
+        settings.server.port = 5999;
+        settings.license.mesh_accepted = true;
+        let config_path = tmp.path().join("xavier.config.json");
+        std::fs::write(&config_path, serde_json::to_string(&settings).unwrap()).unwrap();
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        let base_url = stub_daemon(StubAnswer::Minted {
+            code: "port-code-4237".to_string(),
+            secret: "port-secret-4237".to_string(),
+        })
+        .await;
+        let port = base_url
+            .rsplit(':')
+            .next()
+            .expect("stub port")
+            .parse::<u16>()
+            .expect("stub port parses");
+        std::env::set_var("XAVIER_PORT", port.to_string());
+
+        assert_eq!(
+            local_daemon_base_url(),
+            base_url,
+            "the CLI must target XAVIER_PORT, not settings.server.port"
+        );
+        let minted = mint_pairing_code(&local_daemon_base_url(), "http://localhost:8006")
+            .await
+            .expect("the stub on XAVIER_PORT mints");
+        assert!(matches!(minted, PairingCodeMint::Daemon { .. }));
+    }
+
     /// Spawns a stub daemon on an ephemeral loopback port and returns its base
     /// URL, so a test can drive the CLI path without a full `xavier serve`.
     async fn stub_daemon(answer: StubAnswer) -> String {
@@ -698,6 +857,23 @@ mod tests {
         let addr = listener.local_addr().expect("stub daemon addr");
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// A listener that completes the TCP handshake and then never writes a byte,
+    /// holding each accepted socket open: the "daemon is alive but does not
+    /// answer" case from #4237 review M1.
+    async fn silent_listener() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind silent listener");
+        let addr = listener.local_addr().expect("silent listener addr");
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
         });
         format!("http://{addr}")
     }
@@ -810,12 +986,22 @@ mod tests {
     }
 
     /// Without a daemon the CLI still mints, and it says which registry it wrote
-    /// so an operator can point the join side at the same file.
+    /// so an operator can point the join side at the same file. The shared
+    /// legacy file is left alone: the daemon this CLI could not reach may still
+    /// read it (#4237 review L2).
     #[tokio::test]
     async fn pairing_code_falls_back_to_the_local_registry_when_the_daemon_is_unreachable() {
         let _env = crate::settings::tests::TempEnv::new();
         let tmp = tempdir().expect("tempdir");
         std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        let config_dir = tmp.path().join("config");
+        std::env::set_var("XAVIER_CONFIG_DIR", &config_dir);
+        // A pre-#4237 install minted into the config dir; the daemon may still
+        // be reading that file.
+        let legacy = config_dir.join(xavier::mesh::pairing_registry::LEGACY_FILE_NAME);
+        let mut old = PairingSecretRegistry::load_from(legacy.clone()).expect("legacy registry");
+        old.register_secret("pairing-fixture-pre-4237".to_string(), u64::MAX)
+            .expect("legacy secret");
 
         // Nothing listens on port 1: connection refused, the no-daemon case.
         let minted = mint_pairing_code("http://127.0.0.1:1", "http://localhost:8006")
@@ -839,6 +1025,10 @@ mod tests {
             registry.exists(),
             "the fallback must write {}",
             registry.display()
+        );
+        assert!(
+            legacy.exists() && !legacy.with_extension("json.migrated").exists(),
+            "the fallback mint must not retire the daemon's legacy registry"
         );
         assert_eq!(
             xavier::mesh::pairing::decode_pairing_code(&code)
