@@ -98,7 +98,7 @@
 
 ### Added
 - **Encrypted P2P chat, isolated file sandbox and DAO governance** (`telecom`): `DirectChatView` carries encrypted peer chat with attachments and clearance levels, `FileSandboxModal` an isolated file-transfer surface, `ShareContextModal` RAG/code/config/graph context sharing, and `MeshHubView` a `DaoGovernancePanel` with proposals, for/against/abstain votes and validator penalty metrics.
-- **V1.0 sanitization and MCP transport isolation**: the hardcoded root license signing seed (`SWAL-COMMERCIAL-LICENSE-KEY-2026`) is removed so a license can no longer be forged from source, shell-execution MCP tools are restricted to local Stdio IPC, and the deprecated `serde_yaml` is replaced by `serde_yml` 0.0.12.
+- **V1.0 sanitization and MCP transport isolation**: the hardcoded root license signing seed (`SWAL-COMMERCIAL-LICENSE-KEY-2026`) is gone from production code (the literal survives only as a test fixture), so a license can no longer be forged from source, shell-execution MCP tools are restricted to local Stdio IPC, and the deprecated `serde_yaml` is replaced by `serde_yml` 0.0.12.
 
 ### Fixed
 - Panel session hash hydration restored synchronously with the operator role; P2P memory sync routes keep direct peer invocation behind the SSRF/traversal guards; D-Bus keyring tests run against a dead bus address so Secret Service autolaunch no longer stalls the suite; manifests synchronized to 0.2.24, env vars documented, Windows symlink mode fixed and the wallet rollup trigger restored.
