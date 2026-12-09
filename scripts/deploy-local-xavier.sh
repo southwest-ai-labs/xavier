@@ -95,6 +95,19 @@ fi
 exec 9>"$LOCK_FILE"
 flock 9 || fail "cannot hold lock $LOCK_FILE"
 log "lock held: $LOCK_FILE"
+
+# H2: build the SHA the updater saw, not whatever happens to be checked out.
+# The updater passes XAVIER_TARGET_SHA; only a fast-forward is allowed, so a
+# dirty or divergent checkout fails closed instead of installing the wrong tree.
+if [ -n "${XAVIER_TARGET_SHA:-}" ]; then
+    CURRENT_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+    if [ "$CURRENT_SHA" != "$XAVIER_TARGET_SHA" ]; then
+        log "checkout at $CURRENT_SHA; fast-forwarding to target $XAVIER_TARGET_SHA"
+        git -C "$REPO" fetch origin --quiet || fail "git fetch failed; cannot reach $XAVIER_TARGET_SHA"
+        git -C "$REPO" merge --ff-only "$XAVIER_TARGET_SHA" || fail "checkout cannot fast-forward to $XAVIER_TARGET_SHA (dirty tree or divergent branch); deploy refused"
+        log "checkout now at $(git -C "$REPO" rev-parse HEAD)"
+    fi
+fi
 HEAD_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
 log "HEAD before build: $HEAD_SHA"
 if [ "$SKIP_BUILD" -eq 0 ]; then

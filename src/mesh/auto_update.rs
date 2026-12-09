@@ -401,10 +401,18 @@ impl AutoUpdateService {
         // The hook is what installs and restarts the daemon, so a hook that cannot
         // even start means the update did not happen: fail before recording the SHA
         // instead of leaving the node on the old binary and never retrying.
-        if let Err(err) = run_update_hook_or_fail(std::env::var("XAVIER_UPDATE_HOOK").ok()) {
+        if let Err(err) = run_update_hook_or_fail(
+            std::env::var("XAVIER_UPDATE_HOOK").ok(),
+            Some(commit.sha.as_str()),
+        ) {
             warn!("AutoUpdateService: {err}");
             return Err(err);
         }
+        // Record the SHA as soon as the hook is known to have started: the hook
+        // is detached and may stop this service before the notifications below
+        // are awaited, which would make the startup check deploy the same SHA
+        // again. Post-start failures are tracked in #4264.
+        save_last_known_sha(&commit.sha);
 
         // Format user-friendly notification message with improvements, technical doc links, and direct commit link
         let notif_title = format!("Xavier actualizado ({})", commit.short_sha);
@@ -435,9 +443,6 @@ impl AutoUpdateService {
                 false
             }
         };
-
-        // Persist the newly applied commit SHA
-        save_last_known_sha(&commit.sha);
 
         Ok(SilentUpdateReport {
             status: "updated".to_string(),
@@ -841,7 +846,7 @@ impl AutoUpdateService {
 
         let hook = std::env::var("XAVIER_UPDATE_HOOK").ok();
         let has_hook = hook.is_some();
-        if let Err(err) = run_update_hook_or_fail(hook) {
+        if let Err(err) = run_update_hook_or_fail(hook, None) {
             warn!("AutoUpdateService: {err}");
             return Err(err);
         }
@@ -1003,7 +1008,7 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 
 /// Like [`execute_update_hook`], but detaches the hook from this process's cgroup
 /// when a user systemd bus is available, and refuses a program that cannot run.
-fn execute_update_hook_detached(hook_cmd: &str) -> bool {
+fn execute_update_hook_detached(hook_cmd: &str, target_sha: Option<&str>) -> bool {
     let tokens = match validate_and_tokenize_hook(hook_cmd) {
         Ok(tokens) => tokens,
         Err(err) => {
@@ -1031,7 +1036,7 @@ fn execute_update_hook_detached(hook_cmd: &str) -> bool {
         program,
         args.len()
     );
-    let mut command = build_hook_command(detached, &unit, &program, &args);
+    let mut command = build_hook_command(detached, &unit, &program, &args, target_sha);
     if detached {
         // Type=exec returns once the unit's command has been executed, so a
         // permission or exec failure is visible here; the unit keeps running.
@@ -1076,11 +1081,14 @@ fn execute_update_hook_detached(hook_cmd: &str) -> bool {
 /// update as applied when it never started left the node on the old binary while
 /// the last-known SHA advanced, so it never retried (seen on 2026-12-09: the hook
 /// was not executable and every cycle still logged "Silent update applied").
-fn run_update_hook_or_fail(hook_cmd: Option<String>) -> anyhow::Result<()> {
+fn run_update_hook_or_fail(
+    hook_cmd: Option<String>,
+    target_sha: Option<&str>,
+) -> anyhow::Result<()> {
     let Some(cmd) = hook_cmd else {
         return Ok(());
     };
-    if execute_update_hook_detached(&cmd) {
+    if execute_update_hook_detached(&cmd, target_sha) {
         Ok(())
     } else {
         Err(anyhow::anyhow!(
@@ -1113,6 +1121,7 @@ fn build_hook_command(
     unit: &str,
     program: &str,
     args: &[String],
+    target_sha: Option<&str>,
 ) -> std::process::Command {
     if use_systemd_run {
         let mut cmd = std::process::Command::new("systemd-run");
@@ -1131,10 +1140,16 @@ fn build_hook_command(
             program,
         ])
         .args(args);
+        if let Some(sha) = target_sha {
+            cmd.env("XAVIER_TARGET_SHA", sha);
+        }
         cmd
     } else {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
+        if let Some(sha) = target_sha {
+            cmd.env("XAVIER_TARGET_SHA", sha);
+        }
         cmd
     }
 }
@@ -1888,6 +1903,7 @@ mod tests {
             "unit",
             "/opt/deploy.sh",
             &["--skip-build".to_string()],
+            None,
         );
         assert_eq!(direct.get_program(), "/opt/deploy.sh");
         assert_eq!(direct.get_args().count(), 1);
@@ -1897,6 +1913,7 @@ mod tests {
             "xavier-update-test",
             "/opt/deploy.sh",
             &["--skip-build".to_string()],
+            Some("abc123"),
         );
         assert_eq!(detached.get_program(), "systemd-run");
         let args: Vec<_> = detached
@@ -1912,10 +1929,11 @@ mod tests {
 
     #[test]
     fn update_hook_fails_closed_when_the_program_cannot_start() {
-        assert!(run_update_hook_or_fail(None).is_ok());
+        assert!(run_update_hook_or_fail(None, None).is_ok());
 
-        let missing = run_update_hook_or_fail(Some("/nonexistent/xavier-update-hook".to_string()))
-            .expect_err("a hook that does not exist must not count as applied");
+        let missing =
+            run_update_hook_or_fail(Some("/nonexistent/xavier-update-hook".to_string()), None)
+                .expect_err("a hook that does not exist must not count as applied");
         assert!(
             missing.to_string().contains("was not applied"),
             "unexpected error: {missing}"
@@ -1932,7 +1950,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
-        let not_executable = run_update_hook_or_fail(Some(hook.display().to_string()))
+        let not_executable = run_update_hook_or_fail(Some(hook.display().to_string()), None)
             .expect_err("a 0644 hook must not count as applied");
         assert!(
             not_executable.to_string().contains("was not applied"),
