@@ -1002,6 +1002,18 @@ jobs:
           name: ledger-logs
           path: ledger.log
 
+  hooks-self-test:
+    name: Hooks Self-Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run affected-tests harness
+        run: bash scripts/tests/affected-tests-batch-test.sh
+
   ci-gate:
     name: CI Gate
     if: always()
@@ -1027,6 +1039,7 @@ jobs:
       - frontend-build-audit
       - version-gate
       - ledger-verification
+      - hooks-self-test
     runs-on: ubuntu-latest
     steps:
       - name: Evaluate status
