@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.2.27] — 2026-12-09
+
+### Fixed
+- **Mesh pairing codes are minted into the registry the join route reads** (#4258). `xavier mesh pairing-code` and the HTTP mint endpoint now mint through the running daemon (`POST /v1/mesh/peers/generate-code` with the CLI token), so a packaged systemd install no longer mints a secret into its own data dir while the daemon reads another. The canonical registry is `<workspace_dir>/data/mesh/pairing-secrets.json` (0600, atomic rename); the CLI writes it locally only when the daemon connection fails, a daemon that answers but refuses (for example a mesh-license 403) is reported as an error, and `XAVIER_PORT` selects the same daemon for mint and private-sync. The legacy `<config dir>/mesh_pairing_secrets.json` stays readable as a one-time migration (a corrupt or unreadable file warns and is ignored) and is retired to `*.migrated` on the first canonical write, so a secret consumed through the migration cannot be replayed. Mint and consume are serialized in-process, `build_app` mounts F12 through `f12_data_dir_for(&state.workspace_dir)`, and an empty or relative workspace dir is rejected instead of resolving a cwd-relative path. Covered by tests for daemon mint → join/handshake, unreachable-daemon and license-refusal paths, legacy migration/retirement, unreadable canonical file, port selection, and the production router.
+
 ## [0.2.26] — 2026-12-08
 
 ### Added
