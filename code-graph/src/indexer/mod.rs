@@ -42,18 +42,32 @@ pub struct ParityReport {
 
 /// Outcome of [`Indexer::apply_paths_with_report`].
 ///
-/// `stats` is the graph totals after the batch; `unparsed_paths` are the files
-/// of the delta whose replacement did not parse, whose previous rows were kept
-/// on purpose (stale beats missing) and that stay stale until a later run
-/// re-indexes them.
+/// `stats` is the graph totals after the batch. Both path lists are files whose
+/// replacement did not parse; they are split by whether a retry can change
+/// the outcome:
 ///
-/// It also covers one-hop caller rebuilds that failed to reparse: their rows
-/// survive, but the incident edges of the replaced symbols could not be
-/// rebuilt.
+/// - `unparsed_paths`: **transient** failures (a panicked or cancelled parse
+///   task, an I/O error other than invalid UTF-8). Their previous rows were
+///   kept on purpose (stale beats missing) and the checkpoint-owning caller
+///   must hold its checkpoint so the next run re-diffs them.
+/// - `skipped_paths`: **final** skips, where the same bytes can never parse
+///   (`GraphError::Skipped`: over the 64 MiB cap or binary content such as
+///   UTF-16, and invalid UTF-8). Their previous rows were deleted and they do
+///   not pin the checkpoint: retrying them cannot succeed and every later
+///   `code sync --git` would re-diff an ever-growing delta. Reported so the
+///   gap stays visible.
+///
+/// Files dropped before parsing (missing from disk, unsupported extension)
+/// appear in neither list and are deleted, like before.
+///
+/// Both lists also cover one-hop caller rebuilds that failed to reparse: their
+/// rows survive (callers are never deleted), but the incident edges of the
+/// replaced symbols could not be rebuilt.
 #[derive(Debug, Clone)]
 pub struct PathApplyReport {
     pub stats: IndexStats,
     pub unparsed_paths: Vec<String>,
+    pub skipped_paths: Vec<String>,
 }
 
 /// Kind of path-level change for [`Indexer::apply_paths`].
@@ -348,10 +362,17 @@ impl Indexer {
     /// any row is deleted, and a file is deleted only once its replacement is
     /// already in memory. A parse error, a timeout or a crash during the parse
     /// phase leaves the previous graph untouched instead of leaving files that
-    /// never come back. The checkpoint only advances when every file of the
-    /// delta parsed: callers use [`Indexer::apply_paths_with_report`] and hold
-    /// the previous checkpoint while [`PathApplyReport::unparsed_paths`] is
-    /// non-empty, so the next run re-diffs the same paths.
+    /// never come back. The checkpoint is held on retryable failures: callers
+    /// use [`Indexer::apply_paths_with_report`] and hold the previous
+    /// checkpoint while [`PathApplyReport::unparsed_paths`] is non-empty, so
+    /// the next run re-diffs those paths. Final skips
+    /// ([`PathApplyReport::skipped_paths`]) are reported, their previous rows
+    /// are deleted, and they never pin it.
+    ///
+    /// Files the delta mentions but that never reach the parser (missing from
+    /// the working tree, unsupported extension) are deleted like before: they
+    /// have no replacement to wait for, so keeping their rows would leave
+    /// permanent orphans an incremental walk can never repair.
     ///
     /// Edge repair:
     /// 1. Collect stable_ids for files about to be deleted/reparsed.
@@ -387,6 +408,7 @@ impl Indexer {
             return Ok(PathApplyReport {
                 stats,
                 unparsed_paths: Vec::new(),
+                skipped_paths: Vec::new(),
             });
         }
 
@@ -456,25 +478,29 @@ impl Indexer {
         // replacement is in memory (#4201).
         let batch = self.parse_files(root, files_to_index, files_to_mtime).await;
 
-        // A file whose replacement failed to parse keeps its previous rows:
-        // stale beats missing, and its old mtime is left untouched so the next
-        // incremental walk retries it.
-        let mut unparsed: HashSet<String> = HashSet::new();
-        for rel in &index_rel_paths {
-            if !batch.sources.contains_key(rel) {
-                unparsed.insert(rel.clone());
-            }
-        }
-        // Rename sources whose target did not parse stay as well: the content
-        // still exists, only its path moved.
+        // Only transient failures keep their previous rows: stale beats
+        // missing, and the old mtime/hash stay untouched so the next walk
+        // retries them. Everything else in the delete set is deleted:
+        // permanent skips (their bytes can never parse, so stale rows would
+        // lie forever once the checkpoint advances past them) and files
+        // dropped before parsing (gone from disk, unsupported extension),
+        // which have no replacement to wait for.
+        let transient: HashSet<String> = batch.transient_failures.iter().cloned().collect();
+        let permanent: HashSet<String> = batch.permanent_failures.iter().cloned().collect();
+        let kept_paths = &transient;
+        // A rename source stays only while its target's failure is transient:
+        // the content still exists under the old path, which is still valid.
+        // If the target can never parse (or never reached the parser), the
+        // source path is gone from disk and keeping its rows would be an
+        // immortal orphan.
         let keep_sources: HashSet<String> = renames
             .iter()
-            .filter(|(_, to)| unparsed.contains(to))
+            .filter(|(_, to)| transient.contains(to))
             .map(|(from, _)| from.clone())
             .collect();
         let effective_delete: Vec<String> = delete_paths
             .iter()
-            .filter(|path| !unparsed.contains(*path) && !keep_sources.contains(*path))
+            .filter(|path| !kept_paths.contains(*path) && !keep_sources.contains(*path))
             .cloned()
             .collect();
 
@@ -487,18 +513,32 @@ impl Indexer {
         };
 
         info!(
-            "apply_paths: {} deletes ({} kept unparsed), {} files parsed ({} caller rebuilds)",
+            "apply_paths: {} deletes, {} kept, {} parsed, {} caller rebuilds; failures: {} retryable, {} permanent; rename sources kept: {}",
             effective_delete.len(),
             delete_paths.len() - effective_delete.len(),
             batch.sources.len(),
-            caller_files.len()
+            caller_files.len(),
+            transient.len(),
+            permanent.len(),
+            keep_sources.len()
         );
 
-        // Reported to the caller so a checkpoint never covers a file whose
-        // replacement did not parse. Sorted for deterministic logs and tests.
-        let mut unparsed_paths = batch.failed.clone();
+        // Reported to the caller so a checkpoint never covers a retryable
+        // failure, while a permanent skip is visible without pinning it.
+        // Sorted for deterministic logs and tests.
+        let mut unparsed_paths = batch.transient_failures.clone();
         unparsed_paths.sort();
         unparsed_paths.dedup();
+        let mut skipped_paths = batch.permanent_failures.clone();
+        skipped_paths.sort();
+        skipped_paths.dedup();
+        if !skipped_paths.is_empty() {
+            warn!(
+                paths = %skipped_paths.join(", "),
+                "apply_paths: {} files can never parse; previous rows deleted (size cap, binary or invalid UTF-8)",
+                skipped_paths.len()
+            );
+        }
 
         let mut stats = self
             .persist_parsed(root, batch, &effective_delete, &stale_stable_ids, true)
@@ -509,9 +549,9 @@ impl Indexer {
         }
         // O4: re-parsed files flushed fresh hashes; sweep the rest so the
         // cache agrees with disk before the next hash-skip walk. Files kept
-        // after a failed parse are skipped: refreshing their hash would let
-        // the next walk hash-skip content that was never indexed.
-        let parity = self.verify_hash_parity_skipping(root, &unparsed)?;
+        // after a transient failure are skipped: refreshing their hash would
+        // let the next walk hash-skip content that was never indexed.
+        let parity = self.verify_hash_parity_skipping(root, kept_paths)?;
         debug!(
             "Hash parity after apply_paths: {} checked, {} matched, {} rehashed, {} pruned",
             parity.checked, parity.matched, parity.rehashed, parity.pruned_missing
@@ -520,6 +560,7 @@ impl Indexer {
         Ok(PathApplyReport {
             stats,
             unparsed_paths,
+            skipped_paths,
         })
     }
 
@@ -648,14 +689,20 @@ impl Indexer {
                     batch.symbols.extend(parsed.symbols);
                 }
                 Ok(Err(error)) => {
-                    warn!("Failed to parse file: {}", error);
-                    batch.failed.push(rel);
+                    if is_permanent_parse_failure(&error) {
+                        warn!("Skipping file for good: {}", error);
+                        batch.permanent_failures.push(rel);
+                    } else {
+                        warn!("Failed to parse file: {}", error);
+                        batch.transient_failures.push(rel);
+                    }
                 }
                 Err(error) => {
                     // A panicked or cancelled parse task never produced a
-                    // replacement either; report it like a parse error.
+                    // replacement; unlike a bad byte sequence it says nothing
+                    // about the file, so it stays retryable.
                     error!("Task failed: {}", error);
-                    batch.failed.push(rel);
+                    batch.transient_failures.push(rel);
                 }
             }
         }
@@ -697,7 +744,8 @@ impl Indexer {
             mut symbols,
             mtimes,
             // Reported by `apply_paths_with_report` before the batch lands here.
-            failed: _,
+            transient_failures: _,
+            permanent_failures: _,
         } = batch;
 
         assign_stable_ids(&mut symbols, &self.project_id);
@@ -924,8 +972,9 @@ impl Indexer {
 
 /// Files of one delta parsed into memory, before any row is touched.
 ///
-/// `sources` doubles as the "parsed successfully" set: `apply_paths` deletes a
-/// file only when it appears here (issue #4201).
+/// `apply_paths` keeps the previous rows only of transient failures and
+/// deletes the rest of its delete set (issue #4201): permanent skips and
+/// paths that never reached the parser have no replacement to wait for.
 #[derive(Default)]
 struct ParsedBatch {
     /// Relative path → source, for every file that parsed.
@@ -933,9 +982,31 @@ struct ParsedBatch {
     symbols: Vec<Symbol>,
     /// mtime rows, only for files that parsed.
     mtimes: HashMap<String, i64>,
-    /// Relative paths whose parse failed (or was skipped), so their previous
-    /// rows were kept. Reported by [`Indexer::apply_paths_with_report`].
-    failed: Vec<String>,
+    /// Files whose parse failed in a way a retry can overcome (panicked or
+    /// cancelled task, I/O error other than invalid UTF-8). Their previous
+    /// rows were kept and the checkpoint must not advance.
+    transient_failures: Vec<String>,
+    /// Files that can never parse as they are (`GraphError::Skipped`: over the
+    /// size cap or binary content such as UTF-16; and invalid UTF-8). Their
+    /// previous rows are deleted (they are part of the delete set) and the
+    /// checkpoint may advance past them.
+    permanent_failures: Vec<String>,
+}
+
+/// Whether retrying a parse failure can change the outcome.
+///
+/// Final failures describe the bytes themselves: the size/binary guard in
+/// [`parse_file`] and `read_to_string`'s UTF-8 validation return the same
+/// verdict every run. Holding a checkpoint for them only grows the next
+/// delta. Everything else (panics, cancellation, permission or mount errors)
+/// is assumed retryable: a wrong "retry" costs one re-diff, a wrong "final"
+/// loses the file from every future incremental sync.
+fn is_permanent_parse_failure(error: &GraphError) -> bool {
+    match error {
+        GraphError::Skipped(_) => true,
+        GraphError::Io(error) => error.kind() == std::io::ErrorKind::InvalidData,
+        _ => false,
+    }
 }
 
 struct ParsedFile {
@@ -963,8 +1034,9 @@ async fn parse_file(
     // But for now, we follow the discovery logic in PluginHost::parser_for which might return NoOp
 
     // Walk-independent guards: explicit path deltas (apply_paths / sync --git)
-    // bypass collect_files, so the same policy is enforced here. A skip
-    // surfaces as a warning via parse_and_persist, never as a batch failure.
+    // bypass collect_files, so the same policy is enforced here. A skip is a
+    // permanent verdict on the bytes, so `parse_files` reports it separately
+    // from a retryable parse failure and the sync checkpoint may advance.
     let size = std::fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
     if size > DEFAULT_MAX_FILE_SIZE {
         return Err(GraphError::Skipped(format!(
@@ -1626,17 +1698,22 @@ mod tests {
         // `cargo test -p code-graph --lib test_fixture_index_output_identity
         // -- --nocapture` on branch fix/issue-4201-apply-paths-atomic; the
         // printed `Fixture stats:` line is the source of these numbers. The
-        // fixture indexes code-graph/src itself, so any change to that tree
-        // moves them. History: pristine origin/main 2858/16999; the #4201
-        // parse-before-delete fix 2878/17193 (+20 symbols / +194 edges); this
-        // change adds PathApplyReport, apply_paths_with_report and the
-        // relative_path helper for 2884/17227 (+6 / +34).
+        // fixture indexes code-graph/src itself (text, so `#[cfg(test)]` code
+        // and locals count too), so any change to that tree moves them.
+        // History: pristine origin/main 2858/16999; the #4201
+        // parse-before-delete fix 2878/17193 (+20 symbols / +194 edges); the
+        // checkpoint-hold fix adds PathApplyReport, apply_paths_with_report and
+        // the relative_path helper for 2884/17227 (+6 / +34); this
+        // final-vs-transient split adds is_permanent_parse_failure, the
+        // ParsedBatch failure lists (kept set = transient failures only),
+        // PathApplyReport.skipped_paths and the classification, transient,
+        // permanent-skip and rename tests for 2901/17531 (+17 / +304).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2884, "symbol count mismatch");
-        assert_eq!(edges_count, 17227, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2901, "symbol count mismatch");
+        assert_eq!(edges_count, 17531, "edge count mismatch");
     }
 
     #[tokio::test]
@@ -1720,14 +1797,18 @@ mod tests {
     }
 
     /// Regression for #4201: a delta whose replacement cannot be parsed must
-    /// leave the previous rows in place. Before the fix `apply_paths` deleted
-    /// first, so an interrupted or failed parse removed the file for good.
+    /// not lose the file for good when the failure is transient. Before the
+    /// fix `apply_paths` deleted first, so an interrupted parse removed the
+    /// file permanently.
     ///
-    /// The failure is injected through the existing explicit-path seam: a file
-    /// grown past [`DEFAULT_MAX_FILE_SIZE`] makes `parse_file` return
-    /// `Skipped` before any read, exactly like a parse that never completes.
+    /// The failure is injected through mode bits: `read_to_string` fails with
+    /// PermissionDenied (transient), which no retry of the same bytes escapes
+    /// until the environment changes — exactly the retryable class.
+    #[cfg(unix)]
     #[tokio::test]
-    async fn apply_paths_keeps_previous_rows_when_replacement_fails_to_parse() {
+    async fn apply_paths_keeps_previous_rows_when_replacement_fails_transiently() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = TempDir::new().expect("temp dir");
         let a = dir.path().join("a.rs");
         let b = dir.path().join("b.rs");
@@ -1746,25 +1827,36 @@ mod tests {
         assert_eq!(db.stats().expect("stats").total_files, 2);
         let hashes_before = db.get_all_file_hashes().expect("hashes");
 
-        // Interruption: the replacement for a.rs can never be parsed.
-        std::fs::File::create(&a)
-            .expect("truncate a")
-            .set_len(DEFAULT_MAX_FILE_SIZE + 1)
-            .expect("sparse grow");
+        std::fs::write(&a, "fn alpha() {}\nfn alpha_extra() {}\n").expect("update a");
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).expect("chmod a");
+        if std::fs::File::open(&a).is_ok() {
+            eprintln!("skipping: mode bits are not enforced (running as root?)");
+            std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).expect("restore");
+            return;
+        }
 
-        indexer
-            .apply_paths(dir.path(), &[PathChange::modified("a.rs")])
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::modified("a.rs")])
             .await
             .expect("delta");
 
+        assert_eq!(report.unparsed_paths, vec!["a.rs".to_string()]);
+        assert!(
+            report.skipped_paths.is_empty(),
+            "{:?}",
+            report.skipped_paths
+        );
         let stats = db.stats().expect("stats");
-        assert_eq!(stats.total_files, 2, "failed parse must not drop the file");
+        assert_eq!(
+            stats.total_files, 2,
+            "transient failure must not drop the file"
+        );
         let symbols = db.get_all_symbols().expect("symbols");
         assert!(
             symbols
                 .iter()
                 .any(|s| s.file_path == "a.rs" && s.name == "alpha"),
-            "previous rows must survive a failed replacement, got {symbols:?}"
+            "previous rows must survive a transient failure, got {symbols:?}"
         );
         assert!(
             symbols.iter().any(|s| s.file_path == "b.rs"),
@@ -1775,12 +1867,93 @@ mod tests {
             hashes_before.get("a.rs"),
             "hash row must still describe the indexed content so the next walk retries"
         );
+
+        // Readable again: the retry lands the replacement.
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).expect("restore a");
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::modified("a.rs")])
+            .await
+            .expect("retry");
+        assert!(
+            report.unparsed_paths.is_empty(),
+            "{:?}",
+            report.unparsed_paths
+        );
+        assert!(
+            db.get_all_symbols()
+                .expect("symbols")
+                .iter()
+                .any(|s| s.name == "alpha_extra"),
+            "the retried replacement must be indexed"
+        );
+    }
+
+    /// A permanent skip is final: the file's previous rows are deleted (the
+    /// kept set is transient failures only) and the path is reported as
+    /// skipped, never as unparsed. Injected through the explicit-path seam:
+    /// a file grown past [`DEFAULT_MAX_FILE_SIZE`] makes `parse_file` return
+    /// `Skipped` before any read.
+    #[tokio::test]
+    async fn apply_paths_drops_previous_rows_when_replacement_is_permanently_skipped() {
+        let dir = TempDir::new().expect("temp dir");
+        let a = dir.path().join("a.rs");
+        let b = dir.path().join("b.rs");
+        std::fs::write(&a, "fn alpha() {}\n").expect("write a");
+        std::fs::write(&b, "fn beta() {}\n").expect("write b");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("db"));
+        let indexer = Indexer::new(db.clone());
+        indexer
+            .apply_paths(
+                dir.path(),
+                &[PathChange::added("a.rs"), PathChange::added("b.rs")],
+            )
+            .await
+            .expect("initial");
+        assert_eq!(db.stats().expect("stats").total_files, 2);
+
+        // The replacement for a.rs can never be parsed.
+        std::fs::File::create(&a)
+            .expect("truncate a")
+            .set_len(DEFAULT_MAX_FILE_SIZE + 1)
+            .expect("sparse grow");
+
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::modified("a.rs")])
+            .await
+            .expect("delta");
+
+        assert_eq!(report.skipped_paths, vec!["a.rs".to_string()]);
+        assert!(
+            report.unparsed_paths.is_empty(),
+            "a permanent skip must not hold a checkpoint: {:?}",
+            report.unparsed_paths
+        );
+        let stats = db.stats().expect("stats");
+        assert_eq!(stats.total_files, 1, "only the untouched file must remain");
+        let symbols = db.get_all_symbols().expect("symbols");
+        assert!(
+            symbols.iter().all(|s| s.file_path != "a.rs"),
+            "previous rows of a permanently skipped file must be deleted, got {symbols:?}"
+        );
+        assert!(
+            symbols.iter().any(|s| s.file_path == "b.rs"),
+            "untouched file must stay"
+        );
+        assert!(
+            db.find_by_name("alpha", 1).expect("name").is_empty(),
+            "the skipped file's symbols must be gone, not stale"
+        );
     }
 
     /// Regression for #4201: the one-hop caller files are reparsed for edge
     /// repair but must never be deleted — they are not in the git diff, so the
     /// next sync could never rebuild them. Before the fix a failed parse of
     /// the changed file took the caller down with it.
+    ///
+    /// The changed file is skipped permanently (size cap) while the caller
+    /// reparses successfully: the changed file's rows are dropped, but the
+    /// caller is rebuilt, never deleted.
     #[tokio::test]
     async fn apply_paths_keeps_one_hop_caller_rows_when_reparse_fails() {
         let dir = TempDir::new().expect("temp dir");
@@ -1806,23 +1979,27 @@ mod tests {
             "fixture needs a call edge so main.rs is discovered as a caller"
         );
 
-        // Interruption: the changed file cannot be reparsed.
+        // The changed file is skipped before any read (size cap).
         std::fs::File::create(&lib)
             .expect("truncate lib")
             .set_len(DEFAULT_MAX_FILE_SIZE + 1)
             .expect("sparse grow");
 
-        indexer
-            .apply_paths(dir.path(), &[PathChange::modified("lib.rs")])
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::modified("lib.rs")])
             .await
             .expect("delta");
+        assert_eq!(report.skipped_paths, vec!["lib.rs".to_string()]);
+        assert!(
+            report.unparsed_paths.is_empty(),
+            "{:?}",
+            report.unparsed_paths
+        );
 
         let symbols = db.get_all_symbols().expect("symbols");
         assert!(
-            symbols
-                .iter()
-                .any(|s| s.file_path == "lib.rs" && s.name == "helper"),
-            "changed file rows must survive"
+            symbols.iter().all(|s| s.file_path != "lib.rs"),
+            "the permanently skipped file's rows must be deleted, got {symbols:?}"
         );
         assert!(
             symbols
@@ -1830,7 +2007,199 @@ mod tests {
                 .any(|s| s.file_path == "main.rs" && s.name == "main"),
             "caller rows must survive a failed reparse, got {symbols:?}"
         );
-        assert_eq!(db.stats().expect("stats").total_files, 2);
+        assert_eq!(db.stats().expect("stats").total_files, 1);
+    }
+
+    /// HIGH 2 regression: retryability is a property of the error. Byte-level
+    /// verdicts are final; task/IO failures keep the checkpoint so a later run
+    /// retries. Misclassifying either way is a bug: a final skip pinned the
+    /// checkpoint forever, a transient one would be silently forgotten.
+    #[test]
+    fn parse_failure_classification_separates_permanent_from_retryable() {
+        assert!(is_permanent_parse_failure(&GraphError::Skipped(
+            "over the walk cap".into()
+        )));
+        assert!(is_permanent_parse_failure(&GraphError::Io(
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        )));
+        assert!(!is_permanent_parse_failure(&GraphError::Io(
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "EACCES")
+        )));
+        assert!(!is_permanent_parse_failure(&GraphError::Io(
+            std::io::Error::new(std::io::ErrorKind::NotFound, "gone")
+        )));
+        assert!(!is_permanent_parse_failure(&GraphError::Parser(
+            "parser bug".into()
+        )));
+    }
+
+    /// HIGH 1 regression: files dropped before parsing (unsupported extension,
+    /// missing from the working tree) are not parse failures. Counting them as
+    /// "kept" left the old rows of the rename source in the graph forever,
+    /// because neither the next incremental walk nor `code scan` would ever
+    /// revisit a path that no longer exists in the delta.
+    #[tokio::test]
+    async fn apply_paths_drops_rows_when_rename_target_never_reaches_the_parser() {
+        let dir = TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("a.rs"), "fn alpha() {}\n").expect("write a");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("db"));
+        let indexer = Indexer::new(db.clone());
+        indexer
+            .apply_paths(dir.path(), &[PathChange::added("a.rs")])
+            .await
+            .expect("add");
+        assert_eq!(db.stats().expect("stats").total_files, 1);
+
+        // Rename to an extension no parser handles: the target is filtered out
+        // before `parse_files`, so it is neither parsed nor failed.
+        std::fs::rename(dir.path().join("a.rs"), dir.path().join("a.rs.bak")).expect("rename");
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::renamed("a.rs", "a.rs.bak")])
+            .await
+            .expect("rename");
+        assert!(
+            report.unparsed_paths.is_empty(),
+            "the target never parsed, it did not fail: {:?}",
+            report.unparsed_paths
+        );
+        assert!(report.skipped_paths.is_empty());
+        assert_eq!(report.stats.total_files, 0);
+        assert!(
+            db.find_by_file("a.rs").expect("rows").is_empty(),
+            "old path rows must be deleted"
+        );
+        assert!(db.find_by_name("alpha", 1).expect("name").is_empty());
+
+        // Same for a rename whose target is gone from the working tree.
+        std::fs::write(dir.path().join("b.rs"), "fn beta() {}\n").expect("write b");
+        indexer
+            .apply_paths(dir.path(), &[PathChange::added("b.rs")])
+            .await
+            .expect("add b");
+        std::fs::remove_file(dir.path().join("b.rs")).expect("remove b");
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::renamed("b.rs", "gone.rs")])
+            .await
+            .expect("rename gone");
+        assert_eq!(report.stats.total_files, 0);
+        assert!(db.find_by_file("b.rs").expect("rows").is_empty());
+    }
+
+    /// HIGH 1, positive half: a rename source is kept while its target's
+    /// failure is transient — the content still exists, only under a path
+    /// that cannot be read right now. Once the target parses, the source
+    /// rows go away.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn apply_paths_keeps_rename_source_while_target_fails_transiently() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("a.rs"), "fn alpha() {}\n").expect("write a");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("db"));
+        let indexer = Indexer::new(db.clone());
+        indexer
+            .apply_paths(dir.path(), &[PathChange::added("a.rs")])
+            .await
+            .expect("add");
+        assert_eq!(db.stats().expect("stats").total_files, 1);
+
+        std::fs::rename(dir.path().join("a.rs"), dir.path().join("b.rs")).expect("rename");
+        let b = dir.path().join("b.rs");
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o000)).expect("chmod b");
+        if std::fs::File::open(&b).is_ok() {
+            eprintln!("skipping: mode bits are not enforced (running as root?)");
+            std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).expect("restore");
+            return;
+        }
+
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::renamed("a.rs", "b.rs")])
+            .await
+            .expect("rename");
+        assert_eq!(report.unparsed_paths, vec!["b.rs".to_string()]);
+        assert!(
+            report.skipped_paths.is_empty(),
+            "{:?}",
+            report.skipped_paths
+        );
+        assert!(
+            db.find_by_file("a.rs")
+                .expect("rows")
+                .iter()
+                .any(|s| s.name == "alpha"),
+            "the rename source must stay while the target failure is transient"
+        );
+        assert_eq!(report.stats.total_files, 1);
+
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).expect("restore b");
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::renamed("a.rs", "b.rs")])
+            .await
+            .expect("rename retry");
+        assert!(
+            report.unparsed_paths.is_empty(),
+            "{:?}",
+            report.unparsed_paths
+        );
+        assert!(
+            db.find_by_file("a.rs").expect("rows").is_empty(),
+            "once the target parses, the source rows must go"
+        );
+        assert!(
+            db.find_by_file("b.rs")
+                .expect("rows")
+                .iter()
+                .any(|s| s.name == "alpha"),
+            "the target must be indexed under its new path"
+        );
+    }
+
+    /// HIGH 2 regression: invalid UTF-8 is a permanent skip. It is reported on
+    /// its own list (never as a checkpoint-holding failure) and the previous
+    /// rows are deleted: the kept set is transient failures only, and keeping
+    /// stale rows past an advanced checkpoint would make them immortal.
+    #[tokio::test]
+    async fn apply_paths_reports_permanent_skip_and_drops_previous_rows() {
+        let dir = TempDir::new().expect("temp dir");
+        let a = dir.path().join("a.rs");
+        std::fs::write(&a, "fn alpha() {}\n").expect("write a");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("db"));
+        let indexer = Indexer::new(db.clone());
+        indexer
+            .apply_paths(dir.path(), &[PathChange::added("a.rs")])
+            .await
+            .expect("add");
+
+        // Invalid UTF-8 with no NUL byte: passes the binary sniff and fails
+        // `read_to_string` with InvalidData.
+        std::fs::write(&a, b"fn alpha() {}\nfn broken() {}\n\xff\xfe").expect("break a");
+        let report = indexer
+            .apply_paths_with_report(dir.path(), &[PathChange::modified("a.rs")])
+            .await
+            .expect("delta");
+
+        assert_eq!(report.skipped_paths, vec!["a.rs".to_string()]);
+        assert!(
+            report.unparsed_paths.is_empty(),
+            "a permanent skip must not hold a checkpoint: {:?}",
+            report.unparsed_paths
+        );
+        assert_eq!(report.stats.total_files, 0);
+        assert!(
+            db.find_by_file("a.rs").expect("rows").is_empty(),
+            "previous rows must be deleted on a permanent skip"
+        );
+        assert!(
+            db.find_by_name("alpha", 1).expect("name").is_empty(),
+            "the skipped file's symbols must be gone, not stale"
+        );
     }
 
     #[tokio::test]
