@@ -1169,7 +1169,13 @@ fn may_manage_links(
     id: &str,
 ) -> bool {
     match auth {
-        Some(a) => a.0.space_id == id,
+        Some(a) => {
+            a.0.space_id == id
+                && crate::espacio::permissions::can(
+                    a.0.role,
+                    crate::espacio::permissions::SpaceAction::Admin,
+                )
+        }
         None => root.is_some(),
     }
 }
@@ -3858,5 +3864,77 @@ mod verify_save_route_tests {
         )
         .await;
         assert_eq!(res_rem.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+/// `may_manage_links` is a defence-in-depth layer behind
+/// `space_token_may_access` (which already refuses non-Admins): if the
+/// middleware ever stops applying the Admin role, these tests are the ones
+/// that keep a Reader from minting or revoking links.
+#[cfg(test)]
+mod may_manage_links_tests {
+    use super::{may_manage_links, RootCredential};
+    use crate::espacio::{SpaceAuth, SpaceRole};
+    use axum::extract::Extension;
+
+    const SPACE: &str = "space-1";
+
+    fn space_token(space_id: &str, role: SpaceRole) -> Option<Extension<SpaceAuth>> {
+        Some(Extension(SpaceAuth {
+            space_id: space_id.to_string(),
+            member_id: "member-1".to_string(),
+            role,
+        }))
+    }
+
+    fn root_credential() -> Option<Extension<RootCredential>> {
+        Some(Extension(RootCredential))
+    }
+
+    #[test]
+    fn reader_of_the_own_space_is_refused() {
+        assert!(!may_manage_links(
+            &None,
+            &space_token(SPACE, SpaceRole::Reader),
+            SPACE
+        ));
+    }
+
+    #[test]
+    fn member_and_moderator_of_the_own_space_are_refused() {
+        for role in [SpaceRole::Member, SpaceRole::Moderator] {
+            assert!(
+                !may_manage_links(&None, &space_token(SPACE, role), SPACE),
+                "{role:?} must not manage links: the docstring says Admin only"
+            );
+        }
+    }
+
+    #[test]
+    fn admin_of_the_own_space_is_allowed() {
+        assert!(may_manage_links(
+            &None,
+            &space_token(SPACE, SpaceRole::Admin),
+            SPACE
+        ));
+    }
+
+    #[test]
+    fn admin_of_another_space_is_refused() {
+        assert!(!may_manage_links(
+            &None,
+            &space_token("space-2", SpaceRole::Admin),
+            SPACE
+        ));
+    }
+
+    #[test]
+    fn root_credential_is_allowed_without_a_space_token() {
+        assert!(may_manage_links(&root_credential(), &None, SPACE));
+    }
+
+    #[test]
+    fn no_credential_at_all_is_refused() {
+        assert!(!may_manage_links(&None, &None, SPACE));
     }
 }
