@@ -110,7 +110,9 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
       reset: "2h",
       status: q.rate_limited_until
         ? "red"
-        : ((q.used_weekly / q.weekly_quota > 0.8 ? "yellow" : "green") as any),
+        : ((q.weekly_quota > 0 && q.used_weekly / q.weekly_quota > 0.8
+            ? "yellow"
+            : "green") as "red" | "yellow" | "green"),
     }));
   }, [quotas]);
 

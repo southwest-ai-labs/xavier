@@ -458,7 +458,9 @@ async function fetchMaloca<T>(
 export async function probeMarketplaceAvailable(): Promise<boolean> {
   try {
     const response = await fetchMalocaOnce(getApiUrl("/v2/marketplace/listings"));
-    return response.ok;
+    if (!response.ok) return false;
+    const contentType = response.headers.get("content-type") ?? "";
+    return contentType.toLowerCase().includes("application/json");
   } catch {
     return false;
   }

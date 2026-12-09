@@ -36,7 +36,7 @@ impl Actor {
     pub fn verify(request: &SignedRequest<'_>, now_ms: i64) -> Result<Self, MarketError> {
         let key_bytes: [u8; 32] = decode_fixed("public key", request.public_key_hex)?;
         let signature_bytes: [u8; 64] = decode_fixed("signature", request.signature_hex)?;
-        if (now_ms - request.timestamp_ms).abs() > MAX_CLOCK_SKEW_MS {
+        if now_ms.abs_diff(request.timestamp_ms) > MAX_CLOCK_SKEW_MS as u64 {
             return Err(unauthenticated(
                 "request timestamp is outside the allowed window",
             ));

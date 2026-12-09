@@ -18,6 +18,9 @@ impl IntoResponse for ProxyErrorWrapper {
             xavier::domain::proxy::ProxyError::RateLimited => {
                 (StatusCode::TOO_MANY_REQUESTS, self.0.to_string())
             }
+            xavier::domain::proxy::ProxyError::RateLimitUnavailable(e) => {
+                (StatusCode::SERVICE_UNAVAILABLE, e)
+            }
             xavier::domain::proxy::ProxyError::ProviderError(e) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, e)
             }

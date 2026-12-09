@@ -8,6 +8,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 use std::sync::RwLock;
 
@@ -31,12 +32,25 @@ impl NonceBytes {
         Self(nonce)
     }
 
-    /// Create from DEK bytes (for encrypting DEK with KEK)
-    /// Safe because each DEK is unique - nonce is derived deterministically
+    /// Derive a deterministic 96-bit nonce from a DEK via domain-separated SHA-256.
+    ///
+    /// Never copies raw DEK bytes into the plaintext nonce so the wrapped blob
+    /// does not leak key material.
+    ///
+    /// Migration note (M2): blobs written before this change carry
+    /// `nonce = dek[..12]` in their clear-text header, so those 96 bits of the
+    /// DEK are public. The remaining 160 bits still make the key infeasible to
+    /// brute-force (2^160) and the leak is only reachable by a party that
+    /// already holds the wrapped blob, so there is no migration and no forced
+    /// re-wrap: old blobs stay decryptable, new blobs use the derived nonce.
+    /// Re-wrap a blob opportunistically the next time its DEK is rewritten.
     pub fn from_dek(dek: &[u8; 32]) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"XAVIER_DEK_NONCE_V1:");
+        hasher.update(dek);
+        let digest = hasher.finalize();
         let mut nonce = [0u8; NONCE_SIZE];
-        // Use first NONCE_SIZE bytes of DEK as nonce
-        nonce.copy_from_slice(&dek[..NONCE_SIZE]);
+        nonce.copy_from_slice(&digest[..NONCE_SIZE]);
         Self(nonce)
     }
 
@@ -130,7 +144,10 @@ static SESSION_KEY: LazyLock<RwLock<SessionKeyManager>> =
 
 /// Get node session key.
 pub fn get_node_session_key() -> [u8; AES_KEY_SIZE] {
-    *SESSION_KEY.read().unwrap().get_key()
+    *SESSION_KEY
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_key()
 }
 
 /// Encrypt data using the node-specific session key
@@ -351,7 +368,7 @@ mod tests {
         };
 
         let nonce = NonceBytes::from_dek(&dek);
-        assert_eq!(nonce.0, dek[..12]);
+        assert_ne!(nonce.0, dek[..12], "nonce must never leak raw DEK bytes");
 
         // Same DEK always produces same nonce
         let nonce2 = NonceBytes::from_dek(&dek);
@@ -365,6 +382,53 @@ mod tests {
         };
         let nonce3 = NonceBytes::from_dek(&dek2);
         assert_ne!(nonce.0, nonce3.0);
+    }
+
+    /// Regression: the old derivation copied `dek[..12]` straight into the
+    /// nonce, so the wrapped blob published the first 96 bits of the key it
+    /// protects. Two DEKs sharing that prefix must not collide, and the nonce
+    /// must never be a prefix of the DEK.
+    #[test]
+    fn nonce_from_dek_is_not_the_dek_prefix() {
+        let prefix = [0xABu8; 12];
+
+        let mut dek_a = [0u8; 32];
+        dek_a[..12].copy_from_slice(&prefix);
+        dek_a[12..].copy_from_slice(&[0x11u8; 20]);
+
+        let mut dek_b = [0u8; 32];
+        dek_b[..12].copy_from_slice(&prefix);
+        dek_b[12..].copy_from_slice(&[0x22u8; 20]);
+
+        // The bug under test: identical first 12 bytes used to mean an
+        // identical nonce, which also equals the leaked key prefix.
+        assert_eq!(
+            &dek_a[..12],
+            &dek_b[..12],
+            "fixture must share the 12-byte prefix"
+        );
+        let nonce_a = NonceBytes::from_dek(&dek_a);
+        let nonce_b = NonceBytes::from_dek(&dek_b);
+        assert_ne!(
+            nonce_a.0, nonce_b.0,
+            "DEKs sharing their first 12 bytes must not share a nonce"
+        );
+        assert_ne!(
+            nonce_a.0, prefix,
+            "nonce must never reproduce the raw DEK prefix"
+        );
+        assert_ne!(
+            nonce_b.0, prefix,
+            "nonce must never reproduce the raw DEK prefix"
+        );
+        assert!(
+            !dek_a.starts_with(&nonce_a.0),
+            "nonce must not be a prefix of the DEK"
+        );
+        assert!(
+            !dek_b.starts_with(&nonce_b.0),
+            "nonce must not be a prefix of the DEK"
+        );
     }
 
     #[test]

@@ -3109,8 +3109,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn two_nodes_exchange_offers_over_mesh_transport_metadata_only() {
         let _env = MarketEnv::with_flag(Some(FLAG_VALUE));
+        // The two nodes are spawned on loopback; the mesh transport refuses
+        // loopback unless this test/dev opt-in is set.
+        let _allow_loopback = crate::mesh::transport::endpoint::LoopbackEnvGuard::set(Some("1"));
 
         // Node A setup
         let store_a = Arc::new(MarketStore::open_in_memory(MarketConfig::default()).unwrap());

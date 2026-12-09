@@ -172,13 +172,51 @@ impl ProxyUseCase {
         }
     }
 
+    /// Lease budget: at most this many proxied requests per lease per minute.
+    const LEASE_RPM_LIMIT: usize = 100;
+
+    /// Fail-closed lease admission.
+    ///
+    /// `check_lease_rate_limit` answers `Ok(true)` (allow) or `Ok(false)`
+    /// (budget exhausted). An `Err` means the counter could not be read, so the
+    /// ceiling cannot be enforced; `unwrap_or(true)` used to turn that into a
+    /// silent allow. Every answer except an explicit `Ok(true)` denies.
+    async fn check_lease_admission(&self, token: &str) -> Result<(), ProxyError> {
+        match self
+            .rate_manager
+            .check_lease_rate_limit(token, Self::LEASE_RPM_LIMIT)
+            .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ProxyError::RateLimited),
+            Err(err) => Err(ProxyError::RateLimitUnavailable(format!(
+                "lease rate limiter could not verify the budget: {err}"
+            ))),
+        }
+    }
+
+    /// Fail-closed lease accounting.
+    ///
+    /// The row written here is what the next `check_lease_rate_limit` counts.
+    /// Discarding the error (`let _ = ...`) let the budget drift upward while
+    /// every request still looked admitted, so a write failure denies now.
+    async fn record_lease_usage(&self, token: &str) -> Result<(), ProxyError> {
+        self.rate_manager
+            .track_request(&format!("lease:{}", token), 0, 200, 0.0, false)
+            .await
+            .map_err(|err| {
+                ProxyError::RateLimitUnavailable(format!(
+                    "lease usage could not be recorded: {err}"
+                ))
+            })
+    }
+
     /// Execute generic.
     pub async fn execute_generic(
         &self,
         req: GenericProxyRequest,
         secrets_engine: Arc<crate::coordination::KeyLendingEngine>,
     ) -> Result<GenericProxyResponse, ProxyError> {
-        let client = reqwest::Client::new();
         let method = match req.method.to_uppercase().as_str() {
             "GET" => reqwest::Method::GET,
             "POST" => reqwest::Method::POST,
@@ -193,21 +231,19 @@ impl ProxyUseCase {
             }
         };
 
-        let mut request_builder = client.request(method, &req.url);
-
         // 0. Egress policy: validate destination before attaching any
         // secret. Blocks loopback, metadata endpoints, link-local/multicast and
         // non-HTTP(S) schemes unless `allow_loopback_egress` is explicitly opted in.
-        let egress_check = if self.allow_loopback_egress {
+        // The parsed URL is kept for the client: the client is built from the
+        // same value that was vetted, never from a re-parse of the raw string.
+        let target = if self.allow_loopback_egress {
             crate::security::url_validator::validate_internal_url(&req.url)
         } else {
             crate::security::url_validator::validate_outbound_url(&req.url)
-        };
-        if let Err(reason) = egress_check {
-            return Err(ProxyError::InvalidRequest(format!(
-                "URL blocked by egress policy: {reason}"
-            )));
         }
+        .map_err(|reason| {
+            ProxyError::InvalidRequest(format!("URL blocked by egress policy: {reason}"))
+        })?;
 
         // 1. Leak Detection: Scan request for any known API keys
         let mut combined_content = req.url.clone();
@@ -244,6 +280,28 @@ impl ProxyUseCase {
                 "Security violation: API key leak detected".to_string(),
             ));
         }
+
+        // 2. HTTP client, built only after the URL was vetted and the request
+        // scanned. Neither mode follows redirects: the egress policy sees the
+        // first URL only, so a 3xx towards an unvetted host (loopback, metadata,
+        // private range) must come back to the caller as a 3xx, never be
+        // followed.
+        let client = if self.allow_loopback_egress {
+            reqwest::Client::builder()
+                .redirect(crate::security::egress::redirect_policy())
+                .build()
+                .map_err(|e| ProxyError::ProviderError(format!("HTTP client build failed: {e}")))?
+        } else {
+            // `pinned_client` resolves DNS once, rejects forbidden answers and
+            // pins the connection to the vetted address.
+            crate::security::egress::pinned_client(&target)
+                .await
+                .map_err(|e| {
+                    ProxyError::InvalidRequest(format!("URL blocked by egress policy: {e}"))
+                })?
+        };
+
+        let mut request_builder = client.request(method, target);
 
         // Set headers
         for (k, v) in &req.headers {
@@ -308,24 +366,15 @@ impl ProxyUseCase {
                 }
             }
 
-            // Rate-limiting by lease_token: máx 100 requests/min por lease
-            if !self
-                .rate_manager
-                .check_lease_rate_limit(token, 100)
-                .await
-                .unwrap_or(true)
-            {
-                return Err(ProxyError::RateLimited);
-            }
+            // Rate-limiting by lease_token: máx 100 requests/min por lease.
+            // Fail-closed: sin contador fiable no hay límite, así que se deniega.
+            self.check_lease_admission(token).await?;
 
             // Log de cada request proxy (audit trail)
             secrets_engine.log_proxy_use(&agent_id, token, &req.url);
 
-            // Track usage for this lease
-            let _ = self
-                .rate_manager
-                .track_request(&format!("lease:{}", token), 0, 200, 0.0, false)
-                .await;
+            // Track usage for this lease: a lost row would under-count the budget.
+            self.record_lease_usage(token).await?;
         }
 
         // Set body
@@ -574,24 +623,15 @@ impl ProxyUseCase {
                 };
             }
 
-            // Rate-limiting by lease_token: máx 100 requests/min por lease
-            if !self
-                .rate_manager
-                .check_lease_rate_limit(token, 100)
-                .await
-                .unwrap_or(true)
-            {
-                return Err(ProxyError::RateLimited);
-            }
+            // Rate-limiting by lease_token: máx 100 requests/min por lease.
+            // Fail-closed: sin contador fiable no hay límite, así que se deniega.
+            self.check_lease_admission(token).await?;
 
             // Log de cada request proxy (audit trail)
             secrets_engine.log_proxy_use(&agent_id, token, "/v1/chat/completions");
 
-            // Track usage for this lease
-            let _ = self
-                .rate_manager
-                .track_request(&format!("lease:{}", token), 0, 200, 0.0, false)
-                .await;
+            // Track usage for this lease: a lost row would under-count the budget.
+            self.record_lease_usage(token).await?;
 
             config = config.with_api_key(Some(secret));
         }
@@ -821,6 +861,7 @@ impl ProxyUseCase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codebase::connection_manager::ConnectionManager;
     use crate::coordination::KeyLendingEngine;
     use crate::domain::proxy::{GenericProxyRequest, ProxyError};
     use crate::secrets::lending::AuditLogger;
@@ -1073,6 +1114,281 @@ mod tests {
             matches!(&result, Err(ProxyError::ProviderError(message))
                 if message == "No configured or reachable LLM provider available"),
             "Expected an unavailable provider error, got {result:?}"
+        );
+    }
+
+    /// Fail-closed regression: when the lease counter cannot be read, the
+    /// request is denied. `unwrap_or(true)` used to let it through silently.
+    #[tokio::test]
+    async fn test_lease_rate_limit_check_failure_denies_request() {
+        let project = "test_gate_lease_check_failure";
+        let rate_manager = Arc::new(RateLimitManager::new_with_project(project));
+        rate_manager.init_schema_async().await.unwrap();
+        // Break only the read side: the counter table disappears.
+        ConnectionManager::global()
+            .with_conn(project, |conn| {
+                conn.execute(
+                    "ALTER TABLE rate_limit_usage RENAME TO rate_limit_usage_off",
+                    (),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/gate")
+            .expect(0)
+            .with_status(200)
+            .create_async()
+            .await;
+
+        let proxy = ProxyUseCase::new(rate_manager, Arc::new(Mutex::new(HashMap::new())))
+            .with_loopback_egress(true);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let lease = secrets_engine
+            .lend("provider-key", Some("sk-gate-secret"), "gate-agent", 3600)
+            .await
+            .unwrap();
+
+        let req = GenericProxyRequest {
+            url: format!("{}/gate", server.url()),
+            method: "POST".to_string(),
+            headers: HashMap::new(),
+            body: None,
+            lease_token: Some(lease.token),
+            secret_injection_strategy: None,
+        };
+        let result = proxy.execute_generic(req, secrets_engine).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ProxyError::RateLimitUnavailable(msg))
+                    if msg.contains("could not verify the budget")
+            ),
+            "a limiter that cannot read the counter must deny the request, got {result:?}"
+        );
+        // Nothing reached the provider: the denial happened before the send.
+        mock.assert_async().await;
+    }
+
+    /// Fail-closed regression: if the usage row cannot be written, the request
+    /// is denied instead of being forwarded uncounted (`let _ = ...` before).
+    #[tokio::test]
+    async fn test_lease_usage_tracking_failure_denies_request() {
+        let project = "test_gate_lease_tracking_failure";
+        let rate_manager = Arc::new(RateLimitManager::new_with_project(project));
+        rate_manager.init_schema_async().await.unwrap();
+        ConnectionManager::global()
+            .with_conn(project, |conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER gate_deny_usage BEFORE INSERT ON rate_limit_usage
+                     BEGIN SELECT RAISE(ABORT, 'gate: usage write blocked'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // The read side still allows, so the denial below can only come from
+        // the tracking write.
+        assert!(
+            rate_manager
+                .check_lease_rate_limit("gate-probe", 100)
+                .await
+                .unwrap(),
+            "the check side must still allow"
+        );
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/gate")
+            .expect(0)
+            .with_status(200)
+            .create_async()
+            .await;
+
+        let proxy = ProxyUseCase::new(rate_manager, Arc::new(Mutex::new(HashMap::new())))
+            .with_loopback_egress(true);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let lease = secrets_engine
+            .lend("provider-key", Some("sk-gate-secret"), "gate-agent", 3600)
+            .await
+            .unwrap();
+
+        let req = GenericProxyRequest {
+            url: format!("{}/gate", server.url()),
+            method: "POST".to_string(),
+            headers: HashMap::new(),
+            body: None,
+            lease_token: Some(lease.token),
+            secret_injection_strategy: None,
+        };
+        let result = proxy.execute_generic(req, secrets_engine).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ProxyError::RateLimitUnavailable(msg))
+                    if msg.contains("could not be recorded")
+            ),
+            "a request whose usage cannot be recorded must be denied, got {result:?}"
+        );
+        mock.assert_async().await;
+    }
+
+    /// Serves `app` on an ephemeral loopback port and returns its address.
+    async fn spawn_local_server(app: axum::Router) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        addr
+    }
+
+    /// A minimal proxy that lets tests reach loopback servers.
+    fn loopback_proxy(allow_loopback_egress: bool) -> ProxyUseCase {
+        ProxyUseCase::new(
+            Arc::new(RateLimitManager::new()),
+            Arc::new(Mutex::new(HashMap::new())),
+        )
+        .with_loopback_egress(allow_loopback_egress)
+    }
+
+    fn generic_get(url: String) -> GenericProxyRequest {
+        GenericProxyRequest {
+            url,
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+            lease_token: None,
+            secret_injection_strategy: None,
+        }
+    }
+
+    /// Regression A-6 (SSRF, non-blind).
+    ///
+    /// `execute_generic` used `reqwest::Client::new()`, whose default policy
+    /// follows up to 10 redirects. The egress policy only vets the first URL,
+    /// so a vetted destination answering
+    /// `307 Location: http://127.0.0.1:8006/v1/secrets` made the proxy hand
+    /// back the loopback body. No mode may follow a redirect now: the 3xx is
+    /// returned as-is (or surfaced as an error), and the redirect target is
+    /// never contacted.
+    #[tokio::test]
+    async fn generic_proxy_does_not_follow_a_redirect_into_loopback() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // The loopback payload that must never be returned to the caller.
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let hits = secret_hits.clone();
+        let secret_app = Router::new().route(
+            "/v1/secrets",
+            get(move || {
+                let hits = hits.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "secret": "SECRET" }))
+                }
+            }),
+        );
+        let secret_addr = spawn_local_server(secret_app).await;
+
+        // The vetted destination: answers 307 pointing at the loopback payload.
+        let location = format!("http://{secret_addr}/v1/secrets");
+        let redirect_app = Router::new().route(
+            "/v1/echo",
+            get(move || {
+                let location = location.clone();
+                async move { axum::response::Redirect::temporary(&location) }
+            }),
+        );
+        let redirect_addr = spawn_local_server(redirect_app).await;
+
+        let proxy = loopback_proxy(true);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let req = generic_get(format!("http://{redirect_addr}/v1/echo"));
+
+        match proxy.execute_generic(req, secrets_engine).await {
+            Ok(resp) => {
+                assert!(
+                    (300..400).contains(&resp.status),
+                    "a redirect must be returned unfollowed, got status {} with body {}",
+                    resp.status,
+                    resp.body
+                );
+                let body = resp.body.to_string();
+                assert!(
+                    !body.contains("SECRET"),
+                    "the loopback body leaked through the redirect: {body}"
+                );
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(
+                    !msg.contains("SECRET"),
+                    "the loopback body leaked through the error: {msg}"
+                );
+            }
+        }
+
+        assert_eq!(
+            secret_hits.load(Ordering::SeqCst),
+            0,
+            "the proxy followed the redirect and reached the loopback target"
+        );
+    }
+
+    /// The strict policy must reject a loopback destination before any client
+    /// is built, so the server is never contacted.
+    #[tokio::test]
+    async fn generic_proxy_rejects_a_loopback_target_without_touching_it() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new().route(
+            "/v1/echo",
+            get(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "secret": "SECRET" }))
+                }
+            }),
+        );
+        let addr = spawn_local_server(app).await;
+
+        let proxy = loopback_proxy(false);
+        let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
+        let err = proxy
+            .execute_generic(
+                generic_get(format!("http://{addr}/v1/echo")),
+                secrets_engine,
+            )
+            .await
+            .expect_err("a loopback destination must be refused");
+
+        match err {
+            ProxyError::InvalidRequest(msg) => assert!(
+                msg.contains("URL blocked by egress policy"),
+                "expected the egress policy refusal, got: {msg}"
+            ),
+            other => panic!("expected InvalidRequest from the egress policy, got {other:?}"),
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "the refused destination was contacted anyway"
         );
     }
 }
