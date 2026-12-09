@@ -447,6 +447,7 @@
 | `XAVIER_SWAL_WORKSPACE` | `string` |  | Internal | ❌ |
 | `XAVIER_SYNC_CLEARANCE_CEILING` | `string` |  | Internal | ❌ |
 | `XAVIER_SYSTEMD_EMBEDDING_MODEL` | `string` |  | Internal | ❌ |
+| `XAVIER_TARGET_SHA` | `string` |  | Commit SHA the auto-update hook must deploy. The updater sets it for the hook process; deploy-local-xavier.sh fast-forwards the checkout to that SHA and refuses a dirty or divergent tree instead of installing the wrong one. | ❌ |
 | `XAVIER_TELECOM_SESSION_V1` | `string` |  | Internal | ❌ |
 | `XAVIER_TELEGRAM_BOT_TOKEN` | `string` |  | Internal | ✅ |
 | `XAVIER_TELEGRAM_NOTIFICATION_CHAT_ID` | `string` |  | Internal | ❌ |

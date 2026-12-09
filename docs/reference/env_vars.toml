@@ -1,6 +1,14 @@
 # Registry of all XAVIER_* environment variables
 
 [[variables]]
+name = "XAVIER_TARGET_SHA"
+type = "string"
+default = ""
+description = "Commit SHA the auto-update hook must deploy. The updater sets it for the hook process; deploy-local-xavier.sh fast-forwards the checkout to that SHA and refuses a dirty or divergent tree instead of installing the wrong one."
+category = "Uncategorized"
+secret = false
+
+[[variables]]
 name = "XAVIER_API_URL"
 type = "string"
 default = "(falls back to `XAVIER_URL`)"
