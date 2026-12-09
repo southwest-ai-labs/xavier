@@ -357,11 +357,11 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
             ensure_wallet_owner(&identity, &wallet_id)?;
 
             let client = &crate::cli::commands::enums::CLI_HTTP_CLIENT;
-            let port = settings.server.port;
+            let daemon_url = local_daemon_base_url();
 
             let challenge_url = format!(
-                "http://127.0.0.1:{}/v1/f12/private-mesh/challenge?wallet_id={}",
-                port,
+                "{}/v1/f12/private-mesh/challenge?wallet_id={}",
+                daemon_url,
                 urlencoding::encode(&wallet_id)
             );
             let challenge_resp = client.get(&challenge_url).send().await?;
@@ -371,7 +371,7 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
             }
             let challenge: WalletChallenge = challenge_resp.json().await?;
 
-            let url = format!("http://127.0.0.1:{}/v1/f12/private-mesh/sync", port);
+            let url = format!("{}/v1/f12/private-mesh/sync", daemon_url);
             let body = private_sync_body(&identity, &wallet_id, &target_node, &challenge)?;
 
             let resp = client.post(&url).json(&body).send().await?;
