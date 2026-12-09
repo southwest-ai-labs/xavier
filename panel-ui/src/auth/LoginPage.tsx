@@ -48,7 +48,10 @@ export const LoginPage: React.FC = () => {
           }),
         },
       );
-      const contentType = res.headers.get("content-type") ?? "";
+      // A backend (or proxy) that omits the header must not crash the login
+      // flow: read it defensively and fall back to the "unexpected response"
+      // branch below.
+      const contentType = res.headers?.get?.("content-type") ?? "";
       if (!contentType.toLowerCase().includes("application/json")) {
         setError(`Authentication service returned unexpected response (${res.status})`);
         return;

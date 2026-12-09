@@ -383,6 +383,12 @@ impl MarketStore {
         let signature = Signature::from_bytes(&sig_arr);
 
         // Canonicalize hex fields to lowercase so SQLite uniqueness checks cannot be bypassed via case variance.
+        //
+        // Contract change (M3): these bindings shadow the raw request fields and
+        // are what `grant_signing_bytes` hashes below, so the signature must now
+        // cover lowercase hex. A client that signs the uppercase form it sent
+        // gets "grant signature verification failed". Tightening the wire format
+        // is intentional; accepting both cases would reopen the uniqueness bypass.
         let buyer_pub_hex = hex::encode(&buyer_bytes);
         let ephemeral_pubkey_hex = hex::encode(&eph_bytes);
         let nonce_hex = hex::encode(&nonce_bytes);

@@ -36,6 +36,14 @@ impl NonceBytes {
     ///
     /// Never copies raw DEK bytes into the plaintext nonce so the wrapped blob
     /// does not leak key material.
+    ///
+    /// Migration note (M2): blobs written before this change carry
+    /// `nonce = dek[..12]` in their clear-text header, so those 96 bits of the
+    /// DEK are public. The remaining 160 bits still make the key infeasible to
+    /// brute-force (2^160) and the leak is only reachable by a party that
+    /// already holds the wrapped blob, so there is no migration and no forced
+    /// re-wrap: old blobs stay decryptable, new blobs use the derived nonce.
+    /// Re-wrap a blob opportunistically the next time its DEK is rewritten.
     pub fn from_dek(dek: &[u8; 32]) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(b"XAVIER_DEK_NONCE_V1:");
