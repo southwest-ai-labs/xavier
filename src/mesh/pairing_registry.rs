@@ -18,9 +18,12 @@
 //!   atomically.
 //! - **Legacy** — read-only fallback kept for installs that minted with a
 //!   release before #4237: `<XAVIER_CONFIG_DIR>/mesh_pairing_secrets.json`.
-//!   When it is the only file present it is read once (with a `tracing::warn!`
-//!   that names the migration) and the next write lands in the canonical file,
-//!   which then wins on every later load. It is never written again.
+//!   While the canonical file is absent it is re-read on every load (a join
+//!   before the first write must still redeem a pre-#4237 secret); the first
+//!   canonical write copies its secrets there and renames it to
+//!   `<name>.migrated`, after which it is never read or written again. A
+//!   corrupt legacy file is not fatal: reading it is a migration step, so a
+//!   failed read warns once and continues with the empty canonical registry.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -48,13 +51,26 @@ pub fn registry_path_in(data_dir: &Path) -> PathBuf {
 /// `memory.workspace_dir`), so a separate CLI process mints into exactly the
 /// directory the running server reads (#4237). Both sides resolve the same
 /// settings file and the same `XAVIER_WORKSPACE_DIR` override.
+///
+/// An empty or relative `memory.workspace_dir` (an empty `XAVIER_WORKSPACE_DIR`,
+/// or a config that blanks the key) would otherwise resolve to a `data` path
+/// relative to the *process* cwd, which the CLI and the daemon do not share.
+/// Those values are rejected in favour of the resolved data root.
 pub fn f12_data_dir() -> PathBuf {
-    PathBuf::from(
+    let configured = PathBuf::from(
         crate::settings::XavierSettings::current()
             .memory
             .workspace_dir,
-    )
-    .join("data")
+    );
+    if configured.as_os_str().is_empty() || configured.is_relative() {
+        return crate::settings::serialization::resolve_data_dir();
+    }
+    configured.join("data")
+}
+
+/// Canonical registry file for the current settings.
+pub fn canonical_registry_path() -> PathBuf {
+    registry_path_in(&f12_data_dir())
 }
 
 /// Legacy config-dir registry path, if a config directory is known.
@@ -71,9 +87,25 @@ fn warn_legacy_once(legacy: &Path, canonical: &Path) {
         tracing::warn!(
             legacy = %legacy.display(),
             canonical = %canonical.display(),
-            "mesh pairing secrets are stored in the legacy config-dir file; reading it once and \
+            "mesh pairing secrets are stored in the legacy config-dir file; reading it and \
              migrating to the data-dir registry on the next write. Re-mint pairing codes to stop \
              depending on the fallback."
+        );
+    });
+}
+
+/// A legacy file that cannot be read is a failed *migration*, not a failed
+/// join: warn once and carry on with the canonical registry (#4237 review M1).
+fn warn_legacy_unusable_once(legacy: &Path, canonical: &Path, cause: &anyhow::Error) {
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            legacy = %legacy.display(),
+            canonical = %canonical.display(),
+            error = %cause,
+            "mesh pairing secrets in the legacy config-dir file could not be read; ignoring the \
+             migration source and continuing with the data-dir registry. Re-mint pairing codes to \
+             recover."
         );
     });
 }
@@ -94,6 +126,9 @@ pub struct PairingSecretMetadata {
 pub struct PairingSecretRegistry {
     secrets: HashMap<String, PairingSecretMetadata>,
     storage_path: PathBuf,
+    /// Legacy file this registry was loaded from, retired after the first
+    /// canonical write so a consumed secret cannot be replayed through it.
+    legacy_source: Option<PathBuf>,
 }
 
 impl PairingSecretRegistry {
@@ -113,22 +148,57 @@ impl PairingSecretRegistry {
         Self::load_with_legacy(path, legacy_registry_path())
     }
 
-    /// Load `canonical`, or — when it does not exist — `legacy` once, with every
-    /// later write going to `canonical`.
+    /// Load `canonical`, or — when it does not exist — the legacy file, with
+    /// every later write going to `canonical`.
+    ///
+    /// The legacy file is a migration source only: a canonical file that exists
+    /// always wins, an unreadable canonical file is an error (it must not be
+    /// shadowed by the legacy copy), and an unreadable or corrupt legacy file
+    /// warns once and continues with the empty canonical registry.
     pub fn load_with_legacy(canonical: PathBuf, legacy: Option<PathBuf>) -> Result<Self> {
-        if canonical.exists() {
-            return Self::load_from(canonical);
+        // `exists()` reports `false` for EACCES, which would let the legacy file
+        // shadow a canonical file this node cannot stat (#4237 review L2).
+        match canonical.try_exists() {
+            Ok(true) => return Self::load_from(canonical),
+            Ok(false) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!(
+                    "Failed to stat the pairing secret registry file {}",
+                    canonical.display()
+                )))
+            }
         }
-        let Some(legacy) = legacy.filter(|path| path.exists()) else {
+
+        let Some(legacy) = legacy else {
             return Self::load_from(canonical);
         };
+        match legacy.try_exists() {
+            Ok(true) => {}
+            Ok(false) => return Self::load_from(canonical),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self::load_from(canonical)
+            }
+            Err(error) => {
+                warn_legacy_unusable_once(&legacy, &canonical, &anyhow::Error::new(error));
+                return Self::load_from(canonical);
+            }
+        }
 
+        let mut registry = match Self::load_from(legacy.clone()) {
+            Ok(registry) => registry,
+            Err(error) => {
+                warn_legacy_unusable_once(&legacy, &canonical, &error);
+                return Self::load_from(canonical);
+            }
+        };
         warn_legacy_once(&legacy, &canonical);
-        let mut registry = Self::load_from(legacy)?;
         // Only the canonical path may be written (#4237): the first
         // register/consume persists every secret read from the legacy file
-        // there, and the canonical file then wins on every later load.
+        // there, retires the legacy file, and the canonical file then wins on
+        // every later load.
         registry.storage_path = canonical;
+        registry.legacy_source = Some(legacy);
         Ok(registry)
     }
 
@@ -142,6 +212,7 @@ impl PairingSecretRegistry {
             return Ok(Self {
                 secrets: HashMap::new(),
                 storage_path,
+                legacy_source: None,
             });
         }
 
@@ -162,6 +233,7 @@ impl PairingSecretRegistry {
         Ok(Self {
             secrets,
             storage_path,
+            legacy_source: None,
         })
     }
 
@@ -193,7 +265,36 @@ impl PairingSecretRegistry {
             .context("Failed to write temporary pairing secret registry file")?;
         std::fs::rename(&temp_path, &self.storage_path)
             .context("Failed to replace pairing secret registry file")?;
+        self.retire_legacy_source();
         Ok(())
+    }
+
+    /// Retires the legacy config-dir file once its secrets live in the canonical
+    /// registry (#4237 review L3): the renamed `*.migrated` file is never read
+    /// again, so a secret consumed through the migration cannot be replayed.
+    ///
+    /// Idempotent and best-effort: the canonical write already landed, so a
+    /// retirement failure only logs. A second save finds the file already gone.
+    fn retire_legacy_source(&self) {
+        let Some(legacy) = self.legacy_source.as_ref() else {
+            return;
+        };
+        let retired = legacy.with_extension("json.migrated");
+        match std::fs::rename(legacy, &retired) {
+            Ok(()) => tracing::warn!(
+                legacy = %legacy.display(),
+                retired = %retired.display(),
+                "migrated the legacy mesh pairing secrets into the data-dir registry and retired \
+                 the legacy file"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(
+                legacy = %legacy.display(),
+                error = %error,
+                "migrated the mesh pairing secrets but could not retire the legacy file; it stays \
+                 unread while the canonical registry exists"
+            ),
+        }
     }
 
     /// Register secret.
@@ -330,8 +431,9 @@ mod tests {
         assert!(!reloaded.verify_and_remove(&secret).unwrap());
     }
 
-    /// The pre-#4237 config-dir file stays readable (deprecation path), and the
-    /// first write migrates its contents to the canonical file only.
+    /// The pre-#4237 config-dir file stays readable (deprecation path), the
+    /// first write migrates its contents to the canonical file only, and the
+    /// legacy file is retired so a consumed secret cannot be replayed.
     #[test]
     fn legacy_config_dir_file_stays_redeemable_and_migrates_on_write() {
         let dir = tempfile::tempdir().unwrap();
@@ -355,17 +457,124 @@ mod tests {
             canonical.exists(),
             "the first write must land on the canonical path"
         );
+        let retired = legacy.with_extension("json.migrated");
+        assert!(
+            !legacy.exists() && retired.exists(),
+            "the migrated legacy file must be retired as {}, not left readable",
+            retired.display()
+        );
         assert_eq!(
-            std::fs::read(&legacy).unwrap(),
+            std::fs::read(&retired).unwrap(),
             legacy_bytes,
-            "the legacy file is read-only for this module"
+            "retiring is a rename: the frozen copy must not be rewritten"
         );
 
         // The consumed secret was persisted as gone in the canonical file, and
-        // the legacy fallback is not consulted once that file exists.
+        // neither the retired file nor a reload can redeem it again.
         let mut reloaded =
-            PairingSecretRegistry::load_with_legacy(canonical, Some(legacy)).unwrap();
+            PairingSecretRegistry::load_with_legacy(canonical, Some(legacy.clone())).unwrap();
         assert!(!reloaded.verify_and_remove(&secret).unwrap());
+    }
+
+    /// #4237 review M1: a corrupt legacy file is a failed migration, not a
+    /// failed join. Loading and minting must both keep working.
+    #[test]
+    fn corrupt_legacy_file_does_not_block_load_or_mint() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().join("data/mesh/pairing-secrets.json");
+        let legacy = dir.path().join("config/mesh_pairing_secrets.json");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "{ this is not json").unwrap();
+
+        let mut registry =
+            PairingSecretRegistry::load_with_legacy(canonical.clone(), Some(legacy.clone()))
+                .unwrap();
+        let secret = fixture_secret("after-corrupt-legacy");
+        registry
+            .register_secret(secret.clone(), now_secs() + 600)
+            .unwrap();
+
+        assert!(
+            canonical.exists(),
+            "the write must still land on the canonical path"
+        );
+        let mut reloaded =
+            PairingSecretRegistry::load_with_legacy(canonical, Some(legacy.clone())).unwrap();
+        assert!(reloaded.verify_and_remove(&secret).unwrap());
+        assert!(
+            legacy.exists(),
+            "an unreadable legacy file is left in place for the operator"
+        );
+    }
+
+    /// #4237 review L2: a canonical registry this process cannot stat must be an
+    /// error, not a silent fall back to the legacy file.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_canonical_registry_is_not_shadowed_by_the_legacy_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let canonical = locked.join("mesh/pairing-secrets.json");
+        let legacy = dir.path().join("config/mesh_pairing_secrets.json");
+        let secret = fixture_secret("shadow");
+        let mut old = PairingSecretRegistry::load_from(legacy.clone()).unwrap();
+        old.register_secret(secret.clone(), now_secs() + 600)
+            .unwrap();
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root ignores the mode; only assert where the permission bits bind.
+        let enforced = canonical.try_exists().is_err();
+        let loaded =
+            PairingSecretRegistry::load_with_legacy(canonical.clone(), Some(legacy.clone()));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if enforced {
+            let error = loaded
+                .err()
+                .expect("an unreadable canonical file must not fall back");
+            assert!(
+                error.to_string().contains("Failed to"),
+                "the error must name the failed stat: {error}"
+            );
+        }
+    }
+
+    /// #4237 review L6: an empty or relative workspace dir must not turn the
+    /// registry into a cwd-relative `data` path.
+    #[test]
+    fn data_dir_rejects_empty_and_relative_workspace_dir() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var(
+            "XAVIER_DATA_DIR",
+            tmp.path().join("data-root").to_string_lossy().to_string(),
+        );
+
+        std::env::set_var("XAVIER_WORKSPACE_DIR", "");
+        let empty = f12_data_dir();
+        assert!(
+            empty.is_absolute(),
+            "an empty workspace dir must not yield a relative data path: {}",
+            empty.display()
+        );
+
+        std::env::set_var("XAVIER_WORKSPACE_DIR", "relative/workspace");
+        let relative = f12_data_dir();
+        assert!(
+            relative.is_absolute(),
+            "a relative workspace dir must not yield a relative data path: {}",
+            relative.display()
+        );
+
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        assert_eq!(f12_data_dir(), tmp.path().join("workspace/data"));
+        assert_eq!(
+            canonical_registry_path(),
+            tmp.path().join("workspace/data/mesh/pairing-secrets.json")
+        );
     }
 
     /// Minting never writes the legacy config-dir path.

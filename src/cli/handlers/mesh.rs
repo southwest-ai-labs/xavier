@@ -280,9 +280,14 @@ pub async fn generate_pairing_code_handler(
     if let Err(error) =
         xavier::mesh::pairing_registry::PairingSecretRegistry::mint(&secret, now + 3600)
     {
-        // The code is still returned (the caller may already hold it), but a
-        // secret that never landed cannot be redeemed by a join.
-        tracing::warn!(error = %error, "failed to persist the minted pairing secret");
+        // A code whose secret never landed can never be redeemed, so answer the
+        // failure instead of handing out a dead code (#4237 review).
+        tracing::error!(error = %error, "failed to persist the minted pairing secret");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to persist the pairing secret" })),
+        )
+            .into_response();
     }
 
     Json(PairingCodeResponse { code, secret }).into_response()
@@ -1706,4 +1711,61 @@ pub async fn remove_peer_handler(Path(node_id): Path<String>) -> impl IntoRespon
     }
 
     (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #4237: a mint whose secret cannot be persisted answers 500 with a generic
+    /// body — never a 200 carrying a code that can never be redeemed, and never
+    /// the registry path on the wire.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn generate_pairing_code_answers_500_when_the_registry_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut settings = xavier::settings::XavierSettings::default();
+        settings.license.mesh_accepted = true;
+        let config_path = tmp.path().join("xavier.config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        // An empty workspace dir resolves the registry under XAVIER_DATA_DIR; a
+        // data root under a mode-000 parent cannot be created.
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::env::set_var("XAVIER_DATA_DIR", locked.join("data"));
+        std::env::set_var("XAVIER_WORKSPACE_DIR", "");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root ignores the mode; only assert where the permission bits bind.
+        let enforced = std::fs::create_dir_all(locked.join("data/mesh")).is_err();
+
+        let response = generate_pairing_code_handler(Json(serde_json::json!({})))
+            .await
+            .into_response();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if enforced {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&body);
+            assert!(
+                text.contains("Failed to persist the pairing secret"),
+                "the refusal must name the step: {text}"
+            );
+            assert!(
+                !text.contains("pairing-secrets.json"),
+                "the response must not leak the registry path: {text}"
+            );
+        }
+    }
 }

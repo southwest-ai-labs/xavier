@@ -706,16 +706,20 @@ pub async fn v1_mesh_handshake(
                         ).into_response();
                 }
                 Err(e) => {
+                    // The registry path and the IO detail stay in the log; the
+                    // response names the registry, never a filesystem path.
+                    tracing::error!(error = %e, "failed to persist the consumed pairing secret");
                     return (
                             StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({ "accepted": false, "reason": format!("Secret registry error: {}", e) })),
+                            Json(serde_json::json!({ "accepted": false, "reason": "Pairing secret registry error" })),
                         ).into_response();
                 }
             },
             Err(e) => {
+                tracing::error!(error = %e, "failed to load the pairing secret registry");
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "accepted": false, "reason": format!("Failed to load secret registry: {}", e) })),
+                    Json(serde_json::json!({ "accepted": false, "reason": "Pairing secret registry unavailable" })),
                 ).into_response();
             }
         }
@@ -4939,6 +4943,93 @@ mod tests {
         let results_large = val_large["results"].as_array().expect("array");
         assert!(!results_large.is_empty());
         assert!(results_large.len() < 7);
+    }
+
+    /// #4237 review M2b: the exact path `xavier mesh join` uses — a signed
+    /// `/v1/mesh/handshake` carrying the secret `mesh pairing-code` minted — must
+    /// redeem that secret.
+    ///
+    /// The mint writes the canonical data-dir registry and the handler reads it
+    /// through `PairingSecretRegistry::load()`. `XAVIER_CONFIG_DIR` points at a
+    /// different tree, so reverting `load()` to the config-dir file turns this
+    /// red instead of passing on a migrated copy.
+    #[tokio::test]
+    async fn v1_mesh_handshake_redeems_a_minted_pairing_secret() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        std::env::set_var("XAVIER_CONFIG_DIR", tmp.path().join("config"));
+
+        let mut settings = crate::settings::XavierSettings::default();
+        settings.license.mesh_accepted = true;
+        let config_path = tmp.path().join("xavier.config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        let (_state, workspace) = test_state().await;
+        let app = Router::new()
+            .route("/v1/mesh/handshake", post(v1_mesh_handshake))
+            .layer(Extension(workspace));
+
+        let secret = format!("pairing-secret-{}", Ulid::new());
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        crate::mesh::pairing_registry::PairingSecretRegistry::mint(&secret, now_secs + 3600)
+            .expect("mint a pairing secret through the CLI entry point");
+        assert!(
+            crate::mesh::pairing_registry::canonical_registry_path().exists(),
+            "minting must write the canonical registry and the handshake must read it"
+        );
+
+        let resp = post_handshake(&app, Some(secret.clone())).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "the join handshake must redeem the minted secret"
+        );
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["accepted"], true);
+
+        // Single use: the consumer persisted the removal to the same file.
+        let resp = post_handshake(&app, Some(secret)).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// The handshake `xavier mesh join` sends, built by `MeshTransport`.
+    async fn post_handshake(
+        app: &Router,
+        pairing_secret: Option<String>,
+    ) -> axum::response::Response {
+        let identity = crate::mesh::node::NodeIdentity::generate();
+        let nonce = format!("nonce-{}", Ulid::new());
+        let handshake = crate::mesh::protocol::MeshHandshake {
+            node_id: identity.node_id.clone(),
+            public_key_hex: crate::crypto::hex_encode(&identity.public_key),
+            xavier_version: env!("CARGO_PKG_VERSION").to_string(),
+            capabilities: vec!["sync-v1".to_string()],
+            timestamp: jiff::Timestamp::now().as_second(),
+            signature_hex: crate::crypto::hex_encode(identity.sign(nonce.as_bytes())),
+            nonce,
+            pairing_secret,
+        };
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/mesh/handshake")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_string(&handshake).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
     }
 
     #[tokio::test]

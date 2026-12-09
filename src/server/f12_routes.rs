@@ -96,7 +96,9 @@ const PRIVATE_MESH_REGISTRY: &str = "private mesh registry";
 const PAIRING_SECRETS: &str = "pairing secret registry";
 
 /// A registry-backed route could not read its state. A handler answers it as
-/// 503 with a JSON body; it never panics and never falls back to another path.
+/// 503 with a JSON body; it never panics. The only fallback in this module is
+/// the documented legacy pairing-secret file (`mesh::pairing_registry`), so a
+/// missing or corrupt registry never silently answers from another path.
 #[derive(Debug, Clone)]
 pub struct RegistryUnavailable {
     registry: &'static str,
@@ -275,6 +277,25 @@ impl F12State {
         }
     }
 
+    /// State exactly as `xavier serve` mounts it.
+    ///
+    /// The registry root is
+    /// [`crate::mesh::pairing_registry::f12_data_dir`] — the helper the CLI
+    /// `mesh pairing-code` command and the HTTP mint endpoint write through — so
+    /// the daemon always reads the pairing registry a mint wrote (#4237).
+    /// [`for_server`](Self::for_server) stays the generic constructor for a
+    /// caller that owns its data dir (tests, embedders).
+    pub fn for_serve(
+        identity: Option<Arc<NodeIdentity>>,
+        store: Arc<dyn crate::memory::store::MemoryStore>,
+    ) -> Self {
+        Self::for_server(
+            crate::mesh::pairing_registry::f12_data_dir(),
+            identity,
+            store,
+        )
+    }
+
     /// Waits until the receiver has started (or failed) and returns its status.
     pub async fn private_sync_receiver(&self) -> ReceiverStatus {
         let mut rx = self.receiver.clone();
@@ -401,12 +422,13 @@ impl F12State {
         }
     }
 
-    /// Reads the canonical `<data_dir>/mesh/pairing-secrets.json` once per
+    /// Reads the canonical `<data_dir>/mesh/pairing-secrets.json` for the current
     /// request: secrets are minted and consumed at runtime, so the registry is
-    /// not cached. The path comes from the same helper minting uses (#4237), so
-    /// a minted secret is always redeemable here; a legacy config-dir file is
-    /// still read once by `load_at_registry_path`. A failing read is cached by
-    /// file stamp and never retried against the same file.
+    /// not cached in memory. The path comes from the same helper minting uses
+    /// (#4237), so a minted secret is always redeemable here; while the canonical
+    /// file is absent the loader also consults the legacy config-dir file once
+    /// per load (see `pairing_registry::load_with_legacy`). A failing load is
+    /// cached by file stamp, so a broken file is not re-read on every request.
     fn pairing_secrets(&self) -> Result<PairingSecretRegistry, RegistryUnavailable> {
         let path = registry_path_in(&self.data_dir);
         let mut reg = self.registry.lock();
@@ -1746,8 +1768,9 @@ pub async fn join_network(
         }
     }
 
-    // One read of <data_dir>/mesh/pairing-secrets.json per request: secrets are
-    // minted and consumed at runtime, so the registry is not cached in memory.
+    // Read on this request: a load failure is cached by file stamp inside
+    // `pairing_secrets`, and a successful read is never cached because secrets
+    // are minted and consumed at runtime.
     let mut pairing_reg = registry!(state.pairing_secrets());
 
     let now_secs = std::time::SystemTime::now()
@@ -3211,14 +3234,29 @@ mod tests {
     }
 
     /// #4237, shipped wiring: minting through the CLI/HTTP entry point resolves
-    /// the same directory `xavier serve` hands to `F12State`
-    /// (`<memory.workspace_dir>/data`), so the join route redeems the secret.
+    /// the same directory `xavier serve` hands to `F12State`, so the join route
+    /// redeems the secret.
+    ///
+    /// The state comes from `F12State::for_serve` — the constructor the
+    /// served app mounts — not from a data dir this test picks, so a served path
+    /// that drifts from the minting helper turns this red.
     #[tokio::test]
     async fn cli_minted_secret_joins_through_the_served_wiring() {
-        // Exactly what `xavier serve` builds: F12State over the settings data dir.
-        let served_data_dir = crate::mesh::pairing_registry::f12_data_dir();
-        let state = F12State::new(served_data_dir.clone());
-        let app = router(state.clone());
+        let store: Arc<dyn crate::memory::store::MemoryStore> =
+            Arc::new(crate::memory::store::InMemoryMemoryStore::default());
+        let served = F12State::for_serve(None, store);
+        let app = router(served.clone());
+
+        assert_eq!(
+            served.data_dir,
+            crate::mesh::pairing_registry::f12_data_dir(),
+            "the served F12 state must read the data dir the minting helper writes"
+        );
+        assert_eq!(
+            crate::mesh::pairing_registry::registry_path_in(&served.data_dir),
+            crate::mesh::pairing_registry::canonical_registry_path(),
+            "the served registry file and the minting registry file must be one path"
+        );
 
         let resp = post_json(
             &app,
@@ -3236,12 +3274,6 @@ mod tests {
         // The entry point `xavier mesh pairing-code` and the HTTP mint endpoint use.
         PairingSecretRegistry::mint(&secret, now_secs + 3600)
             .expect("mint through the CLI entry point");
-
-        assert_eq!(
-            crate::mesh::pairing_registry::registry_path_in(&state.data_dir),
-            crate::mesh::pairing_registry::registry_path_in(&served_data_dir),
-            "minting and the served join route must resolve one registry file"
-        );
 
         let resp = post_json(
             &app,

@@ -390,18 +390,33 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
             }
         }
         MeshCommand::PairingCode { endpoint } => {
-            let identity = NodeIdentity::load_or_create()?;
             let endpoint = endpoint.unwrap_or_else(|| "http://localhost:8006".to_string());
-            let (code, secret) = xavier::mesh::pairing::generate_pairing_code(
-                identity.node_id.clone(),
-                endpoint,
-                xavier::crypto::hex_encode(&identity.public_key),
-            );
+            let port = settings.server.port;
+            let daemon_url = format!("http://127.0.0.1:{}", port);
 
-            // Register the secret locally (canonical data-dir registry: the one
-            // the join route reads, #4237).
-            let expires_at = xavier::mesh::pairing::decode_pairing_code(&code)?.expires_at;
-            PairingSecretRegistry::mint(&secret, expires_at)?;
+            let mint = mint_pairing_code(&daemon_url, &endpoint).await?;
+            let (code, secret) = match &mint {
+                PairingCodeMint::Daemon { code, secret } => (code.clone(), secret.clone()),
+                PairingCodeMint::LocalFallback {
+                    code,
+                    secret,
+                    registry,
+                    reason,
+                } => {
+                    eprintln!(
+                        "⚠️  No local daemon answered at {daemon_url} ({reason}); minted the pairing \
+                         secret in the local registry instead."
+                    );
+                    eprintln!("    Registry written: {}", registry.display());
+                    eprintln!(
+                        "    The node that redeems this code must read that file. A packaged/systemd \
+                         node takes its data dir from the unit's XAVIER_DATA_DIR (usually in \
+                         /etc/xavier/xavier.env, which this CLI does not read): run the daemon and \
+                         retry so it mints into the registry it reads."
+                    );
+                    (code.clone(), secret.clone())
+                }
+            };
 
             println!("✨ Xavier Mesh Pairing Code generated (valid for 1 hour):");
             println!("\n  {}\n", code);
@@ -469,6 +484,112 @@ pub async fn handle_mesh_command(cmd: MeshCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// How `xavier mesh pairing-code` obtained the code it printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PairingCodeMint {
+    /// The local daemon minted it, so the secret is in the registry that daemon
+    /// serves the join route from.
+    Daemon { code: String, secret: String },
+    /// No daemon answered; the CLI minted into its own view of the canonical
+    /// registry and reports where that landed.
+    LocalFallback {
+        code: String,
+        secret: String,
+        registry: std::path::PathBuf,
+        reason: String,
+    },
+}
+
+/// Mints a pairing code through the local daemon when it answers (#4237).
+///
+/// The daemon is the only process that knows the data dir it serves the join
+/// route from: a packaged install keeps it in the unit's `XAVIER_DATA_DIR` /
+/// `XAVIER_WORKSPACE_DIR`, which a plain CLI invocation does not read. Minting
+/// locally in that case writes a registry the daemon never opens, and the join
+/// answers 401 with a code that looks valid. So the CLI asks the daemon first
+/// and only mints locally when nothing answers on the port.
+///
+/// A daemon that *answers* is authoritative: a refusal (a 403 license gate, a
+/// 401 token mismatch, a 500 write failure) is returned as an error instead of
+/// being papered over with a locally minted, unredeemable code.
+async fn mint_pairing_code(base_url: &str, endpoint: &str) -> Result<PairingCodeMint> {
+    let url = format!(
+        "{}/v1/mesh/peers/generate-code",
+        base_url.trim_end_matches('/')
+    );
+    let mut request = crate::cli::commands::enums::CLI_HTTP_CLIENT
+        .post(&url)
+        .json(&serde_json::json!({ "endpoint": endpoint }));
+    if let Ok(token) = resolve_http_token() {
+        if !token.trim().is_empty() {
+            request = request.header("X-Xavier-Token", token);
+        }
+    }
+
+    let response = match request.send().await {
+        Ok(response) => response,
+        // No HTTP response at all: the daemon is not running here.
+        Err(error) => return mint_pairing_code_locally(endpoint, error.to_string()),
+    };
+
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        let detail = detail.trim();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            bail!(
+                "❌ The local daemon at {base_url} refused to mint a pairing code (HTTP 403): {detail}\n\
+                 The daemon's Xavier Mesh License decides this, not the CLI's. Accept it on the \
+                 daemon (`xavier license accept`) or run this command as the user that owns its \
+                 config."
+            );
+        }
+        bail!(
+            "❌ The local daemon at {base_url} could not mint a pairing code (HTTP {status}): {detail}"
+        );
+    }
+
+    let body: serde_json::Value = response.json().await.context(
+        "The local daemon answered the pairing-code request with a body that is not JSON",
+    )?;
+    let code = body
+        .get("code")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let secret = body
+        .get("secret")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if code.is_empty() || secret.is_empty() {
+        bail!("❌ The local daemon answered the pairing-code request without a code and secret");
+    }
+
+    Ok(PairingCodeMint::Daemon { code, secret })
+}
+
+/// Mints into this process's canonical registry, for the no-daemon case.
+fn mint_pairing_code_locally(endpoint: &str, reason: String) -> Result<PairingCodeMint> {
+    let identity = NodeIdentity::load_or_create()?;
+    let (code, secret) = xavier::mesh::pairing::generate_pairing_code(
+        identity.node_id.clone(),
+        endpoint.to_string(),
+        xavier::crypto::hex_encode(&identity.public_key),
+    );
+
+    // Canonical data-dir registry: the file the join route reads (#4237).
+    let expires_at = xavier::mesh::pairing::decode_pairing_code(&code)?.expires_at;
+    PairingSecretRegistry::mint(&secret, expires_at)?;
+
+    Ok(PairingCodeMint::LocalFallback {
+        code,
+        secret,
+        registry: xavier::mesh::pairing_registry::canonical_registry_path(),
+        reason,
+    })
 }
 
 /// Fails unless the local node key is the owner of `wallet_id`.
@@ -549,6 +670,187 @@ mod tests {
         // a challenge issued for another wallet is refused before signing
         let challenge = challenge_for(&other_wallet);
         assert!(private_sync_body(&key, &own_wallet, "node-b", &challenge).is_err());
+    }
+
+    /// Spawns a stub daemon on an ephemeral loopback port and returns its base
+    /// URL, so a test can drive the CLI path without a full `xavier serve`.
+    async fn stub_daemon(answer: StubAnswer) -> String {
+        use axum::{response::IntoResponse, routing::post};
+
+        let app = axum::Router::new().route(
+            "/v1/mesh/peers/generate-code",
+            post(move || {
+                let answer = answer.clone();
+                async move {
+                    match answer {
+                        StubAnswer::Minted { code, secret } => {
+                            axum::Json(serde_json::json!({ "code": code, "secret": secret }))
+                                .into_response()
+                        }
+                        StubAnswer::Refused { status, body } => (status, body).into_response(),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub daemon");
+        let addr = listener.local_addr().expect("stub daemon addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[derive(Clone)]
+    enum StubAnswer {
+        Minted {
+            code: String,
+            secret: String,
+        },
+        Refused {
+            status: axum::http::StatusCode,
+            body: String,
+        },
+    }
+
+    /// The CLI against the real `POST /v1/mesh/peers/generate-code` handler: the
+    /// response contract (`code` + `secret`) and the mint land in the registry
+    /// the join loader reads.
+    #[tokio::test]
+    async fn pairing_code_from_the_real_daemon_handler_is_redeemable() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempdir().expect("tempdir");
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        let mut settings = xavier::settings::XavierSettings::default();
+        settings.license.mesh_accepted = true;
+        let config_path = tmp.path().join("xavier.config.json");
+        std::fs::write(&config_path, serde_json::to_string(&settings).unwrap()).unwrap();
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        use axum::routing::post;
+        let app = axum::Router::new().route(
+            "/v1/mesh/peers/generate-code",
+            post(crate::cli::handlers::mesh::generate_pairing_code_handler),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind handler");
+        let addr = listener.local_addr().expect("handler addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let minted = mint_pairing_code(&format!("http://{addr}"), "http://localhost:8006")
+            .await
+            .expect("the daemon mints");
+        let PairingCodeMint::Daemon { code, secret } = minted else {
+            panic!("the daemon answered, so the CLI must not mint locally");
+        };
+        assert_eq!(
+            xavier::mesh::pairing::decode_pairing_code(&code)
+                .expect("the minted code decodes")
+                .secret,
+            secret
+        );
+        let mut join_registry = PairingSecretRegistry::load().unwrap();
+        assert!(
+            join_registry.verify_and_remove(&secret).unwrap(),
+            "the daemon-minted secret must be redeemable by the join loader"
+        );
+    }
+
+    /// #4237 review H1: `mesh pairing-code` mints *through the daemon*, so the
+    /// secret lands in the registry that daemon serves the join route from. A
+    /// CLI that mints locally and only pretends to have a code fails here.
+    #[tokio::test]
+    async fn pairing_code_is_minted_by_the_daemon_when_it_answers() {
+        let stub_code = "stub-code-4237";
+        let stub_secret = "stub-secret-4237";
+        let base_url = stub_daemon(StubAnswer::Minted {
+            code: stub_code.to_string(),
+            secret: stub_secret.to_string(),
+        })
+        .await;
+
+        let minted = mint_pairing_code(&base_url, "http://localhost:8006")
+            .await
+            .expect("daemon mint");
+
+        assert_eq!(
+            minted,
+            PairingCodeMint::Daemon {
+                code: stub_code.to_string(),
+                secret: stub_secret.to_string(),
+            },
+            "the daemon is authoritative: the CLI must return the code it minted"
+        );
+    }
+
+    /// A daemon that answers but refuses (the mesh license gate) must surface as
+    /// an error, not be papered over with a locally minted dead code.
+    #[tokio::test]
+    async fn pairing_code_surfaces_a_daemon_refusal() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let base_url = stub_daemon(StubAnswer::Refused {
+            status: axum::http::StatusCode::FORBIDDEN,
+            body: "mesh license not accepted".to_string(),
+        })
+        .await;
+
+        let error = mint_pairing_code(&base_url, "http://localhost:8006")
+            .await
+            .expect_err("a 403 from the daemon must not mint anything");
+
+        let message = error.to_string();
+        assert!(
+            message.contains("403") && message.contains("mesh license not accepted"),
+            "the refusal must be reported with the daemon's reason: {message}"
+        );
+    }
+
+    /// Without a daemon the CLI still mints, and it says which registry it wrote
+    /// so an operator can point the join side at the same file.
+    #[tokio::test]
+    async fn pairing_code_falls_back_to_the_local_registry_when_the_daemon_is_unreachable() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempdir().expect("tempdir");
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+
+        // Nothing listens on port 1: connection refused, the no-daemon case.
+        let minted = mint_pairing_code("http://127.0.0.1:1", "http://localhost:8006")
+            .await
+            .expect("local mint");
+
+        let PairingCodeMint::LocalFallback {
+            code,
+            secret,
+            registry,
+            ..
+        } = minted
+        else {
+            panic!("an unreachable daemon must fall back to the local registry");
+        };
+        assert_eq!(
+            registry,
+            xavier::mesh::pairing_registry::canonical_registry_path()
+        );
+        assert!(
+            registry.exists(),
+            "the fallback must write {}",
+            registry.display()
+        );
+        assert_eq!(
+            xavier::mesh::pairing::decode_pairing_code(&code)
+                .unwrap()
+                .secret,
+            secret
+        );
+        let mut join_registry = PairingSecretRegistry::load().unwrap();
+        assert!(
+            join_registry.verify_and_remove(&secret).unwrap(),
+            "the locally minted secret must be redeemable through the join loader"
+        );
     }
 
     #[tokio::test]
