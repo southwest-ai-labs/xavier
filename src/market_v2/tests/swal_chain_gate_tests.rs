@@ -469,7 +469,7 @@ async fn node_timeout_fails_closed_with_503() {
     assert!(body.get("wrapped_key_hex").is_none());
     assert!(
         started.elapsed() < Duration::from_secs(5),
-        "the timeout branch took {:?}; the gate did not bound the node call",
+        "the node-timeout path took {:?}; expected the verifier's read timeout to fire quickly",
         started.elapsed()
     );
 }
@@ -834,18 +834,124 @@ async fn revoke_during_the_node_round_trip_withholds_the_key() {
     let _ = requests.join();
 }
 
-// T2: the former `expiry_during_the_node_round_trip_withholds_the_key` test was
-// removed. Expiry does not need the post-await store re-read: the pre-await
-// snapshot already carries `expires_at_ms`, so sanitizing it with a fresh
-// `now_ms()` withholds the key even when the re-read is deleted. Only a
-// concurrent *revoke* mutates a field the snapshot does not have
-// (`revoked_at_ms`), which is what makes the revocation tests below the
-// mutation-sensitive ones. The expiry test also slept until a 2 s deadline plus
-// a 200 ms margin, so it was flaky under load and could fail without any
-// regression. Verified by deleting the re-read from `get_grant_handler`: the
-// expiry test still passed (1 passed, 2.21 s) while
-// `revoke_during_the_node_round_trip_withholds_the_key` failed (missing
-// `revoked_at_ms`).
+// T2/M-1: expiry needs no post-await store re-read, because the pre-await
+// snapshot already carries `expires_at_ms`; what it *does* need is the fresh
+// `now_ms()` used by `sanitized_if_inactive` after the await. These two tests
+// pin that clock: with the pre-await `now` reused, a grant that expires while
+// the node is parked would be returned with its key. The revocation tests below
+// pin the re-read itself (`revoked_at_ms` is absent from the snapshot).
+//
+// Margins are deliberately wide: the handler gets 5 s to reach the node, then
+// the node is parked until expiry plus 500 ms, and the verifier timeout is
+// raised to 10 s so the parked response is not cut off. The `recv_timeout`
+// turns a missed node call into an explicit failure instead of a hung test,
+// which is what made the old version flaky under load.
+
+#[tokio::test]
+async fn expiry_during_the_node_round_trip_uses_a_fresh_clock() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    // The node is parked past the expiry; a 10 s verifier timeout keeps its
+    // read from being cut off before the response is released.
+    std::env::set_var(swal_chain_gate::TIMEOUT_ENV, "10000");
+    let buyer = buyer();
+    let expires_at = now_ms() + 5_000;
+    let (_, grant_id) = create_grant_with_node(&buyer, expires_at).await;
+
+    let CoordinatedNode {
+        url,
+        reached,
+        release,
+        requests,
+    } = CoordinatedNode::spawn(granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX));
+    set_gate(Some(&url));
+    let gated: axum::Router = mount(Router::new());
+
+    let uri = format!("/v2/marketplace/grants/{grant_id}");
+    let request = signed_request(&buyer.signer, Method::GET, &uri, None);
+    let reader = gated.clone();
+    let fetch = tokio::spawn(async move { send(&reader, request).await });
+
+    // Reaching the node proves the handler read the grant while it was active.
+    tokio::task::spawn_blocking(move || {
+        reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("handler did not query the node: the grant expired before the first read")
+    })
+    .await
+    .expect("join reach signal");
+
+    // Park until the grant expires, with 500 ms of slack.
+    let wait = (expires_at - now_ms()).max(0) as u64 + 500;
+    tokio::time::sleep(Duration::from_millis(wait)).await;
+    assert!(
+        now_ms() > expires_at,
+        "the parked node did not outlive the grant"
+    );
+
+    release.send(()).expect("release the node");
+    let (status, fetched) = fetch.await.expect("fetch task");
+    assert_eq!(status, StatusCode::OK, "fetch: {fetched}");
+    assert_eq!(
+        fetched["wrapped_key_hex"], "",
+        "the post-await sanitization reused the pre-await clock"
+    );
+    assert_eq!(fetched["ephemeral_pubkey_hex"], "");
+    assert_eq!(fetched["nonce_hex"], "");
+    let _ = requests.join();
+}
+
+#[tokio::test]
+async fn expiry_during_the_list_round_trip_uses_a_fresh_clock() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    // Same 10 s verifier timeout as the single-read test.
+    std::env::set_var(swal_chain_gate::TIMEOUT_ENV, "10000");
+    let buyer = buyer();
+    let expires_at = now_ms() + 5_000;
+    let (_, _grant_id) = create_grant_with_node(&buyer, expires_at).await;
+
+    let CoordinatedNode {
+        url,
+        reached,
+        release,
+        requests,
+    } = CoordinatedNode::spawn(granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX));
+    set_gate(Some(&url));
+    let gated: axum::Router = mount(Router::new());
+
+    let uri = format!("/v2/marketplace/grants?buyer_id={}", buyer.wrap_pubkey_hex);
+    let request = signed_request(&buyer.signer, Method::GET, &uri, None);
+    let reader = gated.clone();
+    let listed = tokio::spawn(async move { send(&reader, request).await });
+
+    tokio::task::spawn_blocking(move || {
+        reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("handler did not query the node: the grant expired before the first read")
+    })
+    .await
+    .expect("join reach signal");
+
+    // Park until the grant expires, with 500 ms of slack.
+    let wait = (expires_at - now_ms()).max(0) as u64 + 500;
+    tokio::time::sleep(Duration::from_millis(wait)).await;
+    assert!(
+        now_ms() > expires_at,
+        "the parked node did not outlive the grant"
+    );
+
+    release.send(()).expect("release the node");
+    let (status, body) = listed.await.expect("list task");
+    assert_eq!(status, StatusCode::OK, "list: {body}");
+    let grants = body.as_array().expect("array");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(
+        grants[0]["wrapped_key_hex"], "",
+        "the list reused the pre-await clock"
+    );
+    assert_eq!(grants[0]["ephemeral_pubkey_hex"], "");
+    assert_eq!(grants[0]["nonce_hex"], "");
+    let _ = requests.join();
+}
 
 #[tokio::test]
 async fn revoke_during_the_list_round_trip_withholds_the_key() {

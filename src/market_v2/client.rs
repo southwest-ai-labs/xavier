@@ -184,10 +184,11 @@ pub fn pilot_dataset_id(content_hash_hex: &str, creator_account_hex: &str) -> St
 /// read from the on-chain receipt (see
 /// [`verify_and_open_pack_against_receipt`]); passing the listing's
 /// `on_chain_content_hash` re-anchors the check to the market server, which the
-/// gate cannot protect against (ADR-054, M2). This function stays public for
-/// callers that already hold a trusted hash and for compatibility; new code
-/// with a `swal-node` at hand should use the receipt variant.
-pub fn verify_and_open_pack(
+/// gate cannot protect against (ADR-054, M2). This function is
+/// `pub(crate)` on purpose: no caller outside the crate can silently anchor to
+/// the listing, and the tests keep it to exercise the gap explicitly. New code
+/// must use the receipt variant.
+pub(crate) fn verify_and_open_pack(
     downloaded: &[u8],
     meta_utf8: &str,
     expected_content_hash_hex: &str,
@@ -209,7 +210,7 @@ pub fn verify_and_open_pack(
 /// the buyer's independent source of truth: a compromised market node can serve
 /// a listing and a pack that agree with each other but are not the chain's
 /// `(dataset_id, content_hash)` pair. That pair passes
-/// [`verify_and_open_pack`]; it does not pass this check. A mismatch is returned
+/// `verify_and_open_pack`; it does not pass this check. A mismatch is returned
 /// before any entry is handed out.
 pub fn verify_and_open_pack_against_receipt(
     downloaded: &[u8],
