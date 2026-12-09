@@ -11,8 +11,11 @@
 #     tests are grouped in tests/suite_NN.rs; scripts/xavier-test-target.sh resolves an
 #     old target name to its suite, and a change to a suite file runs that whole suite;
 #   - a warning for changed Rust modules with no #[test] at all (add real tests).
-# A change to Cargo.toml / Cargo.lock only runs `cargo check`. Docs, panel-ui,
-# workflows and other non-Rust files run nothing.
+# The root Cargo.toml / Cargo.lock only run `cargo check`. A change under a workspace
+# member outside the root package (code-graph/, crates/<member>/, code-graph/parsers/*)
+# runs that member's `cargo test -p <name>`; the package name is read from the member's
+# Cargo.toml and an unresolvable name fails closed. Docs, panel-ui, workflows and other
+# non-Rust files run nothing.
 #
 # Usage:
 #   scripts/affected-tests.sh                      # files staged in git (pre-commit)
@@ -48,6 +51,72 @@ fi
 # shellcheck source=xavier-test-target.sh
 source "$ROOT/scripts/xavier-test-target.sh"
 
+# Workspace members outside the root package. The member list is read from the root
+# Cargo.toml (so a new member is never silently skipped); each member's package name
+# is read from its own Cargo.toml and a missing name is a hard failure, not a skip.
+_workspace_member_dirs() {
+    awk -v q="\"'" '
+        /^\[workspace\][[:space:]]*$/ { in_ws = 1; next }
+        /^\[/ { in_ws = 0; in_members = 0 }
+        in_ws && /^members[[:space:]]*=/ { in_members = 1 }
+        in_members {
+            line = $0
+            sub(/#.*/, "", line)
+            closing = (line ~ /\]/)
+            while (match(line, "[" q "][^" q "]+[" q "]")) {
+                print substr(line, RSTART + 1, RLENGTH - 2)
+                line = substr(line, RSTART + RLENGTH)
+            }
+            if (closing) in_members = 0
+        }
+    ' Cargo.toml
+}
+
+MEMBER_DIRS=()
+while IFS= read -r _member_dir; do
+    [ -n "$_member_dir" ] && MEMBER_DIRS+=("$_member_dir")
+done < <(_workspace_member_dirs)
+
+_member_pkg_name() {
+    local dir="$1" name
+    if [ ! -f "$dir/Cargo.toml" ]; then
+        echo "❌ affected-tests: workspace member '$dir' has no Cargo.toml; cannot resolve its package" >&2
+        return 1
+    fi
+    name="$(awk -v q="\"'" '
+        /^[[:space:]]*name[[:space:]]*=/ {
+            line = $0
+            sub(/^[^=]*=[[:space:]]*/, "", line)
+            if (match(line, "[" q "][^" q "]*[" q "]")) {
+                print substr(line, RSTART + 1, RLENGTH - 2)
+                exit
+            }
+        }
+    ' "$dir/Cargo.toml")"
+    if [ -z "$name" ]; then
+        echo "❌ affected-tests: cannot resolve package name from $dir/Cargo.toml; refusing to skip its tests" >&2
+        return 1
+    fi
+    printf '%s\n' "$name"
+}
+
+# Prints the package name for a changed path under a member, or nothing when the path
+# is not inside a member. Longest prefix wins so code-graph/parsers/parser-rust maps to
+# parser-rust, not code-graph. Returns non-zero when the member exists but is broken.
+_member_pkg_for_path() {
+    local f="$1" dir best="" pkg
+    for dir in "${MEMBER_DIRS[@]}"; do
+        if [ "$f" = "$dir" ] || [ "${f#"$dir"/}" != "$f" ]; then
+            if [ "${#dir}" -gt "${#best}" ]; then
+                best="$dir"
+            fi
+        fi
+    done
+    [ -n "$best" ] || return 0
+    pkg="$(_member_pkg_name "$best")" || return 1
+    printf '%s\n' "$pkg"
+}
+
 MODE="staged"; BASE=""; DRY=0; CLIPPY=1; QUICK=0; NO_INTEGRATION=0; FILES=()
 [ "${WI_BATCH_VALIDATE:-0}" = "1" ] && QUICK=1
 
@@ -69,7 +138,7 @@ case "$MODE" in
 esac
 [ "${#FILES[@]}" -eq 0 ] && { echo "affected-tests: no changed files"; exit 0; }
 
-declare -A LIB_FILTERS=() TEST_TARGETS=(); RS_CHANGED=()
+declare -A LIB_FILTERS=() TEST_TARGETS=() AFFECTED_PKGS=(); RS_CHANGED=()
 CHECK_ONLY=0
 
 add_targets_for_module() {
@@ -82,7 +151,7 @@ add_targets_for_module() {
 
 for f in "${FILES[@]}"; do
     case "$f" in
-        Cargo.toml|Cargo.lock|*/Cargo.toml) CHECK_ONLY=1 ;;
+        Cargo.toml|Cargo.lock) CHECK_ONLY=1 ;;
         tests/*.rs)
             # A file inside a directory module (tests/<dir>/mod.rs) belongs to <dir>.
             sub="${f#tests/}"; top="${sub%%/*}"
@@ -103,9 +172,24 @@ for f in "${FILES[@]}"; do
             add_targets_for_module "$mod"
             RS_CHANGED+=("$f")
             ;;
-        *) : ;;   # docs, panel-ui, workflows, scripts: nothing to run
+        *)
+            # Rust code or the manifest of a workspace member outside the root package.
+            case "$f" in
+                *.rs|*/Cargo.toml)
+                    if ! pkg="$(_member_pkg_for_path "$f")"; then
+                        exit 2
+                    fi
+                    [ -n "$pkg" ] && AFFECTED_PKGS["$pkg"]=1
+                    ;;
+            esac
+            ;;   # docs, panel-ui, workflows, scripts: nothing to run
     esac
 done
+
+SORTED_PKGS=()
+if [ "${#AFFECTED_PKGS[@]}" -gt 0 ]; then
+    mapfile -t SORTED_PKGS < <(printf '%s\n' "${!AFFECTED_PKGS[@]}" | sort)
+fi
 
 # Concurrency & slot configuration
 is_gamemode_active() {
@@ -232,7 +316,7 @@ DEFER_MARK="${SWAL_DEFER_MARK:-/tmp/game-paused.since}"
 WT_DEFER="$(git rev-parse --git-dir 2>/dev/null)/swal-defer-ci"
 [ -s "$DEFER_MARK" ] || { [ -s "$WT_DEFER" ] && DEFER_MARK="$WT_DEFER"; }
 if [ "$DRY" -eq 0 ] && [ "${SWAL_FORCE_LOCAL:-0}" != 1 ] && [ -s "$DEFER_MARK" ] \
-    && { [ "${#RS_CHANGED[@]}" -gt 0 ] || [ "$CHECK_ONLY" -eq 1 ]; }; then
+    && { [ "${#RS_CHANGED[@]}" -gt 0 ] || [ "$CHECK_ONLY" -eq 1 ] || [ "${#SORTED_PKGS[@]}" -gt 0 ]; }; then
     echo "⏸  affected-tests: host in foreground-priority mode ($DEFER_MARK); cargo checks NOT run locally, deferred to CI (SWAL_FORCE_LOCAL=1 to run them)"
     exit 0
 fi
@@ -278,6 +362,13 @@ if [ "$QUICK" -eq 1 ]; then
     if [ "${#RS_CHANGED[@]}" -eq 0 ] && [ "$CHECK_ONLY" -eq 1 ]; then
         echo "affected-tests: manifest changed → cargo check only"
         run_build check -p xavier --features ci-safe --all-targets || RC=1
+    fi
+    # A member-only change must still compile before the pre-commit hook goes green.
+    if [ "${#SORTED_PKGS[@]}" -gt 0 ]; then
+        echo "affected-tests: workspace member changed → cargo check ${SORTED_PKGS[*]}"
+        PKG_CHECK_ARGS=()
+        for pkg in "${SORTED_PKGS[@]}"; do PKG_CHECK_ARGS+=("-p" "$pkg"); done
+        run_build check "${PKG_CHECK_ARGS[@]}" --all-targets || RC=1
     fi
     exit "$RC"
 fi
@@ -437,6 +528,22 @@ if [ "$HAS_TESTS" -eq 1 ]; then
     fi
 fi
 
+# 2b. Tests for workspace members outside the root package: a change under a member
+# path runs that crate's whole test suite (`cargo test -p <name>`), so a broken
+# code-graph, xavier-crypto or parser crate can no longer pass behind a green hook.
+if [ "${#SORTED_PKGS[@]}" -gt 0 ]; then
+    echo "affected-tests: workspace member changed → cargo test -p ${SORTED_PKGS[*]}"
+    PKG_BUILD_ARGS=()
+    for pkg in "${SORTED_PKGS[@]}"; do PKG_BUILD_ARGS+=("-p" "$pkg"); done
+    if run_build test --no-run "${PKG_BUILD_ARGS[@]}"; then
+        for pkg in "${SORTED_PKGS[@]}"; do
+            run_test_unlocked cargo test -p "$pkg" -- --test-threads=1 || RC=1
+        done
+    else
+        RC=1
+    fi
+fi
+
 # 3. Changed production modules with no tests at all: say so (add real tests).
 for f in "${RS_CHANGED[@]}"; do
     case "$f" in src/*.rs)
@@ -449,7 +556,4 @@ for f in "${RS_CHANGED[@]}"; do
     esac
 done
 
-if [ "${#LIB_FILTERS[@]}" -eq 0 ] && [ "${#TEST_TARGETS[@]}" -eq 0 ] && [ "$CHECK_ONLY" -eq 0 ]; then
-    echo "affected-tests: no Rust module or test target affected"
-fi
 exit "$RC"
