@@ -1135,17 +1135,19 @@ fn build_hook_command(
             "--property=Type=exec",
             "--same-dir",
             "--expand-environment=no",
-            &format!("--unit={unit}"),
-            "--",
-            program,
-        ])
-        .args(args);
+        ]);
         if let Some(sha) = target_sha {
-            // systemd-run does not forward the client's environment to the unit,
-            // so `.env()` alone never reaches the hook there. Pass it explicitly.
+            // systemd-run does not forward the client's environment to the unit.
+            // This MUST come before the `--` separator: after it, systemd-run
+            // passes it to the program as an argument instead of setting the
+            // unit's environment (observed on 2026-12-09).
             cmd.arg(format!("--setenv=XAVIER_TARGET_SHA={sha}"));
             cmd.env("XAVIER_TARGET_SHA", sha);
         }
+        cmd.arg(format!("--unit={unit}"))
+            .arg("--")
+            .arg(program)
+            .args(args);
         cmd
     } else {
         let mut cmd = std::process::Command::new(program);
@@ -1930,11 +1932,19 @@ mod tests {
         assert!(args.iter().any(|a| a == "--property=Type=exec"));
         assert!(args.iter().any(|a| a == "--same-dir"));
         assert!(args.iter().any(|a| a == "--expand-environment=no"));
-        // systemd-run does not forward the client environment to the unit.
+        // systemd-run does not forward the client environment to the unit, and
+        // the flag is only an option while it sits before the `--` separator.
+        let setenv_at = args
+            .iter()
+            .position(|a| a == "--setenv=XAVIER_TARGET_SHA=abc123")
+            .unwrap_or_else(|| panic!("missing --setenv in {args:?}"));
+        let separator_at = args
+            .iter()
+            .position(|a| a == "--")
+            .unwrap_or_else(|| panic!("missing -- separator in {args:?}"));
         assert!(
-            args.iter()
-                .any(|a| a == "--setenv=XAVIER_TARGET_SHA=abc123"),
-            "the detached unit must receive XAVIER_TARGET_SHA via --setenv: {args:?}"
+            setenv_at < separator_at,
+            "--setenv must come before -- or it becomes a program argument: {args:?}"
         );
         assert!(args
             .windows(2)

@@ -41,7 +41,15 @@ log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 fail() { log "FATAL: $*"; exit 1; }
 
 SKIP_BUILD=0
-[ "${1:-}" = "--skip-build" ] && SKIP_BUILD=1
+# Accept both transports for the target SHA: the environment variable (direct
+# spawn, and the intended systemd-run form) and the "--setenv=..." argument that
+# older binaries pass after the `--` separator by mistake.
+for _arg in "$@"; do
+    case "$_arg" in
+        --skip-build) SKIP_BUILD=1 ;;
+        --setenv=XAVIER_TARGET_SHA=*) export XAVIER_TARGET_SHA="${_arg#--setenv=XAVIER_TARGET_SHA=}" ;;
+    esac
+done
 
 REPO_SHA="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 log "repo=$REPO head=$REPO_SHA target_dir=$TARGET_DIR stamp=$STAMP skip_build=$SKIP_BUILD"
