@@ -729,7 +729,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .merge(
             xavier::server::f12_routes::router(xavier::server::f12_routes::F12State::for_server(
-                state.workspace_dir.clone().join("data"),
+                // The mounted root follows the CLI state this router was built
+                // with: resolving ambient settings here made every test that
+                // builds the production router write into the registry a
+                // packaged daemon reads (#4237 review M3).
+                xavier::mesh::pairing_registry::f12_data_dir_for(&state.workspace_dir),
                 xavier::mesh::node::NodeIdentity::load_or_create()
                     .map(Arc::new)
                     .map_err(|e| tracing::warn!(error = %e, "private mesh sync disabled"))
@@ -3996,6 +4000,34 @@ mod ingestion_persisted_cursor_tests {
 
 #[cfg(test)]
 mod feature_route_parity_tests {
+    /// #4237 review M3: the production router must mount F12 on the CLI state's
+    /// workspace root through the guard helper. Resolving ambient settings
+    /// (`f12_data_dir()`) or joining `"data"` without the guard both make a test
+    /// or dev instance read a registry the operator's daemon owns.
+    #[test]
+    fn production_app_mounts_f12_through_the_workspace_guard() {
+        let source = include_str!("server.rs");
+        let app = source
+            .split_once("pub fn build_app(")
+            .expect("production app builder")
+            .1
+            .split_once("/// Start http server.")
+            .expect("end of production app builder")
+            .0;
+        let compact = app
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>();
+        assert!(
+            compact.contains("f12_data_dir_for(&state.workspace_dir)"),
+            "build_app must mount F12 through f12_data_dir_for(&state.workspace_dir)"
+        );
+        assert!(
+            !compact.contains("F12State::for_serve("),
+            "build_app must not resolve ambient settings for the F12 root"
+        );
+    }
+
     #[test]
     fn identity_marketplace_and_situ_routes_are_mounted_in_live_server() {
         // Restrict the check to production wiring, excluding these test literals.

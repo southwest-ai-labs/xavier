@@ -1350,6 +1350,119 @@ mod space_token_tests {
         (state, dir)
     }
 
+    /// #4237 review M3: the production router mounts F12 on the workspace root
+    /// of the CLI state it was built with, through the same empty/relative guard
+    /// as the CLI mint helper. With `state.workspace_dir` on the guard path, a
+    /// bare `state.workspace_dir.join("data")` would point the join route at a
+    /// cwd-relative file and the secret the CLI minted would not redeem.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn production_app_mounts_f12_on_the_state_workspace_root() {
+        use crate::cli::server::{build_app, AppDeps};
+        use xavier::mesh::pairing_registry::{
+            canonical_registry_path, f12_data_dir, f12_data_dir_for, PairingSecretRegistry,
+        };
+        use xavier::workspace::{WorkspaceContext, WorkspaceState};
+
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_root = tmp.path().join("data-root");
+        std::env::set_var("XAVIER_DATA_DIR", &data_root);
+        // The guard case: an empty settings workspace dir resolves the data root,
+        // so the helper and the CLI entry point agree by design.
+        std::env::set_var("XAVIER_WORKSPACE_DIR", "");
+        let mut settings = xavier::settings::XavierSettings::default();
+        settings.license.mesh_accepted = true;
+        let config_path = tmp.path().join("xavier.config.json");
+        std::fs::write(&config_path, serde_json::to_string(&settings).unwrap()).unwrap();
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+        let _token = TokenGuard::set(ROOT);
+
+        let (mut state, _tmp_state) = test_state().await;
+        // Relative is the same branch of the guard as empty; keeping it under
+        // `target/` keeps the router's other mounts out of the repo `data/`.
+        state.workspace_dir =
+            std::path::PathBuf::from(format!("target/f12-m3-{}", std::process::id()));
+
+        assert_eq!(
+            f12_data_dir_for(&state.workspace_dir),
+            f12_data_dir(),
+            "the CLI state root and the mint helper must resolve one registry"
+        );
+
+        let workspace = WorkspaceState::new_minimal(
+            state.workspace_id.clone(),
+            state.workspace_dir.clone(),
+            Arc::clone(&state.qmd_memory),
+            Arc::clone(&state.store),
+        )
+        .await;
+        let deps = AppDeps {
+            workspace_ctx: WorkspaceContext {
+                workspace_id: state.workspace_id.clone(),
+                workspace: Arc::new(workspace),
+            },
+            space_manager: None,
+            maloca_router: Router::new(),
+            event_bus_for_ws: state.event_bus.clone(),
+            no_ui: true,
+        };
+        let app = build_app(state, deps);
+
+        let created = post_json_with_token(
+            &app,
+            "/v1/f12/networks",
+            ROOT,
+            r#"{"id":"net-m3","name":"M3 Net","owner_node":"node-owner"}"#,
+        )
+        .await;
+        assert_eq!(created, StatusCode::CREATED);
+
+        // The entry point `xavier mesh pairing-code` uses when no daemon answers.
+        let secret = format!("secret-m3-{}", uuid::Uuid::new_v4());
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        PairingSecretRegistry::mint(&secret, now_secs + 3600).expect("mint");
+        assert!(
+            canonical_registry_path().exists(),
+            "the mint must land on the canonical registry"
+        );
+
+        let joined = post_json_with_token(
+            &app,
+            "/v1/f12/networks/net-m3/join",
+            ROOT,
+            &format!(r#"{{"node_id":"node-m3","pairing_secret":"{secret}"}}"#),
+        )
+        .await;
+        assert_eq!(
+            joined,
+            StatusCode::OK,
+            "the served F12 state must read the registry the CLI minted"
+        );
+    }
+
+    /// `POST` with a JSON body through the auth layer, for the production-router
+    /// tests that need one.
+    async fn post_json_with_token(app: &Router, path: &str, token: &str, body: &str) -> StatusCode {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        resp.status()
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn operational_write_permissions_production_router() {
