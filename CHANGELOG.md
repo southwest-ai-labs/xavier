@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.2.30] — 2026-12-09
+
+### Fixed
+- **The detached updater hands the target SHA to the unit, not to the script** (#4270). The 0.2.29 form emitted `--setenv=XAVIER_TARGET_SHA=<sha>` after the `--` separator, and `systemd-run` only reads `--setenv` as an option before it: after the separator the flag became a program argument, so the transient unit never got the variable and the deploy hook fell back to the checkout's `HEAD`, building `30f8707` instead of the target `3c393e9`. `build_hook_command` now emits `--setenv` before `--unit`/`--`, and the hook-args test asserts the flag's position (`setenv_at < separator_at`) instead of only its presence, so the regression cannot pass on a reordering. `scripts/deploy-local-xavier.sh` also parses the stray positional `--setenv=...` form as a fallback, so a node still running the 0.2.29 binary can fast-forward to the target without waiting for this release. The 33-test auto-update suite and `bash -n` are green.
+
 ## [0.2.29] — 2026-12-09
 
 ### Fixed
