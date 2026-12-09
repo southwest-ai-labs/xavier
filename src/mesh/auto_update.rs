@@ -397,9 +397,13 @@ impl AutoUpdateService {
             );
         }
 
-        // If a custom update hook is defined, run it safely in background (SEC-03)
-        if let Ok(hook_cmd) = std::env::var("XAVIER_UPDATE_HOOK") {
-            Self::execute_update_hook(&hook_cmd);
+        // If a custom update hook is defined, run it safely in background (SEC-03).
+        // The hook is what installs and restarts the daemon, so a hook that cannot
+        // even start means the update did not happen: fail before recording the SHA
+        // instead of leaving the node on the old binary and never retrying.
+        if let Err(err) = run_update_hook_or_fail(std::env::var("XAVIER_UPDATE_HOOK").ok()) {
+            warn!("AutoUpdateService: {err}");
+            return Err(err);
         }
 
         // Format user-friendly notification message with improvements, technical doc links, and direct commit link
@@ -835,11 +839,16 @@ impl AutoUpdateService {
             },
         )?;
 
-        if let Ok(hook_cmd) = std::env::var("XAVIER_UPDATE_HOOK") {
-            Self::execute_update_hook(&hook_cmd);
-        } else if std::env::var("XAVIER_UPDATE_EXIT_ON_SWAP")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
+        let hook = std::env::var("XAVIER_UPDATE_HOOK").ok();
+        let has_hook = hook.is_some();
+        if let Err(err) = run_update_hook_or_fail(hook) {
+            warn!("AutoUpdateService: {err}");
+            return Err(err);
+        }
+        if !has_hook
+            && std::env::var("XAVIER_UPDATE_EXIT_ON_SWAP")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false)
         {
             info!(
                 "AutoUpdateService: Triggering controlled exit for systemd restart into new slot"
@@ -954,6 +963,135 @@ pub fn tokenize_command(cmd: &str) -> Result<Vec<String>, String> {
     }
 
     Ok(tokens)
+}
+
+/// True when the program can actually be executed: an absolute or relative path
+/// must exist, a bare name is looked up in PATH. `systemd-run` accepts a unit even
+/// when its program does not exist, so this check is what keeps the fail-closed
+/// guarantee when the hook is detached.
+fn program_resolves(program: &str) -> bool {
+    if program.contains('/') {
+        return std::fs::metadata(program)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
+    }
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                std::fs::metadata(dir.join(program))
+                    .map(|m| m.is_file())
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Like [`execute_update_hook`], but detaches the hook from this process's cgroup
+/// when a user systemd bus is available, and refuses a program that cannot run.
+fn execute_update_hook_detached(hook_cmd: &str) -> Option<u32> {
+    let tokens = match validate_and_tokenize_hook(hook_cmd) {
+        Ok(tokens) => tokens,
+        Err(err) => {
+            warn!("XAVIER_UPDATE_HOOK rejected: {err}: hook_cmd='{hook_cmd}'");
+            return None;
+        }
+    };
+    let program = tokens[0].clone();
+    let args = tokens[1..].to_vec();
+    if !program_resolves(&program) {
+        warn!("XAVIER_UPDATE_HOOK program cannot be executed: '{program}'");
+        return None;
+    }
+    let detached = systemd_run_available();
+    let unit = format!(
+        "xavier-update-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    info!(
+        "Executing custom update hook: program='{}', arg_count={}, detached={detached}",
+        program,
+        args.len()
+    );
+    match build_hook_command(detached, &unit, &program, &args).spawn() {
+        Ok(child) => {
+            info!(
+                "Update hook spawned successfully: program='{}', child_pid={}",
+                program,
+                child.id()
+            );
+            Some(child.id())
+        }
+        Err(err) => {
+            warn!("Failed to spawn custom update hook '{program}': {err}");
+            None
+        }
+    }
+}
+
+/// Runs the configured update hook and fails when it cannot even be spawned.
+///
+/// The hook is the step that installs and restarts the daemon. Reporting the
+/// update as applied when it never started left the node on the old binary while
+/// the last-known SHA advanced, so it never retried (seen on 2026-12-09: the hook
+/// was not executable and every cycle still logged "Silent update applied").
+fn run_update_hook_or_fail(hook_cmd: Option<String>) -> anyhow::Result<()> {
+    let Some(cmd) = hook_cmd else {
+        return Ok(());
+    };
+    match execute_update_hook_detached(&cmd) {
+        Some(_pid) => Ok(()),
+        None => Err(anyhow::anyhow!(
+            "update hook could not be started ({cmd}); the update was not applied"
+        )),
+    }
+}
+
+/// True when the hook can be launched as its own transient systemd unit.
+fn systemd_run_available() -> bool {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        return false;
+    }
+    std::process::Command::new("systemd-run")
+        .arg("--version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+/// Builds the command that starts the update hook.
+///
+/// The hook stops and restarts the service it was spawned from, and the unit uses
+/// `KillMode=mixed`: a plain child dies with the cgroup before it can install the
+/// new binary (observed on 2026-12-09: the deploy stopped the service and systemd
+/// killed the hook mid-install, leaving the node down). When a user bus is
+/// available the hook runs as a transient unit, outside this cgroup.
+fn build_hook_command(
+    use_systemd_run: bool,
+    unit: &str,
+    program: &str,
+    args: &[String],
+) -> std::process::Command {
+    if use_systemd_run {
+        let mut cmd = std::process::Command::new("systemd-run");
+        cmd.args([
+            "--user",
+            "--collect",
+            "--quiet",
+            &format!("--unit={unit}"),
+            "--",
+            program,
+        ])
+        .args(args);
+        cmd
+    } else {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        cmd
+    }
 }
 
 /// Safely executes an update hook command without invoking an intermediary shell.
@@ -1697,6 +1835,48 @@ pub fn format_release_update_body(release: &GitHubRelease) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_update_hook_escapes_the_service_cgroup_when_systemd_run_exists() {
+        let direct = build_hook_command(
+            false,
+            "unit",
+            "/opt/deploy.sh",
+            &["--skip-build".to_string()],
+        );
+        assert_eq!(direct.get_program(), "/opt/deploy.sh");
+        assert_eq!(direct.get_args().count(), 1);
+
+        let detached = build_hook_command(
+            true,
+            "xavier-update-test",
+            "/opt/deploy.sh",
+            &["--skip-build".to_string()],
+        );
+        assert_eq!(detached.get_program(), "systemd-run");
+        let args: Vec<_> = detached
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(args.iter().any(|a| a == "--user"));
+        assert!(args.iter().any(|a| a == "--collect"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--" && w[1] == "/opt/deploy.sh"));
+    }
+
+    #[test]
+    fn update_hook_fails_closed_when_the_program_cannot_start() {
+        assert!(run_update_hook_or_fail(None).is_ok());
+        assert!(run_update_hook_or_fail(Some("true".to_string())).is_ok());
+        let err = run_update_hook_or_fail(Some("/nonexistent/xavier-update-hook".to_string()))
+            .expect_err("a hook that cannot start must not count as applied");
+        assert!(
+            err.to_string().contains("was not applied"),
+            "unexpected error: {err}"
+        );
+    }
+
     use super::*;
     use std::ffi::OsString;
     use std::fs;
