@@ -138,13 +138,18 @@
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
+| `XAVIER_CAPSULE_ALLOWED_HOSTS` | `comma-separated hostnames` |  | Exact hostnames, besides *.supabase.co and *.r2.cloudflarestorage.com, allowed to receive the capsule bearer token. | ❌ |
+| `XAVIER_CAPSULE_ALLOW_LOOPBACK` | `bool` | `false` | Allow http:// loopback capsule endpoints for tests and local development. Never enable in production. | ❌ |
 | `XAVIER_CAPSULE_SECRET` | `string` | (unset) | Encryption passphrase/key used for sealing Zero-Handoff context capsules | ✅ |
+| `XAVIER_PGHEART_ALLOW_LOCAL` | `bool` | `false` | Allow a loopback pgheart endpoint. Closed by default because the plugin sends the Supabase bearer token; development only. | ❌ |
+| `XAVIER_SUPABASE_ALLOWED_HOSTS` | `comma-separated hostnames` |  | Exact hostnames, besides <project>.supabase.co, allowed to receive the Supabase key from CloudPeer. The suffix only counts with the separating dot, so x.supabase.co.evil.com is refused. | ❌ |
 
 ## Security / Sync
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
 | `XAVIER_ALLOWED_SYNC_PEERS` | `string` |  | Comma-separated list of allowed hostnames or IP addresses for P2P memory sync peers (SSRF defense) | ❌ |
+| `XAVIER_MESH_ALLOW_LOOPBACK` | `bool` | `false` | Allow loopback peer endpoints in the mesh transport, for tests and local development. Link-local, metadata, multicast and unspecified addresses stay rejected regardless. | ❌ |
 
 ## Server & Network
 

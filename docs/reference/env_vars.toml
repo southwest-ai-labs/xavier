@@ -3031,3 +3031,43 @@ default = ""
 description = "Base directory scanned by headless routes when resolving SWAL workspace repositories"
 category = "Workspace & Repos"
 secret = false
+
+[[variables]]
+name = "XAVIER_SUPABASE_ALLOWED_HOSTS"
+type = "comma-separated hostnames"
+default = ""
+description = "Exact hostnames, besides <project>.supabase.co, allowed to receive the Supabase key from CloudPeer. The suffix only counts with the separating dot, so x.supabase.co.evil.com is refused."
+category = "Security & Encryption"
+secret = false
+
+[[variables]]
+name = "XAVIER_PGHEART_ALLOW_LOCAL"
+type = "bool"
+default = "false"
+description = "Allow a loopback pgheart endpoint. Closed by default because the plugin sends the Supabase bearer token; development only."
+category = "Security & Encryption"
+secret = false
+
+[[variables]]
+name = "XAVIER_CAPSULE_ALLOWED_HOSTS"
+type = "comma-separated hostnames"
+default = ""
+description = "Exact hostnames, besides *.supabase.co and *.r2.cloudflarestorage.com, allowed to receive the capsule bearer token."
+category = "Security & Encryption"
+secret = false
+
+[[variables]]
+name = "XAVIER_CAPSULE_ALLOW_LOOPBACK"
+type = "bool"
+default = "false"
+description = "Allow http:// loopback capsule endpoints for tests and local development. Never enable in production."
+category = "Security & Encryption"
+secret = false
+
+[[variables]]
+name = "XAVIER_MESH_ALLOW_LOOPBACK"
+type = "bool"
+default = "false"
+description = "Allow loopback peer endpoints in the mesh transport, for tests and local development. Link-local, metadata, multicast and unspecified addresses stay rejected regardless."
+category = "Security / Sync"
+secret = false
