@@ -19,11 +19,13 @@
 //!   the ed25519 account seed, so the wrap key is the Montgomery form of the
 //!   chain `AccountId` (ADR-054). The buyer then signs every key-reading request
 //!   with that account.
-//! - **Pack verification before opening.** [`verify_and_open_pack`] recomputes
-//!   the content hash over the bytes it received and compares it with the
-//!   listing binding the server returned *before* parsing the pack. The client
-//!   cannot verify the seller's signature; the server matched that binding
-//!   against the on-chain receipt.
+//! - **Pack verification before opening.** [`verify_and_open_pack_against_receipt`]
+//!   recomputes the content hash over the bytes it received and compares it
+//!   with the hash of the receipt the buyer read from `swal-node`, *before*
+//!   parsing the pack. Anchoring to the receipt (not to the listing the market
+//!   server returned) is what stops a compromised market from serving a
+//!   listing and a pack that agree with each other but not with the chain.
+//!   [`fetch_access_receipt`] reads that receipt.
 //!
 //! Transport policy: `http://` is accepted only on loopback hosts (the local
 //! pilot); `https://` is accepted anywhere because the client carries rustls. A
@@ -36,7 +38,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use xavier_market::{
     grant_signing_bytes, unwrap_key_as_buyer, wrap_key_for_buyer, AccessGrant, GrantError, License,
-    Listing, NewListing, PackEntry, PackError, Receipt, Signer,
+    Listing, NewListing, OnChainAccessReceipt, PackEntry, PackError, Receipt, Signer,
+    SwalChainVerifier,
 };
 
 use super::swal_chain_gate::{host_of, is_loopback_host};
@@ -65,6 +68,8 @@ pub enum ClientError {
     Identity(String),
     #[error("grant could not be created: {0}")]
     Grant(#[from] GrantError),
+    #[error("swal-node receipt could not be read: {0}")]
+    Receipt(String),
 }
 
 /// A downloaded pack that does not match the seller's signed binding, or that
@@ -175,9 +180,13 @@ pub fn pilot_dataset_id(content_hash_hex: &str, creator_account_hex: &str) -> St
 /// Recomputes the content hash over the received bytes and only then parses the
 /// pack.
 ///
-/// The expected value must come from the listing (`on_chain_content_hash`),
-/// which the server returned for the listing and the gate matched against the
-/// on-chain receipt. The client cannot verify the seller's signature itself. A mismatch is returned before any entry is handed out.
+/// The expected value comes from the caller. It is safe only when that value was
+/// read from the on-chain receipt (see
+/// [`verify_and_open_pack_against_receipt`]); passing the listing's
+/// `on_chain_content_hash` re-anchors the check to the market server, which the
+/// gate cannot protect against (ADR-054, M2). This function stays public for
+/// callers that already hold a trusted hash and for compatibility; new code
+/// with a `swal-node` at hand should use the receipt variant.
 pub fn verify_and_open_pack(
     downloaded: &[u8],
     meta_utf8: &str,
@@ -191,6 +200,69 @@ pub fn verify_and_open_pack(
         });
     }
     Ok(xavier_market::read_pack(downloaded)?)
+}
+
+/// Recomputes the content hash over the received bytes and compares it with the
+/// hash recorded in the on-chain access receipt, never with the listing.
+///
+/// The receipt must come from `swal-node` ([`fetch_access_receipt`]), which is
+/// the buyer's independent source of truth: a compromised market node can serve
+/// a listing and a pack that agree with each other but are not the chain's
+/// `(dataset_id, content_hash)` pair. That pair passes
+/// [`verify_and_open_pack`]; it does not pass this check. A mismatch is returned
+/// before any entry is handed out.
+pub fn verify_and_open_pack_against_receipt(
+    downloaded: &[u8],
+    meta_utf8: &str,
+    receipt: &OnChainAccessReceipt,
+) -> Result<Vec<PackEntry>, PackIntegrityError> {
+    verify_and_open_pack(downloaded, meta_utf8, &receipt.content_hash)
+}
+
+/// Reads the on-chain access receipt that authorizes `buyer_account_hex` for
+/// `dataset_id_hex` from `swal-node` at `node_base_url`.
+///
+/// This is how a buyer obtains the content hash it must pass to
+/// [`verify_and_open_pack_against_receipt`]: the receipt is fetched from the
+/// chain's node, not from the market server. [`SwalChainVerifier`] validates the
+/// HTTP status, `has_access`, the echoed dataset/buyer and that
+/// `content_hash` is 64 lowercase hex. The blocking std transport runs on
+/// `spawn_blocking` so it never stalls the async runtime.
+///
+/// Transport: plaintext `http://` is accepted only on loopback, mirroring
+/// [`MarketClient`]. A remote node needs an authenticated tunnel that keeps the
+/// last hop on loopback; the bundled std transport has no TLS client.
+pub async fn fetch_access_receipt(
+    node_base_url: &str,
+    dataset_id_hex: &str,
+    buyer_account_hex: &str,
+) -> Result<OnChainAccessReceipt, ClientError> {
+    let base = node_base_url.trim().trim_end_matches('/').to_string();
+    let Some(rest) = base.strip_prefix("http://") else {
+        return Err(ClientError::Receipt(
+            "swal-node receipts are read over plaintext http:// only; \
+             use a loopback node or an authenticated tunnel"
+                .to_string(),
+        ));
+    };
+    let host = host_of(rest.split('/').next().unwrap_or_default());
+    if !is_loopback_host(host) {
+        return Err(ClientError::Receipt(format!(
+            "plaintext swal-node http:// is only accepted on loopback, got {base}"
+        )));
+    }
+    let dataset = dataset_id_hex.trim().to_ascii_lowercase();
+    let buyer = buyer_account_hex.trim().to_ascii_lowercase();
+    let call = tokio::task::spawn_blocking(move || {
+        SwalChainVerifier::new(base).and_then(|verifier| verifier.verify_access(&dataset, &buyer))
+    });
+    match call.await {
+        Ok(Ok(receipt)) => Ok(receipt),
+        Ok(Err(err)) => Err(ClientError::Receipt(err.to_string())),
+        Err(err) => Err(ClientError::Receipt(format!(
+            "swal-node receipt task failed: {err}"
+        ))),
+    }
 }
 
 /// What the seller sells: the listing fields plus the pack its hash comes from.
@@ -606,6 +678,40 @@ mod tests {
     }
 
     #[test]
+    fn receipt_hash_overrides_a_coherent_listing_binding() {
+        let pack = xavier_market::write_pack(&[PackEntry {
+            name: "memories.jsonl".into(),
+            bytes: b"paid content".to_vec(),
+        }])
+        .unwrap();
+        // What a compromised market would serve: listing and pack agree.
+        let listing_hash = pack_content_hash(&pack, "meta");
+        assert!(verify_and_open_pack(&pack, "meta", &listing_hash).is_ok());
+
+        // The receipt the buyer read from the node names another hash.
+        let receipt = OnChainAccessReceipt {
+            dataset_id: "11".repeat(32),
+            buyer: "22".repeat(32),
+            purchased_at_height: 42,
+            price_paid_swal: 1,
+            content_hash: "dd".repeat(32),
+        };
+        assert!(matches!(
+            verify_and_open_pack_against_receipt(&pack, "meta", &receipt),
+            Err(PackIntegrityError::ContentHashMismatch { .. })
+        ));
+
+        // The same function opens the pack when the receipt names its hash.
+        let matching = OnChainAccessReceipt {
+            content_hash: listing_hash,
+            ..receipt
+        };
+        let opened = verify_and_open_pack_against_receipt(&pack, "meta", &matching)
+            .expect("receipt matches the pack");
+        assert_eq!(opened[0].bytes, b"paid content");
+    }
+
+    #[test]
     fn tampered_pack_is_refused_before_parsing() {
         let pack = xavier_market::write_pack(&[PackEntry {
             name: "memories.jsonl".into(),
@@ -628,6 +734,22 @@ mod tests {
             verify_and_open_pack(&empty_pack, "meta", &empty_hash),
             Err(PackIntegrityError::Pack(PackError::Truncated))
         ));
+    }
+
+    #[tokio::test]
+    async fn receipt_transport_policy_keeps_plaintext_on_loopback() {
+        let dataset = "11".repeat(32);
+        let buyer = "22".repeat(32);
+        for url in [
+            "http://10.20.30.40:8545",
+            "https://node.example:8545",
+            "ftp://127.0.0.1:8545",
+        ] {
+            let error = fetch_access_receipt(url, &dataset, &buyer)
+                .await
+                .expect_err("non-loopback or non-http node must be refused");
+            assert!(matches!(error, ClientError::Receipt(_)), "{url}: {error}");
+        }
     }
 
     #[test]

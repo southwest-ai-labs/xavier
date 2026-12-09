@@ -32,6 +32,13 @@ struct MockNode {
 
 impl MockNode {
     fn spawn(responses: Vec<(u16, String)>) -> Self {
+        Self::spawn_with_grace(responses, Duration::from_secs(10))
+    }
+
+    /// Same as [`MockNode::spawn`] but the node thread gives up waiting for an
+    /// expected request after `grace`. Use it in tests that prove *no* request
+    /// is made: the join returns quickly instead of holding it for seconds.
+    fn spawn_with_grace(responses: Vec<(u16, String)>, grace: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock node");
         let addr = listener.local_addr().expect("addr");
         listener.set_nonblocking(true).expect("nonblocking");
@@ -39,7 +46,7 @@ impl MockNode {
             let mut seen = Vec::new();
             let started = Instant::now();
             for (status, body) in responses {
-                let deadline = Instant::now() + Duration::from_secs(10);
+                let deadline = Instant::now() + grace;
                 loop {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
@@ -152,6 +159,53 @@ fn closed_port_url() -> String {
     format!("http://{addr}")
 }
 
+/// A node that accepts the TCP connection and then never answers. With a low
+/// `XAVIER_SWAL_CHAIN_TIMEOUT_MS`, the verifier's read timeout is what fires.
+struct SilentNode {
+    url: String,
+    stop: std::sync::mpsc::Sender<()>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl SilentNode {
+    fn spawn() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind silent node");
+        let addr = listener.local_addr().expect("addr");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            // Hold every accepted stream open and write nothing.
+            let mut held = Vec::new();
+            loop {
+                if stop_rx.try_recv().is_ok() {
+                    return;
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => held.push(stream),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Self {
+            url: format!("http://{addr}"),
+            stop: stop_tx,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for SilentNode {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 async fn create_bound_listing(router: &axum::Router, dataset: &str, hash: &str) -> String {
     let body = json!({
         "seller_id": owner().public_key_hex(),
@@ -161,6 +215,29 @@ async fn create_bound_listing(router: &axum::Router, dataset: &str, hash: &str) 
         "consent_ref": "consent-2026-10-07",
         "on_chain_dataset_id": dataset,
         "on_chain_content_hash": hash,
+    });
+    let (status, listing) = send(
+        router,
+        signed_request(
+            &owner(),
+            Method::POST,
+            "/v2/marketplace/listings",
+            Some(body),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "listing: {listing}");
+    listing["id"].as_str().expect("listing id").to_string()
+}
+
+/// The same listing flow, without the on-chain binding.
+async fn create_unbound_listing(router: &axum::Router) -> String {
+    let body = json!({
+        "seller_id": owner().public_key_hex(),
+        "title": "Unbound dataset",
+        "license": "CC-BY-4.0",
+        "price_credits": 25,
+        "consent_ref": "consent-2026-10-07",
     });
     let (status, listing) = send(
         router,
@@ -371,6 +448,66 @@ async fn node_unavailable_fails_closed_with_503() {
 
     let (status, body) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
+}
+
+#[tokio::test]
+async fn node_timeout_fails_closed_with_503() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = SilentNode::spawn();
+    // Low per-operation timeout: the node accepts but never sends a byte, so the
+    // verifier's read timeout is the only way out. The gate deadline is
+    // 3 × timeout + 0.5 s, so this stays well below the suite timeout.
+    std::env::set_var(swal_chain_gate::TIMEOUT_ENV, "100");
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+
+    let started = Instant::now();
+    let (status, body) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
+    assert!(body.get("wrapped_key_hex").is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the timeout branch took {:?}; the gate did not bound the node call",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn node_down_is_503_on_grant_read_and_buyer_listing() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    // Create listing and grant with the gate off, then query a dead node.
+    set_gate(None);
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+    let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
+    let grant_id = created["id"].as_str().expect("grant id").to_string();
+
+    set_gate(Some(&closed_port_url()));
+    let gated: axum::Router = mount(Router::new());
+    let (status, body) = send(
+        &gated,
+        signed_request(
+            &buyer.signer,
+            Method::GET,
+            &format!("/v2/marketplace/grants/{grant_id}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "read: {body}");
+    assert!(body.get("wrapped_key_hex").is_none());
+
+    let uri = format!("/v2/marketplace/grants?buyer_id={}", buyer.wrap_pubkey_hex);
+    let (status, body) = send(
+        &gated,
+        signed_request(&buyer.signer, Method::GET, &uri, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "list: {body}");
 }
 
 #[tokio::test]
@@ -697,46 +834,18 @@ async fn revoke_during_the_node_round_trip_withholds_the_key() {
     let _ = requests.join();
 }
 
-#[tokio::test]
-async fn expiry_during_the_node_round_trip_withholds_the_key() {
-    let _env = MarketEnv::with_flag(Some("beta"));
-    let buyer = buyer();
-    let expires_at = now_ms() + 2_000;
-    let (_, grant_id) = create_grant_with_node(&buyer, expires_at).await;
-
-    let CoordinatedNode {
-        url,
-        reached,
-        release,
-        requests,
-    } = CoordinatedNode::spawn(granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX));
-    set_gate(Some(&url));
-    let gated: axum::Router = mount(Router::new());
-
-    let uri = format!("/v2/marketplace/grants/{grant_id}");
-    let request = signed_request(&buyer.signer, Method::GET, &uri, None);
-    let reader = gated.clone();
-    let fetch = tokio::spawn(async move { send(&reader, request).await });
-
-    tokio::task::spawn_blocking(move || reached.recv().expect("node reached"))
-        .await
-        .expect("join reach signal");
-
-    // The grant was active when the handler read it; let it expire while the
-    // node query is parked, then let the positive receipt come back.
-    let wait = (expires_at - now_ms()).max(0) as u64 + 200;
-    tokio::time::sleep(Duration::from_millis(wait)).await;
-
-    release.send(()).expect("release the node");
-    let (status, fetched) = fetch.await.expect("fetch task");
-    assert_eq!(status, StatusCode::OK, "fetch: {fetched}");
-    assert_eq!(
-        fetched["wrapped_key_hex"], "",
-        "a positive receipt must not revive an expired grant"
-    );
-    assert_eq!(fetched["ephemeral_pubkey_hex"], "");
-    let _ = requests.join();
-}
+// T2: the former `expiry_during_the_node_round_trip_withholds_the_key` test was
+// removed. Expiry does not need the post-await store re-read: the pre-await
+// snapshot already carries `expires_at_ms`, so sanitizing it with a fresh
+// `now_ms()` withholds the key even when the re-read is deleted. Only a
+// concurrent *revoke* mutates a field the snapshot does not have
+// (`revoked_at_ms`), which is what makes the revocation tests below the
+// mutation-sensitive ones. The expiry test also slept until a 2 s deadline plus
+// a 200 ms margin, so it was flaky under load and could fail without any
+// regression. Verified by deleting the re-read from `get_grant_handler`: the
+// expiry test still passed (1 passed, 2.21 s) while
+// `revoke_during_the_node_round_trip_withholds_the_key` failed (missing
+// `revoked_at_ms`).
 
 #[tokio::test]
 async fn revoke_during_the_list_round_trip_withholds_the_key() {
@@ -909,6 +1018,71 @@ async fn create_without_chain_id_is_rejected_before_the_node() {
 }
 
 #[tokio::test]
+async fn create_with_a_wrap_key_not_derived_from_the_account_is_403() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    let node = MockNode::spawn_with_grace(
+        vec![(
+            200,
+            granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+        )],
+        Duration::from_millis(300),
+    );
+    set_gate(Some(&node.url));
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
+
+    // Correct `AccountId`, but the grant is wrapped to an X25519 key that is not
+    // its Montgomery form. The signatures are valid; the identity link is not.
+    let unrelated_secret = x25519_dalek::StaticSecret::from([66u8; 32]);
+    let unrelated_public = x25519_dalek::PublicKey::from(&unrelated_secret);
+    let unrelated_hex = hex_of(unrelated_public.as_bytes());
+    assert_ne!(
+        unrelated_hex,
+        montgomery_pubkey_hex(&buyer.account_hex).unwrap()
+    );
+    let expires_at = now_ms() + 3_600_000;
+    let (wrapped, ephemeral, nonce) = wrap_key_for_buyer(
+        PACKAGE_KEY,
+        unrelated_public.as_bytes(),
+        &[77u8; 32],
+        &[88u8; 12],
+    )
+    .expect("wrap");
+    let signing_bytes = grant_signing_bytes(
+        &listing_id,
+        &unrelated_hex,
+        &ephemeral,
+        &wrapped,
+        &nonce,
+        expires_at,
+    );
+    let signature = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]).sign(&signing_bytes);
+
+    let (status, out) = post_grant(
+        &router,
+        json!({
+            "listing_id": listing_id,
+            "buyer_x25519_pubkey_hex": unrelated_hex,
+            "buyer_chain_id_hex": buyer.account_hex,
+            "ephemeral_pubkey_hex": ephemeral,
+            "wrapped_key_hex": wrapped,
+            "nonce_hex": nonce,
+            "expires_at_ms": expires_at,
+            "signature_hex": hex_of(&signature.to_bytes()),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {out}");
+    assert!(out.get("wrapped_key_hex").is_none());
+    let requests = node.requests.join().expect("mock node");
+    assert!(
+        requests.is_empty(),
+        "an unlinked wrap key still queried the node: {requests:?}"
+    );
+}
+
+#[tokio::test]
 async fn unbound_listing_releases_nothing_under_the_gate() {
     let _env = MarketEnv::with_flag(Some("beta"));
     let buyer = buyer();
@@ -919,26 +1093,7 @@ async fn unbound_listing_releases_nothing_under_the_gate() {
     set_gate(Some(&node.url));
     let router: axum::Router = mount(Router::new());
 
-    // Same listing flow, without the on-chain binding.
-    let body = json!({
-        "seller_id": owner().public_key_hex(),
-        "title": "Unbound dataset",
-        "license": "CC-BY-4.0",
-        "price_credits": 25,
-        "consent_ref": "consent-2026-10-07",
-    });
-    let (status, listing) = send(
-        &router,
-        signed_request(
-            &owner(),
-            Method::POST,
-            "/v2/marketplace/listings",
-            Some(body),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "listing: {listing}");
-    let listing_id = listing["id"].as_str().expect("listing id").to_string();
+    let listing_id = create_unbound_listing(&router).await;
 
     let (status, out) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
     assert_eq!(status, StatusCode::CONFLICT, "body: {out}");
@@ -947,6 +1102,65 @@ async fn unbound_listing_releases_nothing_under_the_gate() {
         requests.is_empty(),
         "unbound listing still queried the node: {requests:?}"
     );
+}
+
+#[tokio::test]
+async fn unbound_listing_read_is_409_and_releases_nothing() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    let buyer = buyer();
+    // A grant created before the gate, on a listing that never had a binding.
+    set_gate(None);
+    let router: axum::Router = mount(Router::new());
+    let listing_id = create_unbound_listing(&router).await;
+    let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
+    let grant_id = created["id"].as_str().expect("grant id").to_string();
+
+    // A live node would say yes; the missing binding must be refused before it.
+    let node = MockNode::spawn_with_grace(
+        vec![(
+            200,
+            granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+        )],
+        Duration::from_millis(300),
+    );
+    set_gate(Some(&node.url));
+    let gated: axum::Router = mount(Router::new());
+    let (status, body) = send(
+        &gated,
+        signed_request(
+            &buyer.signer,
+            Method::GET,
+            &format!("/v2/marketplace/grants/{grant_id}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "read: {body}");
+    assert!(body.get("wrapped_key_hex").is_none());
+    let requests = node.requests.join().expect("mock node");
+    assert!(
+        requests.is_empty(),
+        "an unbound listing still queried the node: {requests:?}"
+    );
+
+    // The per-buyer listing keeps 200 and withholds the key.
+    let (status, listed) = send(
+        &gated,
+        signed_request(
+            &buyer.signer,
+            Method::GET,
+            &format!("/v2/marketplace/grants?buyer_id={}", buyer.wrap_pubkey_hex),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list: {listed}");
+    let grants = listed.as_array().expect("array");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0]["wrapped_key_hex"], "");
+    assert_eq!(grants[0]["ephemeral_pubkey_hex"], "");
+    assert_eq!(grants[0]["nonce_hex"], "");
 }
 
 #[tokio::test]
