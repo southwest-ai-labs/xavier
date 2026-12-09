@@ -2233,6 +2233,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_RATE_LIMIT_RETENTION_DAYS"
+type = "u64` (days)"
+default = "7"
+description = "Aggregated rate_limit_usage rows (one per provider per minute) older than this many days are deleted by the retention sweep. Unset/empty/unparsable falls back to 7; 0 disables pruning."
+category = "Uncategorized"
+secret = false
+
+[[variables]]
 name = "XAVIER_RETENTION_SWEEP_SECS"
 type = "string"
 default = ""

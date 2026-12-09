@@ -2381,6 +2381,7 @@ async fn start_http_server_inner(
         let raw_sweep = std::env::var("XAVIER_RETENTION_SWEEP_SECS").ok();
         if let Some(interval) = retention_interval(raw_sweep.as_deref()) {
             let manager = m.clone();
+            let rate_manager = rate_manager.clone();
             tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(interval);
                 // Do not tick immediately on startup
@@ -2411,6 +2412,22 @@ async fn start_http_server_inner(
                                     id
                                 );
                             }
+                        }
+                    }
+
+                    // Rate-limit usage retention (#4148): prune aggregated
+                    // per-minute rows older than XAVIER_RATE_LIMIT_RETENTION_DAYS
+                    // (default 7, 0 disables) on the same sweep tick. A
+                    // failure is logged at error level, never swallowed.
+                    match rate_manager.prune_expired_usage().await {
+                        Ok(deleted) if deleted > 0 => {
+                            tracing::info!(
+                                "Rate-limit retention sweep: deleted {deleted} usage rows"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::error!("Rate-limit retention sweep failed: {e}");
                         }
                     }
                 }

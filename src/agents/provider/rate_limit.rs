@@ -7,11 +7,114 @@ use anyhow::Result;
 use jiff::{Span, Timestamp};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tracing::warn;
 
 use crate::codebase::connection_manager::ConnectionManager;
 use crate::domain::proxy::types::{ApiTier, ProviderKind, ProviderQuota};
 use crate::ports::outbound::schema_init::SchemaInitializer;
+
+/// Env var for the `rate_limit_usage` retention window, in days (#4148).
+/// Unset, empty or unparsable falls back to [`DEFAULT_RETENTION_DAYS`];
+/// `0` disables pruning.
+pub const RATE_LIMIT_RETENTION_DAYS_ENV: &str = "XAVIER_RATE_LIMIT_RETENTION_DAYS";
+/// Default retention for aggregated usage rows (#4148): 7 days.
+pub const DEFAULT_RETENTION_DAYS: u64 = 7;
+
+/// Retention window from the environment; see [`RATE_LIMIT_RETENTION_DAYS_ENV`].
+pub fn retention_days_from_env() -> u64 {
+    let Ok(value) = std::env::var(RATE_LIMIT_RETENTION_DAYS_ENV) else {
+        return DEFAULT_RETENTION_DAYS;
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return DEFAULT_RETENTION_DAYS;
+    }
+    match value.parse::<u64>() {
+        Ok(days) => days,
+        Err(_) => {
+            warn!(
+                "invalid {RATE_LIMIT_RETENTION_DAYS_ENV}={value:?}; falling back to {DEFAULT_RETENTION_DAYS} days"
+            );
+            DEFAULT_RETENTION_DAYS
+        }
+    }
+}
+
+/// Minute bucket key for an aggregated usage row: one row per provider per
+/// minute, keyed by the minute-truncated timestamp (#4148).
+fn minute_bucket(ts: Timestamp) -> String {
+    ts.strftime("%Y-%m-%d %H:%M:00").to_string()
+}
+
+/// In-memory sliding-window counters (#4148), shared by every
+/// `RateLimitManager` instance for the same project so the HTTP middleware
+/// (`check_rpm_limit` + `track_request`) counts from memory instead of
+/// recounting persisted rows on each request. Keyed by `(project_id,
+/// provider)`; entries older than the window are pruned on access and the
+/// map/queues are capped so spoofed identifiers cannot grow it without bound.
+type SlidingWindows = HashMap<(String, String), VecDeque<Instant>>;
+
+static SLIDING_WINDOWS: LazyLock<Mutex<SlidingWindows>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const SLIDING_WINDOW: Duration = Duration::from_secs(60);
+const SLIDING_MAX_KEYS: usize = 10_000;
+const SLIDING_MAX_EVENTS_PER_KEY: usize = 100_000;
+
+fn sliding_lock() -> std::sync::MutexGuard<'static, SlidingWindows> {
+    SLIDING_WINDOWS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn prune_window(queue: &mut VecDeque<Instant>, now: Instant) {
+    while queue
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= SLIDING_WINDOW)
+    {
+        queue.pop_front();
+    }
+}
+
+fn record_in_memory(project_id: &str, provider: &str) {
+    let now = Instant::now();
+    let mut windows = sliding_lock();
+    let key = (project_id.to_string(), provider.to_string());
+    if !windows.contains_key(&key) && windows.len() >= SLIDING_MAX_KEYS {
+        windows.retain(|_, q| {
+            prune_window(q, now);
+            !q.is_empty()
+        });
+        if windows.len() >= SLIDING_MAX_KEYS {
+            return;
+        }
+    }
+    let queue = windows.entry(key).or_default();
+    prune_window(queue, now);
+    while queue.len() >= SLIDING_MAX_EVENTS_PER_KEY {
+        queue.pop_front();
+    }
+    queue.push_back(now);
+}
+
+/// Requests recorded in memory for `provider` inside the sliding window.
+/// Returns 0 when this process has tracked nothing for the identifier, in
+/// which case callers fall back to the persisted aggregate.
+fn sliding_count(project_id: &str, provider: &str) -> usize {
+    let now = Instant::now();
+    let mut windows = sliding_lock();
+    let key = (project_id.to_string(), provider.to_string());
+    match windows.get_mut(&key) {
+        Some(queue) => {
+            prune_window(queue, now);
+            queue.len()
+        }
+        None => 0,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuotaStatus {
@@ -80,29 +183,47 @@ impl RateLimitManager {
     }
 
     /// Checks if a generic identifier has exceeded its requests-per-minute (RPM) limit.
+    ///
+    /// The persisted side sums `request_count` over the aggregated
+    /// per-minute rows (#4148); the in-memory sliding window tracked by
+    /// [`Self::track_request`] is merged in with `max` so a request counted
+    /// in this process is never double-counted with its persisted row, and a
+    /// fresh process (empty window) still sees rows persisted earlier. The
+    /// database is always probed first: a failed read propagates as an
+    /// error instead of becoming "0 used" (fail-closed, as before).
     pub async fn check_rpm_limit(&self, identifier: &str, limit: usize) -> Result<bool> {
         let now = Timestamp::now();
         let minute_ago = now - Span::new().minutes(1);
         let identifier = identifier.to_string();
+        let project_id = self.project_id.clone();
 
-        ConnectionManager::global()
+        let db_identifier = identifier.clone();
+        let persisted: i64 = ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
+                let _ = conn.execute(
+                    "ALTER TABLE rate_limit_usage ADD COLUMN request_count INTEGER DEFAULT 1",
+                    (),
+                );
                 // A failed read must not become "0 requests used": that is the
                 // same fail-open the lease call site now refuses to make.
                 // Propagate the error and let the caller decide.
                 let count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM rate_limit_usage
+                    "SELECT COALESCE(SUM(COALESCE(request_count, 1)), 0) FROM rate_limit_usage
                  WHERE provider = ?1 AND timestamp > ?2",
                     params![
-                        identifier,
+                        db_identifier,
                         minute_ago.strftime("%Y-%m-%d %H:%M:%S%.f").to_string()
                     ],
                     |row| row.get(0),
                 )?;
 
-                Ok(count < limit as i64)
+                Ok(count)
             })
-            .await
+            .await?;
+
+        let in_memory = sliding_count(&project_id, &identifier) as i64;
+        let count = persisted.max(in_memory);
+        Ok(count < limit as i64)
     }
 
     /// Resets the rate limit for a provider (clears cooldown).
@@ -120,6 +241,16 @@ impl RateLimitManager {
     }
 
     /// Track request.
+    ///
+    /// Persists into the single aggregated row for (`provider`, current
+    /// minute) instead of appending one row per request (#4148): the row is
+    /// created with `INSERT OR IGNORE` and then accumulated in place
+    /// (`tokens_used`, `cost_usd`, `cache_hits`, `request_count`), so at
+    /// most one row per provider per minute is written. The request is also
+    /// recorded in the in-memory sliding window (only after the persisted
+    /// write succeeds, so a failed write records nothing and lease callers
+    /// keep denying instead of counting a phantom request). `status_code`
+    /// keeps the latest status seen in the bucket.
     pub async fn track_request(
         &self,
         provider: &str,
@@ -129,40 +260,66 @@ impl RateLimitManager {
         is_cache_hit: bool,
     ) -> Result<()> {
         let provider = provider.to_string();
+        let bucket = minute_bucket(Timestamp::now());
+        let project_id = self.project_id.clone();
 
-        ConnectionManager::global().with_conn(&self.project_id, move |conn| {
-            conn.execute(
-                "INSERT INTO rate_limit_usage (provider, tokens_used, cost_usd, status_code, is_error)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    provider,
-                    tokens as i64,
-                    cost_usd,
-                    status as i64,
-                    (status >= 400) as i64,
-                ],
-            )?;
+        ConnectionManager::global()
+            .with_conn(&self.project_id, {
+                let provider = provider.clone();
+                move |conn| {
+                    let _ = conn.execute(
+                        "ALTER TABLE rate_limit_usage ADD COLUMN request_count INTEGER DEFAULT 1",
+                        (),
+                    );
+                    conn.execute(
+                        "INSERT OR IGNORE INTO rate_limit_usage
+                         (provider, timestamp, tokens_used, cost_usd, status_code, is_error, cache_hits, request_count)
+                         VALUES (?1, ?2, 0, 0.0, ?3, ?4, 0, 0)",
+                        params![
+                            provider,
+                            bucket,
+                            status as i64,
+                            (status >= 400) as i64,
+                        ],
+                    )?;
+                    conn.execute(
+                        "UPDATE rate_limit_usage
+                         SET tokens_used = tokens_used + ?1,
+                             cost_usd = cost_usd + ?2,
+                             status_code = ?3,
+                             is_error = MAX(is_error, ?4),
+                             cache_hits = cache_hits + ?5,
+                             request_count = COALESCE(request_count, 0) + 1
+                         WHERE provider = ?6 AND timestamp = ?7",
+                        params![
+                            tokens as i64,
+                            cost_usd,
+                            status as i64,
+                            (status >= 400) as i64,
+                            is_cache_hit as i64,
+                            provider,
+                            bucket,
+                        ],
+                    )?;
 
-            if is_cache_hit {
-                conn.execute(
-                    "UPDATE rate_limit_usage SET cache_hits = cache_hits + 1 WHERE id = last_insert_rowid()",
-                    (),
-                )?;
-            }
+                    if status == 429 {
+                        // Default cooldown of 5 minutes if not specified
+                        let until = Timestamp::now() + Span::new().minutes(5);
+                        conn.execute(
+                            "INSERT INTO provider_quotas (provider, rate_limited_until)
+                             VALUES (?1, ?2)
+                             ON CONFLICT(provider) DO UPDATE SET rate_limited_until = ?2",
+                            params![provider, until.to_string()],
+                        )?;
+                    }
 
-            if status == 429 {
-                // Default cooldown of 5 minutes if not specified
-                let until = Timestamp::now() + Span::new().minutes(5);
-                conn.execute(
-                    "INSERT INTO provider_quotas (provider, rate_limited_until)
-                     VALUES (?1, ?2)
-                     ON CONFLICT(provider) DO UPDATE SET rate_limited_until = ?2",
-                    params![provider, until.to_string()],
-                )?;
-            }
+                    Ok(())
+                }
+            })
+            .await?;
 
-            Ok(())
-        }).await
+        record_in_memory(&project_id, &provider);
+        Ok(())
     }
 
     /// Get status.
@@ -233,13 +390,22 @@ impl RateLimitManager {
 
         let requests = ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
+                let _ = conn.execute(
+                    "ALTER TABLE rate_limit_usage ADD COLUMN request_count INTEGER DEFAULT 1",
+                    (),
+                );
                 let mut stmt = conn.prepare(
-                    "SELECT timestamp, tokens_used, status_code FROM rate_limit_usage
+                    "SELECT timestamp, tokens_used, status_code,
+                            COALESCE(request_count, 1), COALESCE(cache_hits, 0)
+                     FROM rate_limit_usage
                  WHERE provider = ?1 AND timestamp > ?2
                  ORDER BY timestamp ASC",
                 )?;
 
-                let mut rows = stmt.query(params![provider_id, day_ago.to_string()])?;
+                let mut rows = stmt.query(params![
+                    provider_id,
+                    day_ago.strftime("%Y-%m-%d %H:%M:%S%.f").to_string()
+                ])?;
                 let mut internal_requests = Vec::new();
 
                 while let Some(row) = rows.next()? {
@@ -250,18 +416,27 @@ impl RateLimitManager {
 
                     let tokens: i64 = row.get(1)?;
                     let status: i64 = row.get(2)?;
+                    let request_count: i64 = row.get(3)?;
+                    let cache_hits: i64 = row.get(4)?;
 
+                    // Rows are aggregated per minute (#4148): each entry is
+                    // one minute bucket carrying its `requests` count.
                     internal_requests.push(serde_json::json!({
                         "ts": ts,
                         "tokens": tokens,
                         "status": status as u16,
+                        "requests": request_count,
+                        "cache_hits": cache_hits,
                     }));
                 }
                 Ok(internal_requests)
             })
             .await?;
 
-        let total = requests.len();
+        let total: i64 = requests
+            .iter()
+            .map(|r| r["requests"].as_i64().unwrap_or(1))
+            .sum();
         let tokens: i64 = requests
             .iter()
             .map(|r| r["tokens"].as_i64().unwrap_or(0))
@@ -319,6 +494,56 @@ impl RateLimitManager {
                     }
                 }
                 Ok(providers)
+            })
+            .await
+    }
+
+    /// Delete aggregated usage rows older than the configured retention
+    /// window ([#4148](https://github.com/southwest-ai-labs/xavier/issues/4148)).
+    ///
+    /// The window comes from [`retention_days_from_env`]
+    /// (`XAVIER_RATE_LIMIT_RETENTION_DAYS`, default 7 days, `0` disables).
+    /// Returns the number of rows deleted. Failures are logged at error
+    /// level and propagated, never swallowed: a retention loop that cannot
+    /// prune must be observable instead of letting the table grow silently.
+    pub async fn prune_expired_usage(&self) -> Result<usize> {
+        let result = self
+            .prune_usage_older_than(retention_days_from_env(), Timestamp::now())
+            .await;
+        if let Err(e) = &result {
+            tracing::error!("rate-limit usage retention prune failed: {e}");
+        }
+        result
+    }
+
+    /// Delete usage rows whose minute bucket is older than
+    /// `now - retention_days`. `0` disables pruning (deletes nothing).
+    /// The `timestamp` index created in `init_schema_async` supports the
+    /// cutoff scan (#4148).
+    pub async fn prune_usage_older_than(
+        &self,
+        retention_days: u64,
+        now: Timestamp,
+    ) -> Result<usize> {
+        if retention_days == 0 {
+            return Ok(0);
+        }
+        let hours = i64::try_from(retention_days)
+            .ok()
+            .and_then(|d| d.checked_mul(24))
+            .ok_or_else(|| {
+                anyhow::anyhow!("retention window out of range: {retention_days} days")
+            })?;
+        let cutoff = now - Span::new().hours(hours);
+        let cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S%.f").to_string();
+
+        ConnectionManager::global()
+            .with_conn(&self.project_id, move |conn| {
+                let deleted = conn.execute(
+                    "DELETE FROM rate_limit_usage WHERE timestamp < ?1",
+                    params![cutoff_str],
+                )?;
+                Ok(deleted)
             })
             .await
     }
@@ -454,7 +679,8 @@ impl RateLimitManager {
                     cost_usd REAL DEFAULT 0.0,
                     status_code INTEGER,
                     is_error BOOLEAN DEFAULT 0,
-                    cache_hits INTEGER DEFAULT 0
+                    cache_hits INTEGER DEFAULT 0,
+                    request_count INTEGER DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS provider_quotas (
                     provider TEXT PRIMARY KEY,
@@ -481,6 +707,32 @@ impl RateLimitManager {
                     "ALTER TABLE rate_limit_usage ADD COLUMN cost_usd REAL DEFAULT 0.0",
                     (),
                 );
+                let _ = conn.execute(
+                    "ALTER TABLE rate_limit_usage ADD COLUMN request_count INTEGER DEFAULT 1",
+                    (),
+                );
+                // One aggregated row per provider per minute (#4148): the
+                // unique index enforces it and the timestamp index supports
+                // the retention cutoff scan. A legacy table with duplicate
+                // (provider, timestamp) rows can refuse the unique index;
+                // log it (observable) instead of failing schema init — the
+                // INSERT OR IGNORE + UPDATE still aggregates by bucket.
+                if let Err(e) = conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_rate_limit_usage_provider_timestamp
+                     ON rate_limit_usage(provider, timestamp)",
+                    (),
+                ) {
+                    tracing::error!(
+                        "rate_limit_usage unique index (provider, timestamp) not created: {e}"
+                    );
+                }
+                if let Err(e) = conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_rate_limit_usage_timestamp
+                     ON rate_limit_usage(timestamp)",
+                    (),
+                ) {
+                    tracing::error!("rate_limit_usage timestamp index not created: {e}");
+                }
                 let _ = conn.execute(
                     "ALTER TABLE provider_quotas ADD COLUMN weekly_quota INTEGER DEFAULT 1000000",
                     (),
@@ -612,5 +864,175 @@ mod fail_closed_tests {
             decision.is_err(),
             "a broken limiter must not answer `Ok(true)` (allowed), got {decision:?}"
         );
+    }
+}
+
+/// #4148: aggregated per-minute rows, retention pruning and env parsing.
+/// These tests run against isolated project databases (unique project ids),
+/// never the production metrics DB.
+#[cfg(test)]
+mod retention_aggregation_tests {
+    use super::{
+        minute_bucket, retention_days_from_env, RateLimitManager, DEFAULT_RETENTION_DAYS,
+        RATE_LIMIT_RETENTION_DAYS_ENV,
+    };
+    use crate::codebase::connection_manager::ConnectionManager;
+    use jiff::{Span, Timestamp};
+    use rusqlite::params;
+
+    async fn setup_manager() -> (RateLimitManager, String) {
+        // `test_` prefix: routed to an isolated per-run DB file (see
+        // `is_test_only_id`); any other prefix would share codebase.db.
+        let project_id = format!("test_ratelimit_retention_{}", ulid::Ulid::new());
+        let manager = RateLimitManager::new_with_project(&project_id);
+        manager.init_schema_async().await.unwrap();
+        (manager, project_id)
+    }
+
+    #[tokio::test]
+    async fn rate_limit_1000_requests_produce_at_most_two_rows_per_provider_per_minute() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "agg-provider";
+
+        for _ in 0..1_000 {
+            manager
+                .track_request(provider, 1, 200, 0.0, false)
+                .await
+                .unwrap();
+        }
+
+        let provider_owned = provider.to_string();
+        let (rows, requests, tokens): (i64, i64, i64) = ConnectionManager::global()
+            .with_conn(&project_id, move |conn| {
+                let row = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(COALESCE(request_count, 1)), 0),
+                            COALESCE(SUM(tokens_used), 0)
+                     FROM rate_limit_usage WHERE provider = ?1",
+                    params![provider_owned],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            (1..=2).contains(&rows),
+            "1000 requests in one minute must persist at most two aggregated rows, got {rows}"
+        );
+        assert_eq!(requests, 1_000, "aggregated request_count must total 1000");
+        assert_eq!(tokens, 1_000, "aggregated tokens_used must total 1000");
+
+        // The in-memory sliding window sees the same 1000 requests.
+        assert!(
+            !manager.check_rpm_limit(provider, 1_000).await.unwrap(),
+            "1000 requests in the window must exhaust a limit of 1000"
+        );
+        assert!(
+            manager.check_rpm_limit(provider, 1_001).await.unwrap(),
+            "1000 requests in the window must fit a limit of 1001"
+        );
+
+        let status = manager.get_status(provider).await.unwrap();
+        assert_eq!(status.used_hourly, 1_000);
+    }
+
+    #[tokio::test]
+    async fn rate_limit_retention_deletes_rows_older_than_the_window() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "ret-provider";
+        let now = Timestamp::now();
+        let old_bucket = minute_bucket(now - Span::new().hours(10 * 24));
+        let recent_bucket = minute_bucket(now);
+
+        {
+            let provider_owned = provider.to_string();
+            ConnectionManager::global()
+                .with_conn(&project_id, move |conn| {
+                    for (bucket, tokens) in [(&old_bucket, 5i64), (&recent_bucket, 7i64)] {
+                        conn.execute(
+                            "INSERT INTO rate_limit_usage
+                             (provider, timestamp, tokens_used, request_count)
+                             VALUES (?1, ?2, ?3, 1)",
+                            params![provider_owned, bucket, tokens],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+
+        // The retention query is backed by timestamp indexes (#4148).
+        let indexes: i64 = ConnectionManager::global()
+            .with_conn(&project_id, |conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN
+                     ('idx_rate_limit_usage_timestamp', 'idx_rate_limit_usage_provider_timestamp')",
+                    (),
+                    |r| r.get(0),
+                )?;
+                Ok(count)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            indexes, 2,
+            "timestamp and provider/timestamp indexes must exist"
+        );
+
+        let deleted = manager.prune_usage_older_than(7, now).await.unwrap();
+        assert_eq!(
+            deleted, 1,
+            "only the 10-day-old row is outside the 7-day window"
+        );
+
+        let remaining: i64 = ConnectionManager::global()
+            .with_conn(&project_id, |conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM rate_limit_usage WHERE provider = 'ret-provider'",
+                    (),
+                    |r| r.get(0),
+                )?;
+                Ok(count)
+            })
+            .await
+            .unwrap();
+        assert_eq!(remaining, 1, "the recent row must survive retention");
+
+        // A zero window disables pruning entirely.
+        assert_eq!(manager.prune_usage_older_than(0, now).await.unwrap(), 0);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn rate_limit_retention_env_defaults_to_seven_days_and_zero_disables() {
+        let previous = std::env::var_os(RATE_LIMIT_RETENTION_DAYS_ENV);
+        let restore = |previous: &Option<std::ffi::OsString>| match previous {
+            Some(v) => std::env::set_var(RATE_LIMIT_RETENTION_DAYS_ENV, v),
+            None => std::env::remove_var(RATE_LIMIT_RETENTION_DAYS_ENV),
+        };
+
+        std::env::remove_var(RATE_LIMIT_RETENTION_DAYS_ENV);
+        assert_eq!(retention_days_from_env(), DEFAULT_RETENTION_DAYS);
+        assert_eq!(DEFAULT_RETENTION_DAYS, 7);
+
+        std::env::set_var(RATE_LIMIT_RETENTION_DAYS_ENV, "3");
+        assert_eq!(retention_days_from_env(), 3);
+
+        std::env::set_var(RATE_LIMIT_RETENTION_DAYS_ENV, "0");
+        assert_eq!(
+            retention_days_from_env(),
+            0,
+            "zero disables retention pruning"
+        );
+
+        std::env::set_var(RATE_LIMIT_RETENTION_DAYS_ENV, "not-a-number");
+        assert_eq!(retention_days_from_env(), DEFAULT_RETENTION_DAYS);
+
+        std::env::set_var(RATE_LIMIT_RETENTION_DAYS_ENV, "");
+        assert_eq!(retention_days_from_env(), DEFAULT_RETENTION_DAYS);
+
+        restore(&previous);
     }
 }

@@ -417,6 +417,7 @@
 | `XAVIER_RERANK_ENABLED` | `string` |  | Internal | ❌ |
 | `XAVIER_RERANK_ENDPOINT` | `string` |  | Internal | ❌ |
 | `XAVIER_RERANK_MODEL` | `string` |  | Internal | ❌ |
+| `XAVIER_RATE_LIMIT_RETENTION_DAYS` | `u64` (days)` | `7` | Aggregated `rate_limit_usage` rows (one per provider per minute) older than this are deleted by the retention sweep. Unset/empty/unparsable falls back to 7; `0` disables pruning. | ❌ |
 | `XAVIER_RETENTION_SWEEP_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_ROOT` | `string` |  | Internal | ❌ |
 | `XAVIER_RUNTIME_STATE_PATH` | `string` |  | Internal | ❌ |
