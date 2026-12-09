@@ -2,6 +2,9 @@
 //!
 //! Handles low-level HTTP requests between Xavier nodes (Phase 1).
 
+pub mod endpoint;
+pub use endpoint::validate_peer_endpoint;
+
 use crate::mesh::node::NodeIdentity;
 use crate::mesh::peer::PeerInfo;
 use crate::mesh::protocol::{
@@ -11,6 +14,16 @@ use crate::session::sharing::SessionBundle;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
+use url::Url;
+
+/// Vets the peer base URL before a request carrying `X-Xavier-Token` is built.
+///
+/// Returns the parsed value so callers build on what was checked instead of
+/// re-inserting the raw string.
+fn peer_base_url(peer_url: &str) -> Result<Url> {
+    validate_peer_endpoint(peer_url)
+        .map_err(|e| anyhow::anyhow!("Refusing peer endpoint {peer_url:?}: {e}"))
+}
 
 pub struct MeshTransport {
     client: reqwest::Client,
@@ -19,11 +32,22 @@ pub struct MeshTransport {
 
 impl MeshTransport {
     /// Create a new transport layer with the local node identity.
+    ///
+    /// Redirects are refused: a 3xx would move a token-bearing request to a
+    /// host that never passed [`validate_peer_endpoint`].
     pub fn new(identity: Arc<NodeIdentity>) -> Self {
         let client = reqwest::Client::builder()
+            .redirect(crate::security::egress::redirect_policy())
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .or_else(|_| {
+                // Never fall back to a client that follows redirects: that
+                // would reopen the token-leak path this client closes.
+                reqwest::Client::builder()
+                    .redirect(crate::security::egress::redirect_policy())
+                    .build()
+            })
+            .expect("mesh HTTP client must build with redirects refused");
 
         Self {
             client,
@@ -43,6 +67,7 @@ impl MeshTransport {
         token: &str,
         pairing_secret: Option<String>,
     ) -> Result<MeshHandshakeResponse> {
+        let base = peer_base_url(peer_url)?;
         let nonce = uuid::Uuid::new_v4().to_string();
         let signature = self.local_identity.sign(nonce.as_bytes());
 
@@ -57,7 +82,7 @@ impl MeshTransport {
             pairing_secret,
         };
 
-        let url = format!("{}/v1/mesh/handshake", peer_url.trim_end_matches('/'));
+        let url = format!("{}/v1/mesh/handshake", base.as_str().trim_end_matches('/'));
         let resp = self
             .client
             .post(&url)
@@ -80,6 +105,7 @@ impl MeshTransport {
 
     /// Fetch the sync manifest from a peer.
     pub async fn fetch_manifest(&self, peer: &PeerInfo, token: &str) -> Result<MeshManifest> {
+        let base = peer_base_url(&peer.endpoint_url)?;
         let timestamp = jiff::Timestamp::now().as_second().to_string();
         let nonce = uuid::Uuid::new_v4().to_string();
         let message = format!("{}:{}", timestamp, nonce);
@@ -87,7 +113,7 @@ impl MeshTransport {
 
         let url = format!(
             "{}/v1/mesh/manifest?node_id={}&timestamp={}&nonce={}&signature={}",
-            peer.endpoint_url.trim_end_matches('/'),
+            base.as_str().trim_end_matches('/'),
             self.local_identity.node_id,
             timestamp,
             nonce,
@@ -116,9 +142,10 @@ impl MeshTransport {
         token: &str,
         hashes: &[String],
     ) -> Result<HashMap<String, Vec<u8>>> {
+        let base = peer_base_url(&peer.endpoint_url)?;
         let url = format!(
             "{}/v1/mesh/chunks/request",
-            peer.endpoint_url.trim_end_matches('/')
+            base.as_str().trim_end_matches('/')
         );
 
         let timestamp = jiff::Timestamp::now().as_second();
@@ -161,9 +188,10 @@ impl MeshTransport {
         token: &str,
         chunks: &[(String, Vec<u8>)],
     ) -> Result<Vec<String>> {
+        let base = peer_base_url(&peer.endpoint_url)?;
         let url = format!(
             "{}/v1/mesh/chunks/push",
-            peer.endpoint_url.trim_end_matches('/')
+            base.as_str().trim_end_matches('/')
         );
         let chunk_map: HashMap<String, Vec<u8>> = chunks.iter().cloned().collect();
         let ts = jiff::Timestamp::now().as_second().to_string();
@@ -199,10 +227,8 @@ impl MeshTransport {
         token: &str,
         bundle: SessionBundle,
     ) -> Result<()> {
-        let url = format!(
-            "{}/v1/sessions/import",
-            peer.endpoint_url.trim_end_matches('/')
-        );
+        let base = peer_base_url(&peer.endpoint_url)?;
+        let url = format!("{}/v1/sessions/import", base.as_str().trim_end_matches('/'));
         let request = MeshSessionShare {
             sender_node_id: self.local_identity.node_id.clone(),
             bundle,
@@ -237,9 +263,21 @@ impl MeshTransport {
         token: &str,
         local_offers: Vec<xavier_market::Offer>,
     ) -> Result<crate::mesh::protocol::MeshOfferGossipResponse> {
+        let base = peer_base_url(peer_url)?;
+        self.exchange_offers_at(&base, token, local_offers).await
+    }
+
+    /// Gossip offers to an already vetted peer base URL.
+    #[cfg(feature = "market-v2")]
+    async fn exchange_offers_at(
+        &self,
+        base: &Url,
+        token: &str,
+        local_offers: Vec<xavier_market::Offer>,
+    ) -> Result<crate::mesh::protocol::MeshOfferGossipResponse> {
         let url = format!(
             "{}/v2/marketplace/gossip/offers",
-            peer_url.trim_end_matches('/')
+            base.as_str().trim_end_matches('/')
         );
         let request = crate::mesh::protocol::MeshOfferGossipRequest {
             node_id: self.local_identity.node_id.clone(),
@@ -280,20 +318,175 @@ impl MeshTransport {
         token: &str,
         local_offers: Vec<xavier_market::Offer>,
     ) -> Result<crate::mesh::protocol::MeshOfferGossipResponse> {
-        self.exchange_offers(&peer.endpoint_url, token, local_offers)
-            .await
+        let base = peer_base_url(&peer.endpoint_url)?;
+        self.exchange_offers_at(&base, token, local_offers).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
+    /// Server that answers every request with `302 Location: target`.
+    async fn spawn_redirector(target: String) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (url, handle)
+    }
+
+    /// Server that counts the requests that actually reach it.
+    async fn spawn_request_counter() -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        (url, hits)
+    }
+
+    fn local_peer(endpoint_url: String) -> PeerInfo {
+        PeerInfo {
+            endpoint_url,
+            ..Default::default()
+        }
+    }
+
+    /// A peer answers `302` and points at a second host. The client must
+    /// surface the 3xx instead of following it: following would hand
+    /// `X-Xavier-Token` to a host that never passed the endpoint check.
     #[tokio::test]
-    async fn test_transport_handshake_mock() {
-        // Since we don't want to bring in more dependencies like mockito if not needed,
-        // we can test the transport with a mock server if absolutely necessary.
-        // For Phase 1 unit tests, we've verified the code compiles and logic looks sound.
-        // Full integration tests will verify the actual HTTP calls.
+    #[serial]
+    async fn redirect_is_not_followed_so_the_token_stays_with_the_vetted_peer() {
+        // Loopback is the only host a test can bind; the transport refuses it
+        // unless the test/dev opt-in is set.
+        let _env = endpoint::LoopbackEnvGuard::set(Some("1"));
+        let (target, hits) = spawn_request_counter().await;
+        let (redirector, server) = spawn_redirector(format!("{target}/v1/mesh/handshake")).await;
+
+        let transport = MeshTransport::new(Arc::new(NodeIdentity::generate()));
+        let err = transport
+            .handshake_with_secret(&redirector, "test-token", None)
+            .await
+            .expect_err("a 302 must not be followed");
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .expect("the redirecting peer should answer")
+            .unwrap();
+
+        assert!(
+            err.to_string().contains("302"),
+            "expected the redirecting status to surface, got: {err}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "the redirect target received the token-bearing handshake"
+        );
+    }
+
+    /// The refused peer must not even get a TCP connection, so the token can
+    /// never leave the node.
+    #[tokio::test]
+    #[serial]
+    async fn loopback_peer_is_refused_before_any_token_bearing_request() {
+        let _env = endpoint::LoopbackEnvGuard::set(None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let peer = local_peer(url.clone());
+        let transport = MeshTransport::new(Arc::new(NodeIdentity::generate()));
+
+        let handshake_err = transport
+            .handshake_with_secret(&url, "test-token", None)
+            .await
+            .expect_err("loopback handshake must be refused");
+        assert!(
+            handshake_err.to_string().contains("loopback"),
+            "{handshake_err}"
+        );
+
+        let manifest_err = transport
+            .fetch_manifest(&peer, "test-token")
+            .await
+            .expect_err("loopback manifest fetch must be refused");
+        assert!(
+            manifest_err.to_string().contains("loopback"),
+            "{manifest_err}"
+        );
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
+                .await
+                .is_err(),
+            "the refused peer must not receive a connection"
+        );
+    }
+
+    /// Regression: a method that forgets the check would send the token. The
+    /// metadata address is refused regardless of the loopback opt-in, so this
+    /// test needs no env var.
+    #[tokio::test]
+    async fn every_peer_method_refuses_a_forbidden_endpoint() {
+        let peer = local_peer("http://169.254.169.254".to_string());
+        let transport = MeshTransport::new(Arc::new(NodeIdentity::generate()));
+        let token = "test-token";
+        let bundle = SessionBundle {
+            session_id: "s".to_string(),
+            documents: Vec::new(),
+            exported_at: 0,
+        };
+
+        assert!(transport
+            .handshake_with_secret(&peer.endpoint_url, token, None)
+            .await
+            .is_err());
+        assert!(transport.fetch_manifest(&peer, token).await.is_err());
+        assert!(transport
+            .fetch_chunks(&peer, token, &["hash".to_string()])
+            .await
+            .is_err());
+        assert!(transport
+            .push_chunks(&peer, token, &[("hash".to_string(), vec![1, 2, 3])])
+            .await
+            .is_err());
+        assert!(transport.share_session(&peer, token, bundle).await.is_err());
+    }
+
+    #[cfg(feature = "market-v2")]
+    #[tokio::test]
+    async fn offer_gossip_refuses_a_forbidden_endpoint() {
+        let peer = local_peer("http://169.254.169.254".to_string());
+        let transport = MeshTransport::new(Arc::new(NodeIdentity::generate()));
+        assert!(transport
+            .exchange_offers(&peer.endpoint_url, "test-token", Vec::new())
+            .await
+            .is_err());
+        assert!(transport
+            .exchange_offers_with_peer(&peer, "test-token", Vec::new())
+            .await
+            .is_err());
     }
 }

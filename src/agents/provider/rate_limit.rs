@@ -57,12 +57,16 @@ impl RateLimitManager {
     }
 
     /// Checks if a provider is currently rate limited.
-    pub async fn check(&self, provider: &str) -> bool {
-        if let Ok(status) = self.get_status(provider).await {
-            let now = Timestamp::now();
-            return status.rate_limited_until.is_some_and(|until| until > now);
-        }
-        false
+    ///
+    /// The read error is returned, never flattened to `false`: `false` means
+    /// "not limited", which downstream callers read as permission to proceed.
+    /// Swallowing the error here is what made `QuotaTracker::check` answer
+    /// "allowed" when the metrics DB was unreachable.
+    pub async fn check(&self, provider: &str) -> Result<bool> {
+        let status = self.get_status(provider).await?;
+        Ok(status
+            .rate_limited_until
+            .is_some_and(|until| until > Timestamp::now()))
     }
 
     /// Checks if a lease token has exceeded the rate limit (default 100 req/min).
@@ -83,17 +87,18 @@ impl RateLimitManager {
 
         ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
-                let count: i64 = conn
-                    .query_row(
-                        "SELECT COUNT(*) FROM rate_limit_usage
+                // A failed read must not become "0 requests used": that is the
+                // same fail-open the lease call site now refuses to make.
+                // Propagate the error and let the caller decide.
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM rate_limit_usage
                  WHERE provider = ?1 AND timestamp > ?2",
-                        params![
-                            identifier,
-                            minute_ago.strftime("%Y-%m-%d %H:%M:%S%.f").to_string()
-                        ],
-                        |row| row.get(0),
-                    )
-                    .unwrap_or(0);
+                    params![
+                        identifier,
+                        minute_ago.strftime("%Y-%m-%d %H:%M:%S%.f").to_string()
+                    ],
+                    |row| row.get(0),
+                )?;
 
                 Ok(count < limit as i64)
             })
@@ -543,8 +548,11 @@ impl QuotaTracker {
     }
 
     /// Check.
-    pub async fn check(&self, provider: &str) -> bool {
-        !self.manager.check(provider).await
+    ///
+    /// `Ok(true)` means the provider may be used. A failed read is propagated
+    /// as an error; it is never converted into permission.
+    pub async fn check(&self, provider: &str) -> Result<bool> {
+        Ok(!self.manager.check(provider).await?)
     }
 }
 
@@ -563,5 +571,46 @@ impl SchemaInitializer for RateLimitManager {
                 runtime.block_on(self.init_schema_async())
             }
         }
+    }
+}
+
+/// `check` used to answer `false` ("not limited") when `get_status` failed, and
+/// `QuotaTracker` turned that into "allowed". These tests drive a real failing
+/// read: the project's SQLite path is a directory, so the pool cannot open it.
+#[cfg(test)]
+mod fail_closed_tests {
+    use super::{QuotaTracker, RateLimitManager};
+    use crate::codebase::connection_manager::ConnectionManager;
+
+    fn manager_with_unreadable_db() -> (RateLimitManager, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let not_a_db = dir.path().join("not_a_db");
+        std::fs::create_dir(&not_a_db).expect("create directory");
+        let project_id = format!("ratelimit_fail_closed_{}", ulid::Ulid::new());
+        ConnectionManager::global()
+            .connect_with_path(&project_id, not_a_db)
+            .expect_err("a directory cannot be opened as a SQLite database");
+        (RateLimitManager { project_id }, dir)
+    }
+
+    #[tokio::test]
+    async fn check_propagates_the_read_error_instead_of_answering_not_limited() {
+        let (manager, _dir) = manager_with_unreadable_db();
+        let err = manager
+            .check("openai")
+            .await
+            .expect_err("an unreadable limiter must be an error, not `false`");
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[tokio::test]
+    async fn quota_tracker_never_answers_allowed_on_error() {
+        let (manager, _dir) = manager_with_unreadable_db();
+        let tracker = QuotaTracker::new(manager);
+        let decision = tracker.check("openai").await;
+        assert!(
+            decision.is_err(),
+            "a broken limiter must not answer `Ok(true)` (allowed), got {decision:?}"
+        );
     }
 }

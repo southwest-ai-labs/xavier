@@ -1436,13 +1436,19 @@ mod tests {
             "Fixture stats: files={}, symbols={}, edges={}",
             stats.total_files, stats.total_symbols, edges_count
         );
-        // Baseline counts for code-graph/src fixture (re-measured 2026-12-06
-        // after the watcher tests grew `indexer/watcher.rs`; pure-native output,
-        // incompatible PATH sidecars are rejected at registration). Re-measure
-        // if parsers or fixture sources change.
+        // Baseline counts for the code-graph/src fixture. Measured with
+        // `cargo test -p code-graph --lib test_fixture_index_output_identity
+        // -- --nocapture` on branch fix/n1-crypto-hardening (2026-12-08); the
+        // printed `Fixture stats:` line is the source of these numbers. The
+        // fixture indexes code-graph/src itself, so any change to that tree
+        // moves them: this commit's security fixes to main.rs and
+        // plugin/manager.rs are the +3 symbols / +72 edges over 2855/16927.
+        // Pure-native output; incompatible PATH sidecars are rejected at
+        // registration. Re-measure (never copy) if parsers or fixture sources
+        // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2855, "symbol count mismatch");
-        assert_eq!(edges_count, 16927, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2858, "symbol count mismatch");
+        assert_eq!(edges_count, 16999, "edge count mismatch");
     }
 
     #[tokio::test]

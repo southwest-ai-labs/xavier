@@ -34,7 +34,7 @@ async fn test_rate_limit_manager_tracking() {
         .unwrap();
     let status = manager.get_status("openai").await.unwrap();
     assert!(status.rate_limited_until.is_some());
-    assert!(manager.check("openai").await);
+    assert!(manager.check("openai").await.unwrap());
 }
 
 #[tokio::test]
@@ -44,10 +44,10 @@ async fn test_rate_limit_manager_reset() {
     manager.init_schema_async().await.unwrap();
 
     manager.report_429("anthropic", 10).await.unwrap();
-    assert!(manager.check("anthropic").await);
+    assert!(manager.check("anthropic").await.unwrap());
 
     manager.reset("anthropic").await.unwrap();
-    assert!(!manager.check("anthropic").await);
+    assert!(!manager.check("anthropic").await.unwrap());
 }
 
 #[tokio::test]
@@ -59,14 +59,14 @@ async fn test_quota_trackers_integration() {
     let token_tracker = TokenQuotaTracker::new(RateLimitManager::new_with_project(&project_id));
     let quota_tracker = QuotaTracker::new(RateLimitManager::new_with_project(&project_id));
 
-    assert!(quota_tracker.check("gemini").await);
+    assert!(quota_tracker.check("gemini").await.unwrap());
 
     token_tracker.increment("gemini", 500).await.unwrap();
     let status = manager.get_status("gemini").await.unwrap();
     assert_eq!(status.used_today, 500);
 
     manager.report_429("gemini", 5).await.unwrap();
-    assert!(!quota_tracker.check("gemini").await);
+    assert!(!quota_tracker.check("gemini").await.unwrap());
 }
 
 #[tokio::test]

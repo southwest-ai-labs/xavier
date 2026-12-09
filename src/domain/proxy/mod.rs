@@ -84,6 +84,10 @@ pub use types::*;
 pub enum ProxyError {
     #[error("All providers are rate-limited")]
     RateLimited,
+    /// The limiter itself could not decide (store unavailable). Distinct from
+    /// `RateLimited` on purpose: the request was not counted, not rejected.
+    #[error("Rate limiter unavailable: {0}")]
+    RateLimitUnavailable(String),
     #[error("Provider error: {0}")]
     ProviderError(String),
     #[error("Internal error: {0}")]

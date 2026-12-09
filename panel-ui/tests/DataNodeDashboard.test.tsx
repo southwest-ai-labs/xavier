@@ -108,19 +108,21 @@ describe("DataNodeDashboard Component", () => {
 
   it("handles manual sync trigger execution and custom onSyncTrigger callback", async () => {
     vi.useFakeTimers();
-    const onSyncTrigger = vi.fn().mockResolvedValue(undefined);
+    try {
+      const onSyncTrigger = vi.fn().mockResolvedValue(undefined);
 
-    render(<DataNodeDashboard initialOptIn={true} onSyncTrigger={onSyncTrigger} />);
+      render(<DataNodeDashboard initialOptIn={true} onSyncTrigger={onSyncTrigger} />);
 
-    const syncBtn = screen.getByRole("button", { name: "Trigger Manual Consensus Data Sync" });
+      const syncBtn = screen.getByRole("button", { name: "Trigger Manual Consensus Data Sync" });
 
-    await act(async () => {
-      fireEvent.click(syncBtn);
-    });
+      await act(async () => {
+        fireEvent.click(syncBtn);
+      });
 
-    expect(onSyncTrigger).toHaveBeenCalled();
-
-    vi.useRealTimers();
+      expect(onSyncTrigger).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("handles fallback manual sync trigger when onSyncTrigger is not provided", async () => {

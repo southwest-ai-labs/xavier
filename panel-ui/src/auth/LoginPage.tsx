@@ -48,6 +48,14 @@ export const LoginPage: React.FC = () => {
           }),
         },
       );
+      // A backend (or proxy) that omits the header must not crash the login
+      // flow: read it defensively and fall back to the "unexpected response"
+      // branch below.
+      const contentType = res.headers?.get?.("content-type") ?? "";
+      if (!contentType.toLowerCase().includes("application/json")) {
+        setError(`Authentication service returned unexpected response (${res.status})`);
+        return;
+      }
       const data = (await res.json()) as MagicLinkResponse;
       if (res.ok && data.ok) {
         if (data.magic_url) {
@@ -61,13 +69,14 @@ export const LoginPage: React.FC = () => {
                 const params = new URLSearchParams(h.slice(q + 1));
                 const sessionToken = params.get("token");
                 const mail = params.get("email");
-                const tenant = params.get("tenant");
                 if (sessionToken) {
-                  void useAuthStore.getState().verifySessionToken(sessionToken, mail || undefined);
+                  await useAuthStore.getState().verifySessionToken(sessionToken, mail || undefined);
                 }
               }
             }
-          } catch {}
+          } catch {
+            // Redirect still proceeds so the session route can handle verification
+          }
           window.location.href = data.magic_url;
         } else {
           setError("Magic link generated but no redirect URL was returned");

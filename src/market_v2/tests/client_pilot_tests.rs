@@ -22,7 +22,8 @@ use serde_json::json;
 use xavier_market::{write_pack, License, NewListing, PackEntry, Signer};
 
 use crate::market_v2::client::{
-    pack_content_hash, verify_and_open_pack, BuyerIdentity, ClientError, GrantOffer, MarketClient,
+    fetch_access_receipt, pack_content_hash, verify_and_open_pack,
+    verify_and_open_pack_against_receipt, BuyerIdentity, ClientError, GrantOffer, MarketClient,
     PackIntegrityError, PackListing,
 };
 use crate::market_v2::swal_chain_gate;
@@ -161,8 +162,10 @@ async fn publish_receipt_grant_and_local_decrypt_end_to_end() {
         &Signer::from_seed([7u8; 32]).public_key_hex(),
     );
 
-    // One receipt lookup for the grant create and one for the grant read.
+    // One receipt lookup for the grant create, one for the grant read, and one
+    // for the buyer's own pack check.
     let chain = ChainStub::spawn(vec![
+        granted_body(&dataset_id, buyer.account_hex(), &content_hash),
         granted_body(&dataset_id, buyer.account_hex(), &content_hash),
         granted_body(&dataset_id, buyer.account_hex(), &content_hash),
     ]);
@@ -235,7 +238,12 @@ async fn publish_receipt_grant_and_local_decrypt_end_to_end() {
         .expect("buyer unwraps the released key");
     assert_eq!(released, dek);
 
-    // Download the pack over loopback and verify the bytes before opening them.
+    // Download the pack over loopback and verify the bytes against the receipt
+    // the buyer read from the node, not against the listing the market served.
+    let receipt = fetch_access_receipt(&chain.url, &dataset_id, buyer.account_hex())
+        .await
+        .expect("on-chain receipt");
+    assert_eq!(receipt.content_hash, expected_hash);
     let blob = PackBlob::spawn(pack.clone()).await;
     let downloaded = reqwest::get(format!("{}/pack", blob.url))
         .await
@@ -243,7 +251,8 @@ async fn publish_receipt_grant_and_local_decrypt_end_to_end() {
         .bytes()
         .await
         .expect("download body");
-    let entries = verify_and_open_pack(&downloaded, META, &expected_hash).expect("verified pack");
+    let entries =
+        verify_and_open_pack_against_receipt(&downloaded, META, &receipt).expect("verified pack");
     let plaintext = crate::crypto::encryption::aes_decrypt(&entries[0].bytes, &dek)
         .expect("decrypt with the released key");
     assert_eq!(plaintext, payload);
@@ -253,12 +262,12 @@ async fn publish_receipt_grant_and_local_decrypt_end_to_end() {
     let last = tampered.len() - 1;
     tampered[last] ^= 0xff;
     assert!(matches!(
-        verify_and_open_pack(&tampered, META, &expected_hash),
+        verify_and_open_pack_against_receipt(&tampered, META, &receipt),
         Err(PackIntegrityError::ContentHashMismatch { .. })
     ));
 
     let requests = chain.requests.join().expect("chain stub");
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     let expected_path = format!(
         "/v1/marketplace/access/{dataset_id}/{}",
         buyer.account_hex()
@@ -382,4 +391,89 @@ fn client_transport_policy_rejects_plaintext_remote_markets() {
         MarketClient::new("https://market.example", Signer::from_seed([1u8; 32])).is_ok(),
         "https with rustls is accepted"
     );
+}
+
+/// M2: the client must anchor to the chain receipt, not to the market server.
+///
+/// A compromised market can serve a listing and a pack that agree with each
+/// other but not with the chain. The listing-only check opens that pack; the
+/// receipt read from `swal-node` refuses it, and opens the same pack when the
+/// receipt names its hash.
+#[tokio::test]
+async fn a_coherent_listing_and_pack_are_refused_when_the_receipt_disagrees() {
+    let _env = MarketEnv::with_flag(Some("beta"));
+    set_gate(None);
+    let base = serve_market().await;
+
+    let buyer = BuyerIdentity::from_seed([55u8; 32]).expect("buyer identity");
+    let dek = [0x2au8; 32];
+    let payload = b"content the compromised market wants to swap".to_vec();
+    let pack = pack_fixture(&payload, &dek);
+
+    let publisher = MarketClient::new(&base, Signer::from_seed([7u8; 32])).expect("publisher");
+    let published = publisher
+        .publish_pack_listing(PackListing {
+            title: "Coherent but off-chain dataset",
+            license: License::CcBy40,
+            price_credits: 25,
+            consent_ref: Some("consent-2026-12-08"),
+            pack_bytes: &pack,
+            meta_utf8: META,
+            dataset_id_hex: None,
+        })
+        .await
+        .expect("publish");
+    let listing = publisher
+        .get_listing(&published.listing.id)
+        .await
+        .expect("listing");
+    let listing_hash = listing
+        .on_chain_content_hash
+        .as_deref()
+        .expect("listing carries a content hash");
+
+    // What the server alone can prove: its own listing and pack agree.
+    assert!(
+        verify_and_open_pack(&pack, META, listing_hash).is_ok(),
+        "the listing-only path accepts the coherent pair"
+    );
+
+    // The chain recorded another content hash for the same dataset.
+    let chain_hash = pack_content_hash(&pack, "content the chain actually recorded");
+    assert_ne!(chain_hash, listing_hash);
+    let chain = ChainStub::spawn(vec![granted_body(
+        &published.dataset_id,
+        buyer.account_hex(),
+        &chain_hash,
+    )]);
+    let receipt = fetch_access_receipt(&chain.url, &published.dataset_id, buyer.account_hex())
+        .await
+        .expect("on-chain receipt");
+    assert_eq!(receipt.content_hash, chain_hash);
+    assert!(
+        matches!(
+            verify_and_open_pack_against_receipt(&pack, META, &receipt),
+            Err(PackIntegrityError::ContentHashMismatch { .. })
+        ),
+        "a receipt with another content hash must refuse the pack"
+    );
+
+    // Positive control: the same pack opens when the receipt names its hash.
+    let agreeing = ChainStub::spawn(vec![granted_body(
+        &published.dataset_id,
+        buyer.account_hex(),
+        &published.content_hash,
+    )]);
+    let receipt = fetch_access_receipt(&agreeing.url, &published.dataset_id, buyer.account_hex())
+        .await
+        .expect("on-chain receipt");
+    let entries = verify_and_open_pack_against_receipt(&pack, META, &receipt)
+        .expect("receipt matches the pack");
+    assert_eq!(entries.len(), 1);
+    let plaintext = crate::crypto::encryption::aes_decrypt(&entries[0].bytes, &dek)
+        .expect("decrypt with the released key");
+    assert_eq!(plaintext, payload);
+
+    let _ = chain.requests.join();
+    let _ = agreeing.requests.join();
 }

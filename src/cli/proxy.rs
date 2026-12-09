@@ -87,6 +87,7 @@ pub async fn chat_batch_proxy(
                     "error": e.to_string(),
                     "status": match e {
                         xavier::domain::proxy::ProxyError::RateLimited => 429,
+                        xavier::domain::proxy::ProxyError::RateLimitUnavailable(_) => 503,
                         _ => 500,
                     }
                 });

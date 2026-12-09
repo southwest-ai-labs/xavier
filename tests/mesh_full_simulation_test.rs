@@ -56,6 +56,10 @@ use xavier::workspace::{WorkspaceConfig, WorkspaceContext, WorkspaceState};
 async fn create_test_node(
     workspace_name: &str,
 ) -> (String, String, Arc<WorkspaceState>, Arc<NodeIdentity>) {
+    // This test's peers are loopback; the mesh transport refuses loopback
+    // unless this test/dev opt-in is set.
+    std::env::set_var("XAVIER_MESH_ALLOW_LOOPBACK", "1");
+
     let port = {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap().port()

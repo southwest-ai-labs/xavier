@@ -167,6 +167,9 @@ async fn test_clavis_proxy_integration() -> Result<()> {
 
     // 4. Execute Proxy Request using normal lease token
     let rate_manager = Arc::new(xavier::agents::rate_limit::RateLimitManager::new());
+    // Leased proxy requests are rate-limited fail-closed: the usage store must
+    // exist before the first request (the server bootstrap does the same).
+    rate_manager.init_schema_async().await?;
     let prompt_cache = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
     let proxy =
         xavier::app::proxy_use_case::ProxyUseCase::new(rate_manager.clone(), prompt_cache.clone())

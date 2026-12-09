@@ -157,6 +157,9 @@ pub fn evaluate(
     decisions: &[VoteDecision],
     quorum_permille: u32,
 ) -> RequestStatus {
+    if validators == 0 {
+        return RequestStatus::QuorumNotMet;
+    }
     let assigned = validators as u64;
     let quorum = u64::from(quorum_permille);
     let count = |wanted: VoteDecision| decisions.iter().filter(|d| **d == wanted).count() as u64;
@@ -586,6 +589,35 @@ mod tests {
             evaluate(3, &[Check, Reject, Reject], 800),
             RequestStatus::Rejected
         );
+    }
+
+    /// Regression: with `validators = 0` the old arithmetic evaluated
+    /// `approvals * 1000 >= quorum * 0` as `0 >= 0`, so an empty quorum
+    /// reported `Passed`. A request nobody was assigned to cannot pass.
+    #[test]
+    fn evaluate_with_zero_validators_never_passes() {
+        use VoteDecision::{Abstain, Check, Reject};
+        for quorum in [0u32, 1, 500, 999, 1000] {
+            assert_ne!(
+                evaluate(0, &[], quorum),
+                RequestStatus::Passed,
+                "zero validators must never reach Passed (quorum={quorum})"
+            );
+            // Stray votes for a request with no assigned validators are not a
+            // quorum either.
+            assert_ne!(
+                evaluate(0, &[Check], quorum),
+                RequestStatus::Passed,
+                "zero validators must never reach Passed (quorum={quorum})"
+            );
+            assert_eq!(
+                evaluate(0, &[Check, Reject, Abstain], quorum),
+                RequestStatus::QuorumNotMet,
+                "zero validators is an unmet quorum (quorum={quorum})"
+            );
+        }
+        // The exact case from the report.
+        assert_eq!(evaluate(0, &[], 500), RequestStatus::QuorumNotMet);
     }
 
     #[test]

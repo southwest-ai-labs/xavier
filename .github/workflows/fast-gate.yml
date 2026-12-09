@@ -1,5 +1,19 @@
 name: Fast Gate (Shadow)
 
+# `Shadow Fast Gate` is a required status check for `main`
+# (.github/rulesets/main.json, AGENTS.md). A required check must do real work:
+# commit 3f56c5f7b removed the only blocking step and left classification plus
+# an `echo`, so the gate could not fail. The blocking work restored here is the
+# secret scan over the commits the PR introduces, using the same script
+# (scripts/check-secrets.sh) and the same range logic as the CI Gate job.
+#
+# CI Gate already aggregates its own `secret-scan`, so this is a second, bounded
+# and read-only scan of the same commits. That duplication is deliberate: the
+# alternatives are a required check that verifies nothing, or dropping the
+# check from the required list, which is a server-side ruleset change nobody
+# here can make. Classification stays informational: it is explicitly
+# continue-on-error and runs after the scan, so it cannot mask a failed scan.
+
 on:
   workflow_dispatch:
   pull_request:
@@ -18,6 +32,7 @@ jobs:
   shadow-gate:
     name: Shadow Fast Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -25,7 +40,42 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Classify change
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: '8.30.1'
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          cd "$RUNNER_TEMP"
+          asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location --remote-name \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$asset"
+          echo "$GITLEAKS_SHA256  $asset" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$asset" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+
+      - name: Secret scan (blocking)
+        # CI=true makes a missing gitleaks a tooling error (exit 2), never a
+        # silent downgrade to the grep fallback.
+        env:
+          CI: 'true'
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          base="${PR_BASE:-${MERGE_GROUP_BASE:-}}"
+          if [[ -z "$base" ]]; then
+            base="$(git merge-base HEAD origin/main)"
+          fi
+          git rev-parse --verify "$base^{commit}" >/dev/null
+          range="$base..HEAD"
+          if [[ "$base" == "$(git rev-parse HEAD)" ]]; then
+            range=-1
+          fi
+          bash scripts/check-secrets.sh --log-opts="$range --diff-merges=first-parent"
+
+      - name: Classify change (report-only)
+        continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
@@ -33,6 +83,3 @@ jobs:
           classification=$(python3 scripts/classify-change.py --base "$BASE_SHA" --head "$HEAD_SHA")
           echo "::notice::classify=$classification"
           echo "::notice::rust-impact=$(python3 scripts/rust-impact.py --base "$BASE_SHA" --head "$HEAD_SHA" || true)"
-
-      - name: Summary Check
-        run: echo "Change classification completed"

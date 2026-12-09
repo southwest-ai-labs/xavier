@@ -53,6 +53,8 @@ describe("LoginPage (Passwordless Magic Link)", () => {
   it("submits email to magic-link endpoint and shows redirect status on success", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
       json: async () => ({
         ok: true,
         magic_url: "https://xavier-cloud.swal.network/auth/magic?token=mtk_test123",
@@ -90,6 +92,8 @@ describe("LoginPage (Passwordless Magic Link)", () => {
   it("displays error message when magic-link endpoint fails", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
+      status: 429,
+      headers: new Headers({ "content-type": "application/json" }),
       json: async () => ({
         ok: false,
         error: "Rate limit exceeded. Please wait.",

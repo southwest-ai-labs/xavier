@@ -840,6 +840,62 @@ pub async fn auth_rate_limit_middleware(req: Request<Body>, next: Next) -> Respo
     next.run(req).await
 }
 
+/// Admission verdict for a single rate-limit read.
+///
+/// `Unavailable` is a refusal. Both `Err` arms below used to log and let the
+/// request through, so an unreachable metrics DB silently turned every limit
+/// into "unlimited". A limiter that cannot answer now refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RateLimitVerdict {
+    Allow,
+    /// Over the limit. `retry_after` is set when the limiter knows the deadline.
+    Limited {
+        retry_after: Option<String>,
+    },
+    Unavailable,
+}
+
+/// Reads the proxy RPM counter: `Ok(true)` may pass, `Ok(false)` is over the
+/// limit, and an unreadable limiter is `Unavailable` (never an implicit allow).
+fn rpm_verdict(result: anyhow::Result<bool>) -> RateLimitVerdict {
+    match result {
+        Ok(true) => RateLimitVerdict::Allow,
+        Ok(false) => RateLimitVerdict::Limited { retry_after: None },
+        Err(_) => RateLimitVerdict::Unavailable,
+    }
+}
+
+/// Reads the global cooldown: only an absent or already-expired deadline read
+/// successfully allows the request. A failed read is `Unavailable`.
+fn cooldown_verdict(
+    result: anyhow::Result<Option<jiff::Timestamp>>,
+    now: jiff::Timestamp,
+) -> RateLimitVerdict {
+    match result {
+        Ok(None) => RateLimitVerdict::Allow,
+        Ok(Some(until)) if until <= now => RateLimitVerdict::Allow,
+        Ok(Some(until)) => RateLimitVerdict::Limited {
+            retry_after: Some(until.to_string()),
+        },
+        Err(_) => RateLimitVerdict::Unavailable,
+    }
+}
+
+/// 503 for an unreadable limiter. The request is refused until the limiter can
+/// answer again; there is no per-request state to initialise, so the very first
+/// request behaves like any other: `CliState` builds `RateLimitManager` at
+/// startup (which connects the metrics DB), and if that DB is unreachable the
+/// first request is a 503 rather than an unlimited pass.
+fn limiter_unavailable() -> Response {
+    json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::json!({
+            "status": "error",
+            "message": "Rate limiter unavailable; request refused (fail-closed).",
+        }),
+    )
+}
+
 /// Limitador de tasa que SI se ejecuta en este servidor.
 ///
 /// Lo trae `server.rs` por el import glob `pub use crate::cli::http_setup::*` y lo monta con
@@ -877,21 +933,24 @@ pub async fn rate_limit_middleware(
             .and_then(|v| v.parse().ok())
             .unwrap_or(60);
 
-        match state.rate_manager.check_rpm_limit(&provider, limit).await {
-            Ok(allowed) => {
-                if !allowed {
-                    warn!("Proxy rate limit exceeded for {}", provider);
-                    return json_response(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        serde_json::json!({
-                            "status": "error",
-                            "message": "Proxy rate limit exceeded. Max 60 requests per minute.",
-                        }),
-                    );
-                }
+        match rpm_verdict(state.rate_manager.check_rpm_limit(&provider, limit).await) {
+            RateLimitVerdict::Allow => {}
+            RateLimitVerdict::Limited { .. } => {
+                warn!("Proxy rate limit exceeded for {}", provider);
+                return json_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    serde_json::json!({
+                        "status": "error",
+                        "message": "Proxy rate limit exceeded. Max 60 requests per minute.",
+                    }),
+                );
             }
-            Err(e) => {
-                warn!("Failed to check proxy rate limit: {}", e);
+            RateLimitVerdict::Unavailable => {
+                warn!(
+                    "Proxy rate limit unreadable for {}; refusing request (fail-closed)",
+                    provider
+                );
+                return limiter_unavailable();
             }
         }
 
@@ -905,24 +964,32 @@ pub async fn rate_limit_middleware(
         }
     }
 
-    match state.rate_manager.get_status(&provider).await {
-        Ok(status) => {
-            if let Some(until) = status.rate_limited_until {
-                if until > jiff::Timestamp::now() {
-                    warn!("Global rate limit reached, blocking request");
-                    return json_response(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        serde_json::json!({
-                            "status": "error",
-                            "message": "Rate limit exceeded. Please try again later.",
-                            "retry_after": until.to_string()
-                        }),
-                    );
-                }
+    match cooldown_verdict(
+        state
+            .rate_manager
+            .get_status(&provider)
+            .await
+            .map(|status| status.rate_limited_until),
+        jiff::Timestamp::now(),
+    ) {
+        RateLimitVerdict::Allow => {}
+        RateLimitVerdict::Limited { retry_after } => {
+            warn!("Global rate limit reached, blocking request");
+            let mut body = serde_json::json!({
+                "status": "error",
+                "message": "Rate limit exceeded. Please try again later.",
+            });
+            if let Some(retry_after) = retry_after {
+                body["retry_after"] = serde_json::Value::String(retry_after);
             }
+            return json_response(StatusCode::TOO_MANY_REQUESTS, body);
         }
-        Err(e) => {
-            warn!("Failed to check rate limit: {}", e);
+        RateLimitVerdict::Unavailable => {
+            warn!(
+                "Global rate limit unreadable for {}; refusing request (fail-closed)",
+                provider
+            );
+            return limiter_unavailable();
         }
     }
 
@@ -937,6 +1004,61 @@ pub async fn rate_limit_middleware(
     }
 
     response
+}
+
+/// The regression pinned here: every `Err` from the limiter used to reach
+/// `next.run(req)` unharmed. The verdict type makes that shape unrepresentable,
+/// and these tests fail if someone reintroduces an `Err` arm that allows.
+#[cfg(test)]
+mod rate_limit_verdict_tests {
+    use super::{cooldown_verdict, rpm_verdict, RateLimitVerdict};
+    use jiff::{Span, Timestamp};
+
+    #[test]
+    fn proxy_rpm_read_failure_is_a_refusal() {
+        assert_eq!(
+            rpm_verdict(Err(anyhow::anyhow!("metrics db unreachable"))),
+            RateLimitVerdict::Unavailable
+        );
+    }
+
+    #[test]
+    fn proxy_rpm_success_arms_are_unchanged() {
+        assert_eq!(rpm_verdict(Ok(true)), RateLimitVerdict::Allow);
+        assert_eq!(
+            rpm_verdict(Ok(false)),
+            RateLimitVerdict::Limited { retry_after: None }
+        );
+    }
+
+    #[test]
+    fn global_cooldown_read_failure_is_a_refusal() {
+        assert_eq!(
+            cooldown_verdict(
+                Err(anyhow::anyhow!("metrics db unreachable")),
+                Timestamp::now()
+            ),
+            RateLimitVerdict::Unavailable
+        );
+    }
+
+    #[test]
+    fn global_cooldown_allows_only_absent_or_expired() {
+        let now = Timestamp::now();
+        assert_eq!(cooldown_verdict(Ok(None), now), RateLimitVerdict::Allow);
+        assert_eq!(
+            cooldown_verdict(Ok(Some(now - Span::new().minutes(1))), now),
+            RateLimitVerdict::Allow
+        );
+
+        let until = now + Span::new().minutes(5);
+        match cooldown_verdict(Ok(Some(until)), now) {
+            RateLimitVerdict::Limited { retry_after } => {
+                assert_eq!(retry_after.as_deref(), Some(until.to_string().as_str()));
+            }
+            other => panic!("active cooldown must limit, got {other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]

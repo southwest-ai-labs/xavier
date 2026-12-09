@@ -52,8 +52,14 @@ impl JwtManager {
         ) {
             // Decrypt keys
             let master_key = HardwareVault::new(&service_name).get_secret("DB_MASTER_KEY")?;
-            let mut key_bytes = [0u8; 32];
             let decoded_master = crate::crypto::hex_decode(&master_key)?;
+            if decoded_master.len() < 32 {
+                return Err(anyhow!(
+                    "DB_MASTER_KEY must decode to at least 32 bytes (got {})",
+                    decoded_master.len()
+                ));
+            }
+            let mut key_bytes = [0u8; 32];
             key_bytes.copy_from_slice(&decoded_master[..32]);
 
             let private_blob = EncryptedBlob::from_bytes(&crate::crypto::hex_decode(&enc_private)?)
@@ -101,8 +107,14 @@ impl JwtManager {
 
         // Encrypt and store in vault
         let master_key = HardwareVault::new(&service_name).get_secret("DB_MASTER_KEY")?;
-        let mut key_bytes = [0u8; 32];
         let decoded_master = crate::crypto::hex_decode(&master_key)?;
+        if decoded_master.len() < 32 {
+            return Err(anyhow!(
+                "DB_MASTER_KEY must decode to at least 32 bytes (got {})",
+                decoded_master.len()
+            ));
+        }
+        let mut key_bytes = [0u8; 32];
         key_bytes.copy_from_slice(&decoded_master[..32]);
 
         let private_nonce = NonceBytes::generate();

@@ -36,6 +36,9 @@ async fn start_test_server() -> (String, String, Arc<WorkspaceState>) {
     unsafe {
         std::env::set_var("XAVIER_CONFIG_PATH", config_path.as_os_str());
         std::env::set_var("XAVIER_CONFIG_DIR", config_dir.path());
+        // Peer URLs below are loopback; the mesh transport refuses loopback
+        // unless this test/dev opt-in is set.
+        std::env::set_var("XAVIER_MESH_ALLOW_LOOPBACK", "1");
     }
 
     let port = {

@@ -287,18 +287,12 @@ impl PluginManager {
         let langs = descriptor.languages.clone();
         {
             let mut by_name = self.by_name.write();
-            by_name.insert(name.clone(), descriptor);
+            by_name.insert(name, descriptor.clone());
         }
         let mut installed = self.installed.write();
         for lang in langs {
             // First-wins: don't silently displace an already-registered plugin.
-            installed.entry(lang).or_insert_with(|| {
-                self.by_name
-                    .read()
-                    .get(&name)
-                    .expect("just inserted")
-                    .clone()
-            });
+            installed.entry(lang).or_insert_with(|| descriptor.clone());
         }
     }
 

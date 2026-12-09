@@ -612,10 +612,18 @@ async fn main() -> anyhow::Result<()> {
         let addr: SocketAddr = format!("{}:{}", cli.host, cli.port).parse()?;
 
         println!("🚀 Starting code-graph server");
+        let token_tail: String = token
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         println!(
             "🔐 Token: ***{} (length: {})",
-            &token[token.len().saturating_sub(4)..],
-            token.len()
+            token_tail,
+            token.chars().count()
         );
         println!("📍 Address: http://{}", addr);
         println!("🗄️  Database: {:?}", db_path);
@@ -637,7 +645,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // CLI mode
-    match cli.command.expect("test assertion") {
+    let Some(command) = cli.command else {
+        return Ok(());
+    };
+    match command {
         Commands::Serve { .. } | Commands::SocketServe { .. } => unreachable!(),
         Commands::Fingerprint { .. } => unreachable!("handled before database init"),
 

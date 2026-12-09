@@ -3,8 +3,9 @@
 # changed files, the tests of their modules, and a warning for modules that have none.
 #
 # Maps each changed file to its module path and runs:
-#   - clippy on the crate and fails ONLY on diagnostics located in changed files
-#     (cargo caches the build, so this is the cost of one incremental check);
+#   - clippy on the crate: a non-zero exit (the crate does not build cleanly)
+#     always fails, wherever the diagnostics landed; on a clean build, warnings
+#     are reported — and fail — only when they point at a changed file;
 #   - a batched test run for all touched lib modules and affected integration targets
 #     (using cargo-nextest if available, or a batched cargo test fallback). Integration
 #     tests are grouped in tests/suite_NN.rs; scripts/xavier-test-target.sh resolves an
@@ -238,22 +239,35 @@ fi
 
 RC=0
 
-# 1. Clippy: whole-crate analysis (cached), failing only on changed files.
+# 1. Clippy: whole-crate analysis (cached). Two different questions, two
+# different answers:
+#   * does the crate still build? -> blocking. A non-zero exit here (a compile
+#     error or a clippy error anywhere in the crate) fails the hook even when
+#     the diagnostic is in a file outside the diff.
+#   * did this change add warnings? -> only diagnostics pointing at changed
+#     files fail; pre-existing warnings elsewhere stay informative.
 if [ "$CLIPPY" -eq 1 ] && [ "${#RS_CHANGED[@]}" -gt 0 ]; then
     echo "affected-tests: clippy on changed files (${#RS_CHANGED[@]})"
     if [ "$DRY" -eq 1 ]; then
         printf 'DRY: env TMPDIR=/tmp cargo clippy -p xavier --features ci-safe --all-targets --message-format=short\n'
     else
         CLOG="$(mktemp -t affected-clippy.XXXXXX)"
-        run_build clippy -p xavier --features ci-safe --all-targets --message-format=short >"$CLOG" 2>&1 || true
+        CLIPPY_RC=0
+        run_build clippy -p xavier --features ci-safe --all-targets --message-format=short >"$CLOG" 2>&1 || CLIPPY_RC=$?
         PAT="$(printf '%s|' "${RS_CHANGED[@]}" | sed 's/|$//; s/\./\\./g')"
         HITS="$(grep -E "^(${PAT}):[0-9]+:[0-9]+: (warning|error)" "$CLOG" || true)"
-        if [ -n "$HITS" ]; then
+        if [ "$CLIPPY_RC" -ne 0 ]; then
+            echo "❌ clippy: cargo clippy failed (exit $CLIPPY_RC); the crate must build cleanly, including outside the diff:"
+            grep -E '(^error(\[|:)|: error(\[|:))' "$CLOG" | head -40 || true
+            echo "--- last 40 lines of the clippy log ---"
+            tail -40 "$CLOG"
+            RC=1
+        elif [ -n "$HITS" ]; then
             echo "❌ clippy: diagnostics in changed files:"
             printf '%s\n' "$HITS" | head -40
             RC=1
         else
-            echo "✅ clippy: no diagnostics in changed files"
+            echo "✅ clippy: crate builds clean, no diagnostics in changed files"
         fi
         rm -f "$CLOG"
     fi

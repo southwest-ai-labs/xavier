@@ -87,7 +87,7 @@ export function XavierLandingView() {
   const currentLangObj = languages.find((l) => l.code === currentLocale) || languages[0];
 
   return (
-    <div className="min-h-screen bg-[var(--background,#090d16)] text-[var(--foreground,#f1f5f9)] font-sans selection:bg-emerald-500/30 selection:text-emerald-200 relative overflow-x-hidden">
+    <div className="min-h-screen bg-[var(--background,#090d16)] text-[var(--foreground,#f1f5f9)] font-sans selection:bg-emerald-500/30 selection:text-emerald-200 relative overflow-x-clip">
       {/* Background Gradients */}
       <div className="fixed inset-0 pointer-events-none z-0">
         <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[1000px] h-[500px] bg-emerald-500/10 rounded-full blur-[140px]" />
