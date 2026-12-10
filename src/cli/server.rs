@@ -2418,6 +2418,38 @@ async fn start_http_server_inner(
         }
     }
 
+    // Rate-limit usage retention (#4148 review B1): aggregated per-minute
+    // rows older than XAVIER_RATE_LIMIT_RETENTION_DAYS (default 7, 0
+    // disables) are pruned by an always-on loop that is independent of
+    // espacio (XAVIER_SPACES / KEK availability) and of the espacio sweep
+    // env: the interval honours a valid XAVIER_RETENTION_SWEEP_SECS and
+    // falls back to 600 s when it is unset, empty, unparsable or below the
+    // 60 s floor (see `rate_limit_retention_interval`). The prune is *not*
+    // also run on the espacio sweep tick above, so each tick prunes once.
+    // A failure is logged at error level, never swallowed.
+    {
+        let raw_sweep = std::env::var("XAVIER_RETENTION_SWEEP_SECS").ok();
+        let interval = rate_limit_retention_interval(raw_sweep.as_deref());
+        let rate_manager = rate_manager.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            // Do not tick immediately on startup
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                match rate_manager.prune_expired_usage().await {
+                    Ok(deleted) if deleted > 0 => {
+                        tracing::info!("Rate-limit retention sweep: deleted {deleted} usage rows");
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::error!("Rate-limit retention sweep failed: {e}");
+                    }
+                }
+            }
+        });
+    }
+
     // Initialize and wire up the Memory Sync singleton
     let node_id = if let Ok(identity) = xavier::mesh::NodeIdentity::load_or_create() {
         identity.node_id.0
@@ -3333,6 +3365,17 @@ pub(crate) fn retention_interval(raw: Option<&str>) -> Option<std::time::Duratio
     }
 }
 
+/// Cadence of the always-on rate-limit retention loop (#4148 review B1):
+/// a valid `XAVIER_RETENTION_SWEEP_SECS` (>= 60) is honoured, and anything
+/// else — unset, empty, unparsable, or below the floor — falls back to
+/// 600 s rather than disabling the loop. Unlike the espacio sweep, this
+/// loop must run in default production; the disable switch for pruning
+/// itself is `XAVIER_RATE_LIMIT_RETENTION_DAYS=0`, which
+/// `prune_expired_usage` already honours.
+pub(crate) fn rate_limit_retention_interval(raw: Option<&str>) -> std::time::Duration {
+    retention_interval(raw).unwrap_or_else(|| std::time::Duration::from_secs(600))
+}
+
 /// Parses an interval in seconds, tolerating surrounding whitespace and a
 /// trailing `s` unit (`"0 "`, `"0s"`, `" 300s "`). A near-miss of `0` must
 /// still read as `0`: falling back to the default would silently re-enable the
@@ -4174,6 +4217,41 @@ mod tests {
         assert_eq!(
             retention_interval(Some(" 3600 ")),
             Some(Duration::from_secs(3600))
+        );
+    }
+
+    /// #4148 review B1: the rate-limit retention loop is always on — its
+    /// interval falls back to 600 s instead of the espacio sweep's `None`
+    /// (off) when the sweep env is unset, empty, unparsable or below 60 s.
+    #[test]
+    fn test_rate_limit_retention_interval_always_on_with_600s_default() {
+        assert_eq!(
+            rate_limit_retention_interval(None),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            rate_limit_retention_interval(Some("")),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            rate_limit_retention_interval(Some("abc")),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            rate_limit_retention_interval(Some("0")),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            rate_limit_retention_interval(Some("59")),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            rate_limit_retention_interval(Some("60")),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            rate_limit_retention_interval(Some(" 3600 ")),
+            Duration::from_secs(3600)
         );
     }
 }

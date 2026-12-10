@@ -108,7 +108,12 @@ async fn test_daily_summary_and_hourly_usage() {
     let summary = manager.get_daily_summary(provider).await.unwrap();
     assert_eq!(summary["daily_total"], 2);
     assert_eq!(summary["daily_tokens"], 300);
-    assert!(summary["requests"].as_array().unwrap().len() == 2);
+    // #4148: usage rows are aggregated per provider per minute, so the two
+    // requests in the same minute collapse into one bucket whose
+    // `requests` count (and `daily_total` above) still totals 2.
+    let buckets = summary["requests"].as_array().unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert_eq!(buckets[0]["requests"], 2);
 }
 
 // Sandbox HOME/XDG/XAVIER_* dirs before main: tests must never touch the real ~/.xavier.
