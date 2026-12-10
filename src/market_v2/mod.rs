@@ -1484,6 +1484,7 @@ mod tests {
     }
 
     mod client_pilot_tests;
+    mod ephemeral_devnet_tests;
     mod swal_chain_gate_tests;
 
     /// The publisher who owns the listings in these tests.
