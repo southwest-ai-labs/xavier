@@ -5,7 +5,8 @@
 use crate::memory::schema::MemoryQueryFilters;
 use crate::memory::sqlite_store::TABLE_MEMORIES;
 use crate::memory::store::{
-    filter_records, GraphHopPath, GraphHopResult, HybridSearchMode, HybridSearchResult, MemoryStore,
+    record_matches_filters, GraphHopPath, GraphHopResult, HybridSearchMode, HybridSearchResult,
+    MemoryStore,
 };
 use anyhow::{Context, Result};
 use rusqlite::params;
@@ -328,60 +329,84 @@ impl VecSqliteMemoryStore {
         });
 
         if results.is_empty() && include_text && !trimmed_query.is_empty() {
-            // Bounded fallback (#4149): push the substring match and the
-            // candidate limit into SQL instead of loading the whole
-            // workspace. Encrypted rows cannot match `LIKE` at rest, so they
-            // stay eligible (bounded by the same LIMIT) and are matched
-            // after decryption by `filter_records` below.
+            // Streaming fallback (#4149): push the substring prefilter
+            // into SQL, but never a LIMIT. The previous bounded version
+            // applied `LIMIT candidate_limit` before decryption and
+            // filtering, so newest rows the post-decrypt predicate later
+            // rejects (filter mismatch, decrypted non-match) filled the
+            // candidate window and older valid matches were silently
+            // dropped. Stream rows in `updated_at DESC` order instead,
+            // apply the exact per-record predicate `filter_records`
+            // uses (`matches_query` + `record_matches_filters`) after
+            // decryption, and stop as soon as `limit` real matches are
+            // collected. Peak memory stays O(limit): rejected rows are
+            // dropped one at a time. The SQL `LIKE` is only a candidate
+            // prefilter — for rows written through the store it is a
+            // superset of `matches_query` (metadata is stored in its
+            // canonical serde_json string form; encrypted rows, whose
+            // plaintext cannot match at rest, are always candidates) —
+            // the Rust predicate below decides.
             let workspace_id_c = workspace_id.to_string();
             let pattern = format!("%{}%", escape_like(&trimmed_query));
             let node_key = self.read_record_key();
             let crypto = self.crypto.clone();
-            let memories = self
-                .conn_provider
-                .with_conn(&self.project_id, move |conn| {
-                    let mut stmt = conn.prepare(&format!(
-                        "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv \
-                         FROM {} WHERE workspace_id = ? AND (encrypted_dek IS NOT NULL OR path LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR metadata LIKE ? ESCAPE '\\') \
-                         ORDER BY updated_at DESC LIMIT ?",
-                        TABLE_MEMORIES
-                    ))?;
-                    let mut rows = stmt.query(params![
-                        workspace_id_c,
-                        pattern,
-                        pattern,
-                        pattern,
-                        candidate_limit as i64
-                    ])?;
-                    let mut records = Vec::new();
-                    while let Some(row) = rows.next()? {
-                        let mut record = Self::deserialize_record(row)?;
-                        let _ = super::at_rest::decrypt_for(
-                            crypto.as_ref(),
-                            &mut record,
-                            node_key.as_ref(),
-                        );
-                        records.push(record);
-                    }
-                    Ok(records)
-                })
-                .await?;
-            return Ok(
-                filter_records(memories, workspace_id, &trimmed_query, filters)?
-                    .into_iter()
-                    .take(limit)
-                    .enumerate()
-                    .map(|(idx, record)| HybridSearchResult {
-                        record,
-                        score: 1.0 / (Self::configured_rrf_k() as f32 + (idx + 1) as f32),
-                        vector_score: 0.0,
-                        lexical_score: 0.0,
-                        kg_score: 0.0,
-                        bm25: None,
-                        vector_similarity: None,
+            let filters_c = filters.cloned();
+            let query_c = trimmed_query.clone();
+            let matched = if limit == 0 {
+                Vec::new()
+            } else {
+                self.conn_provider
+                    .with_conn(&self.project_id, move |conn| {
+                        let mut stmt = conn.prepare(&format!(
+                            "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv \
+                             FROM {} WHERE workspace_id = ? AND (encrypted_dek IS NOT NULL OR path LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR metadata LIKE ? ESCAPE '\\') \
+                             ORDER BY updated_at DESC",
+                            TABLE_MEMORIES
+                        ))?;
+                        let mut rows = stmt.query(params![
+                            workspace_id_c,
+                            pattern,
+                            pattern,
+                            pattern
+                        ])?;
+                        let mut matched = Vec::new();
+                        while let Some(row) = rows.next()? {
+                            let mut record = Self::deserialize_record(row)?;
+                            let _ = super::at_rest::decrypt_for(
+                                crypto.as_ref(),
+                                &mut record,
+                                node_key.as_ref(),
+                            );
+                            if record.matches_query(&query_c)
+                                && record_matches_filters(
+                                    &record,
+                                    &workspace_id_c,
+                                    filters_c.as_ref(),
+                                )
+                            {
+                                matched.push(record);
+                                if matched.len() >= limit {
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(matched)
                     })
-                    .collect(),
-            );
+                    .await?
+            };
+            return Ok(matched
+                .into_iter()
+                .enumerate()
+                .map(|(idx, record)| HybridSearchResult {
+                    record,
+                    score: 1.0 / (Self::configured_rrf_k() as f32 + (idx + 1) as f32),
+                    vector_score: 0.0,
+                    lexical_score: 0.0,
+                    kg_score: 0.0,
+                    bm25: None,
+                    vector_similarity: None,
+                })
+                .collect());
         }
 
         results.truncate(limit);
@@ -882,6 +907,90 @@ mod tests {
             growth_kb < 64 * 1024,
             "hybrid search peak RSS growth {growth_kb} KiB over baseline \
              exceeds the 64 MiB bound for a 20k-record workspace"
+        );
+    }
+
+    /// Regression (#4149 follow-up): the fallback pushed
+    /// `LIMIT candidate_limit` into SQL before `filter_records` ran, so
+    /// newest SQL-matching rows that the Rust filter later rejects filled
+    /// the candidate window and valid older matches were silently dropped.
+    /// The fallback must stream past rejected rows and stop only after
+    /// `limit` real matches, in `updated_at DESC` order. The valid rows
+    /// match only through Unicode metadata — the exact predicate
+    /// `matches_query` + `record_matches_filters` sees after
+    /// deserialization — so SQL prefiltering must not narrow that away.
+    /// Raw inserts bypass the Rust-layer FTS/KG writers, forcing the
+    /// fallback path, as in the RSS test above.
+    #[tokio::test]
+    async fn mesh_hybrid_fallback_streams_past_filtered_rows_to_older_unicode_metadata_matches() {
+        use crate::memory::store::HybridSearchMode;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = mesh_vec_store(&dir, "fallback-filter-limit").await;
+        let ws = "mesh-fallback-filter-limit";
+        // limit=3 below => the pre-fix SQL candidate_limit was 15.
+        let query = "ZZQMetaÑandú";
+        let metadata = r#"{"tag":"ZZQMetaÑandú"}"#;
+
+        store
+            .conn_provider
+            .with_conn(store.connection_project_id(), move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT INTO memory_records \
+                         (id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, level) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, X'', '2026-01-01T00:00:00Z', ?6, 1, 1, ?7)",
+                    )?;
+                    // 20 newest rows: SQL-match the query in content, but
+                    // level=raw, so the levels filter rejects every one.
+                    for i in 0..20 {
+                        stmt.execute(rusqlite::params![
+                            format!("filler-{i:02}"),
+                            ws,
+                            format!("bulk/filler-{i:02}"),
+                            format!("{query} filler {i}"),
+                            "{}",
+                            "2026-01-03T00:00:00Z",
+                            "raw",
+                        ])?;
+                    }
+                    // 4 older valid rows: match only via Unicode metadata,
+                    // level=processed. Distinct updated_at pins DESC order;
+                    // valid-3 must be cut by the post-filter limit, not read.
+                    for idx in 0..4 {
+                        let hour = 3 - idx;
+                        stmt.execute(rusqlite::params![
+                            format!("valid-{idx}"),
+                            ws,
+                            format!("bulk/valid-{idx}"),
+                            "plain content without the token",
+                            metadata,
+                            format!("2026-01-01T0{hour}:00:00Z"),
+                            "processed",
+                        ])?;
+                    }
+                }
+                tx.commit()?;
+                Ok::<(), anyhow::Error>(())
+            })
+            .await
+            .unwrap();
+
+        let filters = crate::memory::schema::MemoryQueryFilters {
+            levels: Some(vec![crate::memory::schema::MemoryLevel::Processed]),
+            ..Default::default()
+        };
+        let hits = store
+            .hybrid_search(ws, query, HybridSearchMode::Text, Some(&filters), 3)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.record.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["valid-0", "valid-1", "valid-2"],
+            "fallback must stream past filtered newest rows to older \
+             Unicode/metadata matches and stop after limit matches"
         );
     }
 }
