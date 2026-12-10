@@ -162,6 +162,23 @@ fn edge_type_filter(edge_type: Option<EdgeType>) -> Option<&'static str> {
     edge_type.map(|kind| kind.as_str())
 }
 
+/// One parsed batch to persist atomically (issue #4279).
+///
+/// [`CodeGraphDB::apply_parsed_batch`] applies every field in a single
+/// transaction, in this order: incident-edge delete for
+/// `stale_stable_ids`, file-row delete for `delete_paths`, symbol insert,
+/// edge insert, file metadata/hash upserts, stable-id rewrites.
+pub struct ApplyParsedBatch<'a> {
+    pub stale_stable_ids: &'a [String],
+    pub delete_paths: &'a [String],
+    pub symbols: &'a [Symbol],
+    pub project_root: Option<&'a str>,
+    pub edges: &'a [CodeEdge],
+    pub mtimes: &'a std::collections::HashMap<String, i64>,
+    pub hashes: &'a std::collections::HashMap<String, String>,
+    pub rewrites: &'a [(String, String, String)],
+}
+
 fn edge_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeEdge> {
     let metadata: Option<String> = row.get(7)?;
     Ok(CodeEdge {
@@ -654,6 +671,20 @@ impl CodeGraphDB {
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
 
+        Self::insert_symbols_with_root_in_tx(&tx, symbols, project_root)?;
+
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+
+        debug!("Inserted {} symbols", symbols.len());
+        Ok(())
+    }
+
+    fn insert_symbols_with_root_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        symbols: &[Symbol],
+        project_root: Option<&str>,
+    ) -> Result<()> {
         {
             let mut stmt = tx
                 .prepare(
@@ -714,10 +745,6 @@ impl CodeGraphDB {
             }
         }
 
-        tx.commit()
-            .map_err(|e| GraphError::Database(e.to_string()))?;
-
-        debug!("Inserted {} symbols", symbols.len());
         Ok(())
     }
 
@@ -1175,6 +1202,13 @@ impl CodeGraphDB {
         let tx = conn
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
+        Self::insert_edges_in_tx(&tx, edges)?;
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    fn insert_edges_in_tx(tx: &rusqlite::Transaction<'_>, edges: &[CodeEdge]) -> Result<()> {
         {
             let mut stmt = tx
                 .prepare(
@@ -1197,9 +1231,45 @@ impl CodeGraphDB {
                 .map_err(|e| GraphError::Database(e.to_string()))?;
             }
         }
+        Ok(())
+    }
+
+    /// Apply a whole parsed batch in ONE transaction (issue #4279).
+    ///
+    /// Incident-edge delete, file-row delete, symbol insert, edge insert,
+    /// metadata/hash upserts and stable-id rewrites either all commit or
+    /// all roll back: a failure (or a kill) after the deletes can no longer
+    /// leave a caller edge deleted without its replacement, which would
+    /// hide that caller from the next sync's re-diff.
+    ///
+    /// Returns the number of incident edges removed.
+    pub fn apply_parsed_batch(&self, batch: &ApplyParsedBatch<'_>) -> Result<usize> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| GraphError::Database(format!("lock poisoned: {}", e)))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+
+        let removed = Self::delete_edges_referencing_symbols_in_tx(&tx, batch.stale_stable_ids)?;
+        Self::batch_delete_file_data_in_tx(&tx, batch.delete_paths)?;
+        Self::insert_symbols_with_root_in_tx(&tx, batch.symbols, batch.project_root)?;
+        Self::insert_edges_in_tx(&tx, batch.edges)?;
+        Self::batch_upsert_file_metadata_in_tx(&tx, batch.mtimes)?;
+        Self::batch_upsert_file_hashes_in_tx(&tx, batch.hashes)?;
+        Self::record_stable_id_rewrites_in_tx(&tx, batch.rewrites)?;
+
         tx.commit()
             .map_err(|e| GraphError::Database(e.to_string()))?;
-        Ok(())
+
+        debug!(
+            "Applied parsed batch atomically: {} incident edges removed, {} symbols, {} edges",
+            removed,
+            batch.symbols.len(),
+            batch.edges.len()
+        );
+        Ok(removed)
     }
 
     pub fn find_edges_from(
@@ -1577,6 +1647,18 @@ impl CodeGraphDB {
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
 
+        Self::batch_upsert_file_metadata_in_tx(&tx, &metadata)?;
+
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    fn batch_upsert_file_metadata_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        metadata: &std::collections::HashMap<String, i64>,
+    ) -> Result<()> {
         {
             let mut stmt = tx
                 .prepare(
@@ -1590,9 +1672,6 @@ impl CodeGraphDB {
                     .map_err(|e| GraphError::Database(e.to_string()))?;
             }
         }
-
-        tx.commit()
-            .map_err(|e| GraphError::Database(e.to_string()))?;
 
         Ok(())
     }
@@ -1674,6 +1753,18 @@ impl CodeGraphDB {
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
 
+        let deleted = Self::delete_edges_referencing_symbols_in_tx(&tx, stable_ids)?;
+
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+
+        Ok(deleted)
+    }
+
+    fn delete_edges_referencing_symbols_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        stable_ids: &[String],
+    ) -> Result<usize> {
         let mut deleted = 0usize;
         {
             let mut stmt = tx
@@ -1685,9 +1776,6 @@ impl CodeGraphDB {
                     .map_err(|e| GraphError::Database(e.to_string()))?;
             }
         }
-
-        tx.commit()
-            .map_err(|e| GraphError::Database(e.to_string()))?;
 
         Ok(deleted)
     }
@@ -1759,6 +1847,18 @@ impl CodeGraphDB {
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
 
+        Self::batch_upsert_file_hashes_in_tx(&tx, hashes)?;
+
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    fn batch_upsert_file_hashes_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        hashes: &std::collections::HashMap<String, String>,
+    ) -> Result<()> {
         {
             let mut stmt = tx
                 .prepare(
@@ -1772,9 +1872,6 @@ impl CodeGraphDB {
                     .map_err(|e| GraphError::Database(e.to_string()))?;
             }
         }
-
-        tx.commit()
-            .map_err(|e| GraphError::Database(e.to_string()))?;
 
         Ok(())
     }
@@ -1832,6 +1929,18 @@ impl CodeGraphDB {
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
 
+        Self::record_stable_id_rewrites_in_tx(&tx, rows)?;
+
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    fn record_stable_id_rewrites_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        rows: &[(String, String, String)],
+    ) -> Result<()> {
         {
             let mut stmt = tx
                 .prepare(
@@ -1848,9 +1957,6 @@ impl CodeGraphDB {
                     .map_err(|e| GraphError::Database(e.to_string()))?;
             }
         }
-
-        tx.commit()
-            .map_err(|e| GraphError::Database(e.to_string()))?;
 
         Ok(())
     }
@@ -1996,6 +2102,18 @@ impl CodeGraphDB {
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
 
+        Self::batch_delete_file_data_in_tx(&tx, file_paths)?;
+
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    fn batch_delete_file_data_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        file_paths: &[String],
+    ) -> Result<()> {
         {
             let mut stmt_embeddings = tx
                 .prepare("DELETE FROM symbol_embeddings WHERE stable_id IN (SELECT stable_id FROM symbols WHERE file_path = ?1)")
@@ -2050,9 +2168,6 @@ impl CodeGraphDB {
                     .map_err(|e| GraphError::Database(e.to_string()))?;
             }
         }
-
-        tx.commit()
-            .map_err(|e| GraphError::Database(e.to_string()))?;
 
         Ok(())
     }
@@ -2905,5 +3020,187 @@ mod tests {
                 wal_size
             );
         }
+    }
+
+    /// Seed: `main.rs` caller -> `lib.rs` callee_old, plus lib metadata/hash.
+    fn seed_atomic_batch_db(db: &CodeGraphDB) {
+        let caller = Symbol {
+            stable_id: Some("caller1".to_string()),
+            name: "caller".to_string(),
+            file_path: "main.rs".to_string(),
+            ..Default::default()
+        };
+        let callee_old = Symbol {
+            stable_id: Some("callee_old".to_string()),
+            name: "callee".to_string(),
+            file_path: "lib.rs".to_string(),
+            ..Default::default()
+        };
+        db.insert_symbols_with_root(&[caller, callee_old], Some("/proj"))
+            .unwrap();
+        db.insert_edges(&[CodeEdge {
+            id: None,
+            from_symbol: "caller1".to_string(),
+            to_symbol: "callee_old".to_string(),
+            edge_type: EdgeType::Calls,
+            file_path: "main.rs".to_string(),
+            line: 3,
+            confidence: 1.0,
+            metadata: None,
+        }])
+        .unwrap();
+        db.batch_upsert_file_metadata(
+            [
+                ("lib.rs".to_string(), 100i64),
+                ("main.rs".to_string(), 100i64),
+            ]
+            .into(),
+        )
+        .unwrap();
+        db.batch_upsert_file_hashes(
+            &[
+                ("lib.rs".to_string(), "oldhash".to_string()),
+                ("main.rs".to_string(), "mainhash".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn apply_parsed_batch_applies_whole_batch_atomically() {
+        let db = CodeGraphDB::in_memory().unwrap();
+        seed_atomic_batch_db(&db);
+
+        let new_symbol = Symbol {
+            stable_id: Some("callee_new".to_string()),
+            name: "callee".to_string(),
+            file_path: "lib.rs".to_string(),
+            ..Default::default()
+        };
+        let new_edge = CodeEdge {
+            id: None,
+            from_symbol: "caller1".to_string(),
+            to_symbol: "callee_new".to_string(),
+            edge_type: EdgeType::Calls,
+            file_path: "main.rs".to_string(),
+            line: 3,
+            confidence: 1.0,
+            metadata: None,
+        };
+        let mtimes = [("lib.rs".to_string(), 200i64)].into_iter().collect();
+        let hashes = [("lib.rs".to_string(), "newhash".to_string())]
+            .into_iter()
+            .collect();
+        let rewrites = vec![(
+            "legacy1".to_string(),
+            "callee_new".to_string(),
+            "proj1".to_string(),
+        )];
+
+        let removed = db
+            .apply_parsed_batch(&ApplyParsedBatch {
+                stale_stable_ids: &["callee_old".to_string()],
+                delete_paths: &["lib.rs".to_string()],
+                symbols: std::slice::from_ref(&new_symbol),
+                project_root: Some("/proj"),
+                edges: std::slice::from_ref(&new_edge),
+                mtimes: &mtimes,
+                hashes: &hashes,
+                rewrites: &rewrites,
+            })
+            .unwrap();
+
+        assert_eq!(removed, 1, "the incident caller edge was replaced");
+        assert!(db.symbol_by_stable_id("callee_old").unwrap().is_none());
+        let replaced = db.symbol_by_stable_id("callee_new").unwrap().unwrap();
+        assert_eq!(replaced.project_root.as_deref(), Some("/proj"));
+        let incoming = db.find_edges_to("callee_new", None, 10).unwrap();
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].from_symbol, "caller1");
+        assert!(db.find_edges_to("callee_old", None, 10).unwrap().is_empty());
+        assert_eq!(db.get_all_file_metadata().unwrap()["lib.rs"], 200);
+        assert_eq!(db.get_all_file_hashes().unwrap()["lib.rs"], "newhash");
+        assert_eq!(
+            db.resolve_stable_id_rewrite("legacy1").unwrap(),
+            Some(("callee_new".to_string(), "proj1".to_string()))
+        );
+    }
+
+    /// #4279: a failure after the deletes and before the inserts must roll
+    /// the whole batch back, caller edges included.
+    #[test]
+    fn apply_parsed_batch_rolls_back_deletes_on_insert_failure() {
+        let db = CodeGraphDB::in_memory().unwrap();
+        seed_atomic_batch_db(&db);
+
+        // Injected failure: every symbol insert aborts after the deletes ran.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER injected_apply_failure BEFORE INSERT ON symbols
+                 BEGIN SELECT RAISE(ABORT, 'injected apply_parsed_batch failure'); END;",
+            )
+            .unwrap();
+        }
+
+        let new_symbol = Symbol {
+            stable_id: Some("callee_new".to_string()),
+            name: "callee".to_string(),
+            file_path: "lib.rs".to_string(),
+            ..Default::default()
+        };
+        let new_edge = CodeEdge {
+            id: None,
+            from_symbol: "caller1".to_string(),
+            to_symbol: "callee_new".to_string(),
+            edge_type: EdgeType::Calls,
+            file_path: "main.rs".to_string(),
+            line: 3,
+            confidence: 1.0,
+            metadata: None,
+        };
+        let mtimes = [("lib.rs".to_string(), 200i64)].into_iter().collect();
+        let hashes = [("lib.rs".to_string(), "newhash".to_string())]
+            .into_iter()
+            .collect();
+        let rewrites = vec![(
+            "legacy1".to_string(),
+            "callee_new".to_string(),
+            "proj1".to_string(),
+        )];
+
+        let result = db.apply_parsed_batch(&ApplyParsedBatch {
+            stale_stable_ids: &["callee_old".to_string()],
+            delete_paths: &["lib.rs".to_string()],
+            symbols: std::slice::from_ref(&new_symbol),
+            project_root: Some("/proj"),
+            edges: std::slice::from_ref(&new_edge),
+            mtimes: &mtimes,
+            hashes: &hashes,
+            rewrites: &rewrites,
+        });
+        assert!(result.is_err(), "injected insert failure must surface");
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("DROP TRIGGER injected_apply_failure")
+                .unwrap();
+        }
+
+        // Previous rows intact, including the caller edge into callee_old.
+        assert!(db.symbol_by_stable_id("callee_old").unwrap().is_some());
+        assert!(db.symbol_by_stable_id("callee_new").unwrap().is_none());
+        let incoming = db.find_edges_to("callee_old", None, 10).unwrap();
+        assert_eq!(incoming.len(), 1, "caller edge must survive the rollback");
+        assert_eq!(incoming[0].from_symbol, "caller1");
+        assert_eq!(
+            db.files_with_edges_to(&["callee_old".to_string()]).unwrap(),
+            vec!["main.rs".to_string()]
+        );
+        assert_eq!(db.get_all_file_metadata().unwrap()["lib.rs"], 100);
+        assert_eq!(db.get_all_file_hashes().unwrap()["lib.rs"], "oldhash");
+        assert!(db.resolve_stable_id_rewrite("legacy1").unwrap().is_none());
     }
 }
