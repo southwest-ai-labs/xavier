@@ -16,12 +16,30 @@
 # pueden ganar la misma isla ni la misma tarea.
 #
 # USO:
-#   scripts/swal-queue.sh add   --name <texto> [--id <id>] --island <a,b> [--owner <agente>] [--desc <texto>]
-#   scripts/swal-queue.sh list  [--status pending|claimed|done|failed|all] [--owner <agente>] [--tsv]
-#   scripts/swal-queue.sh claim <id> [--owner <agente>]
-#   scripts/swal-queue.sh done  <id> [--owner <agente>] [--note <texto>]
-#   scripts/swal-queue.sh fail  <id> [--owner <agente>] --reason <texto>
-#   scripts/swal-queue.sh who   [--tsv]
+#   scripts/swal-queue.sh add       --name <texto> [--id <id>] --island <a,b> [--owner <agente>] [--desc <texto>]
+#   scripts/swal-queue.sh list      [--status pending|claimed|done|failed|all] [--owner <agente>] [--tsv] [--check-dirty]
+#   scripts/swal-queue.sh claim     <id> [--owner <agente>]
+#   scripts/swal-queue.sh heartbeat <id> [--owner <agente>]
+#   scripts/swal-queue.sh reclaim   <id> --after <min> [--owner <agente>] [--reason <texto>] [--claim]
+#   scripts/swal-queue.sh reclaim   --all --after <min> [--owner <agente>] [--reason <texto>] [--claim]
+#   scripts/swal-queue.sh done      <id> [--owner <agente>] [--note <texto>]
+#   scripts/swal-queue.sh fail      <id> [--owner <agente>] --reason <texto>
+#   scripts/swal-queue.sh who       [--tsv]
+#
+# HEARTBEAT / RECLAIM (TTL): `heartbeat` renueva updated_at de una tarea claimed
+# del dueño (falla EX_CONFLICT si no está claimed o no es el dueño). `reclaim`
+# libera a pending (o toma propiedad con --claim) una tarea claimed sin
+# actividad desde updated_at (o claimed_at si updated_at está vacío) durante
+# >= --after minutos; si tiene actividad reciente falla EX_CONFLICT reportando
+# minutos transcurridos y dueño actual. El reclaim deja en `note` el motivo y
+# el dueño anterior. Mitiga claims bloqueados por sesiones muertas.
+#
+# LIST --check-dirty: compara los archivos modificados del repo/worktree actual
+# (git status --porcelain) contra las tareas; advierte por cada archivo tocado
+# sin un claim activo que lo cubra (p. ej. cubierto solo por una tarea pending).
+#
+# WHO: marca [STALE >${SWAL_STALE_MIN:-60}m] las tareas claimed cuya última
+# actividad (updated_at, o claimed_at) supera SWAL_STALE_MIN minutos.
 #
 # ISLAS: lista separada por comas de prefijos de ruta relativos al repo, sin
 # globs. "src/a" cubre "src/a/x.rs" y solapa con "src" y "src/a/b". Dos islas
@@ -39,7 +57,8 @@
 #   Override: SWAL_QUEUE_DIR=/ruta
 #
 # VARIABLES:
-#   SWAL_AGENT              dueño por defecto para claim/done/fail
+#   SWAL_AGENT              dueño por defecto para claim/done/fail/heartbeat
+#   SWAL_STALE_MIN          umbral (min) para marcar [STALE >Nm] en `who` (default 60)
 #   SWAL_QUEUE_DIR          directorio de estado alternativo
 #   SWAL_QUEUE_LOCK_TIMEOUT segundos de espera del lock (default 10)
 #   SWAL_QUEUE_MIRROR=0     desactiva el espejo `gestalt task-create`
@@ -102,12 +121,26 @@ usage() {
 swal-queue $QUEUE_VERSION — cola de agentes con isla y dueño (ledger propio; Gestalt solo espejo)
 
 USO
-  swal-queue.sh add   --name <texto> [--id <id>] --island <a,b> [--owner <agente>] [--desc <texto>]
-  swal-queue.sh list  [--status pending|claimed|done|failed|all] [--owner <agente>] [--tsv]
-  swal-queue.sh claim <id> [--owner <agente>]
-  swal-queue.sh done  <id> [--owner <agente>] [--note <texto>]
-  swal-queue.sh fail  <id> [--owner <agente>] --reason <texto>
-  swal-queue.sh who   [--tsv]
+  swal-queue.sh add       --name <texto> [--id <id>] --island <a,b> [--owner <agente>] [--desc <texto>]
+  swal-queue.sh list      [--status pending|claimed|done|failed|all] [--owner <agente>] [--tsv] [--check-dirty]
+  swal-queue.sh claim     <id> [--owner <agente>]
+  swal-queue.sh heartbeat <id> [--owner <agente>]
+  swal-queue.sh reclaim   <id> --after <min> [--owner <agente>] [--reason <texto>] [--claim]
+  swal-queue.sh reclaim   --all --after <min> [--owner <agente>] [--reason <texto>] [--claim]
+  swal-queue.sh done      <id> [--owner <agente>] [--note <texto>]
+  swal-queue.sh fail      <id> [--owner <agente>] --reason <texto>
+  swal-queue.sh who       [--tsv]
+
+TTL / STALE
+  heartbeat <id>   renueva updated_at (solo el dueño de una tarea claimed)
+  reclaim <id>|--all --after <min> [--claim] [--reason <texto>]
+                   libera a pending (o reclama si --claim) tareas claimed sin
+                   actividad (updated_at, o claimed_at) hace >= <min> minutos;
+                   actividad reciente => EX_CONFLICT (minutos y dueño actual)
+  SWAL_STALE_MIN   umbral en minutos para [STALE >Nm] en `who` (default 60)
+  list --check-dirty
+                   advierte archivos modificados sin claim activo que los cubra
+                   (incluye los cubiertos solo por tareas pending sin reclamar)
 
 ISLAS (prefijos de ruta, sin globs)
   "src/a,docs"  toca src/a/** y docs/**; solapa con "src" y con "src/a/b"
@@ -248,6 +281,37 @@ age_minutes() { # iso8601 -> minutos (vacío si no parseable)
     printf '%s' "$(( ( $(date +%s) - ts ) / 60 ))"
 }
 
+validate_minutes() { # valor campo
+    [[ $1 =~ ^[0-9]+$ ]] || die $EX_USAGE "$2 inválido '$1' (entero >= 0 minutos)"
+}
+
+stale_threshold_min() { # imprime SWAL_STALE_MIN validado (default 60)
+    local m=${SWAL_STALE_MIN:-60}
+    validate_minutes "$m" "SWAL_STALE_MIN"
+    printf '%s' "$m"
+}
+
+activity_ref() { # nombre_array -> updated_at, o claimed_at si está vacío
+    local -n _ref_rec=$1
+    if [[ -n ${_ref_rec[updated_at]:-} ]]; then
+        printf '%s' "${_ref_rec[updated_at]}"
+    else
+        printf '%s' "${_ref_rec[claimed_at]:-}"
+    fi
+}
+
+file_matches_island() { # ruta_repo isla -> 0 si la isla cubre la ruta
+    local file=$1 island=$2 part
+    [[ $island == "-" ]] && return 1
+    [[ $island == "*" ]] && return 0
+    local -a parts=()
+    IFS=',' read -ra parts <<< "$island"
+    for part in "${parts[@]}"; do
+        [[ $file == "$part" || $file == "$part"/* ]] && return 0
+    done
+    return 1
+}
+
 trunc() { # texto ancho
     local s=$1 n=$2
     if (( ${#s} > n )); then printf '%s~' "${s:0:n-1}"; else printf '%s' "$s"; fi
@@ -349,13 +413,75 @@ cmd_add() {
     return $EX_OK
 }
 
+check_dirty() { # pending_tsv claimed_tsv tsv_flag -> advierte archivos sin claim activo que los cubra
+    local pending_lines=$1 claimed_lines=$2 tsv_flag=$3
+    local root=""
+    root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+        warn "check-dirty: no es un repositorio git; no se puede comparar el worktree"
+        return $EX_OK
+    }
+    local -a dirty_files=()
+    local line path_raw fpath
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ -n $line ]] || continue
+        path_raw=${line:3}
+        [[ $path_raw == *" -> "* ]] && path_raw=${path_raw##* -> }
+        path_raw=${path_raw#\"}
+        path_raw=${path_raw%\"}
+        [[ -n $path_raw ]] || continue
+        dirty_files+=("$path_raw")
+    done < <(git -C "$root" status --porcelain 2>/dev/null)
+    if (( ${#dirty_files[@]} == 0 )); then
+        if (( tsv_flag )); then
+            printf 'check-dirty: sin cambios en el worktree\n' >&2
+        else
+            printf 'check-dirty: sin cambios en el worktree\n'
+        fi
+        return $EX_OK
+    fi
+    local uncovered=0 covered=0
+    for fpath in "${dirty_files[@]}"; do
+        local hit_claimed="" hit_pending_id="" hit_pending_island="" pid pisla cline
+        if [[ -n $claimed_lines ]]; then
+            while IFS=$'\t' read -r pid pisla; do
+                [[ -n $pid ]] || continue
+                if file_matches_island "$fpath" "$pisla"; then hit_claimed=$pid; break; fi
+            done <<< "$claimed_lines"
+        fi
+        if [[ -n $hit_claimed ]]; then
+            covered=$((covered + 1))
+            continue
+        fi
+        if [[ -n $pending_lines ]]; then
+            while IFS=$'\t' read -r pid pisla; do
+                [[ -n $pid ]] || continue
+                if file_matches_island "$fpath" "$pisla"; then
+                    hit_pending_id=$pid; hit_pending_island=$pisla; break
+                fi
+            done <<< "$pending_lines"
+        fi
+        uncovered=$((uncovered + 1))
+        if [[ -n $hit_pending_id ]]; then
+            warn "check-dirty: archivo modificado sin claim activo: $fpath (tarea pending $hit_pending_id isla=$hit_pending_island sin reclamar)"
+        else
+            warn "check-dirty: archivo modificado sin claim activo: $fpath (sin tarea pending que lo cubra)"
+        fi
+        printf 'dirty-sin-claim: %s\n' "$fpath" >&2
+    done
+    local summary
+    summary=$(printf 'check-dirty: %d archivo(s) modificado(s) sin claim activo · %d cubierto(s) por claim' "$uncovered" "$covered")
+    if (( tsv_flag )); then printf '%s\n' "$summary" >&2; else printf '%s\n' "$summary"; fi
+    return $EX_OK
+}
+
 cmd_list() {
-    local status_filter="all" owner_filter="" tsv=0
+    local status_filter="all" owner_filter="" tsv=0 check_dirty_flag=0
     while [[ $# -gt 0 ]]; do
         case $1 in
             --status) [[ $# -ge 2 ]] || die $EX_USAGE "falta valor para --status"; status_filter=$2; shift 2 ;;
             --owner)  [[ $# -ge 2 ]] || die $EX_USAGE "falta valor para --owner"; owner_filter=$2; shift 2 ;;
             --tsv)    tsv=1; shift ;;
+            --check-dirty) check_dirty_flag=1; shift ;;
             -h|--help) usage; exit $EX_OK ;;
             *) die $EX_USAGE "opción desconocida en list: $1" ;;
         esac
@@ -367,12 +493,18 @@ cmd_list() {
 
     acquire_lock s
     local -a rows=()
+    local pending_lines="" claimed_lines=""
     local file id
     local -A R=()
     for file in "$TASKS_DIR"/*.rec; do
         [[ -e $file ]] || continue
         id=$(basename "$file" .rec)
         load_record "$id" R || continue
+        if [[ ${R[status]:-} == pending ]]; then
+            pending_lines+=$(printf '%s\t%s\n' "$id" "${R[island]:-}")$'\n'
+        elif [[ ${R[status]:-} == claimed ]]; then
+            claimed_lines+=$(printf '%s\t%s\n' "$id" "${R[island]:-}")$'\n'
+        fi
         [[ ${R[status]:-} == "$status_filter" || $status_filter == all ]] || continue
         [[ -z $owner_filter || ${R[owner]:-} == "$owner_filter" ]] || continue
         rows+=("$(printf '%s\t%s\t%s\t%s\t%s\t%s' \
@@ -381,17 +513,25 @@ cmd_list() {
     done
     release_lock
 
-    if (( ${#rows[@]} == 0 )); then
+    if (( ${#rows[@]} == 0 )) && (( ! tsv )); then
         if [[ $status_filter == all ]]; then printf 'cola vacía\n'
         else printf 'cola vacía (sin tareas en estado %s)\n' "$status_filter"; fi
+        if (( check_dirty_flag )); then check_dirty "$pending_lines" "$claimed_lines" "$tsv"; fi
         return $EX_OK
     fi
     local line
     if (( tsv )); then
         printf '#id\tstatus\towner\tisland\tname\n'
-        while IFS= read -r line; do
-            printf '%s\n' "${line#*$'\t'}"
-        done < <(printf '%s\n' "${rows[@]}" | sort)
+        if (( ${#rows[@]} > 0 )); then
+            while IFS= read -r line; do
+                printf '%s\n' "${line#*$'\t'}"
+            done < <(printf '%s\n' "${rows[@]}" | sort)
+        fi
+        if (( check_dirty_flag )); then check_dirty "$pending_lines" "$claimed_lines" "$tsv"; fi
+        return $EX_OK
+    fi
+    if (( ${#rows[@]} == 0 )); then
+        if (( check_dirty_flag )); then check_dirty "$pending_lines" "$claimed_lines" "$tsv"; fi
         return $EX_OK
     fi
     printf '%-22s %-8s %-12s %-38s %s\n' "ID" "STATUS" "OWNER" "ISLAND" "NAME"
@@ -402,6 +542,7 @@ cmd_list() {
         printf '%-22s %-8s %-12s %-38s %s\n' "$cid" "$cstatus" "$cowner" \
             "$(trunc "$cisla" 38)" "$(trunc "$cname" 60)"
     done < <(printf '%s\n' "${rows[@]}" | sort)
+    if (( check_dirty_flag )); then check_dirty "$pending_lines" "$claimed_lines" "$tsv"; fi
     return $EX_OK
 }
 
@@ -475,6 +616,177 @@ cmd_claim() {
     printf '  %s\n' "${R[name]:-}"
     emit_bus swal_queue_claim Running "$id" "${R[island]:-}" "$owner" \
         "claim $id por $owner (isla ${R[island]:-})"
+    return $EX_OK
+}
+
+cmd_heartbeat() {
+    local id="" owner_flag=""
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --owner) [[ $# -ge 2 ]] || die $EX_USAGE "falta valor para --owner"; owner_flag=$2; shift 2 ;;
+            -h|--help) usage; exit $EX_OK ;;
+            -*) die $EX_USAGE "opción desconocida en heartbeat: $1" ;;
+            *) [[ -z $id ]] || die $EX_USAGE "heartbeat acepta un solo id"; id=$1; shift ;;
+        esac
+    done
+    [[ -n $id ]] || die $EX_USAGE "uso: swal-queue.sh heartbeat <id> [--owner <agente>]"
+    validate_id "$id"
+    local owner
+    owner=$(resolve_owner "$owner_flag") || exit $?
+
+    acquire_lock x
+    local -A R=()
+    load_record "$id" R || { release_lock; die $EX_USAGE "no existe la tarea '$id'"; }
+    local status=${R[status]:-pending}
+    if [[ $status != claimed ]]; then
+        release_lock
+        die $EX_CONFLICT "$id no está reclamada (status=$status); heartbeat exige claimed"
+    fi
+    if [[ ${R[owner]:-} != "$owner" ]]; then
+        local current=${R[owner]:-?}
+        release_lock
+        die $EX_CONFLICT "$id la tiene '$current', no '$owner'"
+    fi
+    R[updated_at]="$(now_iso)"
+    save_record R
+    release_lock
+    printf 'heartbeat %s por %s updated_at=%s\n' "$id" "$owner" "${R[updated_at]}"
+    return $EX_OK
+}
+
+cmd_reclaim() {
+    local id="" owner_flag="" reason="" after_min="" claim_flag=0 all_flag=0
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --after)  [[ $# -ge 2 ]] || die $EX_USAGE "falta valor para --after"; after_min=$2; shift 2 ;;
+            --owner)  [[ $# -ge 2 ]] || die $EX_USAGE "falta valor para --owner"; owner_flag=$2; shift 2 ;;
+            --reason) [[ $# -ge 2 ]] || die $EX_USAGE "falta valor para --reason"; reason=$2; shift 2 ;;
+            --claim)  claim_flag=1; shift ;;
+            --all)    all_flag=1; shift ;;
+            -h|--help) usage; exit $EX_OK ;;
+            -*)       die $EX_USAGE "opción desconocida en reclaim: $1" ;;
+            *)        [[ -z $id ]] || die $EX_USAGE "reclaim acepta un solo id (o --all)"; id=$1; shift ;;
+        esac
+    done
+    [[ -n $after_min ]] || die $EX_USAGE "reclaim exige --after <min>"
+    validate_minutes "$after_min" "--after"
+    if [[ -n $reason ]]; then validate_text "$reason" "--reason"; else reason="stale reclaim (TTL)"; fi
+    if [[ -n $owner_flag ]]; then validate_text "$owner_flag" "--owner"; fi
+    if (( all_flag )) && [[ -n $id ]]; then
+        die $EX_USAGE "reclaim --all no acepta un <id> concreto"
+    fi
+    if (( ! all_flag )) && [[ -z $id ]]; then
+        die $EX_USAGE "uso: swal-queue.sh reclaim <id> --after <min> [--owner <agente>] [--reason <texto>] [--claim]"
+    fi
+    if [[ -n $id ]]; then validate_id "$id"; fi
+    local actor=""
+    if (( claim_flag )); then
+        actor=$(resolve_owner "$owner_flag") || exit $?
+    else
+        actor=${owner_flag:-${SWAL_AGENT:-desconocido}}
+    fi
+
+    acquire_lock x
+    if (( all_flag )); then
+        local -A R=()
+        local -a out_lines=()
+        local file tid reclaimed=0 skipped_fresh=0 skipped_conflict=0
+        for file in "$TASKS_DIR"/*.rec; do
+            [[ -e $file ]] || continue
+            tid=$(basename "$file" .rec)
+            load_record "$tid" R || continue
+            [[ ${R[status]:-} == claimed ]] || continue
+            local ref age prev_owner note_text conflicts first
+            ref=$(activity_ref R)
+            age=$(age_minutes "$ref")
+            if [[ -z $age ]]; then skipped_fresh=$((skipped_fresh + 1)); continue; fi
+            if (( age < after_min )); then skipped_fresh=$((skipped_fresh + 1)); continue; fi
+            prev_owner=${R[owner]:-?}
+            note_text=$(printf 'reclaim: owner_anterior=%s actor=%s motivo=%s edad_min=%s' "$prev_owner" "$actor" "$reason" "$age")
+            if (( claim_flag )); then
+                conflicts=$(conflicts_with "${R[island]:-}" "$tid")
+                if [[ -n $conflicts ]]; then
+                    first=$(printf '%s\n' "$conflicts" | head -1 | cut -f1)
+                    skipped_conflict=$((skipped_conflict + 1))
+                    printf 'swal-queue: aviso: reclaim --all omite %s por conflicto de isla con %s\n' "$tid" "$first" >&2
+                    continue
+                fi
+                R[status]=claimed
+                R[owner]="$actor"
+                R[claimed_at]="$(now_iso)"
+                R[updated_at]="$(now_iso)"
+                R[note]="$note_text"
+                save_record R
+                reclaimed=$((reclaimed + 1))
+                out_lines+=("$(printf 'reclaim %s: owner_anterior=%s -> claimed por %s (edad %sm >= %sm) motivo=%s' "$tid" "$prev_owner" "$actor" "$age" "$after_min" "$reason")")
+            else
+                R[status]=pending
+                R[owner]=""
+                R[claimed_at]=""
+                R[updated_at]="$(now_iso)"
+                R[note]="$note_text"
+                save_record R
+                reclaimed=$((reclaimed + 1))
+                out_lines+=("$(printf 'reclaim %s: owner_anterior=%s -> pending (edad %sm >= %sm) motivo=%s' "$tid" "$prev_owner" "$age" "$after_min" "$reason")")
+            fi
+        done
+        release_lock
+        if (( ${#out_lines[@]} > 0 )); then printf '%s\n' "${out_lines[@]}"; fi
+        printf 'reclaim --all: %d reclamada(s) · %d omitida(s) por actividad reciente · %d omitida(s) por conflicto\n' \
+            "$reclaimed" "$skipped_fresh" "$skipped_conflict"
+        return $EX_OK
+    fi
+
+    local -A R=()
+    load_record "$id" R || { release_lock; die $EX_USAGE "no existe la tarea '$id'"; }
+    local status=${R[status]:-pending}
+    if [[ $status != claimed ]]; then
+        release_lock
+        die $EX_CONFLICT "$id no está reclamada (status=$status); reclaim exige claimed"
+    fi
+    local current=${R[owner]:-?}
+    local ref age
+    ref=$(activity_ref R)
+    age=$(age_minutes "$ref")
+    if [[ -z $age ]]; then
+        release_lock
+        die $EX_CONFLICT "$id sin fecha de actividad verificable (updated_at/claimed_at vacíos); owner actual='$current'"
+    fi
+    if (( age < after_min )); then
+        release_lock
+        die $EX_CONFLICT "$id tiene actividad reciente: hace ${age}m (< ${after_min}m); owner actual='$current' (última actividad $ref)"
+    fi
+    local prev_owner=$current
+    local note_text
+    note_text=$(printf 'reclaim: owner_anterior=%s actor=%s motivo=%s edad_min=%s' "$prev_owner" "$actor" "$reason" "$age")
+    if (( claim_flag )); then
+        local conflicts first
+        conflicts=$(conflicts_with "${R[island]:-}" "$id")
+        if [[ -n $conflicts ]]; then
+            first=$(printf '%s\n' "$conflicts" | head -1 | cut -f1)
+            release_lock
+            die $EX_CONFLICT "$id no se puede reclamar al reclaim: isla en conflicto con '$first' (owner_anterior='$prev_owner')"
+        fi
+        R[status]=claimed
+        R[owner]="$actor"
+        R[claimed_at]="$(now_iso)"
+        R[updated_at]="$(now_iso)"
+        R[note]="$note_text"
+        save_record R
+        release_lock
+        printf 'reclaim %s: owner_anterior=%s -> claimed por %s (edad %sm >= %sm) motivo=%s\n' \
+            "$id" "$prev_owner" "$actor" "$age" "$after_min" "$reason"
+        return $EX_OK
+    fi
+    R[status]=pending
+    R[owner]=""
+    R[claimed_at]=""
+    R[updated_at]="$(now_iso)"
+    R[note]="$note_text"
+    save_record R
+    release_lock
+    printf 'reclaim %s: owner_anterior=%s -> pending (edad %sm >= %sm) motivo=%s\n' \
+        "$id" "$prev_owner" "$age" "$after_min" "$reason"
     return $EX_OK
 }
 
@@ -574,6 +886,9 @@ cmd_who() {
         esac
     done
 
+    local stale_min
+    stale_min=$(stale_threshold_min) || exit $?
+
     acquire_lock s
     local file id pending=0
     local -A owners=() R=()
@@ -584,15 +899,21 @@ cmd_who() {
         case ${R[status]:-} in
             pending) pending=$((pending + 1)) ;;
             claimed)
-                owners[${R[owner]:-?}]+=$(printf '%s\t%s\t%s\t%s' \
-                    "$id" "${R[island]:--}" "$(age_minutes "${R[claimed_at]:-}")" "${R[name]:-}")$'\n'
+                local ref_ts act_age stale_marker=""
+                ref_ts=$(activity_ref R)
+                act_age=$(age_minutes "$ref_ts")
+                if [[ $act_age =~ ^[0-9]+$ ]] && (( act_age > stale_min )); then
+                    stale_marker=$(printf '[STALE >%sm]' "$stale_min")
+                fi
+                owners[${R[owner]:-?}]+=$(printf '%s\t%s\t%s\t%s\t%s' \
+                    "$id" "${R[island]:--}" "${act_age:-?}" "$stale_marker" "${R[name]:-}")$'\n'
                 ;;
         esac
     done
     release_lock
 
     if (( tsv )); then
-        printf '#owner\tid\tisland\tclaimed_min\tname\n'
+        printf '#owner\tid\tisland\tclaimed_min\tstale\tname\n'
         local o
         for o in "${!owners[@]}"; do
             while IFS= read -r line; do
@@ -610,22 +931,26 @@ cmd_who() {
     fi
     local -a lines=()
     local total=0
-    local o line cid cisla cmins cname entry
+    local o line cid cisla cmins cstale cname entry
     for o in "${!owners[@]}"; do
-        while IFS=$'\t' read -r cid cisla cmins cname; do
+        while IFS=$'\t' read -r cid cisla cmins cstale cname; do
             [[ -n $cid ]] || continue
             total=$((total + 1))
-            entry=$(printf '%s\t%s\t%s\t%s' "$o" "$cid" "$cisla" "${cmins:-?}")
+            entry=$(printf '%s\t%s\t%s\t%s\t%s' "$o" "$cid" "$cisla" "${cmins:-?}" "${cstale:-}")
             lines+=("$entry"$'\t'"$cname")
         done <<< "${owners[$o]}"
     done
     local current_owner=""
-    while IFS=$'\t' read -r o cid cisla cmins cname; do
+    while IFS=$'\t' read -r o cid cisla cmins cstale cname; do
         if [[ $o != "$current_owner" ]]; then
             printf '%s\n' "$o"
             current_owner=$o
         fi
-        printf '  %-22s isla=%-34s %5sm  %s\n' "$cid" "$(trunc "$cisla" 34)" "$cmins" "$(trunc "$cname" 48)"
+        if [[ -n ${cstale:-} ]]; then
+            printf '  %-22s isla=%-34s %5sm %s  %s\n' "$cid" "$(trunc "$cisla" 34)" "$cmins" "$cstale" "$(trunc "$cname" 48)"
+        else
+            printf '  %-22s isla=%-34s %5sm  %s\n' "$cid" "$(trunc "$cisla" 34)" "$cmins" "$(trunc "$cname" 48)"
+        fi
     done < <(printf '%s\n' "${lines[@]}" | sort)
     printf 'activas=%d · pendientes=%d\n' "$total" "$pending"
     return $EX_OK
@@ -639,12 +964,14 @@ main() {
     case $cmd in
         ""|-h|--help|help) usage; exit $EX_OK ;;
         -V|--version) printf 'swal-queue %s\n' "$QUEUE_VERSION"; exit $EX_OK ;;
-        add)   cmd_add "$@" ;;
-        list)  cmd_list "$@" ;;
-        claim) cmd_claim "$@" ;;
-        done)  cmd_done "$@" ;;
-        fail)  cmd_fail "$@" ;;
-        who)   cmd_who "$@" ;;
+        add)       cmd_add "$@" ;;
+        list)      cmd_list "$@" ;;
+        claim)     cmd_claim "$@" ;;
+        heartbeat) cmd_heartbeat "$@" ;;
+        reclaim)   cmd_reclaim "$@" ;;
+        done)      cmd_done "$@" ;;
+        fail)      cmd_fail "$@" ;;
+        who)       cmd_who "$@" ;;
         *) usage >&2; die $EX_USAGE "comando desconocido: $cmd" ;;
     esac
 }
