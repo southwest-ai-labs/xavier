@@ -729,8 +729,9 @@ impl Indexer {
     /// Persist a parsed batch: incident-edge cleanup, file delete, insert.
     ///
     /// The delete runs here, after every file of the batch is already parsed,
-    /// and immediately before the insert so the window that could drop rows
-    /// without replacing them is as small as the API allows (#4201).
+    /// inside the single transaction of
+    /// [`crate::db::CodeGraphDB::apply_parsed_batch`], so rows are never
+    /// dropped without their replacement landing too (#4201, #4279).
     async fn persist_parsed(
         &self,
         root: &Path,
@@ -830,23 +831,29 @@ impl Indexer {
         let delete_paths = delete_paths.to_vec();
         let stale_stable_ids = stale_stable_ids.to_vec();
         let stats = tokio::task::spawn_blocking(move || {
-            // #4201: incident edges and file rows are dropped only now, with
-            // the replacement symbols already in memory, and the insert runs
-            // right after the delete.
-            if !stale_stable_ids.is_empty() {
-                let removed = db.delete_edges_referencing_symbols(&stale_stable_ids)?;
-                if removed > 0 {
-                    debug!(
-                        "Removed {} incident edges targeting reindexed symbols",
-                        removed
-                    );
-                }
+            // #4201 + #4279: incident edges and file rows are dropped only
+            // now, with the replacement symbols already in memory, and the
+            // whole batch (delete + inserts + metadata/hash/rewrite
+            // upserts) lands in ONE transaction, so a failure or kill after
+            // the deletes cannot lose caller edges without replacement.
+            let removed = db.apply_parsed_batch(&crate::db::ApplyParsedBatch {
+                stale_stable_ids: &stale_stable_ids,
+                delete_paths: &delete_paths,
+                symbols: &symbols,
+                project_root: resolved_root.as_deref(),
+                edges: &edges,
+                mtimes: &mtimes,
+                hashes: &parsed_hashes,
+                rewrites: &rewire_rows,
+            })?;
+            if removed > 0 {
+                debug!(
+                    "Removed {} incident edges targeting reindexed symbols",
+                    removed
+                );
             }
-            if !delete_paths.is_empty() {
-                db.batch_delete_file_data(&delete_paths)?;
-            }
-            db.insert_symbols_with_root(&symbols, resolved_root.as_deref())?;
-            db.insert_edges(&edges)?;
+            // Embeddings stay best-effort (pre-existing `let _` semantics)
+            // and run after the atomic commit.
             if !symbol_embeddings.is_empty() {
                 let batch_refs: Vec<(&str, &[f32])> = symbol_embeddings
                     .iter()
@@ -854,9 +861,6 @@ impl Indexer {
                     .collect();
                 let _ = db.insert_symbol_embeddings_batch(&batch_refs);
             }
-            db.batch_upsert_file_metadata(mtimes)?;
-            db.batch_upsert_file_hashes(&parsed_hashes)?;
-            db.record_stable_id_rewrites(&rewire_rows)?;
             db.checkpoint_wal()?;
             db.stats()
         })
@@ -1707,13 +1711,16 @@ mod tests {
         // final-vs-transient split adds is_permanent_parse_failure, the
         // ParsedBatch failure lists (kept set = transient failures only),
         // PathApplyReport.skipped_paths and the classification, transient,
-        // permanent-skip and rename tests for 2901/17531 (+17 / +304).
+        // permanent-skip and rename tests for 2901/17531 (+17 / +304);
+        // the #4279 atomic-persist change adds ApplyParsedBatch,
+        // apply_parsed_batch, the *_in_tx helpers and the atomicity tests
+        // for 2927/17733 (+26 / +202, re-measured from the printed line).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2901, "symbol count mismatch");
-        assert_eq!(edges_count, 17531, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2927, "symbol count mismatch");
+        assert_eq!(edges_count, 17733, "edge count mismatch");
     }
 
     #[tokio::test]
