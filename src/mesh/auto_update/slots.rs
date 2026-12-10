@@ -230,12 +230,8 @@ impl SlotManager {
     /// Checks symlink target first, then the persistent `active_slot` marker, defaulting to Slot A.
     pub fn detect_active_slot(&self) -> Result<BinarySlot> {
         if let Ok(target) = fs::read_link(&self.config.active_bin) {
-            let target_str = target.to_string_lossy();
-            if target_str.contains("slot_b") {
-                return Ok(BinarySlot::SlotB);
-            }
-            if target_str.contains("slot_a") {
-                return Ok(BinarySlot::SlotA);
+            if let Some(slot) = slot_from_path(&target) {
+                return Ok(slot);
             }
         }
 
@@ -574,16 +570,11 @@ impl SlotManager {
                 }
 
                 target_slot.unwrap_or_else(|| {
-                    let path_str = target_path.to_string_lossy();
-                    if path_str.contains("slot_b") {
-                        BinarySlot::SlotB
-                    } else if path_str.contains("slot_a") {
-                        BinarySlot::SlotA
-                    } else {
+                    slot_from_path(&target_path).unwrap_or_else(|| {
                         self.read_active_slot_marker()
                             .map(|s| s.other())
                             .unwrap_or(BinarySlot::SlotA)
-                    }
+                    })
                 })
             }
             SwapMode::AtomicRename => {
@@ -593,8 +584,27 @@ impl SlotManager {
                         self.config.backup_file
                     ));
                 }
-                // Atomically rename backup over active binary
-                fs::rename(&self.config.backup_file, &self.config.active_bin)?;
+                // #4264 H1c: do NOT consume the backup with a bare rename
+                // before success is durable. Copy backup to a temp file in
+                // the same directory, atomically rename it over the active
+                // binary (ETXTBSY-safe: the running inode is untouched),
+                // and only remove the backup after the marker write below
+                // succeeds — any earlier error leaves the backup retryable.
+                let tmp_bin = self.config.base_dir.join(format!(
+                    "{}.rollback.tmp.{}",
+                    self.config.binary_name,
+                    jiff::Timestamp::now().as_nanosecond() as i64
+                ));
+                fs::copy(&self.config.backup_file, &tmp_bin).with_context(|| {
+                    format!(
+                        "Failed to copy backup {:?} to rollback temp {:?}",
+                        self.config.backup_file, tmp_bin
+                    )
+                })?;
+                if let Err(err) = fs::rename(&tmp_bin, &self.config.active_bin) {
+                    let _ = fs::remove_file(&tmp_bin);
+                    return Err(err).context("Failed to rename rollback temp over active binary");
+                }
 
                 target_slot.unwrap_or_else(|| {
                     self.read_active_slot_marker()
@@ -604,9 +614,31 @@ impl SlotManager {
             }
         };
 
+        // In Symlink mode a marker failure here is tolerable: the link was
+        // already flipped atomically and detect_active_slot reads the link
+        // before the marker. In AtomicRename mode the backup is consumed
+        // only now, after the marker is durable (#4264 H1c).
         self.write_active_slot_marker(reverted_slot)?;
+        if self.config.swap_mode == SwapMode::AtomicRename {
+            if let Err(e) = fs::remove_file(&self.config.backup_file) {
+                warn!(
+                    "Atomic rollback: backup cleanup failed (left for next swap to overwrite): {e}"
+                );
+            }
+        }
         warn!("Atomic rollback executed: reverted to previous binary/slot.");
         Ok(())
+    }
+}
+
+/// Exact slot identification from a slot binary path: the parent directory
+/// name must be exactly `slot_a` or `slot_b` (no substring matching, so a
+/// workspace path containing "slot_a" elsewhere cannot mislead detection).
+fn slot_from_path(path: &Path) -> Option<BinarySlot> {
+    match path.parent().and_then(|p| p.file_name()) {
+        Some(name) if name == "slot_a" => Some(BinarySlot::SlotA),
+        Some(name) if name == "slot_b" => Some(BinarySlot::SlotB),
+        _ => None,
     }
 }
 

@@ -234,30 +234,53 @@ impl RollbackSentinel {
         }
     }
 
-    /// Cancel an armed probation without quarantine punishment (#4264 H1).
+    /// Cancel an armed probation without quarantine punishment (#4264 H1/H1c).
     ///
     /// Used when the update hook failed to launch *after* the slot swap and
     /// probation were already armed: the candidate was never installed or
     /// started, so this is not a candidate failure — `consecutive_failures`
-    /// is left unchanged. Restores the previous active slot (the persisted
-    /// backup slot) and returns the state to Idle. If the rollback itself
-    /// fails, the InProbation record is left in place so the startup health
-    /// gate can still adjudicate, and the error is propagated to the caller.
+    /// is left unchanged.
+    ///
+    /// Ordering is intent-first to avoid split-brain (#4264 H1c): the Idle
+    /// state (candidate fields retained for forensics, `last_error` = reason)
+    /// is persisted BEFORE the slot pointer is restored. If that intent
+    /// write fails, nothing has been mutated yet. If the pointer restore
+    /// then fails, the InProbation snapshot is written back so (state,
+    /// pointer) stay a consistent pair and the startup health gate retains
+    /// authority over the candidate; the error is propagated to the caller.
+    /// Residual window: a kill between the intent write and the pointer
+    /// restore leaves the candidate slot active with no gate armed. The
+    /// candidate is canary-verified before swap, so an unsupervised start
+    /// of it is the accepted residual — preferred over the split-brain
+    /// alternative (pointer restored, sentinel still InProbation), which
+    /// would make the next startup roll back a healthy previous binary.
     pub fn cancel_probation(&self, slot_mgr: &SlotManager, reason: &str) -> Result<()> {
-        let mut state = self.load_state();
-        if state.status != SentinelStatus::InProbation {
+        let snapshot = self.load_state();
+        if snapshot.status != SentinelStatus::InProbation {
             return Ok(());
         }
         warn!(
             "Sentinel: Cancelling probation for candidate {} without failure punishment. Reason: {}",
-            state.candidate_sha, reason
+            snapshot.candidate_sha, reason
         );
-        slot_mgr
-            .atomic_rollback(Self::slot_from_name(&state.backup_slot))
-            .context("SlotManager failed to restore previous slot on probation cancel")?;
-        state.status = SentinelStatus::Idle;
-        state.last_error = Some(reason.to_string());
-        self.save_state(&state)?;
+        // 1. Record intent first.
+        let mut intent = snapshot.clone();
+        intent.status = SentinelStatus::Idle;
+        intent.last_error = Some(reason.to_string());
+        self.save_state(&intent)?;
+        // 2. Restore the previous active slot.
+        if let Err(err) = slot_mgr
+            .atomic_rollback(Self::slot_from_name(&snapshot.backup_slot))
+            .context("SlotManager failed to restore previous slot on probation cancel")
+        {
+            // Restore the armed snapshot so state and pointer stay consistent.
+            if let Err(restore_err) = self.save_state(&snapshot) {
+                error!(
+                    "Sentinel: FAILED to restore InProbation snapshot after cancel rollback failure ({err:#}): {restore_err:#}"
+                );
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
