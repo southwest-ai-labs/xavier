@@ -11,19 +11,28 @@
 //!    canonical `SWAL_TX_V2` bytes signed here in Rust, mirroring
 //!    `cores/swal-chain/src/crypto.rs`) and access is denied (404) before a
 //!    purchase;
-//! 3. a second devnet genesis account buys it (`BuyDatasetAccess`) and the
+//! 3. Xavier publishes the pack fixture bound to that dataset/hash, and the
+//!    seller's grant attempt for the buyer is denied (403, no on-chain
+//!    receipt) while the buyer still has no purchase on the node — the
+//!    negative control that proves the gate is `Ready`, not `Disabled`
+//!    (a disabled gate returns `Ok` from `authorize()` and would store the
+//!    grant, failing this step);
+//! 4. a second devnet genesis account buys it (`BuyDatasetAccess`) and the
 //!    receipt read back from the node carries the dataset, buyer, the pack
 //!    content hash computed by Xavier, the price and the purchase height;
-//! 4. only then does the Xavier gate release the wrapped DEK: publish the
-//!    pack fixture bound to that dataset/hash, create the grant (the gate
-//!    queries the real node), read it back, recompute the content hash over
-//!    the downloaded bytes against the node receipt, and decrypt.
+//! 5. only then does the Xavier gate release the wrapped DEK: record the
+//!    receipt, create the grant (the gate queries the real node), read it
+//!    back, recompute the content hash over the downloaded bytes against
+//!    the node receipt, and decrypt.
 //!
 //! The devnet genesis seeds are the public deterministic fixtures of
 //! `cores/swal-chain/tests/ephemeral_swal_node_test.py` (creator/buyer
 //! operators funded at genesis); no real funds, accounts or secrets exist.
-//! Nothing leaves loopback. Assertions never print account identifiers or
-//! key material.
+//! Nothing leaves loopback. Panic output is not redacted: `assert_eq!`
+//! failures print the compared values, which in this test are only those
+//! public fixtures (genesis-derived account hex ids, the fixed fixture DEK
+//! and the payload it seals); no non-fixture account identifier or key
+//! material is ever in scope.
 //!
 //! The test is `#[ignore]`d because it needs the sibling `swal-node` binary,
 //! which a plain Xavier checkout does not build. Build it offline once:
@@ -55,7 +64,8 @@ use xavier_market::{write_pack, License, PackEntry, Signer};
 
 use crate::market_v2::client::{
     fetch_access_receipt, pack_content_hash, pilot_dataset_id,
-    verify_and_open_pack_against_receipt, BuyerIdentity, GrantOffer, MarketClient, PackListing,
+    verify_and_open_pack_against_receipt, BuyerIdentity, ClientError, GrantOffer, MarketClient,
+    PackListing,
 };
 use crate::market_v2::swal_chain_gate;
 use crate::market_v2::{mount, now_ms};
@@ -380,6 +390,65 @@ async fn publish_buy_receipt_grant_decrypt_against_real_ephemeral_devnet() {
     assert_eq!(denied["has_access"], json!(false));
     assert_eq!(denied["receipt"], Value::Null);
 
+    // Xavier side, gated by the real node from this point on.
+    set_gate(Some(&node.base_url));
+    let base = serve_market().await;
+    let publisher = MarketClient::new(&base, Signer::from_seed(CREATOR_SEED)).expect("publisher");
+    let published = publisher
+        .publish_pack_listing(PackListing {
+            title: "Ephemeral devnet dataset",
+            license: License::CcBy40,
+            price_credits: 25,
+            consent_ref: Some("consent-2026-12-09"),
+            pack_bytes: &pack,
+            meta_utf8: META,
+            dataset_id_hex: Some(&dataset_id),
+        })
+        .await
+        .expect("publish");
+    assert_eq!(published.content_hash, content_hash);
+    assert!(
+        published.dataset_id == dataset_id,
+        "published dataset mismatch"
+    );
+
+    // Negative control (M1): the buyer above has no purchase on the node
+    // yet, so the seller's grant attempt for that same buyer must be
+    // refused by the gate before any wrapped key is stored. The expected
+    // refusal is the gate's own no-receipt denial — HTTP 403 whose body
+    // carries `no on-chain access for dataset ...` (the handler maps
+    // `GateError::Denied` to 403; the verifier turns the node's 404 into
+    // that denial). Any other error (format, transport, 503) fails here
+    // too. With the gate `Disabled` instead of `Ready`, `authorize()`
+    // returns `Ok(())`, the handler skips its checks, and this attempt
+    // would unexpectedly succeed — which is exactly what this control
+    // exists to catch (mutation-checked).
+    let denied = publisher
+        .create_grant(GrantOffer {
+            listing_id: &published.listing.id,
+            package_key: &dek,
+            buyer: &buyer,
+            expires_at_ms: now_ms() + 3_600_000,
+            ephemeral_seed: [66u8; 32],
+            nonce: [99u8; 12],
+        })
+        .await;
+    match denied {
+        Err(ClientError::Status { status: 403, body }) => {
+            assert!(
+                body.contains("no on-chain access for dataset"),
+                "pre-purchase denial must be the gate's no-receipt 403, got: {body}"
+            );
+        }
+        Err(other) => {
+            panic!("expected the gate's 403 denial before purchase, got client error: {other:?}")
+        }
+        Ok(_) => panic!(
+            "grant before purchase unexpectedly succeeded: the gate must be \
+             Disabled (authorize() returned Ok and the handler skipped its checks)"
+        ),
+    }
+
     // The buyer purchases on the real node (genesis nonce 0).
     let buy_tx = buy_dataset_tx(&BUYER_SEED, 0, &dataset_id);
     let (status, body) = post_tx(&node.base_url, &buy_tx).await;
@@ -404,28 +473,6 @@ async fn publish_buy_receipt_grant_decrypt_against_real_ephemeral_devnet() {
     assert_eq!(receipt.content_hash, content_hash);
     assert_eq!(receipt.price_paid_swal, PRICE_MICRO);
     assert_eq!(receipt.purchased_at_height, 2);
-
-    // Xavier side, gated by the real node from this point on.
-    set_gate(Some(&node.base_url));
-    let base = serve_market().await;
-    let publisher = MarketClient::new(&base, Signer::from_seed(CREATOR_SEED)).expect("publisher");
-    let published = publisher
-        .publish_pack_listing(PackListing {
-            title: "Ephemeral devnet dataset",
-            license: License::CcBy40,
-            price_credits: 25,
-            consent_ref: Some("consent-2026-12-09"),
-            pack_bytes: &pack,
-            meta_utf8: META,
-            dataset_id_hex: Some(&dataset_id),
-        })
-        .await
-        .expect("publish");
-    assert_eq!(published.content_hash, content_hash);
-    assert!(
-        published.dataset_id == dataset_id,
-        "published dataset mismatch"
-    );
 
     let buyer_client =
         MarketClient::new(&base, Signer::from_seed(BUYER_SEED)).expect("buyer client");
