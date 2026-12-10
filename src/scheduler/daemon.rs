@@ -327,6 +327,31 @@ impl MemoryDaemon {
                                 "MemoryDaemon: Startup check detected a new commit but no update hook is configured; nothing installed: {} ({})",
                                 report.title, report.current_sha
                             );
+                        } else if report.status == "probation_pending" {
+                            info!(
+                                "MemoryDaemon: Startup check suppressed: candidate still in probation: {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "state_unreadable" {
+                            warn!(
+                                "MemoryDaemon: Startup check suppressed: sentinel state unreadable: {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "staged_probation" {
+                            info!(
+                                "MemoryDaemon: Startup update staged in probation (outcome unconfirmed): {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "rolled_back" {
+                            warn!(
+                                "MemoryDaemon: Startup update rolled back: {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "quarantined" {
+                            warn!(
+                                "MemoryDaemon: Startup update check quarantined: {} ({})",
+                                report.title, report.current_sha
+                            );
                         } else {
                             info!("MemoryDaemon: Startup check complete: system up to date or sentinel verified.");
                         }

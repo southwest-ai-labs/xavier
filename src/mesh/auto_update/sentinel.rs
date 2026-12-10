@@ -145,6 +145,21 @@ impl RollbackSentinel {
         SentinelState::default()
     }
 
+    /// Load sentinel state, failing closed (#4264 H2b): `Ok(default)` only
+    /// when the state file is absent; an existing but unreadable or
+    /// unparseable file is an `Err`, never a silently-assumed Idle. Guard
+    /// callers must suppress updates on `Err` instead of proceeding.
+    /// `load_state()` keeps its lenient semantics for other callers.
+    pub fn load_state_checked(&self) -> Result<SentinelState> {
+        if !self.config.state_file.exists() {
+            return Ok(SentinelState::default());
+        }
+        let content = fs::read_to_string(&self.config.state_file)
+            .with_context(|| format!("read sentinel state {:?}", self.config.state_file))?;
+        serde_json::from_str::<SentinelState>(&content)
+            .with_context(|| format!("parse sentinel state {:?}", self.config.state_file))
+    }
+
     /// Persist state to disk safely.
     pub fn save_state(&self, state: &SentinelState) -> Result<()> {
         if let Some(parent) = self.config.state_file.parent() {
@@ -273,10 +288,29 @@ impl RollbackSentinel {
             .atomic_rollback(Self::slot_from_name(&snapshot.backup_slot))
             .context("SlotManager failed to restore previous slot on probation cancel")
         {
-            // Restore the armed snapshot so state and pointer stay consistent.
-            if let Err(restore_err) = self.save_state(&snapshot) {
-                error!(
-                    "Sentinel: FAILED to restore InProbation snapshot after cancel rollback failure ({err:#}): {restore_err:#}"
+            // #4264 H1c: re-arm the InProbation snapshot ONLY if the active
+            // pointer is still on the candidate slot. If the pointer
+            // already moved (e.g. link flipped before a marker failure),
+            // re-saving InProbation would re-arm supervision over the
+            // previous binary and charge the candidate for it; leave the
+            // Idle intent in place instead. Either way the pair stays
+            // consistent: (InProbation, candidate) or (Idle, previous).
+            let pointer_on_candidate = slot_mgr
+                .detect_active_slot()
+                .ok()
+                .zip(Self::slot_from_name(&snapshot.active_slot))
+                .map(|(active, candidate)| active == candidate)
+                .unwrap_or(false);
+            if pointer_on_candidate {
+                if let Err(restore_err) = self.save_state(&snapshot) {
+                    error!(
+                        "Sentinel: FAILED to restore InProbation snapshot after cancel rollback failure ({err:#}): {restore_err:#}"
+                    );
+                }
+            } else {
+                warn!(
+                    "Sentinel: cancel rollback failed ({err:#}) but active pointer is no longer on candidate {}; keeping Idle intent",
+                    snapshot.candidate_sha
                 );
             }
             return Err(err);
@@ -358,9 +392,33 @@ impl RollbackSentinel {
         Fut: Future<Output = Result<bool>>,
         I: Fn() -> bool,
     {
-        let state = self.load_state();
+        let mut state = self.load_state();
         if state.status != SentinelStatus::InProbation {
             return Ok(HealthGateDecision::Skipped);
+        }
+
+        // #4264 H1c self-heal: a previous partial restore can leave
+        // InProbation recorded while the active pointer already points at
+        // the previous (non-candidate) slot. Supervising that state would
+        // charge/roll back the wrong binary. Disarm without punishment —
+        // the running binary is already the non-candidate — and skip.
+        // If detection itself fails, fall through to the normal gate.
+        if let Ok(active_slot) = slot_mgr.detect_active_slot() {
+            if let Some(candidate_slot) = Self::slot_from_name(&state.active_slot) {
+                if active_slot != candidate_slot {
+                    warn!(
+                        "Sentinel: Stale probation for candidate {} disarmed at gate entry: persisted InProbation(CANDIDATE) while slot pointer already on {:?}; no commit, no rollback charge",
+                        state.candidate_sha, active_slot
+                    );
+                    state.status = SentinelStatus::Idle;
+                    state.last_error = Some(
+                        "stale-probation-disarmed: pointer already off candidate at health gate entry"
+                            .to_string(),
+                    );
+                    self.save_state(&state)?;
+                    return Ok(HealthGateDecision::Skipped);
+                }
+            }
         }
 
         if !identity_probe() {

@@ -279,14 +279,43 @@ impl SlotManager {
         );
         let stage_path = self.config.staging_dir.join(stage_filename);
 
-        fs::write(&stage_path, bytes)
-            .with_context(|| format!("Failed to write staged binary to {:?}", stage_path))?;
+        // #4264 M2 leftovers: any post-create failure must clean up the
+        // partial staged file here, since callers only learn the path on
+        // success and could not remove it themselves.
+        if let Err(err) = fs::write(&stage_path, bytes) {
+            if let Err(unlink_err) = fs::remove_file(&stage_path) {
+                if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                    warn!(
+                        "SlotManager: staged write failed ({err}) and cleanup of {:?} also failed: {unlink_err}",
+                        stage_path
+                    );
+                }
+            }
+            return Err(err).context(format!("Failed to write staged binary to {:?}", stage_path));
+        }
 
         #[cfg(unix)]
         {
-            let mut perms = fs::metadata(&stage_path)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&stage_path, perms)?;
+            let chmod_result = (|| -> Result<()> {
+                let mut perms = fs::metadata(&stage_path)?.permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&stage_path, perms)?;
+                Ok(())
+            })();
+            if let Err(err) = chmod_result {
+                if let Err(unlink_err) = fs::remove_file(&stage_path) {
+                    if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                        warn!(
+                            "SlotManager: staged chmod failed ({err:#}) and cleanup of {:?} also failed: {unlink_err}",
+                            stage_path
+                        );
+                    }
+                }
+                return Err(err).context(format!(
+                    "Failed to set executable permissions on staged binary {:?}",
+                    stage_path
+                ));
+            }
         }
 
         debug!("Staged candidate binary at {:?}", stage_path);
@@ -424,8 +453,15 @@ impl SlotManager {
             fs::set_permissions(&dest_slot_path, perms)?;
         }
 
-        // Clean up staged binary
-        let _ = fs::remove_file(staged_binary);
+        // Clean up staged binary (log unlink failures instead of hiding them)
+        if let Err(e) = fs::remove_file(staged_binary) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "SlotManager: failed to remove staged binary {:?} after swap into {:?}: {e}",
+                    staged_binary, candidate_slot
+                );
+            }
+        }
 
         match self.config.swap_mode {
             SwapMode::Symlink => {
@@ -484,13 +520,23 @@ impl SlotManager {
                     ));
                     std::os::unix::fs::symlink(&dest_slot_path, &tmp_link)
                         .with_context(|| format!("Failed to create symlink at {:?}", tmp_link))?;
-                    // Atomic rename of symlink over active pointer
-                    fs::rename(&tmp_link, &self.config.active_bin).with_context(|| {
-                        format!(
+                    // Atomic rename of symlink over active pointer. On
+                    // failure remove the temp link so it cannot linger or
+                    // be mistaken for the active pointer (#4264 M2).
+                    if let Err(err) = fs::rename(&tmp_link, &self.config.active_bin) {
+                        if let Err(unlink_err) = fs::remove_file(&tmp_link) {
+                            if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                                warn!(
+                                    "SlotManager: swap rename failed ({err}) and temp link cleanup of {:?} also failed: {unlink_err}",
+                                    tmp_link
+                                );
+                            }
+                        }
+                        return Err(err).context(format!(
                             "Failed to atomically swap symlink from {:?} to {:?}",
                             tmp_link, self.config.active_bin
-                        )
-                    })?;
+                        ));
+                    }
                 }
 
                 #[cfg(not(unix))]
