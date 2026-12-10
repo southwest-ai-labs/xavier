@@ -1819,32 +1819,226 @@ pub fn parse_git_diff_output(stdout: &str) -> Vec<String> {
         .collect()
 }
 
+/// Timeout for the `git diff` the situ handler runs in the requested repo.
+const SITU_GIT_DIFF_TIMEOUT_SECS: u64 = 10;
+
+/// 400 response for a situ request that names no assessable target or names
+/// one outside the allowed workspace (#4145). A body-only `status: "error"`
+/// with HTTP 200 would let a caller read a rejected path as a completed
+/// assessment, so the refusal carries the transport status too.
+fn situ_bad_request(message: impl Into<String>) -> axum::response::Response {
+    (
+        axum::http::StatusCode::BAD_REQUEST,
+        axum::Json(serde_json::json!({
+            "status": "error",
+            "message": message.into(),
+        })),
+    )
+        .into_response()
+}
+
+/// Roots a situ request may touch: the daemon workspace (the containment
+/// root `/code/scan` and dump/load already enforce) plus the roots the
+/// operator declared through `XAVIER_CODE_EXTRA_ROOTS`.
+fn situ_allowed_roots(state: &CliState) -> Vec<PathBuf> {
+    let mut roots = vec![containment_root(state)];
+    for extra in xavier::codebase::repo_identity::extra_code_roots() {
+        let canonical = extra.canonicalize().unwrap_or(extra);
+        if !roots.contains(&canonical) {
+            roots.push(canonical);
+        }
+    }
+    roots
+}
+
+/// Validate a requested repo scope for situ: the root must exist, resolve
+/// to a real git checkout, and sit inside an allowed root. Validation is
+/// filesystem-only (no git subprocess), so a rejected scope never runs git.
+fn validate_situ_repo_root(
+    raw_root: &str,
+    allowed: &[PathBuf],
+    project_id: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
+        xavier::codebase::validate_project_id(pid)
+            .map_err(|error| format!("invalid project_id: {error}"))?;
+    }
+    let trimmed = raw_root.trim();
+    if trimmed.is_empty() {
+        return Err("repo root is empty".to_string());
+    }
+    let abs = std::path::absolute(trimmed)
+        .map_err(|error| format!("cannot resolve repo root {raw_root}: {error}"))?;
+    let canonical = abs
+        .canonicalize()
+        .map_err(|error| format!("repo root {raw_root} does not exist: {error}"))?;
+    if !canonical.is_dir() {
+        return Err(format!("repo root {raw_root} is not a directory"));
+    }
+    let repo_root = xavier::codebase::repo_identity::find_repo_root(&canonical)
+        .map(|root| root.canonicalize().unwrap_or(root))
+        .ok_or_else(|| format!("cannot resolve git root for {raw_root}"))?;
+    if !repo_root.join(".git").exists() {
+        return Err(format!(
+            "repo root {} is not a git repository",
+            repo_root.display()
+        ));
+    }
+    if !allowed.iter().any(|root| repo_root.starts_with(root)) {
+        return Err("repo path outside workspace not allowed".to_string());
+    }
+    Ok(repo_root)
+}
+
+/// Validate an explicit situ file list (#4145): no `..`, no absolute path
+/// outside an allowed root. Relative paths are checked lexically against
+/// the allowed roots without requiring the file to exist — the code graph,
+/// not this handler, decides which symbols a path names.
+fn validate_situ_files(files: &[String], allowed: &[PathBuf]) -> Result<(), String> {
+    for file in files {
+        if file.trim().is_empty() {
+            return Err("file path is empty".to_string());
+        }
+        let path = Path::new(file);
+        if path.components().any(|c| c == Component::ParentDir) {
+            return Err(format!("file path must not contain '..': {file}"));
+        }
+        if path.is_absolute() {
+            let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            if !allowed.iter().any(|root| resolved.starts_with(root)) {
+                return Err(format!("file path outside workspace not allowed: {file}"));
+            }
+        } else if !path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(format!(
+                "file must be a relative path inside the workspace: {file}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Why the situ `git diff` did not produce a file list.
+#[derive(Debug)]
+enum SituGitError {
+    Timeout,
+    Spawn(std::io::Error),
+    Failed(String),
+}
+
+/// Changed files vs `HEAD` in `repo_root`, asynchronously (#4145).
+///
+/// Git runs with its working directory pinned to the requested repo (never
+/// the daemon's cwd, whose checkout used to answer for the requested one),
+/// under a timeout, and with every inherited `GIT_*` variable removed so a
+/// hook-exported `GIT_DIR` cannot silently re-target the diff.
+async fn situ_git_diff_changed_files(repo_root: &Path) -> Result<Vec<String>, SituGitError> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.current_dir(repo_root)
+        .args(["diff", "--name-only", "HEAD"]);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(SITU_GIT_DIFF_TIMEOUT_SECS),
+        cmd.output(),
+    )
+    .await
+    .map_err(|_| SituGitError::Timeout)?
+    .map_err(SituGitError::Spawn)?;
+    if !output.status.success() {
+        let mut stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        stderr.truncate(500);
+        return Err(SituGitError::Failed(stderr));
+    }
+    Ok(parse_git_diff_output(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
 /// Code situ handler — assesses changed files (from git diff or payload) against code graph symbols and covering tests.
+///
+/// The caller must name the target: an explicit `files` list or a validated
+/// `repo` root inside the allowed workspace. With neither, the handler
+/// refuses with 400 instead of diffing whatever checkout the daemon happens
+/// to run in (#4145).
 pub async fn code_situ_handler(
     State(state): State<CliState>,
     axum::Json(payload): axum::Json<CodeSituPayload>,
-) -> impl axum::response::IntoResponse {
-    let files = match payload.files {
-        Some(f) => f,
-        None => {
-            let git_dir = payload
-                .repo
-                .as_ref()
-                .and_then(|r| resolve_requested_repo(r.project_id.as_deref(), r.root.as_deref()))
-                .map(|r| r.root);
-            let mut cmd = std::process::Command::new("git");
-            cmd.args(["diff", "--name-only", "HEAD"]);
-            if let Some(dir) = git_dir.as_ref() {
-                cmd.current_dir(dir);
-            }
-            let output = cmd.output();
+) -> axum::response::Response {
+    let CodeSituPayload {
+        depth,
+        files: payload_files,
+        json: _,
+        repo,
+    } = payload;
+    let depth = depth.clamp(1, 8);
+    let allowed_roots = situ_allowed_roots(&state);
 
-            match output {
-                Ok(out) if out.status.success() => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    parse_git_diff_output(&stdout)
+    let repo_scope_given = repo
+        .as_ref()
+        .is_some_and(|r| r.root.is_some() || r.project_id.is_some());
+    let validated_repo_root: Option<PathBuf> = if repo_scope_given {
+        let scope = repo.as_ref().expect("repo scope was just checked");
+        let Some(raw_root) = scope.root.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return situ_bad_request(
+                "repo scope requires a root path, or pass an explicit files list",
+            );
+        };
+        match validate_situ_repo_root(raw_root, &allowed_roots, scope.project_id.as_deref()) {
+            Ok(root) => Some(root),
+            Err(message) => return situ_bad_request(message),
+        }
+    } else {
+        None
+    };
+
+    let files: Vec<String> = match payload_files {
+        Some(files) => {
+            if let Err(message) = validate_situ_files(&files, &allowed_roots) {
+                return situ_bad_request(message);
+            }
+            files
+        }
+        None => {
+            let Some(repo_root) = validated_repo_root else {
+                return situ_bad_request(
+                    "provide an explicit files list or a validated repo root to assess",
+                );
+            };
+            match situ_git_diff_changed_files(&repo_root).await {
+                Ok(files) => files,
+                Err(SituGitError::Timeout) => {
+                    return (
+                        axum::http::StatusCode::GATEWAY_TIMEOUT,
+                        axum::Json(serde_json::json!({
+                            "status": "error",
+                            "message": format!(
+                                "git diff timed out after {SITU_GIT_DIFF_TIMEOUT_SECS}s in the requested repo"
+                            ),
+                        })),
+                    )
+                        .into_response();
                 }
-                _ => Vec::new(),
+                Err(SituGitError::Spawn(error)) => {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(serde_json::json!({
+                            "status": "error",
+                            "message": format!("failed to run git diff: {error}"),
+                        })),
+                    )
+                        .into_response();
+                }
+                Err(SituGitError::Failed(stderr)) => {
+                    return situ_bad_request(format!(
+                        "git diff failed in the requested repo: {stderr}"
+                    ));
+                }
             }
         }
     };
@@ -1856,46 +2050,51 @@ pub async fn code_situ_handler(
             "changed_files": 0,
             "changed_symbols": 0,
             "covering_tests": 0,
-        }));
+        }))
+        .into_response();
     }
 
-    let depth = payload.depth.clamp(1, 8);
-    let repo_graph = match read_repo_graph(payload.repo.as_ref()) {
-        Ok(g) => g,
-        Err(message) => {
+    // Opening the per-repo graph and querying it is synchronous SQLite I/O:
+    // keep it — and the repo resolution inside `read_repo_graph` — on the
+    // blocking pool instead of an async worker (#4145).
+    let shared_graph = state.code_graph.read().await.clone();
+    let situ_repo = repo.clone();
+    let situ_files = files.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let repo_graph = read_repo_graph(situ_repo.as_ref())?;
+        let query = match repo_graph.as_ref() {
+            Some((_, query)) => Arc::clone(query),
+            None => Arc::clone(&shared_graph.query),
+        };
+        let file_refs: Vec<&str> = situ_files.iter().map(|s| s.as_str()).collect();
+        let symbols = query
+            .symbols_for_files(&file_refs)
+            .map_err(|error| error.to_string())?;
+        let symbol_names: Vec<&str> = symbols.iter().map(|s| s.name.as_str()).collect();
+        let test_gate = query
+            .test_gate(&symbol_names, depth)
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((symbols, test_gate))
+    })
+    .await;
+    let (symbols, test_gate) = match outcome {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(message)) => {
             return axum::Json(serde_json::json!({
                 "status": "error",
                 "message": message,
-            }));
+            }))
+            .into_response();
         }
-    };
-    let shared = state.code_graph.read().await;
-    let query = match repo_graph.as_ref() {
-        Some((_, query)) => query.as_ref(),
-        None => shared.query.as_ref(),
-    };
-
-    let file_refs: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
-
-    let symbols = match query.symbols_for_files(&file_refs) {
-        Ok(syms) => syms,
         Err(error) => {
-            return axum::Json(serde_json::json!({
-                "status": "error",
-                "message": error.to_string(),
-            }));
-        }
-    };
-
-    let symbol_names: Vec<&str> = symbols.iter().map(|s| s.name.as_str()).collect();
-
-    let test_gate = match query.test_gate(&symbol_names, depth) {
-        Ok(gate) => gate,
-        Err(error) => {
-            return axum::Json(serde_json::json!({
-                "status": "error",
-                "message": error.to_string(),
-            }));
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({
+                    "status": "error",
+                    "message": format!("code situ task failed: {error}"),
+                })),
+            )
+                .into_response();
         }
     };
 
@@ -1966,6 +2165,7 @@ pub async fn code_situ_handler(
         "uncovered_changed": json_uncovered_changed,
         "has_obligation": test_gate.has_obligation(),
     }))
+    .into_response()
 }
 
 /// Code blast radius handler.
@@ -3642,6 +3842,192 @@ mod tests {
         assert_eq!(res["changed_files"], 1);
         assert!(res.get("changed_symbols").is_some());
         assert!(res.get("covering_tests").is_some());
+    }
+
+    // ── #4145: situ names its target or refuses with 400 ───────────────────
+    // The handler used to run a synchronous `git diff` in the daemon's cwd
+    // when no files (and no repo) were given, so the answer depended on
+    // where the service was started. These fixtures are real temporary git
+    // repositories only.
+
+    fn situ_git(dir: &std::path::Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        let status = cmd
+            .args(["-C", &dir.to_string_lossy()])
+            .args(args)
+            .status()
+            .expect("git must be installed for the situ fixtures");
+        assert!(status.success(), "git {args:?} failed in {}", dir.display());
+    }
+
+    /// A real repo at `dir` with `src/lib.rs` committed, then modified, so
+    /// `git diff --name-only HEAD` reports exactly that file.
+    fn situ_git_repo(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn situ_changed() {}\n").unwrap();
+        let mut init = std::process::Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                init.env_remove(key);
+            }
+        }
+        let init_status = init.arg("init").arg("--quiet").arg(dir).status().unwrap();
+        assert!(
+            init_status.success(),
+            "git init failed in {}",
+            dir.display()
+        );
+        situ_git(dir, &["config", "user.name", "Situ Test"]);
+        situ_git(dir, &["config", "user.email", "situ@example.invalid"]);
+        situ_git(dir, &["config", "commit.gpgsign", "false"]);
+        situ_git(dir, &["add", "."]);
+        situ_git(dir, &["commit", "--quiet", "-m", "init"]);
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn situ_changed() {}\npub fn situ_added() {}\n",
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_code_situ_handler_without_files_or_repo_is_400() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = xav01_test_state(tmp.path().to_path_buf()).await;
+
+        let payload = axum::Json(CodeSituPayload {
+            depth: 2,
+            files: None,
+            json: Some(true),
+            repo: None,
+        });
+
+        let (status, res) =
+            xav01_status_body(code_situ_handler(State(state.clone()), payload)).await;
+        assert_eq!(status, 400, "neither files nor repo must be a 400: {res}");
+        assert_eq!(res["status"], "error");
+        assert!(
+            res["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("explicit files")),
+            "unexpected message: {res}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_code_situ_handler_rejects_repo_outside_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_repo = outside.path().join("outside-repo");
+        situ_git_repo(&outside_repo);
+        let state = xav01_test_state(workspace).await;
+
+        let payload = axum::Json(CodeSituPayload {
+            depth: 2,
+            files: None,
+            json: Some(true),
+            repo: Some(RepoIdentityPayload {
+                project_id: None,
+                root: Some(outside_repo.to_string_lossy().into_owned()),
+                indexed_commit: None,
+            }),
+        });
+
+        let (status, res) =
+            xav01_status_body(code_situ_handler(State(state.clone()), payload)).await;
+        assert_eq!(
+            status, 400,
+            "repo outside the workspace must be a 400: {res}"
+        );
+        assert!(
+            res["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("outside workspace")),
+            "unexpected message: {res}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_code_situ_handler_rejects_files_outside_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = xav01_test_state(tmp.path().to_path_buf()).await;
+
+        for file in ["../outside.rs", "/etc/passwd"] {
+            let payload = axum::Json(CodeSituPayload {
+                depth: 2,
+                files: Some(vec![file.to_string()]),
+                json: Some(true),
+                repo: None,
+            });
+            let (status, res) =
+                xav01_status_body(code_situ_handler(State(state.clone()), payload)).await;
+            assert_eq!(status, 400, "file {file} must be a 400: {res}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_code_situ_handler_diffs_the_requested_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("ws");
+        let repo = workspace.join("repo");
+        situ_git_repo(&repo);
+        xav01_seed_repo(&repo, "situ-head", &[("situ_changed", "src/lib.rs")]);
+        let state = xav01_test_state(workspace).await;
+
+        let payload = axum::Json(CodeSituPayload {
+            depth: 2,
+            files: None,
+            json: Some(true),
+            repo: Some(RepoIdentityPayload {
+                project_id: None,
+                root: Some(repo.to_string_lossy().into_owned()),
+                indexed_commit: None,
+            }),
+        });
+
+        let (status, res) =
+            xav01_status_body(code_situ_handler(State(state.clone()), payload)).await;
+        assert_eq!(status, 200, "requested-repo situ must succeed: {res}");
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["files"], serde_json::json!(["src/lib.rs"]));
+        assert_eq!(res["changed_files"], 1);
+    }
+
+    #[tokio::test]
+    async fn situ_git_diff_ignores_inherited_git_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        situ_git_repo(&repo);
+
+        // A hook-exported GIT_DIR/GIT_WORK_TREE must not re-target the diff:
+        // with them inherited, git fails outright on the bogus paths. The
+        // suite runs single-threaded (`--test-threads=1`), and the previous
+        // values are restored below.
+        let previous: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> =
+            ["GIT_DIR", "GIT_WORK_TREE"]
+                .iter()
+                .map(|key| (std::ffi::OsString::from(*key), std::env::var_os(key)))
+                .collect();
+        std::env::set_var("GIT_DIR", tmp.path().join("bogus-git-dir"));
+        std::env::set_var("GIT_WORK_TREE", tmp.path().join("bogus-work-tree"));
+
+        let result = situ_git_diff_changed_files(&repo).await;
+
+        for (key, value) in previous {
+            match value {
+                Some(value) => std::env::set_var(&key, value),
+                None => std::env::remove_var(&key),
+            }
+        }
+
+        let files = result.expect("diff must ignore the inherited GIT_* env");
+        assert_eq!(files, vec!["src/lib.rs".to_string()]);
     }
 
     // ── WAVE-29.08: dump honours its path argument ────────────────────
