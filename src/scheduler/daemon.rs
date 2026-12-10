@@ -322,6 +322,11 @@ impl MemoryDaemon {
                                 "MemoryDaemon: Startup update hook dispatched (detached deploy in flight, outcome unconfirmed): {} ({})",
                                 report.title, report.current_sha
                             );
+                        } else if report.status == "detected_no_hook" {
+                            info!(
+                                "MemoryDaemon: Startup check detected a new commit but no update hook is configured; nothing installed: {} ({})",
+                                report.title, report.current_sha
+                            );
                         } else {
                             info!("MemoryDaemon: Startup check complete: system up to date or sentinel verified.");
                         }

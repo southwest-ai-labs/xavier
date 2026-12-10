@@ -23,8 +23,11 @@ BIN_SRC="$TARGET_DIR/release/xavier"
 # Build-speed Phase 0: the persistent target is shared by every
 # checkout/worktree, so concurrent deploys and stale binaries from another
 # tree are real risks. LOCK_FILE serialises whole build+copy runs below;
-# STAMP_FILE records which git HEAD the cached binary was built from (this
-# repo has no build.rs embedding a sha, so the stamp file is the check).
+# STAMP_FILE records which git HEAD the installed binary was built from
+# (this repo has no build.rs embedding a sha, so the stamp file is the
+# check). It is written ONLY after the install rename succeeds (step 4)
+# and removed on rollback, so stamp == HEAD proves the installed binary
+# is the one built from HEAD — never merely that a build once succeeded.
 LOCK_FILE="$TARGET_DIR/.deploy.lock"
 STAMP_FILE="$TARGET_DIR/.build-sha"
 # The systemd unit ExecStart points at ~/.local/bin/xavier (NOT xavier-real; that
@@ -70,6 +73,10 @@ else
 fi
 
 rollback() {
+    # The restored previous binary must never match a candidate stamp:
+    # invalidate it so stamp == candidate can only hold for a binary that
+    # is actually installed from that HEAD (#4264 H2a).
+    rm -f "$STAMP_FILE"
     log "ROLLBACK: restoring backups and restarting previous binary"
     # mv (rename) instead of cp: overwriting a binary that another process still
     # holds open fails with ETXTBSY (the Antigravity IDE's `xavier mcp` does hold it).
@@ -129,26 +136,32 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
         exit 2
     fi
     log "build ok"
-    # Wrong-tree guard: refuse to deploy if HEAD moved mid-build, then stamp
-    # the cached binary with the HEAD it was built from.
+    # Wrong-tree guard: refuse to deploy if HEAD moved mid-build. The
+    # build stamp is NOT written here: it is written after the install
+    # rename in step 4, so a build that then fails (lock timeout, install
+    # error) can never leave a stamp claiming this HEAD is installed.
     CUR_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
     [ "$CUR_SHA" = "$HEAD_SHA" ] || fail "HEAD moved during build ($HEAD_SHA -> $CUR_SHA); refusing to deploy a mixed binary"
-    echo "$CUR_SHA" > "$STAMP_FILE"
-    log "build stamp ok: $CUR_SHA -> $STAMP_FILE"
+    log "build ok at HEAD $HEAD_SHA (stamp written post-install, step 4)"
 else
     log "build skipped by flag"
 fi
 [ -x "$BIN_SRC" ] || fail "built binary missing: $BIN_SRC"
-# Verify the cached binary matches this tree's HEAD before installing it:
-# with --skip-build (or a no-op cargo build) the binary may predate this
-# tree, so the stamp written by the last real build must equal our HEAD.
-if [ -e "$STAMP_FILE" ]; then
-    STAMP_SHA="$(cat "$STAMP_FILE")"
-    NOW_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
-    [ "$STAMP_SHA" = "$NOW_SHA" ] || fail "stale cache: binary stamped $STAMP_SHA but $REPO is at $NOW_SHA — rebuild without --skip-build"
-    log "stamp verified: binary matches HEAD $NOW_SHA"
-else
-    log "WARN: no build stamp $STAMP_FILE — cannot prove the binary matches HEAD; deploying anyway"
+# Verify the cached binary matches this tree's HEAD before installing it.
+# A full build in this run is already proven by the build + wrong-tree
+# guard above, so a stale pre-existing stamp must not veto it (the stamp
+# is rewritten post-install in step 4). With --skip-build the binary may
+# predate this tree, so the stamp from the last installed build must
+# equal our HEAD when present.
+if [ "$SKIP_BUILD" -eq 1 ]; then
+    if [ -e "$STAMP_FILE" ]; then
+        STAMP_SHA="$(cat "$STAMP_FILE")"
+        NOW_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+        [ "$STAMP_SHA" = "$NOW_SHA" ] || fail "stale cache: binary stamped $STAMP_SHA but $REPO is at $NOW_SHA — rebuild without --skip-build"
+        log "stamp verified: binary matches HEAD $NOW_SHA"
+    else
+        log "WARN: no build stamp $STAMP_FILE — cannot prove the binary matches HEAD; deploying anyway"
+    fi
 fi
 
 # 4. Install + restart. Stop FIRST, then install via atomic rename:
@@ -162,6 +175,11 @@ flock -w 120 8 || fail "guardian lock busy for 120s (another deploy or a watchdo
 systemctl --user stop xavier.service && log "service stopped for install"
 sleep 2
 cp "$BIN_SRC" "$BIN_DST.new" && mv -f "$BIN_DST.new" "$BIN_DST" && log "installed $BIN_DST (atomic)"
+# Stamp only now that the installed binary IS the one built from HEAD_SHA
+# (#4264 H2a): stamp == HEAD proves installed-from-HEAD. A stamp-write
+# failure leaves no stamp (daemon identity then fails safe via rollback),
+# so warn and continue to the health gate instead of aborting post-install.
+echo "$HEAD_SHA" > "$STAMP_FILE" && log "install stamp ok: $HEAD_SHA -> $STAMP_FILE" || log "WARN: could not write install stamp $STAMP_FILE"
 systemctl --user start xavier.service && log "service started"
 
 # 5. Health gate: 200, up to 300s of retries (fresh start warms a 1GB+ codegraph).

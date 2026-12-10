@@ -768,6 +768,36 @@ impl AutoUpdateService {
             }
         }
 
+        // #4264 H2b: while a candidate is InProbation, a periodic tick must
+        // not start a new update. detect_active_slot() now returns the
+        // candidate slot, so another swap would overwrite the previous
+        // (last-good) slot and record the unverified candidate as backup.
+        // The startup check supervises probation; the cycle is a no-op.
+        if let Some(sentinel) = &self.sentinel {
+            let state = sentinel.load_state();
+            if state.status == SentinelStatus::InProbation {
+                warn!(
+                    "AutoUpdateService: Silent update cycle suppressed (candidate {} still in probation)",
+                    state.candidate_sha
+                );
+                let last_sha = get_last_known_sha();
+                return Ok(SilentUpdateReport {
+                    status: "probation_pending".to_string(),
+                    applied: false,
+                    hook_dispatched: false,
+                    previous_sha: Some(state.previous_sha.clone()).filter(|s| !s.is_empty()),
+                    current_sha: last_sha.unwrap_or_default(),
+                    title: format!(
+                        "Actualización en probation: candidata {} aún no confirmada",
+                        state.candidate_sha
+                    ),
+                    improvements: vec![],
+                    commit_url: String::new(),
+                    notification_sent: false,
+                });
+            }
+        }
+
         if self.should_use_release_mode() {
             return self.run_release_update_cycle().await;
         }
@@ -995,18 +1025,22 @@ impl AutoUpdateService {
         }
 
         if let Err(err) = run_update_hook_or_fail(hook, None) {
-            // #4264 H1: the swap/probation/pending-meta above already
+            // #4264 H1/H1c: the swap/probation/pending-meta above already
             // mutated state, but the hook never launched. Restore the
-            // pre-launch state (previous slot active, probation cancelled
-            // without punishment, pending meta cleared) before returning.
-            clear_pending_release_meta(Some(slot_mgr));
-            if let Err(restore_err) = sentinel.cancel_probation(
+            // pre-launch state first (previous slot active, probation
+            // cancelled without punishment); clear pending meta only AFTER
+            // the restore succeeds — if it fails, probation + meta stay
+            // armed together for the startup health gate to adjudicate.
+            match sentinel.cancel_probation(
                 slot_mgr,
                 &format!("release update hook launch failed after slot swap: {err}"),
             ) {
-                error!(
-                    "AutoUpdateService: FAILED to restore pre-launch state after release hook launch failure ({err}): {restore_err:#}; probation left armed for startup health gate"
-                );
+                Ok(()) => clear_pending_release_meta(Some(slot_mgr)),
+                Err(restore_err) => {
+                    error!(
+                        "AutoUpdateService: FAILED to restore pre-launch state after release hook launch failure ({err}): {restore_err:#}; probation and pending meta left armed for startup health gate"
+                    );
+                }
             }
             warn!("AutoUpdateService: {err}");
             return Err(err);
@@ -1237,20 +1271,28 @@ fn execute_update_hook_detached(hook_cmd: &str, target_sha: Option<&str>) -> boo
     }
 }
 
-/// Fail-closed pre-flight for the configured update hook: tokenization and
-/// program resolution (exists, has an exec bit, or is on PATH). Runs before
-/// any slot swap / Sentinel state change so an unstartable hook cannot
-/// consume swaps across retry ticks (#4264 M2). A missing hook is fine.
 /// Release staging cleanup (#4264 M2): on error, remove the staged binary
 /// so early returns between `stage_binary` and `atomic_swap` cannot leak
-/// timestamped staging files.
+/// timestamped staging files. Unlink failures are logged (except a benign
+/// already-gone race) instead of silently ignored.
 fn or_remove_staged<T>(result: Result<T>, staged: &Path) -> Result<T> {
     if result.is_err() {
-        let _ = std::fs::remove_file(staged);
+        if let Err(e) = std::fs::remove_file(staged) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "AutoUpdateService: failed to remove staged binary {:?} after error: {e}",
+                    staged
+                );
+            }
+        }
     }
     result
 }
 
+/// Fail-closed pre-flight for the configured update hook: tokenization and
+/// program resolution (exists, has an exec bit, or is on PATH). Runs before
+/// any slot swap / Sentinel state change so an unstartable hook cannot
+/// consume swaps across retry ticks (#4264 M2). A missing hook is fine.
 fn update_hook_preflight(hook_cmd: Option<&str>) -> Result<()> {
     let Some(cmd) = hook_cmd else {
         return Ok(());
@@ -1676,7 +1718,18 @@ fn save_pending_release_meta(
     let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(meta)?;
     std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, &path)?;
+    // #4264 H1c: do not leak the .tmp file when the rename fails.
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        if let Err(unlink_err) = std::fs::remove_file(&tmp) {
+            if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "AutoUpdateService: pending-meta rename failed ({e}) and tmp cleanup also failed ({unlink_err}): {:?}",
+                    tmp
+                );
+            }
+        }
+        return Err(e).context("persist pending release meta");
+    }
     Ok(())
 }
 
@@ -1697,7 +1750,14 @@ fn take_pending_release_meta(
 
 fn clear_pending_release_meta(slot_mgr: Option<&SlotManager>) {
     let path = pending_release_meta_path(slot_mgr);
-    let _ = std::fs::remove_file(path);
+    if let Err(e) = std::fs::remove_file(&path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            warn!(
+                "AutoUpdateService: failed to clear pending release meta {:?}: {e}",
+                path
+            );
+        }
+    }
 }
 
 /// Resolve the local HTTP health-check port for the Sentinel Health Gate.
@@ -1770,14 +1830,39 @@ fn build_stamp_sha() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Parse a persisted slot name back into a BinarySlot.
+/// Parse a persisted slot name back into a BinarySlot (exact match only).
 fn binary_slot_from_name(name: &str) -> Option<BinarySlot> {
-    if name.contains("slot_a") {
-        Some(BinarySlot::SlotA)
-    } else if name.contains("slot_b") {
-        Some(BinarySlot::SlotB)
-    } else {
-        None
+    match name.trim() {
+        "slot_a" => Some(BinarySlot::SlotA),
+        "slot_b" => Some(BinarySlot::SlotB),
+        _ => None,
+    }
+}
+
+/// Strict dotted-numeric version equality (#4264 H2a): strip a single
+/// leading `v` from both sides, then require both to be exactly
+/// `digits(.digits)*` with identical segments. Qualifiers (`-dev`,
+/// `-alpha2`), extra segments and malformed values never match, so a
+/// pre-release or differently-segmented running binary cannot confirm a
+/// release candidate.
+fn strict_version_eq(a: &str, b: &str) -> bool {
+    fn parse(v: &str) -> Option<Vec<u64>> {
+        let v = v.trim().strip_prefix('v').unwrap_or_else(|| v.trim());
+        if v.is_empty() {
+            return None;
+        }
+        v.split('.')
+            .map(|seg| {
+                if seg.is_empty() || !seg.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                seg.parse::<u64>().ok()
+            })
+            .collect()
+    }
+    match (parse(a), parse(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
     }
 }
 
@@ -1792,10 +1877,13 @@ fn binary_slot_from_name(name: &str) -> Option<BinarySlot> {
 /// 1. the running executable canonicalizes to the candidate slot binary
 ///    (slot-launch installs where ExecStart follows the active symlink), or
 /// 2. git mode: the deploy build stamp equals the candidate commit SHA
-///    (the deploy script stamps only after building that HEAD and verifies
-///    stamp == HEAD before installing), or
-/// 3. release mode: the running binary's version equals the candidate tag
-///    and differs from the previously running version.
+///    (since #4264 H2a the deploy script writes the stamp only AFTER the
+///    install rename succeeds and removes it on rollback, so stamp ==
+///    candidate proves the installed binary was built from that HEAD —
+///    a merely-built or rolled-back deploy leaves no matching stamp), or
+/// 3. release mode: the running binary's version strictly equals the
+///    candidate tag (dotted-numeric, qualifiers rejected) and differs
+///    from the previously running version.
 ///
 /// Otherwise the candidate is not confirmed running and must not commit.
 #[allow(clippy::too_many_arguments)]
@@ -1821,12 +1909,7 @@ fn candidate_identity_confirmed_with(
             return true;
         }
     }
-    let cand_norm = normalize_version(candidate);
-    !cand_norm.is_empty()
-        && compare_version_parts(&cand_norm, &normalize_version(current_version))
-            == std::cmp::Ordering::Equal
-        && compare_version_parts(&cand_norm, &normalize_version(previous_sha))
-            != std::cmp::Ordering::Equal
+    strict_version_eq(candidate, current_version) && !strict_version_eq(candidate, previous_sha)
 }
 
 /// Production identity probe gathered from the running process.
@@ -2756,6 +2839,26 @@ mod tests {
             "0.2.27",
             Some("0123456789abcdef0123456789abcdef01234567"),
         ));
+        // Strict version branch (#4264 H2a): qualifiers and extra segments
+        // never confirm a release candidate.
+        assert!(!candidate_identity_confirmed_with(
+            Some(&other_exe),
+            Some(BinarySlot::SlotB),
+            &slot_mgr,
+            "v0.2.25",
+            "0.2.24",
+            "0.2.25-dev",
+            None,
+        ));
+        assert!(!candidate_identity_confirmed_with(
+            Some(&other_exe),
+            Some(BinarySlot::SlotB),
+            &slot_mgr,
+            "v0.2.25",
+            "0.2.24",
+            "0.2.25.0",
+            None,
+        ));
     }
 
     #[tokio::test]
@@ -2812,6 +2915,162 @@ mod tests {
         assert!(!report.notification_sent);
         assert_eq!(sentinel.load_state().status, SentinelStatus::RolledBack);
         assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+    }
+
+    #[tokio::test]
+    async fn silent_cycle_is_noop_while_candidate_in_probation() {
+        // #4264 H2b: a periodic tick during probation must not start a new
+        // update (it would swap over the last-good slot and record the
+        // unverified candidate as backup).
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_MODE");
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+        env.remove("XAVIER_UPDATE_EXIT_ON_SWAP");
+
+        let marker = temp_dir.path().join("hook-ran");
+        let hook = temp_dir.path().join("deploy.sh");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
+
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+        let slot_a_bin = slot_mgr.slot_binary_path(BinarySlot::SlotA);
+        let v1_bytes = b"#!/bin/sh\necho 'xavier v0.2.20'\n";
+        fs::write(&slot_a_bin, v1_bytes).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&slot_a_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&slot_a_bin, slot_mgr.active_binary_path()).unwrap();
+
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: temp_dir.path().join("sentinel.json"),
+            ..SentinelConfig::default()
+        });
+        sentinel
+            .start_probation("candidate-sha", "previous-sha", "slot_b", "slot_a")
+            .unwrap();
+
+        let service = AutoUpdateService::with_current_version("0.2.27")
+            .with_resilience(slot_mgr.clone(), sentinel.clone());
+        let report = service.run_silent_update_cycle().await.unwrap();
+
+        assert_eq!(report.status, "probation_pending");
+        assert!(!report.applied);
+        assert!(!report.hook_dispatched);
+        assert!(!report.notification_sent);
+        assert_eq!(
+            fs::read(&slot_a_bin).unwrap(),
+            v1_bytes,
+            "last-good slot binary must be untouched"
+        );
+        assert!(
+            !slot_mgr.slot_binary_path(BinarySlot::SlotB).exists(),
+            "no candidate staging/swap may happen during probation"
+        );
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+        let state = sentinel.load_state();
+        assert_eq!(state.status, SentinelStatus::InProbation);
+        assert_eq!(state.candidate_sha, "candidate-sha");
+        assert!(
+            !marker.exists(),
+            "hook must not be dispatched during probation"
+        );
+        assert!(!temp_dir.path().join(".last_main_sha").exists());
+    }
+
+    #[test]
+    fn cancel_probation_with_missing_backup_keeps_consistent_inprobation() {
+        // #4264 H1c invariant: intent-first cancel whose pointer restore
+        // fails (AtomicRename backup missing) returns Err and writes the
+        // InProbation snapshot back, leaving (state, pointer) consistent:
+        // InProbation + candidate still active, gate retains authority.
+        let temp_dir = tempfile::tempdir().unwrap();
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier")
+            .unwrap()
+            .with_swap_mode(SwapMode::AtomicRename);
+        let candidate_bytes = b"candidate-binary-bytes";
+        fs::write(slot_mgr.active_binary_path(), candidate_bytes).unwrap();
+        assert!(!slot_mgr.backup_binary_path().exists());
+
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: temp_dir.path().join("sentinel.json"),
+            ..SentinelConfig::default()
+        });
+        sentinel
+            .start_probation("candidate-sha", "previous-sha", "slot_b", "slot_a")
+            .unwrap();
+
+        let err = sentinel
+            .cancel_probation(&slot_mgr, "hook launch failed")
+            .expect_err("missing backup must fail the restore");
+        assert!(
+            err.to_string().contains("restore previous slot"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            sentinel.load_state().status,
+            SentinelStatus::InProbation,
+            "state must be restored to InProbation when the pointer restore fails"
+        );
+        assert_eq!(
+            fs::read(slot_mgr.active_binary_path()).unwrap(),
+            candidate_bytes,
+            "active binary must be untouched when the restore fails"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_probation_intent_write_failure_leaves_pointer_unchanged() {
+        // #4264 H1c invariant: with the sentinel state dir read-only, the
+        // intent write fails FIRST, before any pointer mutation, so the
+        // pair stays consistent (InProbation + candidate active). With
+        // rollback-first ordering this would split-brain (pointer restored
+        // to previous while state still says InProbation).
+        let temp_dir = tempfile::tempdir().unwrap();
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+        let slot_a_bin = slot_mgr.slot_binary_path(BinarySlot::SlotA);
+        fs::write(&slot_a_bin, b"#!/bin/sh\necho 'xavier v0.2.20'\n").unwrap();
+        fs::set_permissions(&slot_a_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&slot_a_bin, slot_mgr.active_binary_path()).unwrap();
+        let staged = slot_mgr
+            .stage_binary(b"#!/bin/sh\necho 'xavier v0.2.21'\n", None)
+            .unwrap();
+        slot_mgr.atomic_swap(&staged, BinarySlot::SlotB).unwrap();
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotB);
+
+        let sentinel_dir = temp_dir.path().join("sentinel-dir");
+        std::fs::create_dir_all(&sentinel_dir).unwrap();
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: sentinel_dir.join("sentinel.json"),
+            ..SentinelConfig::default()
+        });
+        sentinel
+            .start_probation("candidate-sha", "previous-sha", "slot_b", "slot_a")
+            .unwrap();
+
+        std::fs::set_permissions(&sentinel_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = sentinel.cancel_probation(&slot_mgr, "hook launch failed");
+        std::fs::set_permissions(&sentinel_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(result.is_err(), "intent write must fail on read-only dir");
+        assert_eq!(
+            slot_mgr.detect_active_slot().unwrap(),
+            BinarySlot::SlotB,
+            "pointer must be unchanged when the intent write fails"
+        );
+        assert_eq!(
+            sentinel.load_state().status,
+            SentinelStatus::InProbation,
+            "state must still be InProbation (consistent pair, no split-brain)"
+        );
     }
 
     /// Spawn a local signed-release HTTP server (archive + sums + signature).
