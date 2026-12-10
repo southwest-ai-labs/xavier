@@ -583,6 +583,41 @@ pub async fn v1_memories_add(
 
 // ── Mesh API Handlers ──────────────────────────────────────────────────────
 
+/// Runs a synchronous mesh store load on the blocking pool (#4145).
+///
+/// Identity, ACL and peer-registry loads are file reads; running them inline
+/// stalls an async worker on every request that touches them.
+async fn mesh_load_blocking<T, F>(load: F) -> anyhow::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(load)
+        .await
+        .map_err(|error| anyhow::anyhow!("mesh load task failed: {error}"))?
+}
+
+/// Runs the synchronous replay-store claim on the blocking pool (#4145):
+/// opening the SQLite store per verified mesh request is blocking I/O too.
+async fn mesh_replay_blocking(
+    sync_dir: &std::path::Path,
+    sender: &str,
+    nonce: &str,
+    ts: i64,
+) -> Result<(), (StatusCode, &'static str)> {
+    let sync_dir = sync_dir.to_path_buf();
+    let sender = sender.to_string();
+    let nonce = nonce.to_string();
+    tokio::task::spawn_blocking(move || check_mesh_replay(&sync_dir, &sender, &nonce, ts))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Replay store unavailable",
+            )
+        })?
+}
+
 /// V1 mesh identity.
 pub async fn v1_mesh_identity(
     Extension(_workspace): Extension<WorkspaceContext>,
@@ -597,7 +632,7 @@ pub async fn v1_mesh_identity(
             .into_response();
     }
 
-    match NodeIdentity::load_or_create() {
+    match mesh_load_blocking(NodeIdentity::load_or_create).await {
         Ok(identity) => Json(identity.public_info()).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -621,7 +656,7 @@ pub async fn v1_mesh_health(
             .into_response();
     }
 
-    let registry = match PeerRegistry::load() {
+    let registry = match mesh_load_blocking(PeerRegistry::load).await {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -693,42 +728,65 @@ pub async fn v1_mesh_handshake(
     // i.e. the file minting writes (#4237).
     let mut auto_register = false;
     if let Some(secret) = payload.pairing_secret {
-        match crate::mesh::pairing_registry::PairingSecretRegistry::load() {
-            Ok(mut registry) => match registry.verify_and_remove(&secret) {
-                Ok(true) => {
-                    info!("Pairing secret verified for node {}", payload.node_id);
-                    auto_register = true;
-                }
-                Ok(false) => {
-                    return (
-                            StatusCode::UNAUTHORIZED,
-                            Json(serde_json::json!({ "accepted": false, "reason": "Invalid or expired pairing secret" })),
-                        ).into_response();
-                }
-                Err(e) => {
-                    // The registry path and the IO detail stay in the log; the
-                    // response names the registry, never a filesystem path.
-                    tracing::error!(error = %e, "failed to persist the consumed pairing secret");
-                    return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({ "accepted": false, "reason": "Pairing secret registry error" })),
-                        ).into_response();
-                }
-            },
-            Err(e) => {
-                tracing::error!(error = %e, "failed to load the pairing secret registry");
+        // Loading the registry and consuming the secret is file I/O: keep it
+        // (and the failure stage, which the responses below distinguish) on
+        // the blocking pool (#4145).
+        let pairing_outcome = tokio::task::spawn_blocking(move || {
+            let mut registry = crate::mesh::pairing_registry::PairingSecretRegistry::load()
+                .map_err(|error| ("load", error.to_string()))?;
+            registry
+                .verify_and_remove(&secret)
+                .map_err(|error| ("verify", error.to_string()))
+        })
+        .await;
+        match pairing_outcome {
+            Ok(Ok(true)) => {
+                info!("Pairing secret verified for node {}", payload.node_id);
+                auto_register = true;
+            }
+            Ok(Ok(false)) => {
+                return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({ "accepted": false, "reason": "Invalid or expired pairing secret" })),
+                    ).into_response();
+            }
+            Ok(Err(("verify", detail))) => {
+                // The registry path and the IO detail stay in the log; the
+                // response names the registry, never a filesystem path.
+                tracing::error!(error = %detail, "failed to persist the consumed pairing secret");
+                return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "accepted": false, "reason": "Pairing secret registry error" })),
+                    ).into_response();
+            }
+            Ok(Err(("load", detail))) => {
+                tracing::error!(error = %detail, "failed to load the pairing secret registry");
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({ "accepted": false, "reason": "Pairing secret registry unavailable" })),
                 ).into_response();
             }
+            Ok(Err((stage, detail))) => {
+                tracing::error!(stage = %stage, error = %detail, "pairing secret registry failed");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "accepted": false, "reason": "Pairing secret registry error" })),
+                ).into_response();
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "pairing secret task failed");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "accepted": false, "reason": "Pairing secret registry error" })),
+                ).into_response();
+            }
         }
     }
 
-    match NodeIdentity::load_or_create() {
+    match mesh_load_blocking(NodeIdentity::load_or_create).await {
         Ok(identity) => {
             // Only register new peers when a pairing secret was verified; never overwrite an existing peer's public key.
-            if let Ok(mut peers) = crate::mesh::PeerRegistry::load() {
+            if let Ok(mut peers) = mesh_load_blocking(crate::mesh::PeerRegistry::load).await {
                 if let Some(mut existing_peer) = peers.get_peer(&payload.node_id).cloned() {
                     if !existing_peer.public_key_hex.is_empty()
                         && existing_peer.public_key_hex != payload.public_key_hex
@@ -769,7 +827,7 @@ pub async fn v1_mesh_handshake(
             }
 
             if auto_register {
-                if let Ok(mut acl) = crate::mesh::MeshAcl::load() {
+                if let Ok(mut acl) = mesh_load_blocking(crate::mesh::MeshAcl::load).await {
                     if acl.get_entry(&payload.node_id).is_none() {
                         let _ = acl.set_entry(
                             payload.node_id.clone(),
@@ -857,7 +915,7 @@ pub async fn v1_mesh_manifest(
     let nonce = payload.get("nonce");
     let signature_hex = payload.get("signature");
 
-    let acl = match crate::mesh::acl::MeshAcl::load() {
+    let acl = match mesh_load_blocking(crate::mesh::acl::MeshAcl::load).await {
         Ok(a) => a,
         Err(e) => {
             tracing::error!("Failed to load mesh ACL: {}", e);
@@ -898,7 +956,7 @@ pub async fn v1_mesh_manifest(
                     )
                         .into_response();
                 };
-                if let Err((status, msg)) = check_mesh_replay(&sync_dir, id, n, ts_i64) {
+                if let Err((status, msg)) = mesh_replay_blocking(&sync_dir, id, n, ts_i64).await {
                     return (status, Json(serde_json::json!({ "error": msg }))).into_response();
                 }
             } else {
@@ -929,7 +987,7 @@ pub async fn v1_mesh_manifest(
         )
     };
 
-    match NodeIdentity::load_or_create() {
+    match mesh_load_blocking(NodeIdentity::load_or_create).await {
         Ok(identity) => {
             // Use existing chunking logic from src/sync/chunks.rs
             let sync_dir = workspace
@@ -1022,7 +1080,7 @@ pub async fn v1_mesh_chunks_request(
 
     use std::collections::HashMap;
 
-    let acl = match crate::mesh::acl::MeshAcl::load() {
+    let acl = match mesh_load_blocking(crate::mesh::acl::MeshAcl::load).await {
         Ok(a) => a,
         Err(e) => {
             tracing::error!("Failed to load mesh ACL: {}", e);
@@ -1053,12 +1111,14 @@ pub async fn v1_mesh_chunks_request(
             )
                 .into_response();
         }
-        if let Err((status, msg)) = check_mesh_replay(
+        if let Err((status, msg)) = mesh_replay_blocking(
             &sync_dir,
             payload.requesting_node_id.as_str(),
             &payload.nonce,
             payload.timestamp,
-        ) {
+        )
+        .await
+        {
             return (status, Json(serde_json::json!({ "error": msg }))).into_response();
         }
 
@@ -1155,7 +1215,7 @@ pub async fn v1_mesh_chunks_push(
             .into_response();
     };
 
-    let acl = match crate::mesh::acl::MeshAcl::load() {
+    let acl = match mesh_load_blocking(crate::mesh::acl::MeshAcl::load).await {
         Ok(a) => a,
         Err(e) => {
             tracing::error!("Failed to load mesh ACL: {}", e);
@@ -1201,7 +1261,8 @@ pub async fn v1_mesh_chunks_push(
         .parent()
         .unwrap_or(&workspace.workspace.usage_state_path)
         .join("sync");
-    if let Err((status, msg)) = check_mesh_replay(&sync_dir, &node_id_str, &nonce, ts_i64) {
+    if let Err((status, msg)) = mesh_replay_blocking(&sync_dir, &node_id_str, &nonce, ts_i64).await
+    {
         return (status, Json(serde_json::json!({ "error": msg }))).into_response();
     }
     let chunks_dir = sync_dir.join("chunks");
@@ -1280,7 +1341,7 @@ pub async fn v1_mesh_espacio_sync(
             .into_response();
     };
 
-    let receiver_node = match NodeIdentity::load_or_create() {
+    let receiver_node = match mesh_load_blocking(NodeIdentity::load_or_create).await {
         Ok(id) => id.node_id.0,
         Err(e) => {
             return (
@@ -1441,7 +1502,7 @@ pub async fn v1_mesh_session_share(
             .into_response();
     }
 
-    let registry = match PeerRegistry::load() {
+    let registry = match mesh_load_blocking(PeerRegistry::load).await {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -1475,7 +1536,7 @@ pub async fn v1_mesh_session_share(
         }
     };
 
-    let identity = match NodeIdentity::load_or_create() {
+    let identity = match mesh_load_blocking(NodeIdentity::load_or_create).await {
         Ok(id) => Arc::new(id),
         Err(e) => {
             return (
