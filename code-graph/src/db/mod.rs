@@ -3342,9 +3342,12 @@ mod tests {
         let db = CodeGraphDB::in_memory().unwrap();
         seed_atomic_batch_db(&db);
 
-        // Gated (Low round 2): the abort can only fire once the replacement
-        // symbol AND its replacement edge exist, proving the failure lands
-        // after deletes+inserts — not on some earlier error.
+        // Gated (Low rounds 2+3): the abort can only fire once the
+        // replacement symbol, its edge, its embedding and the new
+        // metadata/hash rows all exist, proving the failure lands after
+        // deletes+inserts+upserts — moving the rewrite insert earlier
+        // cannot stay green without exercising embedding/metadata
+        // rollback too.
         {
             let conn = db.conn.lock().unwrap();
             conn.execute_batch(
@@ -3355,6 +3358,18 @@ mod tests {
                  )
                  AND EXISTS (
                    SELECT 1 FROM edges WHERE to_symbol = 'callee_new'
+                 )
+                 AND EXISTS (
+                   SELECT 1 FROM symbol_embeddings
+                   WHERE stable_id = 'callee_new'
+                 )
+                 AND EXISTS (
+                   SELECT 1 FROM file_metadata
+                   WHERE path = 'lib.rs' AND mtime = 200
+                 )
+                 AND EXISTS (
+                   SELECT 1 FROM file_hashes
+                   WHERE path = 'lib.rs' AND hash = 'newhash'
                  )
                  BEGIN SELECT RAISE(ABORT, 'injected rewrite failure'); END;",
             )
