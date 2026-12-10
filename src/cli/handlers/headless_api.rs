@@ -510,7 +510,10 @@ pub async fn headless_system_update_check() -> impl IntoResponse {
 
 /// Headless system update apply (silent update + notification).
 pub async fn headless_system_update_apply() -> impl IntoResponse {
-    let service = xavier::mesh::auto_update::AutoUpdateService::new();
+    // Mirror the daemon's construction (#4264 H2b): with_node_resilience
+    // wires the SlotManager + RollbackSentinel so the probation/state
+    // guard in the apply entries is real on this manual path too.
+    let service = xavier::mesh::auto_update::AutoUpdateService::new().with_node_resilience();
     match service.run_silent_update_cycle().await {
         Ok(report) => AxumJson(json!({
             "ok": true,
