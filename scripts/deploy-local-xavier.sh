@@ -126,15 +126,46 @@ fi
 HEAD_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
 log "HEAD before build: $HEAD_SHA"
 if [ "$SKIP_BUILD" -eq 0 ]; then
+    # Node-wide build semaphore (issue #4275): take slot 0 ($BUILD_LOCK_DIR/cargo.lock,
+    # the same flock set scripts/cargo-agent.sh and scripts/affected-tests.sh share)
+    # around the cargo build ONLY, and release it before the install/health-gate
+    # below — the slot is never held while the service is stopped. Slot 0 is used
+    # regardless of SWAL_BUILD_SLOTS: with the default 1 slot it is the only slot,
+    # and with more slots waiting on slot 0 is safe, just not optimal.
+    BUILD_SLOTS="${SWAL_BUILD_SLOTS:-1}"
+    case "$BUILD_SLOTS" in ''|*[!0-9]*|0) BUILD_SLOTS=1 ;; esac
+    BUILD_LOCK_DIR="${SWAL_BUILD_LOCK_DIR:-/tmp/orch-1008}"
+    if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
+        _build_nproc="$(nproc 2>/dev/null || echo 2)"
+        _build_jobs=$(( _build_nproc / BUILD_SLOTS ))
+        if [ "$_build_jobs" -lt 2 ]; then _build_jobs=2; fi
+        CARGO_BUILD_JOBS="$_build_jobs"
+    fi
+    export CARGO_BUILD_JOBS
+    mkdir -p "$BUILD_LOCK_DIR" || fail "cannot create build lock dir: $BUILD_LOCK_DIR"
+    exec 7>"$BUILD_LOCK_DIR/cargo.lock" || fail "cannot open build slot 0: $BUILD_LOCK_DIR/cargo.lock"
+    _slot_wait_start="$(date +%s)"
+    if ! flock -n 7; then
+        log "build slot 0 busy: waiting for $BUILD_LOCK_DIR/cargo.lock (another build holds it, CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS)..."
+        flock 7 || fail "cannot take build slot 0: $BUILD_LOCK_DIR/cargo.lock"
+    fi
+    _slot_waited=$(( $(date +%s) - _slot_wait_start ))
+    log "build slot 0 taken: $BUILD_LOCK_DIR/cargo.lock (waited ${_slot_waited}s, CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS)"
     log "building into persistent cache $TARGET_DIR (sccache on)..."
     # sccache IS installed and configured in ~/.cargo/config.toml; never blank RUSTC_WRAPPER
     # (that disabled the cache and made every deploy cold).
     # CARGO_BUILD_BUILD_DIR is pinned because the global config's build-dir is keyed by
     # workspace path, so each new worktree would otherwise start cold.
-    if ! (cd "$REPO" && CARGO_TARGET_DIR="$TARGET_DIR" CARGO_BUILD_BUILD_DIR="$BUILD_DIR" cargo build --release --features local-gllm,v1-deferred-routes --bin xavier >>"$LOG" 2>&1); then
+    # The subshell closes its copy of fd 7: this shell keeps holding slot 0 while
+    # cargo runs (same pattern as cargo-agent.sh), but cargo's children must not
+    # inherit it and keep the slot alive past the release below.
+    if ! (exec 7>&-; cd "$REPO" && CARGO_TARGET_DIR="$TARGET_DIR" CARGO_BUILD_BUILD_DIR="$BUILD_DIR" CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" cargo build --release --features local-gllm,v1-deferred-routes --bin xavier >>"$LOG" 2>&1); then
         log "build failed — service untouched, see $LOG"
+        exec 7>&-
         exit 2
     fi
+    exec 7>&-
+    log "build slot 0 released: $BUILD_LOCK_DIR/cargo.lock"
     log "build ok"
     # Wrong-tree guard: refuse to deploy if HEAD moved mid-build. The
     # build stamp is NOT written here: it is written after the install

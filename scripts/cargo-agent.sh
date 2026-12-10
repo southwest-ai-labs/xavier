@@ -29,7 +29,12 @@ shift
 # `cargo` directo y saltándose el semáforo. Ahora:
 #   SWAL_CARGO_PACKAGE=xavier-crypto scripts/cargo-agent.sh test
 PKG="${SWAL_CARGO_PACKAGE:-xavier}"
-FEATURES=(--features ci-safe)
+# --features ci-safe is defined only by the `xavier` package; passing it to
+# other packages makes cargo fail (exit 101) before running any test.
+FEATURES=()
+if [[ "$PKG" == "xavier" ]]; then
+    FEATURES=(--features ci-safe)
+fi
 
 # ── Semáforo de build ────────────────────────────────────────────────────────
 # Comparte el MISMO semáforo que scripts/affected-tests.sh: N slots con flock
