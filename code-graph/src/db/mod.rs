@@ -167,13 +167,19 @@ fn edge_type_filter(edge_type: Option<EdgeType>) -> Option<&'static str> {
 /// [`CodeGraphDB::apply_parsed_batch`] applies every field in a single
 /// transaction, in this order: incident-edge delete for
 /// `stale_stable_ids`, file-row delete for `delete_paths`, symbol insert,
-/// edge insert, file metadata/hash upserts, stable-id rewrites.
+/// edge insert, embedding insert, file metadata/hash upserts, stable-id
+/// rewrites.
 pub struct ApplyParsedBatch<'a> {
     pub stale_stable_ids: &'a [String],
     pub delete_paths: &'a [String],
     pub symbols: &'a [Symbol],
     pub project_root: Option<&'a str>,
     pub edges: &'a [CodeEdge],
+    /// `(stable_id, vector)` pairs; inserted inside the same transaction
+    /// (GPT-6.2 M1 on #4279: post-commit insertion left a window where the
+    /// file's embeddings were deleted but its mtime/hash already looked
+    /// current, so an incremental walk would skip the file forever).
+    pub embeddings: &'a [(&'a str, &'a [f32])],
     pub mtimes: &'a std::collections::HashMap<String, i64>,
     pub hashes: &'a std::collections::HashMap<String, String>,
     pub rewrites: &'a [(String, String, String)],
@@ -1237,10 +1243,19 @@ impl CodeGraphDB {
     /// Apply a whole parsed batch in ONE transaction (issue #4279).
     ///
     /// Incident-edge delete, file-row delete, symbol insert, edge insert,
-    /// metadata/hash upserts and stable-id rewrites either all commit or
-    /// all roll back: a failure (or a kill) after the deletes can no longer
-    /// leave a caller edge deleted without its replacement, which would
-    /// hide that caller from the next sync's re-diff.
+    /// embedding insert, metadata/hash upserts and stable-id rewrites
+    /// either all commit or all roll back: a failure (or a kill) after the
+    /// deletes can no longer leave a caller edge deleted without its
+    /// replacement, which would hide that caller from the next sync's
+    /// re-diff.
+    ///
+    /// Semantics change (GPT-6.2 M1 on #4279): embedding inserts are part
+    /// of the transaction and their errors propagate — previously the
+    /// indexer inserted embeddings after commit with \`let _ =\`, so a
+    /// failure (or a kill) there left the file looking current by
+    /// mtime/hash while its vectors were gone. A failed embedding insert
+    /// now fails the whole persist, and the caller holds its checkpoint /
+    /// retries instead.
     ///
     /// Returns the number of incident edges removed.
     pub fn apply_parsed_batch(&self, batch: &ApplyParsedBatch<'_>) -> Result<usize> {
@@ -1256,6 +1271,7 @@ impl CodeGraphDB {
         Self::batch_delete_file_data_in_tx(&tx, batch.delete_paths)?;
         Self::insert_symbols_with_root_in_tx(&tx, batch.symbols, batch.project_root)?;
         Self::insert_edges_in_tx(&tx, batch.edges)?;
+        Self::insert_symbol_embeddings_batch_in_tx(&tx, batch.embeddings)?;
         Self::batch_upsert_file_metadata_in_tx(&tx, batch.mtimes)?;
         Self::batch_upsert_file_hashes_in_tx(&tx, batch.hashes)?;
         Self::record_stable_id_rewrites_in_tx(&tx, batch.rewrites)?;
@@ -2045,6 +2061,17 @@ impl CodeGraphDB {
             .transaction()
             .map_err(|e| GraphError::Database(e.to_string()))?;
 
+        Self::insert_symbol_embeddings_batch_in_tx(&tx, embeddings)?;
+
+        tx.commit()
+            .map_err(|e| GraphError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    fn insert_symbol_embeddings_batch_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        embeddings: &[(&str, &[f32])],
+    ) -> Result<()> {
         {
             let mut stmt = tx
                 .prepare(
@@ -2060,8 +2087,6 @@ impl CodeGraphDB {
             }
         }
 
-        tx.commit()
-            .map_err(|e| GraphError::Database(e.to_string()))?;
         Ok(())
     }
 
@@ -2145,6 +2170,12 @@ impl CodeGraphDB {
                 stmt_embeddings
                     .execute(params![path])
                     .map_err(|e| GraphError::Database(e.to_string()))?;
+                // refs first: refs.symbol_id REFERENCES symbols(id) with FK
+                // enforcement on, so deleting the symbol before its refs
+                // fails the whole delete (surfaced by the #4279 L3 seed).
+                stmt_refs
+                    .execute(params![path])
+                    .map_err(|e| GraphError::Database(e.to_string()))?;
                 stmt_symbols
                     .execute(params![path])
                     .map_err(|e| GraphError::Database(e.to_string()))?;
@@ -2152,9 +2183,6 @@ impl CodeGraphDB {
                     .execute(params![path])
                     .map_err(|e| GraphError::Database(e.to_string()))?;
                 stmt_edges
-                    .execute(params![path])
-                    .map_err(|e| GraphError::Database(e.to_string()))?;
-                stmt_refs
                     .execute(params![path])
                     .map_err(|e| GraphError::Database(e.to_string()))?;
                 stmt_imports
@@ -3022,7 +3050,9 @@ mod tests {
         }
     }
 
-    /// Seed: `main.rs` caller -> `lib.rs` callee_old, plus lib metadata/hash.
+    /// Seed: `main.rs` caller -> `lib.rs` callee_old, plus lib
+    /// metadata/hash, a refs row, an imports row and callee_old's embedding
+    /// (the secondary rows `batch_delete_file_data` must clean up, L3).
     fn seed_atomic_batch_db(db: &CodeGraphDB) {
         let caller = Symbol {
             stable_id: Some("caller1".to_string()),
@@ -3066,6 +3096,30 @@ mod tests {
             .collect(),
         )
         .unwrap();
+        db.insert_symbol_embedding("callee_old", &[0.1, 0.2])
+            .unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            let callee_rowid: i64 = conn
+                .query_row(
+                    "SELECT id FROM symbols WHERE stable_id = 'callee_old'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            conn.execute(
+                "INSERT INTO refs (symbol_id, file_path, line, col, context)
+                 VALUES (?1, 'lib.rs', 1, 0, 'ctx')",
+                params![callee_rowid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO imports (from_path, to_path, file_path, line)
+                 VALUES ('main.rs', 'lib.rs', 'lib.rs', 1)",
+                [],
+            )
+            .unwrap();
+        }
     }
 
     #[test]
@@ -3098,6 +3152,8 @@ mod tests {
             "callee_new".to_string(),
             "proj1".to_string(),
         )];
+        let new_vector = vec![0.3f32, 0.4];
+        let embeddings: Vec<(&str, &[f32])> = vec![("callee_new", new_vector.as_slice())];
 
         let removed = db
             .apply_parsed_batch(&ApplyParsedBatch {
@@ -3106,6 +3162,7 @@ mod tests {
                 symbols: std::slice::from_ref(&new_symbol),
                 project_root: Some("/proj"),
                 edges: std::slice::from_ref(&new_edge),
+                embeddings: &embeddings,
                 mtimes: &mtimes,
                 hashes: &hashes,
                 rewrites: &rewrites,
@@ -3126,6 +3183,50 @@ mod tests {
             db.resolve_stable_id_rewrite("legacy1").unwrap(),
             Some(("callee_new".to_string(), "proj1".to_string()))
         );
+        // M1: the embedding lands inside the same transaction.
+        let embeddings_after = db.get_all_symbol_embeddings().unwrap();
+        assert!(
+            embeddings_after
+                .iter()
+                .any(|(id, vec)| id == "callee_new" && vec == &new_vector),
+            "callee_new embedding must be stored: {embeddings_after:?}"
+        );
+        // L3: secondary cleanup — callee_old embedding, lib.rs refs/imports
+        // rows and the stale FTS row are gone.
+        assert!(
+            !embeddings_after.iter().any(|(id, _)| id == "callee_old"),
+            "callee_old embedding must be deleted with its file rows"
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+            assert_eq!(
+                count("SELECT COUNT(*) FROM refs WHERE file_path = 'lib.rs'"),
+                0,
+                "lib.rs refs must be deleted"
+            );
+            assert_eq!(
+                count("SELECT COUNT(*) FROM imports WHERE file_path = 'lib.rs'"),
+                0,
+                "lib.rs imports must be deleted"
+            );
+            assert_eq!(
+                count(
+                    "SELECT COUNT(*) FROM symbols_fts \
+                     WHERE stable_id = 'callee_old'"
+                ),
+                0,
+                "callee_old FTS row must be replaced"
+            );
+            assert_eq!(
+                count(
+                    "SELECT COUNT(*) FROM symbols_fts \
+                     WHERE stable_id = 'callee_new'"
+                ),
+                1,
+                "callee_new FTS row must exist"
+            );
+        }
     }
 
     /// #4279: a failure after the deletes and before the inserts must roll
@@ -3135,11 +3236,18 @@ mod tests {
         let db = CodeGraphDB::in_memory().unwrap();
         seed_atomic_batch_db(&db);
 
-        // Injected failure: every symbol insert aborts after the deletes ran.
+        // Injected failure (M2): the abort can only fire once callee_old is
+        // gone, i.e. after the deletes ran inside the transaction. If the
+        // deletes regress and callee_old is still there, the trigger never
+        // fires, the batch succeeds, and the is_err/message asserts below
+        // fail instead of passing vacuously on some early error.
         {
             let conn = db.conn.lock().unwrap();
             conn.execute_batch(
                 "CREATE TRIGGER injected_apply_failure BEFORE INSERT ON symbols
+                 WHEN NOT EXISTS (
+                   SELECT 1 FROM symbols WHERE stable_id = 'callee_old'
+                 )
                  BEGIN SELECT RAISE(ABORT, 'injected apply_parsed_batch failure'); END;",
             )
             .unwrap();
@@ -3170,6 +3278,8 @@ mod tests {
             "callee_new".to_string(),
             "proj1".to_string(),
         )];
+        let new_vector = vec![0.3f32, 0.4];
+        let embeddings: Vec<(&str, &[f32])> = vec![("callee_new", new_vector.as_slice())];
 
         let result = db.apply_parsed_batch(&ApplyParsedBatch {
             stale_stable_ids: &["callee_old".to_string()],
@@ -3177,11 +3287,18 @@ mod tests {
             symbols: std::slice::from_ref(&new_symbol),
             project_root: Some("/proj"),
             edges: std::slice::from_ref(&new_edge),
+            embeddings: &embeddings,
             mtimes: &mtimes,
             hashes: &hashes,
             rewrites: &rewrites,
         });
-        assert!(result.is_err(), "injected insert failure must surface");
+        let error = result.expect_err("injected insert failure must surface");
+        assert!(
+            error
+                .to_string()
+                .contains("injected apply_parsed_batch failure"),
+            "error must be the injected fault, got: {error}"
+        );
 
         {
             let conn = db.conn.lock().unwrap();
@@ -3202,5 +3319,122 @@ mod tests {
         assert_eq!(db.get_all_file_metadata().unwrap()["lib.rs"], 100);
         assert_eq!(db.get_all_file_hashes().unwrap()["lib.rs"], "oldhash");
         assert!(db.resolve_stable_id_rewrite("legacy1").unwrap().is_none());
+        let embeddings_after = db.get_all_symbol_embeddings().unwrap();
+        assert!(
+            embeddings_after.iter().any(|(id, _)| id == "callee_old"),
+            "callee_old embedding must survive the rollback"
+        );
+        assert!(
+            !embeddings_after.iter().any(|(id, _)| id == "callee_new"),
+            "callee_new embedding must not be stored on rollback"
+        );
+    }
+
+    /// #4279/M2: a failure on the LAST step (stable-id rewrites, after
+    /// deletes + symbol/edge/embedding inserts + metadata/hash upserts)
+    /// must still roll the whole batch back.
+    #[test]
+    fn apply_parsed_batch_rolls_back_on_rewrite_insert_failure() {
+        let db = CodeGraphDB::in_memory().unwrap();
+        seed_atomic_batch_db(&db);
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER injected_rewrite_failure
+                 BEFORE INSERT ON stable_id_rewrites
+                 BEGIN SELECT RAISE(ABORT, 'injected rewrite failure'); END;",
+            )
+            .unwrap();
+        }
+
+        let new_symbol = Symbol {
+            stable_id: Some("callee_new".to_string()),
+            name: "callee".to_string(),
+            file_path: "lib.rs".to_string(),
+            ..Default::default()
+        };
+        let new_edge = CodeEdge {
+            id: None,
+            from_symbol: "caller1".to_string(),
+            to_symbol: "callee_new".to_string(),
+            edge_type: EdgeType::Calls,
+            file_path: "main.rs".to_string(),
+            line: 3,
+            confidence: 1.0,
+            metadata: None,
+        };
+        let mtimes = [("lib.rs".to_string(), 200i64)].into_iter().collect();
+        let hashes = [("lib.rs".to_string(), "newhash".to_string())]
+            .into_iter()
+            .collect();
+        let rewrites = vec![(
+            "legacy1".to_string(),
+            "callee_new".to_string(),
+            "proj1".to_string(),
+        )];
+        let new_vector = vec![0.3f32, 0.4];
+        let embeddings: Vec<(&str, &[f32])> = vec![("callee_new", new_vector.as_slice())];
+
+        let result = db.apply_parsed_batch(&ApplyParsedBatch {
+            stale_stable_ids: &["callee_old".to_string()],
+            delete_paths: &["lib.rs".to_string()],
+            symbols: std::slice::from_ref(&new_symbol),
+            project_root: Some("/proj"),
+            edges: std::slice::from_ref(&new_edge),
+            embeddings: &embeddings,
+            mtimes: &mtimes,
+            hashes: &hashes,
+            rewrites: &rewrites,
+        });
+        let error = result.expect_err("injected rewrite failure must surface");
+        assert!(
+            error.to_string().contains("injected rewrite failure"),
+            "error must be the injected fault, got: {error}"
+        );
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("DROP TRIGGER injected_rewrite_failure")
+                .unwrap();
+        }
+
+        // Everything rolled back, including steps that ran before the
+        // rewrite insert: deletes, symbol/edge/embedding inserts, upserts.
+        assert!(db.symbol_by_stable_id("callee_old").unwrap().is_some());
+        assert!(db.symbol_by_stable_id("callee_new").unwrap().is_none());
+        assert!(
+            db.find_edges_to("callee_new", None, 10).unwrap().is_empty(),
+            "replacement edge must not survive the rollback"
+        );
+        let incoming = db.find_edges_to("callee_old", None, 10).unwrap();
+        assert_eq!(incoming.len(), 1, "caller edge must survive the rollback");
+        assert_eq!(incoming[0].from_symbol, "caller1");
+        assert_eq!(db.get_all_file_metadata().unwrap()["lib.rs"], 100);
+        assert_eq!(db.get_all_file_hashes().unwrap()["lib.rs"], "oldhash");
+        assert!(db.resolve_stable_id_rewrite("legacy1").unwrap().is_none());
+        let embeddings_after = db.get_all_symbol_embeddings().unwrap();
+        assert!(
+            embeddings_after.iter().any(|(id, _)| id == "callee_old"),
+            "callee_old embedding must survive the rollback"
+        );
+        assert!(
+            !embeddings_after.iter().any(|(id, _)| id == "callee_new"),
+            "callee_new embedding must not be stored on rollback"
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+            assert_eq!(
+                count("SELECT COUNT(*) FROM refs WHERE file_path = 'lib.rs'"),
+                1,
+                "lib.rs refs row must survive the rollback"
+            );
+            assert_eq!(
+                count("SELECT COUNT(*) FROM imports WHERE file_path = 'lib.rs'"),
+                1,
+                "lib.rs imports row must survive the rollback"
+            );
+        }
     }
 }
