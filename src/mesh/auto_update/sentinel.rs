@@ -223,6 +223,44 @@ impl RollbackSentinel {
         Ok(())
     }
 
+    /// Parse a persisted slot name ("slot_a"/"slot_b") back into a BinarySlot.
+    fn slot_from_name(name: &str) -> Option<BinarySlot> {
+        if name.contains("slot_a") {
+            Some(BinarySlot::SlotA)
+        } else if name.contains("slot_b") {
+            Some(BinarySlot::SlotB)
+        } else {
+            None
+        }
+    }
+
+    /// Cancel an armed probation without quarantine punishment (#4264 H1).
+    ///
+    /// Used when the update hook failed to launch *after* the slot swap and
+    /// probation were already armed: the candidate was never installed or
+    /// started, so this is not a candidate failure — `consecutive_failures`
+    /// is left unchanged. Restores the previous active slot (the persisted
+    /// backup slot) and returns the state to Idle. If the rollback itself
+    /// fails, the InProbation record is left in place so the startup health
+    /// gate can still adjudicate, and the error is propagated to the caller.
+    pub fn cancel_probation(&self, slot_mgr: &SlotManager, reason: &str) -> Result<()> {
+        let mut state = self.load_state();
+        if state.status != SentinelStatus::InProbation {
+            return Ok(());
+        }
+        warn!(
+            "Sentinel: Cancelling probation for candidate {} without failure punishment. Reason: {}",
+            state.candidate_sha, reason
+        );
+        slot_mgr
+            .atomic_rollback(Self::slot_from_name(&state.backup_slot))
+            .context("SlotManager failed to restore previous slot on probation cancel")?;
+        state.status = SentinelStatus::Idle;
+        state.last_error = Some(reason.to_string());
+        self.save_state(&state)?;
+        Ok(())
+    }
+
     /// Execute autonomous rollback when candidate fails health check.
     pub fn trigger_rollback(
         &self,
@@ -236,13 +274,7 @@ impl RollbackSentinel {
         );
 
         // Determine backup slot enum if known
-        let target_slot = if state.backup_slot.contains("slot_a") {
-            Some(BinarySlot::SlotA)
-        } else if state.backup_slot.contains("slot_b") {
-            Some(BinarySlot::SlotB)
-        } else {
-            None
-        };
+        let target_slot = Self::slot_from_name(&state.backup_slot);
 
         // Execute atomic rollback via slot manager
         slot_mgr
@@ -284,18 +316,37 @@ impl RollbackSentinel {
     /// Supervise the 30-second Health Gate:
     /// Asynchronously polls `health_probe` until HTTP 200 OK is received or deadline expires.
     /// If probe fails or times out, executes autonomous rollback immediately without human intervention.
-    pub async fn supervise_health_gate<F, Fut>(
+    ///
+    /// HTTP 200 alone never commits (#4264 H2): a healthy response from the
+    /// *previous* binary (e.g. the deploy hook died before installing) must
+    /// not confirm the candidate. `identity_probe` must additionally confirm
+    /// the running process actually is the candidate binary; on mismatch the
+    /// gate rolls back through the normal failure path, because leaving the
+    /// active pointer on an unverified candidate (misconfigured launch) is
+    /// exactly what rollback exists to prevent.
+    pub async fn supervise_health_gate<F, Fut, I>(
         &self,
         slot_mgr: &SlotManager,
         health_probe: F,
+        identity_probe: I,
     ) -> Result<HealthGateDecision>
     where
         F: Fn() -> Fut,
         Fut: Future<Output = Result<bool>>,
+        I: Fn() -> bool,
     {
         let state = self.load_state();
         if state.status != SentinelStatus::InProbation {
             return Ok(HealthGateDecision::Skipped);
+        }
+
+        if !identity_probe() {
+            let reason = format!(
+                "identity confirmation failed: running process is not candidate {} (HTTP health alone must not commit)",
+                state.candidate_sha
+            );
+            warn!("Sentinel: {reason}");
+            return self.trigger_rollback(slot_mgr, &reason);
         }
 
         let deadline = tokio::time::Instant::now() + self.config.health_gate_duration;
