@@ -3236,17 +3236,21 @@ mod tests {
         let db = CodeGraphDB::in_memory().unwrap();
         seed_atomic_batch_db(&db);
 
-        // Injected failure (M2): the abort can only fire once callee_old is
-        // gone, i.e. after the deletes ran inside the transaction. If the
-        // deletes regress and callee_old is still there, the trigger never
-        // fires, the batch succeeds, and the is_err/message asserts below
-        // fail instead of passing vacuously on some early error.
+        // Injected failure (M2 + Low round 2): the abort can only fire once
+        // callee_old AND the incident caller edge into it are gone, i.e.
+        // after both deletes ran inside the transaction. If either delete
+        // regresses (or inserts are reordered before deletes), the trigger
+        // never fires, the batch succeeds, and the is_err/message asserts
+        // below fail instead of passing vacuously on some early error.
         {
             let conn = db.conn.lock().unwrap();
             conn.execute_batch(
                 "CREATE TRIGGER injected_apply_failure BEFORE INSERT ON symbols
                  WHEN NOT EXISTS (
                    SELECT 1 FROM symbols WHERE stable_id = 'callee_old'
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM edges WHERE to_symbol = 'callee_old'
                  )
                  BEGIN SELECT RAISE(ABORT, 'injected apply_parsed_batch failure'); END;",
             )
@@ -3338,11 +3342,20 @@ mod tests {
         let db = CodeGraphDB::in_memory().unwrap();
         seed_atomic_batch_db(&db);
 
+        // Gated (Low round 2): the abort can only fire once the replacement
+        // symbol AND its replacement edge exist, proving the failure lands
+        // after deletes+inserts — not on some earlier error.
         {
             let conn = db.conn.lock().unwrap();
             conn.execute_batch(
                 "CREATE TRIGGER injected_rewrite_failure
                  BEFORE INSERT ON stable_id_rewrites
+                 WHEN EXISTS (
+                   SELECT 1 FROM symbols WHERE stable_id = 'callee_new'
+                 )
+                 AND EXISTS (
+                   SELECT 1 FROM edges WHERE to_symbol = 'callee_new'
+                 )
                  BEGIN SELECT RAISE(ABORT, 'injected rewrite failure'); END;",
             )
             .unwrap();
@@ -3436,5 +3449,114 @@ mod tests {
                 "lib.rs imports row must survive the rollback"
             );
         }
+    }
+
+    /// Fixed-vector embedder so scanner tests exercise the embedding path
+    /// of `apply_parsed_batch` without a model.
+    struct FixedEmbedder;
+
+    #[async_trait::async_trait]
+    impl crate::types::SymbolEmbedder for FixedEmbedder {
+        async fn embed(
+            &self,
+            _text: &str,
+        ) -> std::result::Result<Vec<f32>, crate::error::GraphError> {
+            Ok(vec![0.5, 0.25])
+        }
+    }
+
+    /// #4279 round 2 (scanner hole): `index()` defers its deletes into the
+    /// batch transaction, so an embedding-write failure during a rescan
+    /// must leave the previous rows — symbols, metadata and hash — intact
+    /// instead of committing a hole where the file used to be. The next
+    /// successful scan then replaces them in one transaction.
+    #[tokio::test]
+    async fn scanner_index_keeps_old_rows_when_embedding_insert_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.rs");
+        std::fs::write(&file, "pub fn alpha() {}\n").unwrap();
+
+        let db = Arc::new(CodeGraphDB::in_memory().unwrap());
+        let indexer =
+            crate::indexer::Indexer::with_embedder(Arc::clone(&db), Arc::new(FixedEmbedder));
+
+        indexer.index(dir.path(), true).await.unwrap();
+        let old_symbols = db.symbols_in_file("a.rs").unwrap();
+        assert_eq!(old_symbols.len(), 1);
+        assert_eq!(old_symbols[0].name, "alpha");
+        let alpha_id = old_symbols[0].stable_id.clone().unwrap();
+        let old_mtime = db.get_all_file_metadata().unwrap()["a.rs"];
+        let old_hash = db.get_all_file_hashes().unwrap()["a.rs"].clone();
+        let old_embeddings = db.get_all_symbol_embeddings().unwrap();
+        assert!(
+            old_embeddings.iter().any(|(id, _)| id == &alpha_id),
+            "first scan must store alpha's embedding: {old_embeddings:?}"
+        );
+
+        // Modify the file with a clearly newer mtime so the walk reindexes.
+        std::fs::write(&file, "pub fn beta() {}\n").unwrap();
+        let new_mtime = std::time::SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_secs(old_mtime as u64 + 10);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(new_mtime)
+            .unwrap();
+
+        // Injected failure at the embedding step of the batch transaction.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER injected_embedding_failure
+                 BEFORE INSERT ON symbol_embeddings
+                 BEGIN SELECT RAISE(ABORT, 'injected embedding failure'); END;",
+            )
+            .unwrap();
+        }
+
+        let result = indexer.index(dir.path(), true).await;
+        let error = result.expect_err("embedding failure must fail the scan");
+        assert!(
+            error.to_string().contains("injected embedding failure"),
+            "error must be the injected fault, got: {error}"
+        );
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("DROP TRIGGER injected_embedding_failure")
+                .unwrap();
+        }
+
+        // Previous rows intact — not absent: symbols, metadata, hash and
+        // the old embedding all survived the rolled-back batch.
+        let kept = db.symbols_in_file("a.rs").unwrap();
+        assert_eq!(kept.len(), 1, "old symbols must survive: {kept:?}");
+        assert_eq!(kept[0].name, "alpha");
+        assert_eq!(db.get_all_file_metadata().unwrap()["a.rs"], old_mtime);
+        assert_eq!(db.get_all_file_hashes().unwrap()["a.rs"], old_hash);
+        let kept_embeddings = db.get_all_symbol_embeddings().unwrap();
+        assert!(
+            kept_embeddings.iter().any(|(id, _)| id == &alpha_id),
+            "alpha's embedding must survive the rollback: {kept_embeddings:?}"
+        );
+
+        // Without the fault the next scan lands the replacement atomically.
+        indexer.index(dir.path(), true).await.unwrap();
+        let replaced = db.symbols_in_file("a.rs").unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].name, "beta");
+        let beta_id = replaced[0].stable_id.clone().unwrap();
+        assert_eq!(db.get_all_file_metadata().unwrap()["a.rs"], old_mtime + 10);
+        assert_ne!(db.get_all_file_hashes().unwrap()["a.rs"], old_hash);
+        let new_embeddings = db.get_all_symbol_embeddings().unwrap();
+        assert!(
+            new_embeddings.iter().any(|(id, _)| id == &beta_id),
+            "beta's embedding must be stored: {new_embeddings:?}"
+        );
+        assert!(
+            !new_embeddings.iter().any(|(id, _)| id == &alpha_id),
+            "alpha's embedding must be replaced: {new_embeddings:?}"
+        );
     }
 }
