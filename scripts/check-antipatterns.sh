@@ -40,7 +40,11 @@ SECURITY_ENV=(XAVIER_SWAL_CHAIN_RPC XAVIER_JWT_SECRET XAVIER_ADMIN_TOKEN XAVIER_
 # contener ':' y '/' (doc comments, URLs), asi que no se parte por ':' a mano.
 scan() {
   local pattern="$1" path="$2"
-  grep -rn --include='*.rs' -E "$pattern" "$path" 2>/dev/null \
+  # -H siempre: sin nombre de fichero (ruta-fichero) el sed no puede separar
+  # archivo:linea:codigo y el salto de comentarios de abajo nunca aplica;
+  # el comentario envuelto de proxy_use_case.rs:1276 entraba como hit por
+  # ese parseo roto, no porque el patrón deba ignorar comentarios.
+  grep -Hrn --include='*.rs' -E "$pattern" "$path" 2>/dev/null \
     | sed -E 's/^([^:]+):([0-9]+):(.*)$/\1\t\2\t\3/' \
     | awk -F'\t' '{
         code=$3; sub(/^[ \t]+/,"",code);
@@ -64,12 +68,26 @@ report() {
 # que alguien lo desactivara.
 for path in "${SECURITY_PATHS[@]}"; do
   [ -d "$path" ] || continue
-  while IFS=: read -r file line text; do
+  # scan() emite TAB-separado: leer con ':' partía también el código
+  # (`encrypt_records: …`, `reqwest::…`) y rompía archivo:linea y la allowlist.
+  while IFS=$'\t' read -r file line text; do
     case "$text" in
       # Opt-out explícito y con motivo: `// antipattern-ok: encrypt-by-default`.
       # Sin motivo escrito, el gate no lo acepta.
       *antipattern-ok:*) continue ;;
     esac
+    # Allowlist estrecha, un caso por archivo+símbolo (calibración Task C):
+    # routes.rs:1610 `payload.encrypt_records.unwrap_or(true)` no es un
+    # permiso por defecto. El campo es Option<bool> del request
+    # (CreateSpaceRequest, espacio/manager.rs) y true significa "sin
+    # especificar ⇒ cifrar los registros": el default es el estado seguro.
+    # Acotado a este fichero y este símbolo: cualquier otro unwrap_or(true),
+    # incluido otro campo de routes.rs, sigue siendo hallazgo.
+    if [ "$file" = "src/adapters/inbound/http/routes.rs" ]; then
+      case "$text" in
+        *encrypt_records.unwrap_or\(true\)*) continue ;;
+      esac
+    fi
     report "falla-abierto" "$file" "$line" "$text" \
       "un control de seguridad no puede permitir cuando no puede leer su estado; deniega (403/503) o propaga el error"
   done < <(scan 'unwrap_or\(true\)' "$path")
@@ -80,7 +98,7 @@ done
 # 10 redirects, así que un 307 llevaba el secreto al loopback.
 for path in src/security src/mesh src/app/proxy_use_case.rs; do
   [ -e "$path" ] || continue
-  while IFS=: read -r file line text; do
+  while IFS=$'\t' read -r file line text; do
     case "$text" in
       *allow*|*tests*) continue ;;
     esac
@@ -92,7 +110,7 @@ done
 # ── Regla 3: leer una variable de seguridad no puede usar .ok() ────────────
 # Incidente: un drop-in de systemd con ${VAR} sin expandir apagó la puerta.
 for var in "${SECURITY_ENV[@]}"; do
-  while IFS=: read -r file line text; do
+  while IFS=$'\t' read -r file line text; do
     report "env-ok" "$file" "$line" "$text" \
       "usa var_os y trata 'presente pero inutilizable' como error, no como desactivado ($var)"
   done < <(scan "env::var\(\"$var\"\)\.ok\(\)" src; scan "env::var\(\"$var\"\)\.ok\(\)" crates)
