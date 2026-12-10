@@ -1010,10 +1010,21 @@ impl ModelProviderConfig {
 
         let url = format!("{}/models", base_url.trim_end_matches('/'));
 
-        let client = reqwest::Client::builder()
+        // Never follow redirects (the probe sends the API key too), and fail
+        // closed: without the redirect policy there is no client at all.
+        let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
+            .redirect(crate::security::egress::redirect_policy())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        {
+            Ok(client) => client,
+            Err(_) => {
+                return LlmProbe {
+                    reachability: ProviderReachability::ConfiguredAndUnreachable,
+                    model_listed: None,
+                };
+            }
+        };
 
         let mut req = client.get(&url);
         if let Some(key) = &self.api_key {
@@ -1475,5 +1486,103 @@ mod tests {
         let reachability = config.is_reachable().await;
         assert_eq!(reachability, ProviderReachability::ConfiguredAndUnreachable);
         mock.assert_async().await;
+    }
+
+    /// Regression (egress): the reachability probe sends the API key, so a
+    /// 307 from the provider must never be followed to a second host.
+    #[tokio::test]
+    async fn probe_does_not_follow_redirect_and_leak_api_key() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // Second server: records every hit and any Authorization header.
+        let second_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second_addr = second_listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let auth_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let hits = Arc::clone(&hits);
+            let auth_seen = Arc::clone(&auth_seen);
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = second_listener.accept().await {
+                    let hits = Arc::clone(&hits);
+                    let auth_seen = Arc::clone(&auth_seen);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 8192];
+                        let mut request = String::new();
+                        if let Ok(Ok(n)) =
+                            tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf))
+                                .await
+                        {
+                            request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        }
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if let Some(line) = request
+                            .lines()
+                            .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+                        {
+                            auth_seen.lock().unwrap().push(line.to_string());
+                        }
+                        let body = r#"{"data":[]}"#;
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+        }
+
+        // First server (the "provider"): 307 towards the second server.
+        let first_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first_addr = first_listener.local_addr().unwrap();
+        let location = format!("http://{}/models", second_addr);
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = first_listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await;
+                let response = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    location
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let config = ModelProviderConfig {
+            provider_mode: ProviderMode::Cloud,
+            api_flavor: ApiFlavor::OpenAICompatible,
+            provider_label: "test-probe-redirect".to_string(),
+            model: "test-model".to_string(),
+            api_key: Some("sk-secret-probe-key".to_string()),
+            base_url: Some(format!("http://{}", first_addr)),
+            target: ProviderTarget::GenericOpenAICompatible,
+            lease_config: None,
+            lease_token: None,
+            secret_injection_strategy: None,
+        };
+
+        let probe = config.probe().await;
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must never be hit"
+        );
+        assert!(
+            auth_seen.lock().unwrap().is_empty(),
+            "Authorization must never reach the second host: {:?}",
+            auth_seen.lock().unwrap()
+        );
+        assert_eq!(
+            probe.reachability,
+            ProviderReachability::ConfiguredAndUnreachable,
+            "a refused 307 must read as unreachable, never as reachable"
+        );
     }
 }
