@@ -408,6 +408,7 @@
 | `XAVIER_PRICE_RESPALDO` | `string` |  | Internal | ❌ |
 | `XAVIER_PROVIDER` | `string` |  | Internal | ❌ |
 | `XAVIER_PROXY_RATE_LIMIT` | `string` |  | Internal | ❌ |
+| `XAVIER_RATE_LIMIT_RETENTION_DAYS` | `u64` (days)` | `7` | Aggregated rate_limit_usage rows (one per provider per minute) older than this many days are deleted by the retention sweep. Unset/empty/unparsable falls back to 7; 0 disables pruning. | ❌ |
 | `XAVIER_RECORD_KEY` | `string` |  | Internal | ✅ |
 | `XAVIER_RECOVERY_DIR` | `string` |  | Internal | ❌ |
 | `XAVIER_REPO_MEMORY_DB_PATH` | `string` |  | Internal | ❌ |
@@ -417,7 +418,6 @@
 | `XAVIER_RERANK_ENABLED` | `string` |  | Internal | ❌ |
 | `XAVIER_RERANK_ENDPOINT` | `string` |  | Internal | ❌ |
 | `XAVIER_RERANK_MODEL` | `string` |  | Internal | ❌ |
-| `XAVIER_RATE_LIMIT_RETENTION_DAYS` | `u64` (days)` | `7` | Aggregated `rate_limit_usage` rows (one per provider per minute) older than this are deleted by the retention sweep. Unset/empty/unparsable falls back to 7; `0` disables pruning. | ❌ |
 | `XAVIER_RETENTION_SWEEP_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_ROOT` | `string` |  | Internal | ❌ |
 | `XAVIER_RUNTIME_STATE_PATH` | `string` |  | Internal | ❌ |
