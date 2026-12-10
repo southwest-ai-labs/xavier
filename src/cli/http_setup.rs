@@ -926,15 +926,23 @@ pub async fn rate_limit_middleware(
         }
     }
 
-    // F3: Proxy RPM Rate Limiting
+    // F3: Proxy RPM Rate Limiting. Pre-flight now only *reserves* the slot
+    // in memory (#4148 review B4): the old pre-track persisted a hardcoded
+    // 200 and the post-flight below persisted the real status, so one
+    // proxied request was counted twice. The reservation is what concurrent
+    // pre-checks see; the single persisted write happens post-flight via
+    // `track_reserved_request`.
+    let mut proxy_reserved = false;
     if path.starts_with("/v1/proxy/") {
         let limit = std::env::var("XAVIER_PROXY_RATE_LIMIT")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(60);
 
-        match rpm_verdict(state.rate_manager.check_rpm_limit(&provider, limit).await) {
-            RateLimitVerdict::Allow => {}
+        match rpm_verdict(state.rate_manager.reserve_rpm_limit(&provider, limit).await) {
+            RateLimitVerdict::Allow => {
+                proxy_reserved = true;
+            }
             RateLimitVerdict::Limited { .. } => {
                 warn!("Proxy rate limit exceeded for {}", provider);
                 return json_response(
@@ -952,15 +960,6 @@ pub async fn rate_limit_middleware(
                 );
                 return limiter_unavailable();
             }
-        }
-
-        // Record the request immediately for accurate RPM tracking
-        if let Err(e) = state
-            .rate_manager
-            .track_request(&provider, 1, 200, 0.0, false)
-            .await
-        {
-            warn!("Failed to track proxy request: {}", e);
         }
     }
 
@@ -995,11 +994,24 @@ pub async fn rate_limit_middleware(
 
     let response = next.run(req).await;
 
-    if let Err(e) = state
-        .rate_manager
-        .track_request(&provider, 1, response.status().as_u16(), 0.0, false)
-        .await
-    {
+    // Persist exactly once (#4148 review B4): a reserved proxy request was
+    // already counted in memory at pre-flight, so its post-flight write must
+    // not record in memory again. Unreserved requests keep the plain
+    // persist-plus-record path. A failed persist stays visible at warn
+    // level, as before, and never double-counts.
+    let status = response.status().as_u16();
+    let tracked = if proxy_reserved {
+        state
+            .rate_manager
+            .track_reserved_request(&provider, 1, status, 0.0, false)
+            .await
+    } else {
+        state
+            .rate_manager
+            .track_request(&provider, 1, status, 0.0, false)
+            .await
+    };
+    if let Err(e) = tracked {
         warn!("Failed to track rate limit usage: {}", e);
     }
 
@@ -2714,6 +2726,83 @@ name = "demo"
             .await
             .status(),
             StatusCode::OK
+        );
+    }
+
+    /// #4148 review B4: one proxied request through the real
+    /// `rate_limit_middleware` must increment the persisted count and the
+    /// in-memory count by exactly 1 each (the old pre-track with a hardcoded
+    /// 200 plus the post-track with the real status counted it twice).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn proxy_request_through_rate_limit_middleware_counts_exactly_once() {
+        use crate::codebase::connection_manager::ConnectionManager;
+        use xavier::agents::rate_limit::RateLimitManager;
+
+        let previous_limit = std::env::var_os("XAVIER_PROXY_RATE_LIMIT");
+        std::env::set_var("XAVIER_PROXY_RATE_LIMIT", "60");
+
+        let (mut state, _tmp) = test_state().await;
+        let project_id = format!("test_proxy_once_{}", uuid::Uuid::new_v4());
+        let manager = RateLimitManager::new_with_project(&project_id);
+        manager.init_schema_async().await.unwrap();
+        let manager = Arc::new(manager);
+        state.rate_manager = manager.clone();
+
+        async fn created(_req: Request<Body>) -> Response {
+            json_response(StatusCode::CREATED, serde_json::json!({"ok": true}))
+        }
+        let app = Router::new()
+            .route("/v1/proxy/chat/completions", axum::routing::post(created))
+            .layer(from_fn_with_state(state, rate_limit_middleware));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/proxy/chat/completions")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        match previous_limit {
+            Some(value) => std::env::set_var("XAVIER_PROXY_RATE_LIMIT", value),
+            None => std::env::remove_var("XAVIER_PROXY_RATE_LIMIT"),
+        }
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        // Persisted exactly once, with the real post-flight status (201, not
+        // the old hardcoded pre-track 200). No ConnectInfo/lease in this
+        // request, so the middleware keys it as `api_gateway`.
+        let (rows, requests, status_code): (i64, i64, i64) = ConnectionManager::global()
+            .with_conn(&project_id, move |conn| {
+                let row = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(COALESCE(request_count, 0)), 0),
+                            COALESCE(MAX(status_code), 0)
+                     FROM rate_limit_usage WHERE provider = 'api_gateway'",
+                    (),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            rows, 1,
+            "one proxied request must persist one aggregated row"
+        );
+        assert_eq!(requests, 1, "persisted request_count must be exactly 1");
+        assert_eq!(status_code, 201, "persisted status must be the real status");
+
+        // In memory exactly once too: a limit of 1 is exhausted, 2 fits.
+        assert!(
+            !manager.check_rpm_limit("api_gateway", 1).await.unwrap(),
+            "1 counted request must exhaust a limit of 1"
+        );
+        assert!(
+            manager.check_rpm_limit("api_gateway", 2).await.unwrap(),
+            "exactly 1 in-memory request must fit a limit of 2 (double-count would deny)"
         );
     }
 
