@@ -1,0 +1,10 @@
+# BeautifulRust (MIT) — Capa 1, mitigación auditoría Rust 2026-12-10
+# (Xavier: projects/swal/decisions/2026-12-10-plan-mitigacion-auditoria-rust).
+# Attribution: layer-1 formatting alignment adapted from the MIT-licensed
+# "Beautiful Rust" guidance. Values pinned explicitly to what the tree
+# already formats with (all workspace crates are edition 2021 and rustfmt's
+# default max_width is 100), so `scripts/cargo-agent.sh fmt` stays green
+# with zero diff.
+
+edition = "2021"
+max_width = 100

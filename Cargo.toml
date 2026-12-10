@@ -97,6 +97,48 @@ members = [
     "code-graph/parsers/parser-cpp",
 ]
 
+# BeautifulRust (MIT) — Capa 1 lints, mitigación auditoría Rust 2026-12-10
+# (Xavier: projects/swal/decisions/2026-12-10-plan-mitigacion-auditoria-rust).
+# Attribution: layer-1 lint selection adapted from the MIT-licensed
+# "Beautiful Rust" guidance. This root manifest is both the `xavier`
+# package and the workspace root: [lints.clippy] governs this package now;
+# [workspace.lints.clippy] mirrors it so member crates can opt in with
+# `[lints] workspace = true` in Capa 2. Only lints verified green under
+# `scripts/cargo-agent.sh clippy` (-D warnings) stay enabled (trial runs
+# 2026-12-10: dbg_macro fired 0 times; todo fired 3 times, see below).
+#
+# Deferred to Capa 2 (real counts from the trial clippy runs above, plus
+# grep proxies labelled as such; fixing them is a pass outside this
+# island's 3 files, so they stay commented here instead of edited in):
+# - todo: fired 3 times in suite_05 placeholder tests, all under
+#   #[ignore]: tests/integration/checkpoint_test.rs:142,149 and
+#   tests/integration/coordination_test.rs:108.
+# - allow_attributes_without_reason: fired at 143 unique locations in the
+#   trial log (cargo tallies: lib 104 errors, lib test 259, together with
+#   the unsafe lint below). Needs a `reason = "..."` annotation pass.
+# - undocumented_unsafe_blocks: fired 5 times — src/codebase/
+#   connection_manager.rs:1437, src/memory/qmd/mod.rs:1071,
+#   src/memory/sqlite_vec_store/vector.rs:11, src/secrets/exec.rs:129,
+#   src/test_support.rs:127. Needs leading `// SAFETY:` comments.
+# - unwrap_used: grep proxy 9,125 `.unwrap()` calls in src/+crates/+
+#   code-graph/ (tests included; clippy.toml already allows unwrap in
+#   tests). Enable for new crates / incremental non-test rollout.
+# - missing_docs (rust): grep proxy ~8,962 pub items in src/. New crates
+#   first; tree-wide enable is a mass-documentation pass.
+# - missing_errors_doc: grep proxy ~4,411 pub fns returning Result in
+#   src/. Same staged rollout as missing_docs.
+[lints.clippy]
+dbg_macro = "warn"
+# todo = "warn"  # Capa 2: 3 hits in #[ignore]d suite_05 tests, see above
+# undocumented_unsafe_blocks = "warn"  # Capa 2: 5 trial hits, see above
+# allow_attributes_without_reason = "warn"  # Capa 2: 143 trial hits
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+# todo = "warn"  # Capa 2
+# undocumented_unsafe_blocks = "warn"  # Capa 2
+# allow_attributes_without_reason = "warn"  # Capa 2
+
 [features]
 # V1.0 Core (Lean, Audited, Cross-Platform)
 default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "telegram"]
