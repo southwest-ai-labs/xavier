@@ -122,17 +122,19 @@ jobs:
               - 'Cargo.lock'
               - 'src/embedding/**'
             # xavier-crypto's own unit tests (52 #[test]s under crates/xavier-crypto/src)
-            # ran in no workflow job: every test job pinned `-p xavier`, the
-            # cross-platform job only `cargo check --workspace`d it, and
-            # rust-affected's member tests run only on PRs (never on a push to
-            # main, where they are replaced by the integration suites).
+            # had no dedicated job on pushes to main: every test job pinned
+            # `-p xavier`, and the cross-platform job only `cargo check
+            # --workspace`d it. On PRs, rust-affected covered them only when
+            # the crate itself changed (not pure-manifest changes or
+            # xavier-core-logic changes).
             # Gated on exactly its inputs: the crate, its path dependency
-            # xavier-core-logic, the root manifests, and this workflow.
+            # xavier-core-logic, the root manifests, .cargo/**, and this workflow.
             crypto:
               - 'crates/xavier-crypto/**'
               - 'crates/xavier-core-logic/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - '.cargo/**'
               - '.github/workflows/ci.yml'
 
   # Job 1: Rust Format Check
@@ -291,7 +293,7 @@ jobs:
           set -euo pipefail
           mkdir -p target/test-reports
           cargo test -p xavier-crypto 2>&1 | tee target/test-reports/xavier-crypto.txt
-          passed=$(grep -oE '[0-9]+ passed' target/test-reports/xavier-crypto.txt | awk '{sum += $1} END {print sum + 0}')
+          passed=$(grep -oE '[0-9]+ passed' target/test-reports/xavier-crypto.txt | awk '{sum += $1} END {print sum + 0}' || true)
           if [ "$passed" -lt 1 ]; then
             echo "::error::Zero-test guard failed for xavier-crypto: $passed test(s) passed"
             exit 1
