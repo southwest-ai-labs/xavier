@@ -996,8 +996,36 @@ impl Indexer {
                 }
             };
             let path = entry.path();
-            if !path.is_file() {
-                continue;
+            // Distinguish "not a regular file" from "cannot tell" (#4279
+            // round 4): `Path::is_file` follows symlinks and returns false
+            // on permission errors too, silently dropping the entry so
+            // incremental removal detection would delete its live rows
+            // despite the round-3 retention. A gone/dangling path is a
+            // genuine removal candidate (skip silently); a permission/IO
+            // stat error is recorded as a walk error so retention applies.
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) if meta.file_type().is_symlink() => match std::fs::metadata(path) {
+                    Ok(target) if target.is_file() => {}
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(error) => {
+                        warn!("Cannot stat symlink target {:?}: {}", path, error);
+                        skips.skipped_errors += 1;
+                        skips.error_paths.push(path.to_path_buf());
+                        continue;
+                    }
+                },
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    warn!("Cannot stat {:?}: {}", path, error);
+                    skips.skipped_errors += 1;
+                    skips.error_paths.push(path.to_path_buf());
+                    continue;
+                }
             }
             if excludes.as_ref().is_some_and(|set| set.is_match(path)) {
                 continue;
@@ -1835,13 +1863,15 @@ mod tests {
         // round 2 (scanner deletes deferred into the batch tx, scanner
         // regression test) takes it to 2958/18007 (+22 / +92, re-measured);
         // round 3 (incomplete-walk removal retention + walk test) takes
-        // it to 2970/18102 (+12 / +95, re-measured).
+        // it to 2970/18102 (+12 / +95, re-measured); round 4 (symlink
+        // stat-error recording + symlink walk test) takes it to
+        // 2976/18153 (+6 / +51, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2970, "symbol count mismatch");
-        assert_eq!(edges_count, 18102, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2976, "symbol count mismatch");
+        assert_eq!(edges_count, 18153, "edge count mismatch");
     }
 
     #[tokio::test]
@@ -1908,6 +1938,11 @@ mod tests {
         // (with a clearly newer mtime so the walk reindexes it).
         std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000))
             .expect("chmod 000 sub");
+        assert!(
+            std::fs::read_dir(&sub).is_err(),
+            "precondition: chmod 000 subdir must be unreadable in this \
+             runner — a privileged runner would let this test pass vacuously"
+        );
         std::fs::write(&top, "pub fn top_v2() {}\n").expect("rewrite top");
         let future = std::time::SystemTime::UNIX_EPOCH
             + std::time::Duration::from_secs(top_old_mtime as u64 + 10);
@@ -1947,6 +1982,58 @@ mod tests {
             .get_all_file_metadata()
             .unwrap()
             .contains_key("sub/keep.rs"));
+    }
+
+    /// #4279 round 4: a symlinked file whose target parent loses search
+    /// permission must be retained, not deleted. `symlink_metadata` still
+    /// sees the link, but following it fails with PermissionDenied — the
+    /// walk records an error path for the link instead of silently
+    /// skipping it via `is_file() == false`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn incomplete_walk_retains_symlink_rows_when_target_parent_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("temp dir");
+        let outside = TempDir::new().expect("outside temp dir");
+        let vault = outside.path().join("vault");
+        std::fs::create_dir(&vault).expect("create vault");
+        let target = vault.join("secret.rs");
+        std::fs::write(&target, "pub fn linked_fn() {}\n").expect("write target");
+        let link = dir.path().join("link.rs");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("in memory db"));
+        let indexer = Indexer::new(db.clone());
+        indexer.index(dir.path(), true).await.expect("first index");
+        assert_eq!(db.symbols_in_file("link.rs").unwrap().len(), 1);
+        assert!(db.get_all_file_metadata().unwrap().contains_key("link.rs"));
+
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000 vault");
+        assert!(
+            std::fs::metadata(&link).is_err(),
+            "precondition: following the symlink must fail in this runner \
+             — a privileged runner would let this test pass vacuously"
+        );
+
+        let result = indexer.index(dir.path(), true).await;
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o755))
+            .expect("restore vault perms");
+        result.expect("incomplete walk must not fail the whole scan");
+
+        let kept = db.symbols_in_file("link.rs").unwrap();
+        assert_eq!(kept.len(), 1, "link.rs symbols must be retained");
+        assert_eq!(kept[0].name, "linked_fn");
+        assert!(db.get_all_file_metadata().unwrap().contains_key("link.rs"));
+
+        std::fs::remove_file(&link).expect("delete symlink");
+        indexer.index(dir.path(), true).await.expect("third index");
+        assert!(
+            db.symbols_in_file("link.rs").unwrap().is_empty(),
+            "link.rs rows must be gone once the symlink is really deleted"
+        );
+        assert!(!db.get_all_file_metadata().unwrap().contains_key("link.rs"));
     }
 
     #[tokio::test]
