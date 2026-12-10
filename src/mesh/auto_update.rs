@@ -40,6 +40,11 @@ pub struct MainCommitInfo {
 pub struct SilentUpdateReport {
     pub status: String,
     pub applied: bool,
+    /// True only when a detached update hook was started and the deploy
+    /// outcome is still unconfirmed (#4264): the hook may still fail its
+    /// build/install/health gate, so `applied` stays false in that path.
+    #[serde(default)]
+    pub hook_dispatched: bool,
     pub previous_sha: Option<String>,
     pub current_sha: String,
     pub title: String,
@@ -341,6 +346,14 @@ impl AutoUpdateService {
     /// Silently apply the update and dispatch a notification via Xavier's notification system.
     pub async fn apply_silent_update(&self, commit: &MainCommitInfo) -> Result<SilentUpdateReport> {
         let previous_sha = get_last_known_sha();
+        let hook_cmd = std::env::var("XAVIER_UPDATE_HOOK").ok();
+        let has_hook = hook_cmd.is_some();
+
+        // M2 (#4264): validate the hook (tokenization, resolvable program,
+        // exec bit) BEFORE any slot swap or Sentinel probation is armed.
+        // A hook that cannot start must not consume a slot swap on every
+        // retry tick, overwriting the binary a rollback would restore.
+        update_hook_preflight(hook_cmd.as_deref())?;
 
         // If a staged candidate path is configured, pre-flight canary, slot seeding,
         // Sentinel probation, and atomic swap are mandatory (never mark applied on failure).
@@ -401,18 +414,41 @@ impl AutoUpdateService {
         // The hook is what installs and restarts the daemon, so a hook that cannot
         // even start means the update did not happen: fail before recording the SHA
         // instead of leaving the node on the old binary and never retrying.
-        if let Err(err) = run_update_hook_or_fail(
-            std::env::var("XAVIER_UPDATE_HOOK").ok(),
-            Some(commit.sha.as_str()),
-        ) {
+        if let Err(err) = run_update_hook_or_fail(hook_cmd, Some(commit.sha.as_str())) {
             warn!("AutoUpdateService: {err}");
             return Err(err);
         }
         // Record the SHA as soon as the hook is known to have started: the hook
         // is detached and may stop this service before the notifications below
         // are awaited, which would make the startup check deploy the same SHA
-        // again. Post-start failures are tracked in #4264.
+        // again. This is only an anti-redispatch guard while the detached
+        // deploy runs — it is NOT confirmation that the deploy succeeded.
+        // Post-start confirmation (hook reports success after its health
+        // gate) is the deploy script's side of #4264; until then the report
+        // below must never claim the update was applied.
         save_last_known_sha(&commit.sha);
+
+        if has_hook {
+            // The detached hook installs and restarts the daemon outside this
+            // process: its build/install/health-gate outcome is unknowable
+            // here. Report dispatched, never applied, and send no success
+            // notification — the deploy hook notifies after its own gate.
+            info!(
+                "AutoUpdateService: Update hook dispatched for {} (detached deploy in flight; outcome unconfirmed)",
+                commit.short_sha
+            );
+            return Ok(SilentUpdateReport {
+                status: "hook_dispatched".to_string(),
+                applied: false,
+                hook_dispatched: true,
+                previous_sha,
+                current_sha: commit.sha.clone(),
+                title: commit.title.clone(),
+                improvements: commit.improvements.clone(),
+                commit_url: commit.commit_url.clone(),
+                notification_sent: false,
+            });
+        }
 
         // Format user-friendly notification message with improvements, technical doc links, and direct commit link
         let notif_title = format!("Xavier actualizado ({})", commit.short_sha);
@@ -447,6 +483,7 @@ impl AutoUpdateService {
         Ok(SilentUpdateReport {
             status: "updated".to_string(),
             applied: true,
+            hook_dispatched: false,
             previous_sha,
             current_sha: commit.sha.clone(),
             title: commit.title.clone(),
@@ -472,6 +509,7 @@ impl AutoUpdateService {
                 return Ok(SilentUpdateReport {
                     status: "quarantined".to_string(),
                     applied: false,
+                    hook_dispatched: false,
                     previous_sha: last_sha.clone(),
                     current_sha: last_sha.unwrap_or_default(),
                     title: "Actualizaciones suspendidas por cuarentena de fallos".to_string(),
@@ -566,6 +604,7 @@ impl AutoUpdateService {
                             return Ok(SilentUpdateReport {
                                 status: "updated".to_string(),
                                 applied: true,
+                                hook_dispatched: false,
                                 previous_sha,
                                 current_sha: sha,
                                 title: notif_title,
@@ -587,6 +626,7 @@ impl AutoUpdateService {
                             return Ok(SilentUpdateReport {
                                 status: "rolled_back".to_string(),
                                 applied: false,
+                                hook_dispatched: false,
                                 previous_sha: Some(sha),
                                 current_sha: state.previous_sha.clone(),
                                 title: format!(
@@ -611,6 +651,7 @@ impl AutoUpdateService {
                             return Ok(SilentUpdateReport {
                                 status: "quarantined".to_string(),
                                 applied: false,
+                                hook_dispatched: false,
                                 previous_sha: Some(state.candidate_sha.clone()),
                                 current_sha: state.previous_sha.clone(),
                                 title: format!(
@@ -642,6 +683,7 @@ impl AutoUpdateService {
                 return Ok(SilentUpdateReport {
                     status: "quarantined".to_string(),
                     applied: false,
+                    hook_dispatched: false,
                     previous_sha: last_sha.clone(),
                     current_sha: last_sha.unwrap_or_default(),
                     title: "Actualizaciones en pausa por fallas previas (quarantine activo)"
@@ -664,6 +706,7 @@ impl AutoUpdateService {
             Ok(None) => Ok(SilentUpdateReport {
                 status: "up_to_date".to_string(),
                 applied: false,
+                hook_dispatched: false,
                 previous_sha: last_sha.clone(),
                 current_sha: last_sha.unwrap_or_default(),
                 title: "Sistema al día".to_string(),
@@ -706,6 +749,7 @@ impl AutoUpdateService {
             } => Ok(SilentUpdateReport {
                 status: "up_to_date".to_string(),
                 applied: false,
+                hook_dispatched: false,
                 previous_sha: Some(current_version.clone()),
                 current_sha: current_version,
                 title: "Sistema al día".to_string(),
@@ -809,6 +853,12 @@ impl AutoUpdateService {
             canary.duration_ms
         );
 
+        // M2 (#4264): a configured hook that cannot start must fail before
+        // the slot swap / Sentinel probation below mutates any state.
+        let hook = std::env::var("XAVIER_UPDATE_HOOK").ok();
+        let has_hook = hook.is_some();
+        update_hook_preflight(hook.as_deref())?;
+
         slot_mgr.seed_active_slot_if_missing(None)?;
         let cand_slot = slot_mgr.candidate_slot()?;
         let active_slot = slot_mgr.detect_active_slot()?;
@@ -844,8 +894,6 @@ impl AutoUpdateService {
             },
         )?;
 
-        let hook = std::env::var("XAVIER_UPDATE_HOOK").ok();
-        let has_hook = hook.is_some();
         if let Err(err) = run_update_hook_or_fail(hook, None) {
             warn!("AutoUpdateService: {err}");
             return Err(err);
@@ -867,6 +915,7 @@ impl AutoUpdateService {
         Ok(SilentUpdateReport {
             status: "staged_probation".to_string(),
             applied: false,
+            hook_dispatched: has_hook,
             previous_sha: Some(self.current_version.clone()),
             current_sha: release.tag_name.clone(),
             title: notif_title,
@@ -1073,6 +1122,26 @@ fn execute_update_hook_detached(hook_cmd: &str, target_sha: Option<&str>) -> boo
             }
         }
     }
+}
+
+/// Fail-closed pre-flight for the configured update hook: tokenization and
+/// program resolution (exists, has an exec bit, or is on PATH). Runs before
+/// any slot swap / Sentinel state change so an unstartable hook cannot
+/// consume swaps across retry ticks (#4264 M2). A missing hook is fine.
+fn update_hook_preflight(hook_cmd: Option<&str>) -> Result<()> {
+    let Some(cmd) = hook_cmd else {
+        return Ok(());
+    };
+    let tokens = validate_and_tokenize_hook(cmd).map_err(|e| {
+        anyhow!("update hook preflight failed ({cmd}): {e}; the update was not applied")
+    })?;
+    if !program_resolves(&tokens[0]) {
+        return Err(anyhow!(
+            "update hook preflight failed ({cmd}): program '{}' cannot be executed; the update was not applied",
+            tokens[0]
+        ));
+    }
+    Ok(())
 }
 
 /// Runs the configured update hook and fails when it cannot even be spawned.
@@ -2135,6 +2204,125 @@ mod tests {
         assert!(
             !temp_dir.path().join(".last_main_sha").exists(),
             "the last-known SHA must not advance when the update did not run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dispatched_hook_is_reported_dispatched_never_applied() {
+        // #4264 H1: a hook that merely started is not a deploy that succeeded.
+        // The detached hook may still fail its build/install/health gate, so
+        // the report must say hook_dispatched with applied=false and send no
+        // premature success notification.
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+
+        let hook = temp_dir.path().join("deploy.sh");
+        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
+
+        let commit = MainCommitInfo {
+            sha: "abc1234deadbeefcafe1234567890abc1234".to_string(),
+            short_sha: "abc1234".to_string(),
+            title: "test: dispatched hook".to_string(),
+            improvements: Vec::new(),
+            commit_url: "https://github.com/southwest-ai-labs/xavier/commit/abc1234".to_string(),
+            author: "test".to_string(),
+            date: "2026-12-10T00:00:00Z".to_string(),
+        };
+        let service = AutoUpdateService::with_current_version("0.2.27");
+        let report = service.apply_silent_update(&commit).await.unwrap();
+
+        assert!(!report.applied, "hook start must never report applied");
+        assert!(report.hook_dispatched);
+        assert_eq!(report.status, "hook_dispatched");
+        assert!(!report.notification_sent);
+        assert_eq!(report.current_sha, commit.sha);
+        // Anti-redispatch guard only: the SHA is recorded so the startup
+        // check does not re-dispatch while the detached deploy runs.
+        assert_eq!(
+            std::fs::read_to_string(temp_dir.path().join(".last_main_sha")).unwrap(),
+            commit.sha
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_hook_fails_preflight_before_any_slot_swap() {
+        // #4264 M2: with a candidate path configured, an unstartable hook
+        // must fail before canary/seed/slot swap/Sentinel probation, so a
+        // retry tick cannot overwrite the slot a rollback would restore.
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+
+        // Candidate that would pass the canary and swap if pre-flight ran late.
+        let candidate = temp_dir.path().join("candidate.sh");
+        std::fs::write(&candidate, "#!/bin/sh\necho 'xavier 0.2.28'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        env.set(
+            "XAVIER_UPDATE_CANDIDATE_PATH",
+            candidate.display().to_string(),
+        );
+
+        let hook = temp_dir.path().join("deploy.sh");
+        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
+
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+        let candidate_slot_path = slot_mgr.slot_binary_path(BinarySlot::SlotB);
+        let sentinel_state = temp_dir.path().join("sentinel.json");
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: sentinel_state.clone(),
+            ..SentinelConfig::default()
+        });
+        let service =
+            AutoUpdateService::with_current_version("0.2.27").with_resilience(slot_mgr, sentinel);
+
+        let commit = MainCommitInfo {
+            sha: "def5678deadbeefcafe1234567890abc1234".to_string(),
+            short_sha: "def5678".to_string(),
+            title: "test: preflight before swap".to_string(),
+            improvements: Vec::new(),
+            commit_url: "https://github.com/southwest-ai-labs/xavier/commit/def5678".to_string(),
+            author: "test".to_string(),
+            date: "2026-12-10T00:00:00Z".to_string(),
+        };
+        let err = service
+            .apply_silent_update(&commit)
+            .await
+            .expect_err("an unstartable hook must fail before any slot swap");
+        assert!(
+            err.to_string().contains("preflight failed"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            err.to_string().contains("was not applied"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !candidate_slot_path.exists(),
+            "pre-flight failure must not swap into the candidate slot"
+        );
+        assert!(
+            !sentinel_state.exists(),
+            "pre-flight failure must not arm Sentinel probation"
         );
     }
 

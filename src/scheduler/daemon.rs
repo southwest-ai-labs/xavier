@@ -317,6 +317,11 @@ impl MemoryDaemon {
                                 "MemoryDaemon: Startup update applied: {} ({})",
                                 report.title, report.current_sha
                             );
+                        } else if report.hook_dispatched {
+                            info!(
+                                "MemoryDaemon: Startup update hook dispatched (detached deploy in flight, outcome unconfirmed): {} ({})",
+                                report.title, report.current_sha
+                            );
                         } else {
                             info!("MemoryDaemon: Startup check complete: system up to date or sentinel verified.");
                         }
@@ -337,6 +342,11 @@ impl MemoryDaemon {
                             if report.applied {
                                 info!(
                                     "MemoryDaemon: Silent update applied: {} ({})",
+                                    report.title, report.current_sha
+                                );
+                            } else if report.hook_dispatched {
+                                info!(
+                                    "MemoryDaemon: Silent update hook dispatched (detached deploy in flight, outcome unconfirmed): {} ({})",
                                     report.title, report.current_sha
                                 );
                             }
