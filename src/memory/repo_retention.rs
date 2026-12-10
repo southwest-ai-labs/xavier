@@ -42,13 +42,8 @@ pub async fn sweep_repo_store(
         })
         .await?;
 
-    let mut deleted_count = 0;
-    for id in ids_to_delete {
-        store.delete(workspace_id, &id).await?;
-        deleted_count += 1;
-    }
-
-    Ok(deleted_count)
+    // One bounded batch (#4149): single transaction, chunks of at most 500.
+    store.delete_many(workspace_id, &ids_to_delete).await
 }
 
 #[cfg(test)]

@@ -56,6 +56,11 @@ use tokio::sync::OnceCell;
 /// ALPN identifier for the XMesh-Sync protocol over Iroh.
 pub const XMESH_ALPN: &[u8] = b"/xavier/mesh-sync/1";
 
+/// Records materialized per page while serving `FetchChunks` (#4149).
+pub(crate) const FETCH_CHUNKS_PAGE_SIZE: usize = 500;
+/// Maximum wanted hashes honored in one `FetchChunks` request (#4149).
+pub(crate) const MAX_FETCH_CHUNKS_WANTED: usize = 10_000;
+
 /// Default timeout for handshake operations (connect + round-trip).
 pub const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1060,22 +1065,39 @@ async fn handle_request_with_policy_inner(
         }
 
         MeshRequest::FetchChunks { request } => {
-            // Look up each requested hash across all workspaces.
+            // Bounded lookup (#4149): page through each workspace with
+            // `list_paginated` instead of materializing it whole, and cap
+            // how many wanted hashes one request may ask for.
+            let wanted: HashSet<&str> = request
+                .wanted_hashes
+                .iter()
+                .take(MAX_FETCH_CHUNKS_WANTED)
+                .map(String::as_str)
+                .collect();
             let workspaces = store.list_workspaces().await?;
             let mut result: HashMap<String, Vec<u8>> = HashMap::new();
 
-            for ws in &workspaces {
-                let records = store.list(ws).await?;
-                for rec in &records {
-                    let hash = crate::memory::sync::merge::chunk_hash(rec);
-                    if request.wanted_hashes.contains(&hash) {
-                        let data = crate::memory::sync::merge::serialise_chunk(rec)?;
-                        result.insert(hash, data);
+            'workspaces: for ws in &workspaces {
+                let mut offset = 0usize;
+                loop {
+                    let records = store
+                        .list_paginated(ws, offset, FETCH_CHUNKS_PAGE_SIZE)
+                        .await?;
+                    if records.is_empty() {
+                        break;
                     }
-                }
-                // Early exit once we've found all requested hashes.
-                if result.len() >= request.wanted_hashes.len() {
-                    break;
+                    offset += records.len();
+                    for rec in &records {
+                        let hash = crate::memory::sync::merge::chunk_hash(rec);
+                        if wanted.contains(hash.as_str()) {
+                            let data = crate::memory::sync::merge::serialise_chunk(rec)?;
+                            result.insert(hash, data);
+                        }
+                    }
+                    // Early exit once we've found all requested hashes.
+                    if result.len() >= wanted.len() {
+                        break 'workspaces;
+                    }
                 }
             }
             Ok(serde_json::to_value(result)?)
@@ -1865,5 +1887,49 @@ mod tests {
             assert!(store.list("mesh-sync").await.unwrap().is_empty());
             assert!(store.list("").await.unwrap().is_empty());
         }
+    }
+
+    fn mesh_record(id: &str, workspace_id: &str) -> crate::memory::store::MemoryRecord {
+        crate::memory::store::MemoryRecord {
+            id: id.to_string(),
+            workspace_id: workspace_id.to_string(),
+            path: format!("mesh4149/{id}"),
+            content: format!("content {id}"),
+            embedding: vec![0.1; 8],
+            embedding_status: "completed".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn mesh_fetch_chunks_finds_hash_across_pages() {
+        let identity = test_identity();
+        let store = InMemoryMemoryStore::default();
+        let ws = "mesh-pages";
+        for i in 0..1200 {
+            store
+                .put(mesh_record(&format!("rec-{i:04}"), ws))
+                .await
+                .unwrap();
+        }
+        let last = store.get(ws, "rec-1199").await.unwrap().unwrap();
+        let wanted = crate::memory::sync::merge::chunk_hash(&last);
+
+        let req = MeshRequest::FetchChunks {
+            request: MeshSyncRequest {
+                requesting_node_id: crate::mesh::node::NodeId("remote".into()),
+                wanted_hashes: vec![wanted.clone(), "absent-hash".to_string()],
+                timestamp: 0,
+                nonce: "n".into(),
+                signature_hex: "s".into(),
+            },
+        };
+        let val = handle_request(&identity, &store, &req).await.unwrap();
+        let map = val.as_object().unwrap();
+        assert!(
+            map.contains_key(&wanted),
+            "record on a later page must be found"
+        );
+        assert_eq!(map.len(), 1);
     }
 }
