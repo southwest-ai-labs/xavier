@@ -579,6 +579,9 @@ impl MemoryRecord {
 // MemoryStore trait
 // ---------------------------------------------------------------------------
 
+/// Maximum number of ids in one `delete_many` chunk (issue #4149).
+pub const DELETE_MANY_CHUNK_SIZE: usize = 500;
+
 #[async_trait]
 pub trait MemoryStore: crate::domain::cycle_breaks::w30_12::MemoryConsumerStore {
     fn backend(&self) -> MemoryBackend;
@@ -632,7 +635,40 @@ pub trait MemoryStore: crate::domain::cycle_breaks::w30_12::MemoryConsumerStore 
     async fn get(&self, workspace_id: &str, id_or_path: &str) -> Result<Option<MemoryRecord>>;
     async fn update(&self, record: MemoryRecord) -> Result<()>;
     async fn delete(&self, workspace_id: &str, id_or_path: &str) -> Result<Option<MemoryRecord>>;
+    /// Delete many records by id in bounded chunks of at most
+    /// [`DELETE_MANY_CHUNK_SIZE`] ids. Returns how many records were deleted.
+    /// Backends that can should override this to run the chunks inside a
+    /// single transaction; the default loops [`Self::delete`] chunk by chunk
+    /// so callers never hold more than one chunk of work per statement.
+    async fn delete_many(&self, workspace_id: &str, ids: &[String]) -> Result<usize> {
+        let mut deleted = 0usize;
+        for chunk in ids.chunks(DELETE_MANY_CHUNK_SIZE) {
+            for id in chunk {
+                // Count via `get`, not `delete`'s return: not every backend
+                // signals removal through it (e.g. the in-memory store
+                // returns `None` even on a successful delete).
+                if self.get(workspace_id, id).await?.is_some() {
+                    self.delete(workspace_id, id).await?;
+                    deleted += 1;
+                }
+            }
+        }
+        Ok(deleted)
+    }
     async fn list(&self, workspace_id: &str) -> Result<Vec<MemoryRecord>>;
+    /// List one bounded page of a workspace (`ORDER BY id`), without
+    /// materializing the whole workspace. Backends that can should push
+    /// `LIMIT`/`OFFSET` into SQL; the default pages over [`Self::list`].
+    async fn list_paginated(
+        &self,
+        workspace_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>> {
+        let mut all = self.list(workspace_id).await?;
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(all.into_iter().skip(offset).take(limit).collect())
+    }
     /// Count resolved projects without requiring record payloads when supported.
     async fn project_counts(
         &self,

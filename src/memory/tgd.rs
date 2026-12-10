@@ -390,6 +390,10 @@ impl TgdUtilityPruner {
 
         let mut category_counts = std::collections::HashMap::new();
 
+        // Collect the selected candidates first so the deletions run as one
+        // bounded `delete_many` batch (#4149) instead of one delete per
+        // record. Logging stays per record; the store call is single.
+        let mut selected: Vec<(String, String, u64)> = Vec::new();
         for (idx, utility, age_days) in candidate_indices.into_iter().take(prunes_to_execute) {
             let record = &records[idx];
             let category = categorize_path(&record.path);
@@ -402,14 +406,30 @@ impl TgdUtilityPruner {
                 "TGD Pruning low-utility memory: ID={}, Path={}, Category={}, Utility={:.4}, AgeDays={:.1}, SizeBytes={}",
                 record.id, record.path, category, utility, age_days, rec_bytes
             );
+            selected.push((record.id.clone(), category.to_string(), rec_bytes));
+        }
 
-            if let Err(e) = store.delete(workspace_id, &record.id).await {
-                warn!("Failed to delete low-utility record {}: {:?}", record.id, e);
-            } else {
-                summary.pruned_count += 1;
-                summary.reclaimed_bytes += rec_bytes;
-                summary.pruned_ids.push(record.id.clone());
-                *category_counts.entry(category).or_insert(0usize) += 1;
+        if !selected.is_empty() {
+            let ids: Vec<String> = selected.iter().map(|(id, ..)| id.clone()).collect();
+            match store.delete_many(workspace_id, &ids).await {
+                Ok(deleted) => {
+                    // Candidates were just listed from this store, so a
+                    // short count means some vanished concurrently; credit
+                    // the first `deleted` selections, in order.
+                    for (id, category, rec_bytes) in selected.into_iter().take(deleted) {
+                        summary.pruned_count += 1;
+                        summary.reclaimed_bytes += rec_bytes;
+                        summary.pruned_ids.push(id);
+                        *category_counts.entry(category).or_insert(0usize) += 1;
+                    }
+                }
+                Err(e) => {
+                    warn!(
+                        "Failed to delete {} low-utility records via delete_many: {:?}",
+                        ids.len(),
+                        e
+                    );
+                }
             }
         }
 
