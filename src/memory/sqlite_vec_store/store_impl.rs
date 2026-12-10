@@ -401,6 +401,157 @@ impl MemoryStore for VecSqliteMemoryStore {
         Ok(removed)
     }
 
+    async fn delete_many(&self, workspace_id: &str, ids: &[String]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let workspace_id = workspace_id.to_string();
+        let ids: Vec<String> = ids.to_vec();
+        self.conn_provider
+            .with_conn(&self.project_id, move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                let mut deleted = 0usize;
+                for chunk in ids.chunks(crate::memory::store::DELETE_MANY_CHUNK_SIZE) {
+                    let placeholders = vec!["?"; chunk.len()].join(",");
+                    let in_params = |extra: &[&str]| -> Vec<rusqlite::types::Value> {
+                        let mut values = Vec::with_capacity(extra.len() + chunk.len());
+                        for value in extra {
+                            values.push(rusqlite::types::Value::Text((*value).to_string()));
+                        }
+                        for id in chunk {
+                            values.push(rusqlite::types::Value::Text(id.clone()));
+                        }
+                        values
+                    };
+                    let node_ids: Vec<String> = chunk
+                        .iter()
+                        .map(|id| graph::memory_node_id(&workspace_id, id))
+                        .collect();
+                    let node_placeholders = vec!["?"; node_ids.len()].join(",");
+                    let node_params = |extra: &[&str]| -> Vec<rusqlite::types::Value> {
+                        let mut values = Vec::with_capacity(extra.len() + node_ids.len());
+                        for value in extra {
+                            values.push(rusqlite::types::Value::Text((*value).to_string()));
+                        }
+                        for id in &node_ids {
+                            values.push(rusqlite::types::Value::Text(id.clone()));
+                        }
+                        values
+                    };
+
+                    // Dependent rows for the targets, then for their children
+                    // (mirrors the single-record `delete` cleanup order).
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM memory_entities WHERE workspace_id = ? AND memory_id IN ({placeholders})"
+                        ),
+                        rusqlite::params_from_iter(in_params(&[&workspace_id])),
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM memory_entities WHERE workspace_id = ? AND memory_id IN \
+                             (SELECT id FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders}))"
+                        ),
+                        rusqlite::params_from_iter(in_params(&[&workspace_id, &workspace_id])),
+                    )?;
+                    for table in ["memory_embeddings", "memory_embeddings_768"] {
+                        tx.execute(
+                            &format!(
+                                "DELETE FROM {table} WHERE workspace_id = ? AND id IN ({placeholders})"
+                            ),
+                            rusqlite::params_from_iter(in_params(&[&workspace_id])),
+                        )?;
+                        tx.execute(
+                            &format!(
+                                "DELETE FROM {table} WHERE workspace_id = ? AND id IN \
+                                 (SELECT id FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders}))"
+                            ),
+                            rusqlite::params_from_iter(in_params(&[&workspace_id, &workspace_id])),
+                        )?;
+                    }
+                    tx.execute(
+                        &format!("DELETE FROM memory_fts WHERE id IN ({placeholders})"),
+                        rusqlite::params_from_iter(in_params(&[])),
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM memory_fts WHERE id IN \
+                             (SELECT id FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders}))"
+                        ),
+                        rusqlite::params_from_iter(in_params(&[&workspace_id])),
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM relations WHERE workspace_id = ? AND source_id IN ({node_placeholders})"
+                        ),
+                        rusqlite::params_from_iter(node_params(&[&workspace_id])),
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM relations WHERE workspace_id = ? AND target_id IN ({node_placeholders})"
+                        ),
+                        rusqlite::params_from_iter(node_params(&[&workspace_id])),
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM entities WHERE workspace_id = ? AND id IN ({node_placeholders})"
+                        ),
+                        rusqlite::params_from_iter(node_params(&[&workspace_id])),
+                    )?;
+
+                    // Children before parents, then the targets themselves.
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders})"
+                        ),
+                        rusqlite::params_from_iter(in_params(&[&workspace_id])),
+                    )?;
+                    deleted += tx.execute(
+                        &format!(
+                            "DELETE FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND id IN ({placeholders})"
+                        ),
+                        rusqlite::params_from_iter(in_params(&[&workspace_id])),
+                    )?;
+                }
+                tx.commit()?;
+                Ok(deleted)
+            })
+            .await
+    }
+
+    async fn list_paginated(
+        &self,
+        workspace_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>> {
+        let workspace_id = workspace_id.to_string();
+        let records = self.conn_provider.with_conn(&self.project_id, move |conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM {} WHERE workspace_id = ? ORDER BY id LIMIT ? OFFSET ?",
+                TABLE_MEMORIES
+            ))?;
+
+            let mut rows = stmt.query(params![workspace_id, limit as i64, offset as i64])?;
+            let mut records = Vec::new();
+            while let Some(row) = rows.next()? {
+                records.push(VecSqliteMemoryStore::deserialize_record(row)?);
+            }
+            Ok(records)
+        }).await?;
+
+        let mut results = Vec::with_capacity(records.len());
+        for mut record in records {
+            let _ = super::at_rest::decrypt_for(
+                self.crypto.as_ref(),
+                &mut record,
+                self.record_key.as_ref(),
+            );
+            results.push(record);
+        }
+        Ok(results)
+    }
+
     async fn list(&self, workspace_id: &str) -> Result<Vec<MemoryRecord>> {
         let workspace_id = workspace_id.to_string();
         let records = self.conn_provider.with_conn(&self.project_id, move |conn| {
