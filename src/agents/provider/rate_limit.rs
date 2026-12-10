@@ -60,6 +60,14 @@ type SlidingWindows = HashMap<(String, String), VecDeque<Instant>>;
 static SLIDING_WINDOWS: LazyLock<Mutex<SlidingWindows>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Serializes [`RateLimitManager::reserve_rpm_limit`] across the persisted
+/// read and the in-memory recording (#4148 review B4): without it, two
+/// concurrent reservations on a cold process (empty in-memory window) could
+/// both read the same persisted count and both take the last slot. Held
+/// across an await, so this is a Tokio mutex, not the sliding-window lock.
+static RPM_RESERVE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 const SLIDING_WINDOW: Duration = Duration::from_secs(60);
 const SLIDING_MAX_KEYS: usize = 10_000;
 const SLIDING_MAX_EVENTS_PER_KEY: usize = 100_000;
@@ -79,9 +87,15 @@ fn prune_window(queue: &mut VecDeque<Instant>, now: Instant) {
     }
 }
 
-fn record_in_memory(project_id: &str, provider: &str) {
-    let now = Instant::now();
-    let mut windows = sliding_lock();
+/// Push one event into the sliding window under an already-held lock.
+/// Returns `false` only when the key cap is full of live windows and this
+/// project/provider cannot be tracked yet.
+fn sliding_push(
+    windows: &mut SlidingWindows,
+    project_id: &str,
+    provider: &str,
+    now: Instant,
+) -> bool {
     let key = (project_id.to_string(), provider.to_string());
     if !windows.contains_key(&key) && windows.len() >= SLIDING_MAX_KEYS {
         windows.retain(|_, q| {
@@ -89,7 +103,7 @@ fn record_in_memory(project_id: &str, provider: &str) {
             !q.is_empty()
         });
         if windows.len() >= SLIDING_MAX_KEYS {
-            return;
+            return false;
         }
     }
     let queue = windows.entry(key).or_default();
@@ -98,6 +112,40 @@ fn record_in_memory(project_id: &str, provider: &str) {
         queue.pop_front();
     }
     queue.push_back(now);
+    true
+}
+
+fn record_in_memory(project_id: &str, provider: &str) {
+    let now = Instant::now();
+    let mut windows = sliding_lock();
+    sliding_push(&mut windows, project_id, provider, now);
+}
+
+/// Reserve one in-memory slot when `max(persisted, in_memory) < limit`.
+/// The count check and the push happen under the same lock acquisition, so
+/// concurrent pre-flight reservations cannot both take the last slot (#4148
+/// review B4). Returns whether the slot was reserved.
+fn try_reserve_in_memory(project_id: &str, provider: &str, persisted: i64, limit: usize) -> bool {
+    let now = Instant::now();
+    let mut windows = sliding_lock();
+    let key = (project_id.to_string(), provider.to_string());
+    let in_memory = match windows.get_mut(&key) {
+        Some(queue) => {
+            prune_window(queue, now);
+            queue.len() as i64
+        }
+        None => 0,
+    };
+    if persisted.max(in_memory) >= limit as i64 {
+        return false;
+    }
+    sliding_push(&mut windows, project_id, provider, now)
+}
+
+/// Drop the sliding-window queue for an identifier (used by `reset`).
+fn clear_in_memory(project_id: &str, provider: &str) {
+    let mut windows = sliding_lock();
+    windows.remove(&(project_id.to_string(), provider.to_string()));
 }
 
 /// Requests recorded in memory for `provider` inside the sliding window.
@@ -234,13 +282,22 @@ impl RateLimitManager {
     /// database is always probed first: a failed read propagates as an
     /// error instead of becoming "0 used" (fail-closed, as before).
     pub async fn check_rpm_limit(&self, identifier: &str, limit: usize) -> Result<bool> {
-        let now = Timestamp::now();
-        let minute_ago = now - Span::new().minutes(1);
-        let identifier = identifier.to_string();
-        let project_id = self.project_id.clone();
+        self.check_rpm_limit_at(identifier, limit, Timestamp::now())
+            .await
+    }
 
-        let db_identifier = identifier.clone();
-        let persisted: i64 = ConnectionManager::global()
+    /// Persisted requests in the RPM window for `now`. The lower bound is
+    /// bucket-granular (#4148 review B2): `timestamp >= minute_bucket(now -
+    /// 60s)`, never `timestamp > now - 60s`. Rows are stored per minute
+    /// bucket, so a strict `> now-60s` cut discards most of the previous
+    /// minute's bucket for up to ~60 s after each rollover — exactly when a
+    /// restarted process has an empty in-memory window and relies on the
+    /// persisted side. The bucket cut is conservative (it can count a bucket
+    /// up to a minute longer than the strict window), never an undercount.
+    async fn persisted_rpm_count(&self, identifier: &str, now: Timestamp) -> Result<i64> {
+        let window_start = minute_bucket(now - Span::new().minutes(1));
+        let db_identifier = identifier.to_string();
+        ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
                 // `request_count` is added by schema init only (never on the
                 // request hot path); a missing column fails here and the
@@ -250,35 +307,68 @@ impl RateLimitManager {
                 // Propagate the error and let the caller decide.
                 let count: i64 = conn.query_row(
                     "SELECT COALESCE(SUM(COALESCE(request_count, 1)), 0) FROM rate_limit_usage
-                 WHERE provider = ?1 AND timestamp > ?2",
-                    params![
-                        db_identifier,
-                        minute_ago.strftime("%Y-%m-%d %H:%M:%S%.f").to_string()
-                    ],
+                 WHERE provider = ?1 AND timestamp >= ?2",
+                    params![db_identifier, window_start],
                     |row| row.get(0),
                 )?;
 
                 Ok(count)
             })
-            .await?;
+            .await
+    }
 
-        let in_memory = sliding_count(&project_id, &identifier) as i64;
+    /// [`Self::check_rpm_limit`] against an explicit `now` (persisted side
+    /// only; the in-memory side always uses the real clock). Exists so the
+    /// minute-rollover regression can be driven deterministically (#4148
+    /// review B2), without waiting for a wall-clock boundary.
+    async fn check_rpm_limit_at(
+        &self,
+        identifier: &str,
+        limit: usize,
+        now: Timestamp,
+    ) -> Result<bool> {
+        let persisted = self.persisted_rpm_count(identifier, now).await?;
+        let in_memory = sliding_count(&self.project_id, identifier) as i64;
         let count = persisted.max(in_memory);
         Ok(count < limit as i64)
     }
 
-    /// Resets the rate limit for a provider (clears cooldown).
+    /// Reserve one RPM slot in memory if `max(persisted, in_memory) < limit`
+    /// (#4148 review B4). The capacity check and the in-memory recording are
+    /// one locked section, so concurrent pre-flight checks cannot both take
+    /// the last slot. A successful reservation is counted in memory exactly
+    /// once (by this call); the matching post-flight persist is
+    /// [`Self::track_reserved_request`], which must not record again.
+    /// `Ok(false)` records nothing. A failed persisted read propagates.
+    pub async fn reserve_rpm_limit(&self, identifier: &str, limit: usize) -> Result<bool> {
+        let _reservation_guard = RPM_RESERVE_LOCK.lock().await;
+        let persisted = self
+            .persisted_rpm_count(identifier, Timestamp::now())
+            .await?;
+        Ok(try_reserve_in_memory(
+            &self.project_id,
+            identifier,
+            persisted,
+            limit,
+        ))
+    }
+
+    /// Resets the rate limit for a provider (clears cooldown and the
+    /// in-memory sliding window for the identifier).
     pub async fn reset(&self, provider: &str) -> Result<()> {
         let provider = provider.to_string();
+        let conn_provider = provider.clone();
         ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
                 conn.execute(
                     "UPDATE provider_quotas SET rate_limited_until = NULL WHERE provider = ?1",
-                    params![provider],
+                    params![conn_provider],
                 )?;
                 Ok(())
             })
-            .await
+            .await?;
+        clear_in_memory(&self.project_id, &provider);
+        Ok(())
     }
 
     /// Track request.
@@ -300,9 +390,49 @@ impl RateLimitManager {
         cost_usd: f64,
         is_cache_hit: bool,
     ) -> Result<()> {
+        self.persist_request(provider, tokens, status, cost_usd, is_cache_hit)
+            .await?;
+        record_in_memory(&self.project_id, provider);
+        Ok(())
+    }
+
+    /// Persist a request that was already counted in memory by a successful
+    /// [`Self::reserve_rpm_limit`] (#4148 review B4): writes the aggregated
+    /// row exactly once and does **not** record in memory again, so one
+    /// proxied request increments the persisted count and the in-memory
+    /// count by exactly 1 each. If the persist fails, the reservation stays
+    /// counted in memory until it ages out of the 60 s window (conservative:
+    /// it can only throttle, never undercount), and the error is returned
+    /// for the caller to log — the pre-B4 middleware logged pre-track and
+    /// post-track failures at warn level, and post-flight failures keep
+    /// that visibility.
+    pub async fn track_reserved_request(
+        &self,
+        provider: &str,
+        tokens: usize,
+        status: u16,
+        cost_usd: f64,
+        is_cache_hit: bool,
+    ) -> Result<()> {
+        self.persist_request(provider, tokens, status, cost_usd, is_cache_hit)
+            .await
+    }
+
+    /// The persisted half of [`Self::track_request`]: accumulate into the
+    /// single aggregated row for (`provider`, current minute). The
+    /// `COALESCE` guards keep a legacy row with NULL accumulators from
+    /// poisoning the bucket forever (`NULL + n` stays NULL, #4148 review
+    /// B3); `status_code` keeps the latest status seen in the bucket.
+    async fn persist_request(
+        &self,
+        provider: &str,
+        tokens: usize,
+        status: u16,
+        cost_usd: f64,
+        is_cache_hit: bool,
+    ) -> Result<()> {
         let provider = provider.to_string();
         let bucket = minute_bucket(Timestamp::now());
-        let project_id = self.project_id.clone();
 
         ConnectionManager::global()
             .with_conn(&self.project_id, {
@@ -321,11 +451,11 @@ impl RateLimitManager {
                     )?;
                     conn.execute(
                         "UPDATE rate_limit_usage
-                         SET tokens_used = tokens_used + ?1,
-                             cost_usd = cost_usd + ?2,
+                         SET tokens_used = COALESCE(tokens_used, 0) + ?1,
+                             cost_usd = COALESCE(cost_usd, 0.0) + ?2,
                              status_code = ?3,
                              is_error = MAX(is_error, ?4),
-                             cache_hits = cache_hits + ?5,
+                             cache_hits = COALESCE(cache_hits, 0) + ?5,
                              request_count = COALESCE(request_count, 0) + 1
                          WHERE provider = ?6 AND timestamp = ?7",
                         params![
@@ -353,10 +483,7 @@ impl RateLimitManager {
                     Ok(())
                 }
             })
-            .await?;
-
-        record_in_memory(&project_id, &provider);
-        Ok(())
+            .await
     }
 
     /// Get status.
@@ -760,19 +887,24 @@ impl RateLimitManager {
                         "rate_limit_usage unique index refused ({e}); merging duplicate \
                          (provider, timestamp) rows and retrying"
                     );
-                    match merge_duplicate_usage_rows(conn) {
-                        Ok(()) => {
-                            if let Err(retry_err) = conn.execute(UNIQUE_SQL, ()) {
-                                tracing::error!(
-                                    "rate_limit_usage unique index still not created after \
-                                     duplicate merge: {retry_err}"
-                                );
-                            }
-                        }
-                        Err(merge_err) => {
-                            tracing::error!("rate_limit_usage duplicate merge failed: {merge_err}");
-                        }
-                    }
+                    // Fail closed (#4148 review B3): without the unique index
+                    // `INSERT OR IGNORE` in `persist_request` always inserts,
+                    // so aggregation silently degrades to one row per request
+                    // and the table grows again. Boot must fail instead of
+                    // running in that state, so a failed merge or a failed
+                    // retry is an error, never Ok-plus-a-log-line.
+                    merge_duplicate_usage_rows(conn).map_err(|merge_err| {
+                        anyhow::anyhow!(
+                            "rate_limit_usage duplicate merge failed ({merge_err}); \
+                             unique index refused ({e})"
+                        )
+                    })?;
+                    conn.execute(UNIQUE_SQL, ()).map_err(|retry_err| {
+                        anyhow::anyhow!(
+                            "rate_limit_usage unique index still not created after \
+                             duplicate merge: {retry_err}"
+                        )
+                    })?;
                 }
                 if let Err(e) = conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_rate_limit_usage_timestamp
@@ -921,8 +1053,8 @@ mod fail_closed_tests {
 #[cfg(test)]
 mod retention_aggregation_tests {
     use super::{
-        minute_bucket, retention_days_from_env, RateLimitManager, DEFAULT_RETENTION_DAYS,
-        RATE_LIMIT_RETENTION_DAYS_ENV,
+        minute_bucket, retention_days_from_env, sliding_count, RateLimitManager,
+        DEFAULT_RETENTION_DAYS, RATE_LIMIT_RETENTION_DAYS_ENV,
     };
     use crate::codebase::connection_manager::ConnectionManager;
     use jiff::{Span, Timestamp};
@@ -1174,5 +1306,301 @@ mod retention_aggregation_tests {
         assert_eq!(retention_days_from_env(), DEFAULT_RETENTION_DAYS);
 
         restore(&previous);
+    }
+
+    /// #4148 review B2: the persisted RPM window is bucket-granular
+    /// (`timestamp >= minute_bucket(now - 60s)`), so the previous minute's
+    /// bucket still counts in full just after rollover — when a fresh
+    /// process has an empty in-memory window — and stops counting once the
+    /// bucket exits the widened window.
+    #[tokio::test]
+    async fn rate_limit_previous_minute_bucket_counts_until_it_exits_the_window() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "rollover-provider";
+        let bucket = "2026-01-01 12:00:00";
+
+        {
+            let provider_owned = provider.to_string();
+            ConnectionManager::global()
+                .with_conn(&project_id, move |conn| {
+                    conn.execute(
+                        "INSERT INTO rate_limit_usage
+                         (provider, timestamp, tokens_used, request_count)
+                         VALUES (?1, ?2, 0, 5)",
+                        params![provider_owned, bucket],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+
+        // 12:01:05: widened lower bound is bucket(12:00:05) = 12:00:00, so
+        // the seeded previous-minute bucket (5 requests) still counts. The
+        // old strict `timestamp > now-60s` cut (12:00:05) excluded it.
+        let just_after_rollover: Timestamp = "2026-01-01T12:01:05Z".parse().unwrap();
+        assert!(
+            !manager
+                .check_rpm_limit_at(provider, 5, just_after_rollover)
+                .await
+                .unwrap(),
+            "5 requests in the previous-minute bucket must exhaust a limit of 5 just after rollover"
+        );
+        assert!(
+            manager
+                .check_rpm_limit_at(provider, 6, just_after_rollover)
+                .await
+                .unwrap(),
+            "5 requests in the previous-minute bucket must fit a limit of 6"
+        );
+
+        // 12:02:00: lower bound is bucket(12:01:00) = 12:01:00, so the
+        // 12:00 bucket has exited the widened window.
+        let after_exit: Timestamp = "2026-01-01T12:02:00Z".parse().unwrap();
+        assert!(
+            manager
+                .check_rpm_limit_at(provider, 5, after_exit)
+                .await
+                .unwrap(),
+            "the 12:00 bucket must no longer count once it exits the widened window"
+        );
+    }
+
+    /// #4148 review B3: when duplicates exist and the merge cannot run, the
+    /// unique index still cannot be created and init must fail closed
+    /// instead of returning Ok and silently multiplying rows. The legacy
+    /// table here is missing the `status_code` column the merge reads, so
+    /// the merge transaction itself fails.
+    #[tokio::test]
+    async fn rate_limit_init_without_unique_index_fails_closed_instead_of_multiplying_rows() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "broken-index-provider";
+        let ts = "2026-02-02 00:00:00";
+
+        {
+            let provider_owned = provider.to_string();
+            ConnectionManager::global()
+                .with_conn(&project_id, move |conn| {
+                    conn.execute(
+                        "DROP INDEX IF EXISTS idx_rate_limit_usage_provider_timestamp",
+                        (),
+                    )?;
+                    conn.execute(
+                        "ALTER TABLE rate_limit_usage DROP COLUMN status_code",
+                        (),
+                    )?;
+                    for req in [1_i64, 2_i64] {
+                        conn.execute(
+                            "INSERT INTO rate_limit_usage
+                             (provider, timestamp, tokens_used, cost_usd, is_error, cache_hits, request_count)
+                             VALUES (?1, ?2, 3, 0.1, 0, 0, ?3)",
+                            params![provider_owned, ts, req],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+
+        let err = manager
+            .init_schema_async()
+            .await
+            .expect_err("init must fail closed when the unique index cannot be created");
+        assert!(
+            err.to_string().contains("rate_limit_usage"),
+            "init error must name the broken index/merge, got: {err}"
+        );
+
+        let track_err = manager
+            .track_request(provider, 1, 200, 0.0, false)
+            .await
+            .expect_err("track must error against a table without its schema");
+        assert!(!track_err.to_string().is_empty());
+
+        // The duplicates were neither merged away nor multiplied: still the
+        // same two rows carrying the same total request_count.
+        let provider_owned = provider.to_string();
+        let (rows, requests): (i64, i64) = ConnectionManager::global()
+            .with_conn(&project_id, move |conn| {
+                let row = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(request_count), 0)
+                     FROM rate_limit_usage WHERE provider = ?1",
+                    params![provider_owned],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows, 2, "failed init must not merge or multiply rows");
+        assert_eq!(
+            requests, 3,
+            "failed init must preserve request_count totals"
+        );
+    }
+
+    /// #4148 review B3: a legacy aggregated row with NULL accumulators must
+    /// absorb the next increment instead of staying NULL forever.
+    #[tokio::test]
+    async fn rate_limit_track_accumulates_onto_null_legacy_accumulators() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "null-acc-provider";
+        let bucket = minute_bucket(Timestamp::now());
+
+        {
+            let provider_owned = provider.to_string();
+            ConnectionManager::global()
+                .with_conn(&project_id, move |conn| {
+                    conn.execute(
+                        "INSERT INTO rate_limit_usage
+                         (provider, timestamp, tokens_used, cost_usd, status_code, is_error, cache_hits, request_count)
+                         VALUES (?1, ?2, NULL, NULL, 200, 0, NULL, NULL)",
+                        params![provider_owned, bucket],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+
+        manager
+            .track_request(provider, 5, 200, 0.5, true)
+            .await
+            .unwrap();
+
+        let provider_owned = provider.to_string();
+        let (tokens, cost, cache, requests): (i64, f64, i64, i64) = ConnectionManager::global()
+            .with_conn(&project_id, move |conn| {
+                let row = conn.query_row(
+                    "SELECT COALESCE(SUM(COALESCE(tokens_used, 0)), 0),
+                            COALESCE(SUM(COALESCE(cost_usd, 0.0)), 0.0),
+                            COALESCE(SUM(COALESCE(cache_hits, 0)), 0),
+                            COALESCE(SUM(COALESCE(request_count, 0)), 0)
+                     FROM rate_limit_usage WHERE provider = ?1",
+                    params![provider_owned],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+        assert_eq!(tokens, 5, "NULL tokens_used must accumulate from 0");
+        assert!(
+            (cost - 0.5).abs() < 1e-9,
+            "NULL cost_usd must accumulate from 0, got {cost}"
+        );
+        assert_eq!(cache, 1, "NULL cache_hits must accumulate from 0");
+        assert_eq!(requests, 1, "NULL request_count must accumulate from 0");
+    }
+
+    /// #4148 review B4: one reservation plus its reserved post-flight persist
+    /// counts exactly once in memory and exactly once persisted, and a
+    /// concurrent second reservation cannot take the same last slot.
+    #[tokio::test]
+    async fn rate_limit_reserve_then_track_reserved_counts_exactly_once() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "reserve-provider";
+
+        assert!(
+            manager.reserve_rpm_limit(provider, 1).await.unwrap(),
+            "the first reservation must take the only slot"
+        );
+        assert!(
+            !manager.reserve_rpm_limit(provider, 1).await.unwrap(),
+            "a concurrent second reservation must be refused the same slot"
+        );
+
+        manager
+            .track_reserved_request(provider, 7, 201, 0.25, false)
+            .await
+            .unwrap();
+
+        let provider_owned = provider.to_string();
+        let (rows, requests, tokens, status): (i64, i64, i64, i64) = ConnectionManager::global()
+            .with_conn(&project_id, move |conn| {
+                let row = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(COALESCE(request_count, 0)), 0),
+                            COALESCE(SUM(COALESCE(tokens_used, 0)), 0),
+                            COALESCE(MAX(status_code), 0)
+                     FROM rate_limit_usage WHERE provider = ?1",
+                    params![provider_owned],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            rows, 1,
+            "one reserved request must persist one aggregated row"
+        );
+        assert_eq!(requests, 1, "persisted request_count must be exactly 1");
+        assert_eq!(tokens, 7);
+        assert_eq!(
+            status, 201,
+            "persisted status must be the real post-flight status"
+        );
+
+        assert_eq!(
+            sliding_count(&project_id, provider),
+            1,
+            "in-memory count must be exactly 1 after reserve + reserved persist"
+        );
+        assert!(
+            !manager.check_rpm_limit(provider, 1).await.unwrap(),
+            "1 counted request must exhaust a limit of 1"
+        );
+        assert!(
+            manager.check_rpm_limit(provider, 2).await.unwrap(),
+            "1 counted request must fit a limit of 2"
+        );
+    }
+
+    /// #4148 review B4: concurrent reservations serialize, so exactly one
+    /// of many simultaneous pre-flights takes the only slot.
+    #[tokio::test]
+    async fn rate_limit_concurrent_reservations_take_only_one_last_slot() {
+        let (manager, _project_id) = setup_manager().await;
+        let manager = std::sync::Arc::new(manager);
+        let provider = "concurrent-reserve-provider";
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let manager = manager.clone();
+            handles.push(tokio::spawn(async move {
+                manager.reserve_rpm_limit(provider, 1).await.unwrap()
+            }));
+        }
+        let mut successes = 0_usize;
+        for handle in handles {
+            if handle.await.unwrap() {
+                successes += 1;
+            }
+        }
+        assert_eq!(
+            successes, 1,
+            "exactly one concurrent reservation must take the only slot"
+        );
+    }
+
+    /// `reset` also drops the identifier from the in-memory sliding window.
+    #[tokio::test]
+    async fn rate_limit_reset_clears_the_sliding_window() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "reset-provider";
+
+        manager
+            .track_request(provider, 1, 200, 0.0, false)
+            .await
+            .unwrap();
+        assert_eq!(sliding_count(&project_id, provider), 1);
+
+        manager.reset(provider).await.unwrap();
+        assert_eq!(
+            sliding_count(&project_id, provider),
+            0,
+            "reset must clear the sliding-window queue"
+        );
     }
 }
