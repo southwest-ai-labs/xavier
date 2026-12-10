@@ -141,10 +141,15 @@ impl ProviderRouter {
 
     /// Checks if Ollama is reachable on the default local port.
     pub async fn is_ollama_reachable() -> bool {
-        let client = Client::builder()
+        // Fail closed: no client without the no-redirect egress policy.
+        let client = match Client::builder()
             .timeout(Duration::from_secs(1))
+            .redirect(crate::security::egress::redirect_policy())
             .build()
-            .unwrap_or_default();
+        {
+            Ok(client) => client,
+            Err(_) => return false,
+        };
 
         let url = std::env::var("_XAVIER_TEST_OLLAMA_REACHABLE_URL").unwrap_or_else(|_| {
             crate::agents::provider::config::DEFAULT_LOCAL_BASE_URL.replace("/v1", "")
@@ -556,6 +561,85 @@ mod tests {
         std::env::remove_var("_XAVIER_TEST_OLLAMA_REACHABLE_URL");
 
         assert_eq!(chain, vec![ProviderKind::OpenAI]);
+    }
+
+    /// Regression (egress): the Ollama reachability check must not follow a
+    /// 307 to a second host — following it would report a redirected
+    /// endpoint as a reachable local Ollama.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn test_is_ollama_reachable_does_not_follow_redirect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let _guard = TEST_LOCK.lock().unwrap();
+
+        // Second server: any hit means the redirect was followed.
+        let second_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second_addr = second_listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        {
+            let hits = Arc::clone(&hits);
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = second_listener.accept().await {
+                    let hits = Arc::clone(&hits);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let _ =
+                            tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf))
+                                .await;
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    });
+                }
+            });
+        }
+
+        // First server (the "Ollama" endpoint): 307 towards the second server.
+        let first_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first_addr = first_listener.local_addr().unwrap();
+        let location = format!("http://{}/", second_addr);
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = first_listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await;
+                let response = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    location
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let prev_url = std::env::var("_XAVIER_TEST_OLLAMA_REACHABLE_URL").ok();
+        std::env::set_var(
+            "_XAVIER_TEST_OLLAMA_REACHABLE_URL",
+            format!("http://{}", first_addr),
+        );
+
+        let reachable = ProviderRouter::is_ollama_reachable().await;
+
+        match prev_url {
+            Some(v) => std::env::set_var("_XAVIER_TEST_OLLAMA_REACHABLE_URL", v),
+            None => std::env::remove_var("_XAVIER_TEST_OLLAMA_REACHABLE_URL"),
+        }
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must never be hit"
+        );
+        assert!(
+            !reachable,
+            "a refused 307 must read as unreachable, never as reachable"
+        );
     }
 
     #[test]
