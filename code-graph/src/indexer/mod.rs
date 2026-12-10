@@ -285,6 +285,13 @@ impl Indexer {
             existing_hashes.retain(|k, _| project_paths.contains(k));
 
             let mut current_files = std::collections::HashSet::new();
+            // Hashes of mtime-touched-but-identical files only (#4279 round
+            // 2): hashes of files about to be reindexed are deliberately
+            // NOT persisted here. The batch transaction writes
+            // `parsed_hashes` on success, so a failed parse/persist leaves
+            // the OLD hash beside the OLD metadata and rows — persisting
+            // the new hash early would let the next walk hash-skip the file
+            // and strand stale symbols.
             let mut hash_upserts: HashMap<String, String> = HashMap::new();
 
             for file_path in all_files {
@@ -296,8 +303,8 @@ impl Indexer {
                         // O4 (G3): mtime is a hint; content hash decides.
                         let content = std::fs::read(&file_path).unwrap_or_default();
                         let hash = content_hash(&content);
-                        hash_upserts.insert(relative_path.clone(), hash);
                         if hash_unchanged(existing_hashes.get(&relative_path), &content) {
+                            hash_upserts.insert(relative_path.clone(), hash);
                             debug!(
                                 "File mtime touched, content identical (hash-skip): {}",
                                 relative_path
@@ -324,8 +331,10 @@ impl Indexer {
                 }
             }
 
-            // O4: persist content hashes decided above (changed files) so the
-            // next walk can hash-skip mtime-only touches.
+            // O4: persist hashes of mtime-touched-but-identical files so
+            // the next walk can hash-skip them. Hashes of files to be
+            // reindexed stay unpublished until the batch transaction lands
+            // (see the `hash_upserts` note above).
             self.db.batch_upsert_file_hashes(&hash_upserts)?;
 
             if files_to_index.is_empty() && files_to_delete.is_empty() {
@@ -335,13 +344,25 @@ impl Indexer {
                 return Ok(stats);
             }
 
-            self.db.batch_delete_file_data(&files_to_delete)?;
+            // No pre-delete here (#4279 round 2): `files_to_delete`
+            // (changed files about to be reindexed, plus removed-only
+            // files) is handed to `parse_and_persist` and deleted inside
+            // the `apply_parsed_batch` transaction — one mechanism with
+            // the git path, so a persist failure (e.g. an embedding-write
+            // failure, now fatal in-tx) cannot leave the scanner with a
+            // committed hole where the file used to be.
         }
 
         info!("Found {} files to index", files_to_index.len());
 
         let mut stats = self
-            .parse_and_persist(root, files_to_index, files_to_mtime, incremental)
+            .parse_and_persist(
+                root,
+                files_to_index,
+                files_to_mtime,
+                &files_to_delete,
+                incremental,
+            )
             .await?;
         stats.duration_ms = start.elapsed().as_millis() as u64;
 
@@ -709,20 +730,32 @@ impl Indexer {
         batch
     }
 
-    /// Shared parse → edges → persist pipeline used by full and path-list index.
+    /// Shared parse → edges → persist pipeline used by `index()`.
     ///
-    /// `apply_paths` calls [`Indexer::parse_files`] first and then this with
-    /// the parsed batch; `index()` keeps its own delete-before-parse order and
-    /// passes empty delete sets.
+    /// `apply_paths` calls [`Indexer::parse_files`] first and then
+    /// `persist_parsed` itself. `index()` hands its delete set (changed
+    /// files plus removed-only files) to this pipeline, which forwards it
+    /// to `persist_parsed`: the deletes land inside the
+    /// `apply_parsed_batch` transaction (#4279 round 2, one mechanism with
+    /// the git path). Files whose parse failed transiently are filtered
+    /// out of the delete set here, so their previous rows are kept for a
+    /// later retry exactly like the git path; permanent failures and
+    /// removed-only files are deleted in the transaction.
     async fn parse_and_persist(
         &self,
         root: &Path,
         files_to_index: Vec<PathBuf>,
         files_to_mtime: HashMap<String, i64>,
+        delete_paths: &[String],
         incremental: bool,
     ) -> Result<IndexStats> {
         let batch = self.parse_files(root, files_to_index, files_to_mtime).await;
-        self.persist_parsed(root, batch, &[], &[], incremental)
+        let effective_delete: Vec<String> = delete_paths
+            .iter()
+            .filter(|path| !batch.transient_failures.contains(path))
+            .cloned()
+            .collect();
+        self.persist_parsed(root, batch, &effective_delete, &[], incremental)
             .await
     }
 
@@ -1716,13 +1749,15 @@ mod tests {
         // apply_parsed_batch, the *_in_tx helpers and the atomicity tests
         // for 2927/17733 (+26 / +202, re-measured from the printed line);
         // the post-review gap fixes (embeddings in the batch tx, tighter
-        // rollback tests) take it to 2936/17915 (+9 / +182, re-measured).
+        // rollback tests) take it to 2936/17915 (+9 / +182, re-measured);
+        // round 2 (scanner deletes deferred into the batch tx, scanner
+        // regression test) takes it to 2958/18007 (+22 / +92, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2936, "symbol count mismatch");
-        assert_eq!(edges_count, 17915, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2958, "symbol count mismatch");
+        assert_eq!(edges_count, 18007, "edge count mismatch");
     }
 
     #[tokio::test]
