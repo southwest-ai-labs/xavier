@@ -155,6 +155,13 @@ pub struct WalkSkipStats {
     pub skipped_binary_content: u64,
     pub skipped_too_large: u64,
     pub skipped_errors: u64,
+    /// Paths the walker or stat failed on this walk (#4279 round 3). An
+    /// incomplete walk must not read as "everything not walked was
+    /// deleted": removal candidates at/under these paths are retained.
+    pub error_paths: Vec<PathBuf>,
+    /// True when at least one walk error carried no path, so no precise
+    /// retention scope exists and all removal candidates are retained.
+    pub has_pathless_error: bool,
 }
 
 impl WalkSkipStats {
@@ -324,11 +331,40 @@ impl Indexer {
                 }
             }
 
+            // Removal candidates are existing paths this walk did not
+            // produce. With walk errors that absence proves nothing
+            // (#4279 round 3): candidates at/under an errored path (or all
+            // candidates, for a pathless error) are retained untouched —
+            // not deleted, not reindexed — until a complete walk proves
+            // them gone. Changed-file replacements are in `current_files`
+            // and unaffected.
+            let error_rel_paths: Vec<String> = walk_skips
+                .error_paths
+                .iter()
+                .map(|path| relative_path(root, path))
+                .collect();
+            let mut retained_removals = 0usize;
             for path in existing_metadata.keys() {
                 if !current_files.contains(path) {
+                    if retained_despite_missing(
+                        path,
+                        &error_rel_paths,
+                        walk_skips.has_pathless_error,
+                    ) {
+                        retained_removals += 1;
+                        continue;
+                    }
                     info!("File removed: {}", path);
                     files_to_delete.push(path.clone());
                 }
+            }
+            if retained_removals > 0 {
+                warn!(
+                    "Walk reported {} error(s) ({} pathless); retained {} removal candidate(s) under errored paths this scan — they stay indexed until a complete walk proves them gone",
+                    walk_skips.skipped_errors,
+                    walk_skips.has_pathless_error,
+                    retained_removals
+                );
             }
 
             // O4: persist hashes of mtime-touched-but-identical files so
@@ -952,6 +988,10 @@ impl Indexer {
                 Err(error) => {
                     warn!("Error walking directory: {}", error);
                     skips.skipped_errors += 1;
+                    match walk_error_path(&error) {
+                        Some(path) => skips.error_paths.push(path),
+                        None => skips.has_pathless_error = true,
+                    }
                     continue;
                 }
             };
@@ -985,6 +1025,7 @@ impl Indexer {
                 Err(error) => {
                     warn!("Cannot stat {:?}: {}", path, error);
                     skips.skipped_errors += 1;
+                    skips.error_paths.push(path.to_path_buf());
                     continue;
                 }
                 _ => {}
@@ -1361,6 +1402,47 @@ fn relative_path(root: &Path, file_path: &Path) -> String {
         .unwrap_or(file_path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+/// True when a removal candidate (repo-relative path absent from this
+/// walk) must be retained because the walk did not prove it gone
+/// (#4279 round 3): a pathless walk error retains every candidate, and
+/// otherwise candidates at or under an errored path are retained. Kept
+/// rows stay untouched this scan; the next complete walk deletes them if
+/// they are truly gone.
+fn retained_despite_missing(
+    candidate: &str,
+    error_rel_paths: &[String],
+    has_pathless_error: bool,
+) -> bool {
+    if has_pathless_error {
+        return true;
+    }
+    error_rel_paths.iter().any(|error_path| {
+        // An error at the walk root relativizes to "" (or "."): nothing
+        // was proven, retain everything.
+        error_path.is_empty()
+            || error_path == "."
+            || candidate == error_path
+            || candidate
+                .strip_prefix(error_path.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// Best-effort path extraction from a walker error (`ignore::Error` has
+/// no path accessor): unwraps the path-carrying variants recursively.
+/// `None` means the error carries no path at all.
+fn walk_error_path(error: &ignore::Error) -> Option<PathBuf> {
+    match error {
+        ignore::Error::WithPath { path, .. } => Some(path.clone()),
+        ignore::Error::Loop { child, .. } => Some(child.clone()),
+        ignore::Error::WithLineNumber { err, .. } | ignore::Error::WithDepth { err, .. } => {
+            walk_error_path(err)
+        }
+        ignore::Error::Partial(errors) => errors.iter().find_map(walk_error_path),
+        _ => None,
+    }
 }
 
 fn get_file_info(root: &Path, file_path: &Path) -> (String, i64) {
@@ -1751,13 +1833,15 @@ mod tests {
         // the post-review gap fixes (embeddings in the batch tx, tighter
         // rollback tests) take it to 2936/17915 (+9 / +182, re-measured);
         // round 2 (scanner deletes deferred into the batch tx, scanner
-        // regression test) takes it to 2958/18007 (+22 / +92, re-measured).
+        // regression test) takes it to 2958/18007 (+22 / +92, re-measured);
+        // round 3 (incomplete-walk removal retention + walk test) takes
+        // it to 2970/18102 (+12 / +95, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2958, "symbol count mismatch");
-        assert_eq!(edges_count, 18007, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2970, "symbol count mismatch");
+        assert_eq!(edges_count, 18102, "edge count mismatch");
     }
 
     #[tokio::test]
@@ -1791,6 +1875,78 @@ mod tests {
             }),
             "Call edges should include strategy metadata"
         );
+    }
+
+    /// #4279 round 3: an incomplete walk (unreadable directory) must not
+    /// read as "everything under it was deleted". Rows under the errored
+    /// path are retained this scan; walked sibling changes still apply;
+    /// once permissions are restored and the file is really deleted, the
+    /// next complete walk removes the rows.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn incomplete_walk_retains_rows_under_unreadable_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("temp dir");
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).expect("create sub");
+        std::fs::write(sub.join("keep.rs"), "pub fn sub_fn() {}\n").expect("write keep");
+        let top = dir.path().join("top.rs");
+        std::fs::write(&top, "pub fn top_v1() {}\n").expect("write top");
+
+        let db = Arc::new(CodeGraphDB::in_memory().expect("in memory db"));
+        let indexer = Indexer::new(db.clone());
+        indexer.index(dir.path(), true).await.expect("first index");
+        assert_eq!(db.symbols_in_file("sub/keep.rs").unwrap().len(), 1);
+        assert!(db
+            .get_all_file_metadata()
+            .unwrap()
+            .contains_key("sub/keep.rs"));
+        let top_old_mtime = db.get_all_file_metadata().unwrap()["top.rs"];
+
+        // Make the subdir unreadable, then change only the sibling file
+        // (with a clearly newer mtime so the walk reindexes it).
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000 sub");
+        std::fs::write(&top, "pub fn top_v2() {}\n").expect("rewrite top");
+        let future = std::time::SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_secs(top_old_mtime as u64 + 10);
+        std::fs::File::options()
+            .write(true)
+            .open(&top)
+            .expect("open top")
+            .set_modified(future)
+            .expect("set top mtime");
+
+        let result = indexer.index(dir.path(), true).await;
+        // Restore permissions before any assert/drop so cleanup works even
+        // if an assertion below panics.
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755))
+            .expect("restore sub perms");
+        result.expect("incomplete walk must not fail the whole scan");
+
+        let kept = db.symbols_in_file("sub/keep.rs").unwrap();
+        assert_eq!(kept.len(), 1, "sub/keep.rs symbols must be retained");
+        assert_eq!(kept[0].name, "sub_fn");
+        assert!(db
+            .get_all_file_metadata()
+            .unwrap()
+            .contains_key("sub/keep.rs"));
+        let top_now = db.symbols_in_file("top.rs").unwrap();
+        assert_eq!(top_now.len(), 1);
+        assert_eq!(top_now[0].name, "top_v2", "sibling change must apply");
+
+        // Really delete the file: the next complete walk removes its rows.
+        std::fs::remove_file(sub.join("keep.rs")).expect("delete keep.rs");
+        indexer.index(dir.path(), true).await.expect("third index");
+        assert!(
+            db.symbols_in_file("sub/keep.rs").unwrap().is_empty(),
+            "sub/keep.rs rows must be gone after a complete walk"
+        );
+        assert!(!db
+            .get_all_file_metadata()
+            .unwrap()
+            .contains_key("sub/keep.rs"));
     }
 
     #[tokio::test]
