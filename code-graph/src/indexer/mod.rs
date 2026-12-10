@@ -833,15 +833,24 @@ impl Indexer {
         let stats = tokio::task::spawn_blocking(move || {
             // #4201 + #4279: incident edges and file rows are dropped only
             // now, with the replacement symbols already in memory, and the
-            // whole batch (delete + inserts + metadata/hash/rewrite
-            // upserts) lands in ONE transaction, so a failure or kill after
-            // the deletes cannot lose caller edges without replacement.
+            // whole batch (delete + inserts + embeddings + metadata/hash/
+            // rewrite upserts) lands in ONE transaction, so a failure or
+            // kill after the deletes cannot lose caller edges without
+            // replacement. Embeddings are part of that transaction
+            // (GPT-6.2 M1): an embedding failure now fails the persist and
+            // the caller holds its checkpoint/retries, instead of being
+            // swallowed after a commit that already published mtime/hash.
+            let embedding_refs: Vec<(&str, &[f32])> = symbol_embeddings
+                .iter()
+                .map(|(id, vec)| (id.as_str(), vec.as_slice()))
+                .collect();
             let removed = db.apply_parsed_batch(&crate::db::ApplyParsedBatch {
                 stale_stable_ids: &stale_stable_ids,
                 delete_paths: &delete_paths,
                 symbols: &symbols,
                 project_root: resolved_root.as_deref(),
                 edges: &edges,
+                embeddings: &embedding_refs,
                 mtimes: &mtimes,
                 hashes: &parsed_hashes,
                 rewrites: &rewire_rows,
@@ -851,15 +860,6 @@ impl Indexer {
                     "Removed {} incident edges targeting reindexed symbols",
                     removed
                 );
-            }
-            // Embeddings stay best-effort (pre-existing `let _` semantics)
-            // and run after the atomic commit.
-            if !symbol_embeddings.is_empty() {
-                let batch_refs: Vec<(&str, &[f32])> = symbol_embeddings
-                    .iter()
-                    .map(|(id, vec)| (id.as_str(), vec.as_slice()))
-                    .collect();
-                let _ = db.insert_symbol_embeddings_batch(&batch_refs);
             }
             db.checkpoint_wal()?;
             db.stats()
@@ -1714,13 +1714,15 @@ mod tests {
         // permanent-skip and rename tests for 2901/17531 (+17 / +304);
         // the #4279 atomic-persist change adds ApplyParsedBatch,
         // apply_parsed_batch, the *_in_tx helpers and the atomicity tests
-        // for 2927/17733 (+26 / +202, re-measured from the printed line).
+        // for 2927/17733 (+26 / +202, re-measured from the printed line);
+        // the post-review gap fixes (embeddings in the batch tx, tighter
+        // rollback tests) take it to 2936/17915 (+9 / +182, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2927, "symbol count mismatch");
-        assert_eq!(edges_count, 17733, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2936, "symbol count mismatch");
+        assert_eq!(edges_count, 17915, "edge count mismatch");
     }
 
     #[tokio::test]
