@@ -116,6 +116,48 @@ fn sliding_count(project_id: &str, provider: &str) -> usize {
     }
 }
 
+/// Merge legacy duplicate `(provider, timestamp)` usage rows into one row
+/// per group, inside a single transaction (#4148 review): sums
+/// `tokens_used`/`cost_usd`/`cache_hits`/`request_count` (legacy rows
+/// without the column count as 1), `is_error` is the max, and `status_code`
+/// keeps the latest row's status. Without this merge the unique index
+/// cannot be created on a production table that already has duplicates,
+/// `INSERT OR IGNORE` would always insert, and aggregation would silently
+/// stop working while the table keeps growing.
+fn merge_duplicate_usage_rows(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let merged = conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         CREATE TEMP TABLE rate_limit_usage_merged AS
+         SELECT u.provider AS provider,
+                u.timestamp AS timestamp,
+                COALESCE(SUM(COALESCE(u.tokens_used, 0)), 0) AS tokens_used,
+                COALESCE(SUM(COALESCE(u.cost_usd, 0.0)), 0.0) AS cost_usd,
+                (SELECT u2.status_code FROM rate_limit_usage u2
+                  WHERE u2.provider = u.provider AND u2.timestamp = u.timestamp
+                  ORDER BY u2.id DESC LIMIT 1) AS status_code,
+                COALESCE(MAX(COALESCE(u.is_error, 0)), 0) AS is_error,
+                COALESCE(SUM(COALESCE(u.cache_hits, 0)), 0) AS cache_hits,
+                COALESCE(SUM(COALESCE(u.request_count, 1)), 0) AS request_count
+         FROM rate_limit_usage u
+         GROUP BY u.provider, u.timestamp;
+         DELETE FROM rate_limit_usage;
+         INSERT INTO rate_limit_usage
+             (provider, timestamp, tokens_used, cost_usd, status_code, is_error, cache_hits, request_count)
+         SELECT provider, timestamp, tokens_used, cost_usd, status_code, is_error, cache_hits, request_count
+         FROM rate_limit_usage_merged;
+         DROP TABLE rate_limit_usage_merged;
+         COMMIT;",
+    );
+    match merged {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // Best effort: leave no half-applied merge transaction behind.
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(e)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuotaStatus {
     pub provider: String,
@@ -200,10 +242,9 @@ impl RateLimitManager {
         let db_identifier = identifier.clone();
         let persisted: i64 = ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
-                let _ = conn.execute(
-                    "ALTER TABLE rate_limit_usage ADD COLUMN request_count INTEGER DEFAULT 1",
-                    (),
-                );
+                // `request_count` is added by schema init only (never on the
+                // request hot path); a missing column fails here and the
+                // error propagates instead of becoming an implicit allow.
                 // A failed read must not become "0 requests used": that is the
                 // same fail-open the lease call site now refuses to make.
                 // Propagate the error and let the caller decide.
@@ -267,10 +308,6 @@ impl RateLimitManager {
             .with_conn(&self.project_id, {
                 let provider = provider.clone();
                 move |conn| {
-                    let _ = conn.execute(
-                        "ALTER TABLE rate_limit_usage ADD COLUMN request_count INTEGER DEFAULT 1",
-                        (),
-                    );
                     conn.execute(
                         "INSERT OR IGNORE INTO rate_limit_usage
                          (provider, timestamp, tokens_used, cost_usd, status_code, is_error, cache_hits, request_count)
@@ -390,10 +427,6 @@ impl RateLimitManager {
 
         let requests = ConnectionManager::global()
             .with_conn(&self.project_id, move |conn| {
-                let _ = conn.execute(
-                    "ALTER TABLE rate_limit_usage ADD COLUMN request_count INTEGER DEFAULT 1",
-                    (),
-                );
                 let mut stmt = conn.prepare(
                     "SELECT timestamp, tokens_used, status_code,
                             COALESCE(request_count, 1), COALESCE(cache_hits, 0)
@@ -713,18 +746,33 @@ impl RateLimitManager {
                 );
                 // One aggregated row per provider per minute (#4148): the
                 // unique index enforces it and the timestamp index supports
-                // the retention cutoff scan. A legacy table with duplicate
-                // (provider, timestamp) rows can refuse the unique index;
-                // log it (observable) instead of failing schema init — the
-                // INSERT OR IGNORE + UPDATE still aggregates by bucket.
-                if let Err(e) = conn.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_rate_limit_usage_provider_timestamp
-                     ON rate_limit_usage(provider, timestamp)",
-                    (),
-                ) {
-                    tracing::error!(
-                        "rate_limit_usage unique index (provider, timestamp) not created: {e}"
+                // the retention cutoff scan. A legacy production table can
+                // already hold duplicate (provider, timestamp) rows, which
+                // refuse the index; merge those duplicates inside one
+                // transaction (sums preserved) and retry, instead of
+                // logging the failure and letting INSERT OR IGNORE silently
+                // degrade to one row per request forever.
+                const UNIQUE_SQL: &str = "CREATE UNIQUE INDEX IF NOT EXISTS \
+                    idx_rate_limit_usage_provider_timestamp \
+                    ON rate_limit_usage(provider, timestamp)";
+                if let Err(e) = conn.execute(UNIQUE_SQL, ()) {
+                    tracing::warn!(
+                        "rate_limit_usage unique index refused ({e}); merging duplicate \
+                         (provider, timestamp) rows and retrying"
                     );
+                    match merge_duplicate_usage_rows(conn) {
+                        Ok(()) => {
+                            if let Err(retry_err) = conn.execute(UNIQUE_SQL, ()) {
+                                tracing::error!(
+                                    "rate_limit_usage unique index still not created after \
+                                     duplicate merge: {retry_err}"
+                                );
+                            }
+                        }
+                        Err(merge_err) => {
+                            tracing::error!("rate_limit_usage duplicate merge failed: {merge_err}");
+                        }
+                    }
                 }
                 if let Err(e) = conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_rate_limit_usage_timestamp
@@ -1002,6 +1050,98 @@ mod retention_aggregation_tests {
 
         // A zero window disables pruning entirely.
         assert_eq!(manager.prune_usage_older_than(0, now).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn rate_limit_init_merges_legacy_duplicates_and_creates_unique_index() {
+        let (manager, project_id) = setup_manager().await;
+        let provider = "dup-provider";
+        let ts = "2026-01-01 00:00:00";
+
+        // Simulate a legacy production table: duplicates exist and the
+        // unique index does not (it could never have been created yet).
+        {
+            let provider_owned = provider.to_string();
+            ConnectionManager::global()
+                .with_conn(&project_id, move |conn| {
+                    conn.execute(
+                        "DROP INDEX IF EXISTS idx_rate_limit_usage_provider_timestamp",
+                        (),
+                    )?;
+                    for (tokens, cost, status, is_error, cache, req) in [
+                        (10_i64, 0.1_f64, 200_i64, 0_i64, 1_i64, 1_i64),
+                        (20_i64, 0.2_f64, 429_i64, 1_i64, 2_i64, 2_i64),
+                    ] {
+                        conn.execute(
+                            "INSERT INTO rate_limit_usage
+                             (provider, timestamp, tokens_used, cost_usd, status_code, is_error, cache_hits, request_count)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                            params![provider_owned, ts, tokens, cost, status, is_error, cache, req],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+
+        manager.init_schema_async().await.unwrap();
+
+        let provider_owned = provider.to_string();
+        let (index_count, row_count, tokens, cost, status, is_error, cache, requests): (
+            i64,
+            i64,
+            i64,
+            f64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = ConnectionManager::global()
+            .with_conn(&project_id, move |conn| {
+                let indexes: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND \
+                     name = 'idx_rate_limit_usage_provider_timestamp'",
+                    (),
+                    |r| r.get(0),
+                )?;
+                let row = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(tokens_used), 0), COALESCE(SUM(cost_usd), 0.0), \
+                            MAX(status_code), MAX(is_error), COALESCE(SUM(cache_hits), 0), \
+                            COALESCE(SUM(request_count), 0) \
+                     FROM rate_limit_usage WHERE provider = ?1 AND timestamp = ?2",
+                    params![provider_owned, ts],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )?;
+                Ok((indexes, row.0, row.1, row.2, row.3, row.4, row.5, row.6))
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            index_count, 1,
+            "unique index must exist after merging legacy duplicates"
+        );
+        assert_eq!(row_count, 1, "duplicates must merge into a single row");
+        assert_eq!(tokens, 30);
+        assert!(
+            (cost - 0.3).abs() < 1e-9,
+            "cost_usd sums preserved, got {cost}"
+        );
+        assert_eq!(status, 429, "status_code keeps the latest row's status");
+        assert_eq!(is_error, 1);
+        assert_eq!(cache, 3);
+        assert_eq!(requests, 3, "request_count sums preserved");
     }
 
     #[test]
