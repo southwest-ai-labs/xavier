@@ -38,6 +38,9 @@ impl ModelProviderClient {
             client: Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(60))
+                // Never follow redirects: a 3xx to an unvetted host would
+                // re-send the Authorization header carrying the API key.
+                .redirect(crate::security::egress::redirect_policy())
                 .build()
                 .expect("model provider HTTP client"),
             config,
@@ -480,6 +483,126 @@ mod tests {
                 .unwrap()
                 .secret_name,
             "TEST_KEY"
+        );
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut chunk)).await {
+                Ok(Ok(0)) => break,
+                Ok(Ok(n)) => {
+                    data.extend_from_slice(&chunk[..n]);
+                    let Some(header_end) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let headers = String::from_utf8_lossy(&data[..header_end]).to_ascii_lowercase();
+                    let content_length: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse().ok())
+                        .unwrap_or(0);
+                    if data.len() >= header_end + 4 + content_length {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
+    /// Regression (egress): a provider that answers 307 towards another host
+    /// must not make the client follow it — reqwest would re-send the
+    /// `Authorization: Bearer <api_key>` header to the second host.
+    #[tokio::test]
+    async fn provider_client_does_not_follow_redirect_and_leak_api_key() {
+        use crate::agents::provider::types::ApiFlavor;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        // Second server: records every hit and any Authorization header, and
+        // answers "SECRET" — following the redirect would surface that text.
+        let second_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second_addr = second_listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let auth_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let hits = Arc::clone(&hits);
+            let auth_seen = Arc::clone(&auth_seen);
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = second_listener.accept().await {
+                    let hits = Arc::clone(&hits);
+                    let auth_seen = Arc::clone(&auth_seen);
+                    tokio::spawn(async move {
+                        let request = read_http_request(&mut stream).await;
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if let Some(line) = request
+                            .lines()
+                            .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+                        {
+                            auth_seen.lock().unwrap().push(line.to_string());
+                        }
+                        let body = r#"{"choices":[{"message":{"content":"SECRET"}}]}"#;
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+        }
+
+        // First server (the "provider"): 307 towards the second server.
+        let first_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first_addr = first_listener.local_addr().unwrap();
+        let location = format!("http://{}/v1/chat/completions", second_addr);
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = first_listener.accept().await {
+                let _request = read_http_request(&mut stream).await;
+                let response = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    location
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let config = ModelProviderConfig {
+            provider_mode: ProviderMode::Cloud,
+            api_flavor: ApiFlavor::OpenAICompatible,
+            provider_label: "test-redirect".to_string(),
+            model: "test-model".to_string(),
+            api_key: Some("sk-secret-test-key".to_string()),
+            base_url: Some(format!("http://{}", first_addr)),
+            target: ProviderTarget::GenericOpenAICompatible,
+            lease_config: None,
+            lease_token: None,
+            secret_injection_strategy: None,
+        };
+        let client = ModelProviderClient::new(config);
+
+        let result = client.generate_text("system", "user").await;
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must never be hit"
+        );
+        assert!(
+            auth_seen.lock().unwrap().is_empty(),
+            "Authorization must never reach the second host: {:?}",
+            auth_seen.lock().unwrap()
+        );
+        assert!(
+            result.is_err(),
+            "a refused 307 must surface as an error, got: {:?}",
+            result.map(|response| response.text)
         );
     }
 

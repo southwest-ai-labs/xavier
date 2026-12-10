@@ -11,8 +11,24 @@
 #     tests are grouped in tests/suite_NN.rs; scripts/xavier-test-target.sh resolves an
 #     old target name to its suite, and a change to a suite file runs that whole suite;
 #   - a warning for changed Rust modules with no #[test] at all (add real tests).
-# A change to Cargo.toml / Cargo.lock only runs `cargo check`. Docs, panel-ui,
-# workflows and other non-Rust files run nothing.
+# The root Cargo.toml / Cargo.lock only run `cargo check`, and so does a root .rs with no
+# lib module (benches/, scripts/eval/). A change under a workspace member outside the
+# root package (code-graph/, crates/<member>/, codegraph-types/, vendor/maloca-core/,
+# code-graph/parsers/*) also runs that member's tests. The member list and package names
+# come from `cargo metadata --no-deps`, the same resolver the build uses, so implicit
+# members (a path dependency outside [workspace] members) are included; any metadata
+# failure or malformed row is fatal (exit 2), never a partial list. The list is loaded
+# lazily, on the first path that needs it, so a docs-only or src-only push never runs
+# cargo metadata and never needs jq. Such a change also sets CHECK_ONLY, because bumping
+# a member can break the root package (a type change in crates/xavier-crypto). Docs,
+# panel-ui, workflows and other non-Rust files run nothing.
+#
+# Test seams (used by scripts/tests/affected-tests-batch-test.sh; leave unset normally).
+# They are honoured only with --dry-run and warn on stderr when set, so neither can make
+# a real gate skip the metadata that decides which crates get tested:
+#   AFFECTED_TESTS_CARGO  binary used for `cargo metadata` (default: cargo)
+#   AFFECTED_TESTS_JQ     binary used to parse it (default: jq)
+#   AFFECTED_TESTS_SCRIPT target of the batch-test harness, not this script
 #
 # Usage:
 #   scripts/affected-tests.sh                      # files staged in git (pre-commit)
@@ -48,6 +64,101 @@ fi
 # shellcheck source=xavier-test-target.sh
 source "$ROOT/scripts/xavier-test-target.sh"
 
+# Workspace members outside the root package, read from `cargo metadata --no-deps`:
+# the manifest-based list misses implicit members (codegraph-types is a path dependency
+# of code-graph, vendor/maloca-core of xavier) and would run no test for them.
+MEMBER_DIRS=()
+declare -A MEMBER_PKG=()
+MEMBERS_LOADED=0
+
+# Fills MEMBER_DIRS (repo-relative) and MEMBER_PKG (dir -> package name). Excludes the
+# root package: its dir is "", which would prefix-match every path. Any doubt is fatal.
+_load_workspace_members() {
+    local cargo_bin="cargo" jq_bin="jq"
+    local meta meta_err rows name manifest dir rel
+
+    # The harness seams are dry-run only: a bogus cargo/jq in a real gate must be ignored,
+    # never allowed to shrink the member list to nothing.
+    if [ "$DRY" -eq 1 ]; then
+        cargo_bin="${AFFECTED_TESTS_CARGO:-cargo}"
+        jq_bin="${AFFECTED_TESTS_JQ:-jq}"
+    fi
+
+    if ! command -v "$jq_bin" >/dev/null 2>&1; then
+        echo "❌ affected-tests: '$jq_bin' not found; cannot read workspace members from cargo metadata. Refusing to run a partial gate." >&2
+        return 1
+    fi
+
+    meta="$(mktemp -t affected-meta.XXXXXX)" || return 1
+    meta_err="$(mktemp -t affected-meta-err.XXXXXX)" || { rm -f "$meta"; return 1; }
+    if ! "$cargo_bin" metadata --no-deps --format-version 1 --offline >"$meta" 2>"$meta_err"; then
+        echo "❌ affected-tests: 'cargo metadata --no-deps' failed; cannot determine the workspace members. Refusing to run a partial gate (a missed member means its tests never run):" >&2
+        sed -n '1,5p' "$meta_err" >&2 2>/dev/null || true
+        rm -f "$meta" "$meta_err"
+        return 1
+    fi
+    if ! rows="$("$jq_bin" -r '.packages[] | "\(.name // "")\u001f\(.manifest_path // "")"' "$meta")"; then
+        echo "❌ affected-tests: cannot parse 'cargo metadata' output; refusing to run a partial gate." >&2
+        rm -f "$meta" "$meta_err"
+        return 1
+    fi
+    rm -f "$meta" "$meta_err"
+
+    if [ -z "$rows" ]; then
+        echo "❌ affected-tests: 'cargo metadata --no-deps' produced no package rows (empty output); refusing to run a partial gate." >&2
+        return 1
+    fi
+
+    # Unit separator, not a tab: tab is IFS whitespace, so `read` would collapse an
+    # empty name field and the missing-name guard below could never fire.
+    while IFS=$'\x1f' read -r name manifest; do
+        if [ -z "$name" ]; then
+            echo "❌ affected-tests: a workspace package (${manifest:-unknown manifest}) has no resolvable package name; refusing to skip its tests." >&2
+            return 1
+        fi
+        if [ -z "$manifest" ]; then
+            echo "❌ affected-tests: workspace package '$name' has no manifest_path; refusing to skip its tests." >&2
+            return 1
+        fi
+        dir="${manifest%/*}"
+        case "$dir" in
+            "$ROOT") continue ;;   # root package: covers the whole tree
+            "$ROOT"/*) rel="${dir#"$ROOT"/}" ;;
+            *)
+                echo "❌ affected-tests: workspace member '$name' is outside $ROOT ($manifest); refusing to guess its paths." >&2
+                return 1 ;;
+        esac
+        MEMBER_DIRS+=("$rel")
+        MEMBER_PKG["$rel"]="$name"
+    done <<< "$rows"
+
+    if [ "${#MEMBER_DIRS[@]}" -eq 0 ]; then
+        echo "❌ affected-tests: cargo metadata reported no workspace member outside the root package; refusing to run a partial gate." >&2
+        return 1
+    fi
+}
+
+# Prints the package name for a changed path under a member, or nothing when the path
+# is not inside a member. Longest prefix wins so code-graph/parsers/parser-rust maps to
+# parser-rust, not code-graph. Returns non-zero when the member has no package name.
+_member_pkg_for_path() {
+    local f="$1" dir best="" pkg
+    for dir in "${MEMBER_DIRS[@]}"; do
+        if [ "$f" = "$dir" ] || [ "${f#"$dir"/}" != "$f" ]; then
+            if [ "${#dir}" -gt "${#best}" ]; then
+                best="$dir"
+            fi
+        fi
+    done
+    [ -n "$best" ] || return 0
+    pkg="${MEMBER_PKG[$best]-}"
+    if [ -z "$pkg" ]; then
+        echo "❌ affected-tests: workspace member '$best' has no package name; refusing to skip its tests." >&2
+        return 1
+    fi
+    printf '%s\n' "$pkg"
+}
+
 MODE="staged"; BASE=""; DRY=0; CLIPPY=1; QUICK=0; NO_INTEGRATION=0; FILES=()
 [ "${WI_BATCH_VALIDATE:-0}" = "1" ] && QUICK=1
 
@@ -63,14 +174,25 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# A set seam changes which binaries decide the member list, so say it out loud (stderr:
+# docs-only runs must keep stdout empty) and never let it weaken a real gate.
+if [ -n "${AFFECTED_TESTS_CARGO:-}" ] || [ -n "${AFFECTED_TESTS_JQ:-}" ]; then
+    if [ "$DRY" -eq 1 ]; then
+        echo "⚠  affected-tests: test seam active (AFFECTED_TESTS_CARGO=${AFFECTED_TESTS_CARGO:-unset}, AFFECTED_TESTS_JQ=${AFFECTED_TESTS_JQ:-unset}); honoured for --dry-run only" >&2
+    else
+        echo "⚠  affected-tests: ignoring AFFECTED_TESTS_CARGO/AFFECTED_TESTS_JQ outside --dry-run; using cargo and jq" >&2
+    fi
+fi
+
 case "$MODE" in
     staged) mapfile -t FILES < <(git diff --cached --name-only --diff-filter=ACMR) ;;
     base)   mapfile -t FILES < <(git diff --name-only --diff-filter=ACMR "$BASE"...HEAD) ;;
 esac
 [ "${#FILES[@]}" -eq 0 ] && { echo "affected-tests: no changed files"; exit 0; }
 
-declare -A LIB_FILTERS=() TEST_TARGETS=(); RS_CHANGED=()
+declare -A LIB_FILTERS=() TEST_TARGETS=() AFFECTED_PKGS=(); RS_CHANGED=()
 CHECK_ONLY=0
+ROOT_MANIFEST_CHANGED=0
 
 add_targets_for_module() {
     local mod="$1"
@@ -82,7 +204,7 @@ add_targets_for_module() {
 
 for f in "${FILES[@]}"; do
     case "$f" in
-        Cargo.toml|Cargo.lock|*/Cargo.toml) CHECK_ONLY=1 ;;
+        Cargo.toml|Cargo.lock) CHECK_ONLY=1; ROOT_MANIFEST_CHANGED=1 ;;
         tests/*.rs)
             # A file inside a directory module (tests/<dir>/mod.rs) belongs to <dir>.
             sub="${f#tests/}"; top="${sub%%/*}"
@@ -103,9 +225,47 @@ for f in "${FILES[@]}"; do
             add_targets_for_module "$mod"
             RS_CHANGED+=("$f")
             ;;
-        *) : ;;   # docs, panel-ui, workflows, scripts: nothing to run
+        *)
+            # Rust code or the manifest of a workspace member outside the root package.
+            case "$f" in
+                *.rs|*/Cargo.toml)
+                    # Lazy: only a path that can belong to a member needs the metadata.
+                    if [ "$MEMBERS_LOADED" -eq 0 ]; then
+                        _load_workspace_members || exit 2
+                        MEMBERS_LOADED=1
+                    fi
+                    if ! pkg="$(_member_pkg_for_path "$f")"; then
+                        exit 2
+                    fi
+                    if [ -n "$pkg" ]; then
+                        AFFECTED_PKGS["$pkg"]=1
+                    else
+                        case "$f" in
+                            *.rs)
+                                # A .rs outside every member and outside src/tests maps to
+                                # no lib module: compile the root package instead of
+                                # exiting green having run nothing.
+                                CHECK_ONLY=1
+                                case "$f" in
+                                    benches/*|examples/*|build.rs) : ;;   # cargo --all-targets compiles these
+                                    *) echo "⚠  affected-tests: cannot map $f to a module or workspace member; running cargo check -p xavier only" >&2 ;;
+                                esac
+                                ;;
+                        esac
+                    fi
+                    ;;
+            esac
+            ;;   # docs, panel-ui, workflows, scripts: nothing to run
     esac
 done
+
+SORTED_PKGS=()
+if [ "${#AFFECTED_PKGS[@]}" -gt 0 ]; then
+    mapfile -t SORTED_PKGS < <(printf '%s\n' "${!AFFECTED_PKGS[@]}" | sort)
+    # A member bump can break the root package (e.g. a type change in crates/xavier-crypto
+    # that xavier uses), and that only surfaces when the root crate is compiled.
+    CHECK_ONLY=1
+fi
 
 # Concurrency & slot configuration
 is_gamemode_active() {
@@ -232,7 +392,7 @@ DEFER_MARK="${SWAL_DEFER_MARK:-/tmp/game-paused.since}"
 WT_DEFER="$(git rev-parse --git-dir 2>/dev/null)/swal-defer-ci"
 [ -s "$DEFER_MARK" ] || { [ -s "$WT_DEFER" ] && DEFER_MARK="$WT_DEFER"; }
 if [ "$DRY" -eq 0 ] && [ "${SWAL_FORCE_LOCAL:-0}" != 1 ] && [ -s "$DEFER_MARK" ] \
-    && { [ "${#RS_CHANGED[@]}" -gt 0 ] || [ "$CHECK_ONLY" -eq 1 ]; }; then
+    && { [ "${#RS_CHANGED[@]}" -gt 0 ] || [ "$CHECK_ONLY" -eq 1 ] || [ "${#SORTED_PKGS[@]}" -gt 0 ]; }; then
     echo "⏸  affected-tests: host in foreground-priority mode ($DEFER_MARK); cargo checks NOT run locally, deferred to CI (SWAL_FORCE_LOCAL=1 to run them)"
     exit 0
 fi
@@ -273,18 +433,40 @@ if [ "$CLIPPY" -eq 1 ] && [ "${#RS_CHANGED[@]}" -gt 0 ]; then
     fi
 fi
 
+# A root-manifest bump, a root .rs with no lib module, or a member bump all require
+# compiling the root package before the hook can go green; say which one it was.
+root_check_banner() {
+    if [ "${#SORTED_PKGS[@]}" -gt 0 ]; then
+        echo "affected-tests: member changed → also checking the root package"
+    elif [ "$ROOT_MANIFEST_CHANGED" -eq 1 ]; then
+        echo "affected-tests: root manifest changed → cargo check only"
+    else
+        echo "affected-tests: root source outside src/tests changed → cargo check only"
+    fi
+}
+
 # Quick mode handling
 if [ "$QUICK" -eq 1 ]; then
-    if [ "${#RS_CHANGED[@]}" -eq 0 ] && [ "$CHECK_ONLY" -eq 1 ]; then
-        echo "affected-tests: manifest changed → cargo check only"
+    if [ "$CHECK_ONLY" -eq 1 ] && [ "${#RS_CHANGED[@]}" -eq 0 ] && [ "${#SORTED_PKGS[@]}" -eq 0 ]; then
+        root_check_banner
         run_build check -p xavier --features ci-safe --all-targets || RC=1
+    fi
+    # A member-only change must still compile before the pre-commit hook goes green, and
+    # the root package it can break must be compiled too.
+    if [ "${#SORTED_PKGS[@]}" -gt 0 ]; then
+        root_check_banner
+        run_build check -p xavier --features ci-safe --all-targets || RC=1
+        echo "affected-tests: workspace member changed → cargo check ${SORTED_PKGS[*]}"
+        PKG_CHECK_ARGS=()
+        for pkg in "${SORTED_PKGS[@]}"; do PKG_CHECK_ARGS+=("-p" "$pkg"); done
+        run_build check "${PKG_CHECK_ARGS[@]}" --all-targets || RC=1
     fi
     exit "$RC"
 fi
 
 # 2. Tests for the touched modules.
 if [ "$CHECK_ONLY" -eq 1 ]; then
-    echo "affected-tests: manifest changed → cargo check only"
+    root_check_banner
     run_build check -p xavier --features ci-safe --all-targets || RC=1
 fi
 
@@ -437,6 +619,22 @@ if [ "$HAS_TESTS" -eq 1 ]; then
     fi
 fi
 
+# 2b. Tests for workspace members outside the root package: a change under a member
+# path runs that member's test suite (`cargo test -p <name>`), so a broken code-graph,
+# xavier-crypto or parser crate can no longer pass behind a green hook.
+# Build and run use ONE identical package set: running each package alone afterwards
+# resolves different feature unification and recompiles outside the build slot.
+if [ "${#SORTED_PKGS[@]}" -gt 0 ]; then
+    echo "affected-tests: workspace member changed → cargo test -p ${SORTED_PKGS[*]}"
+    PKG_ARGS=()
+    for pkg in "${SORTED_PKGS[@]}"; do PKG_ARGS+=("-p" "$pkg"); done
+    if run_build test --no-run "${PKG_ARGS[@]}"; then
+        run_test_unlocked cargo test --no-fail-fast "${PKG_ARGS[@]}" -- --test-threads=1 || RC=1
+    else
+        RC=1
+    fi
+fi
+
 # 3. Changed production modules with no tests at all: say so (add real tests).
 for f in "${RS_CHANGED[@]}"; do
     case "$f" in src/*.rs)
@@ -449,7 +647,4 @@ for f in "${RS_CHANGED[@]}"; do
     esac
 done
 
-if [ "${#LIB_FILTERS[@]}" -eq 0 ] && [ "${#TEST_TARGETS[@]}" -eq 0 ] && [ "$CHECK_ONLY" -eq 0 ]; then
-    echo "affected-tests: no Rust module or test target affected"
-fi
 exit "$RC"
