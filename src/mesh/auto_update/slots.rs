@@ -641,12 +641,20 @@ impl SlotManager {
                     self.config.binary_name,
                     jiff::Timestamp::now().as_nanosecond() as i64
                 ));
-                fs::copy(&self.config.backup_file, &tmp_bin).with_context(|| {
-                    format!(
+                if let Err(err) = fs::copy(&self.config.backup_file, &tmp_bin) {
+                    if let Err(unlink_err) = fs::remove_file(&tmp_bin) {
+                        if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                            warn!(
+                                "SlotManager: rollback temp copy failed ({err}) and cleanup of {:?} also failed: {unlink_err}",
+                                tmp_bin
+                            );
+                        }
+                    }
+                    return Err(err).context(format!(
                         "Failed to copy backup {:?} to rollback temp {:?}",
                         self.config.backup_file, tmp_bin
-                    )
-                })?;
+                    ));
+                }
                 if let Err(err) = fs::rename(&tmp_bin, &self.config.active_bin) {
                     let _ = fs::remove_file(&tmp_bin);
                     return Err(err).context("Failed to rename rollback temp over active binary");
