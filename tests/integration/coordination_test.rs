@@ -105,6 +105,6 @@ mod distributed_lock_tests {
 
         // After timeout, should be available
         // Implementation depends on timeout configuration
-        todo!("Test with actual timeout");
+        unimplemented!("pending integration harness");
     }
 }
