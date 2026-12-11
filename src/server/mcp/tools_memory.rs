@@ -347,7 +347,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "ids": { "type": "array", "items": { "type": "string" }, "description": "Preferred: memory IDs from mem_search candidates to page-in specifically" },
                     "limit": { "type": "number", "description": "Maximum memories to include (if using query)", "default": 5 },
                     "max_chars": { "type": "number", "description": "Maximum total characters in the aggregated context output", "default": 4000 },
-                    "max_chars_per_doc": { "type": "number", "description": "Maximum characters per individual memory document (default: min(800, max_chars)); response reports per-source truncation honesty" },
+                    "max_chars_per_doc": { "type": "number", "description": "Maximum characters per individual memory document (default: max_chars when a single document is returned, otherwise max(800, min(max_chars, max_chars / document_count))); response reports per-source truncation honesty" },
                     "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
                     "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "RESERVED — currently ignored; search always runs the hybrid pipeline.", "default": "hybrid" },
                     "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default when assembling context from a query (default false)", "default": false }
@@ -364,7 +364,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "ids": { "type": "array", "items": { "type": "string" }, "description": "Preferred: memory IDs from mem_search candidates to page-in specifically" },
                     "limit": { "type": "number", "description": "Maximum memories to include (if using query)", "default": 5 },
                     "max_chars": { "type": "number", "description": "Maximum total characters in the aggregated context output", "default": 4000 },
-                    "max_chars_per_doc": { "type": "number", "description": "Maximum characters per individual memory document (default: min(800, max_chars)); response reports per-source truncation honesty" },
+                    "max_chars_per_doc": { "type": "number", "description": "Maximum characters per individual memory document (default: max_chars when a single document is returned, otherwise max(800, min(max_chars, max_chars / document_count))); response reports per-source truncation honesty" },
                     "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
                     "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "RESERVED — currently ignored; search always runs the hybrid pipeline.", "default": "hybrid" }
                 }
@@ -478,10 +478,11 @@ async fn render_search_candidate(
     mut candidate: Value,
     content: &str,
     metadata: &Value,
+    query: &str,
     include_content: bool,
 ) -> Value {
-    let snippet = crate::memory::snippet::clip_chars(content, 100);
-    candidate["snippet"] = json!(render_memory_body(metadata, snippet, usize::MAX));
+    let snippet = crate::memory::snippet::extract_query_window(content, query, 240);
+    candidate["snippet"] = json!(render_memory_body(metadata, &snippet, usize::MAX));
     if include_content {
         candidate["content"] = json!(render_memory_body(metadata, content, usize::MAX));
     }
@@ -494,6 +495,63 @@ async fn render_search_candidate(
         candidate["metadata"] = provenance;
     }
     candidate
+}
+
+/// Normalised near-duplicate key for a document body: its first 120
+/// characters, lowercased, with digits removed and whitespace collapsed.
+/// Hourly sentinel reports (same template, new timestamp) share a key.
+fn near_duplicate_key(content: &str) -> String {
+    let mut key = String::new();
+    let mut last_was_space = true;
+    for c in content.chars().take(120) {
+        if c.is_numeric() {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !last_was_space {
+                key.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        key.extend(c.to_lowercase());
+        last_was_space = false;
+    }
+    if key.ends_with(' ') {
+        key.pop();
+    }
+    key
+}
+
+/// Collapse near-duplicate documents, keeping the highest-scored copy of
+/// each, so a top-k page is not flooded by one templated report repeated
+/// hourly. Documents whose normalised key is empty are never collapsed.
+/// Output order follows first appearance of each distinct key.
+fn dedupe_near_duplicate_docs(
+    docs: Vec<crate::memory::qmd_memory::MemoryDocument>,
+) -> Vec<crate::memory::qmd_memory::MemoryDocument> {
+    let mut out: Vec<crate::memory::qmd_memory::MemoryDocument> = Vec::with_capacity(docs.len());
+    let mut index_by_key: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for doc in docs {
+        let key = near_duplicate_key(&doc.content);
+        if key.is_empty() {
+            out.push(doc);
+            continue;
+        }
+        match index_by_key.get(&key) {
+            Some(&idx) => {
+                if doc.score > out[idx].score {
+                    out[idx] = doc;
+                }
+            }
+            None => {
+                index_by_key.insert(key, out.len());
+                out.push(doc);
+            }
+        }
+    }
+    out
 }
 
 const MCP_SEARCH_QUERY_MAX_BYTES: usize = 8 * 1024;
@@ -531,6 +589,25 @@ fn require_str_arg<'a>(arguments: &'a Value, arg: &str) -> anyhow::Result<&'a st
 
 /// Smallest `max_chars` for memory_context; keeps the header line whole.
 const CONTEXT_MIN_MAX_CHARS: usize = 32;
+
+/// Resolve the per-document character budget for `memory_context`.
+///
+/// An explicit `max_chars_per_doc` always wins. Otherwise the budget is
+/// derived once the result set is known: a single document may use the whole
+/// `max_chars` budget (so a lone ~1300-char doc under `max_chars: 4000` is
+/// not cut to 800), while several documents share it with an 800-char floor,
+/// capped at `max_chars`.
+fn resolve_max_chars_per_doc(
+    explicit_max_chars_per_doc: Option<usize>,
+    max_chars: usize,
+    result_count: usize,
+) -> usize {
+    match explicit_max_chars_per_doc {
+        Some(value) => value,
+        None if result_count <= 1 => max_chars,
+        None => (max_chars / result_count).max(800).min(max_chars),
+    }
+}
 
 /// Validates the `query` / `ids` selectors of memory_context.
 fn context_selectors(arguments: &Value) -> anyhow::Result<(Option<&str>, Option<&Vec<Value>>)> {
@@ -743,7 +820,13 @@ async fn handle_mem_search_inner(
         || filters.include_activity.is_some();
     let filter_ref = if has_filters { Some(&filters) } else { None };
 
-    let fetch_limit = page.saturating_mul(limit).saturating_add(1);
+    // Over-fetch 3x the page window: clearance filtering and near-duplicate
+    // dedupe run after the search, so fetching only the page would under-fill
+    // it with templated duplicates instead of diverse results.
+    let fetch_limit = page
+        .saturating_mul(limit)
+        .saturating_mul(3)
+        .saturating_add(1);
 
     if let Some(repos_arg) = arguments.get("repos").and_then(|v| v.as_array()) {
         let mut repos = Vec::new();
@@ -845,6 +928,7 @@ async fn handle_mem_search_inner(
                             candidate,
                             &record.content,
                             &record.metadata,
+                            query,
                             include_content,
                         )
                         .await,
@@ -900,6 +984,9 @@ async fn handle_mem_search_inner(
         crate::security::clearance::split_by_clearance(caller_clearance(), results, |d| {
             crate::security::clearance::level_from_metadata(&d.metadata)
         });
+    // Collapse templated near-duplicates (e.g. hourly sentinel reports)
+    // before pagination so the page keeps diverse documents.
+    let results = dedupe_near_duplicate_docs(results);
 
     let offset = page.saturating_sub(1).saturating_mul(limit);
     let total_matched = results.len();
@@ -938,6 +1025,7 @@ async fn handle_mem_search_inner(
                 candidate,
                 &doc.content,
                 &doc.metadata,
+                query,
                 include_content,
             )
             .await,
@@ -992,6 +1080,7 @@ async fn handle_mem_search_inner(
                         |d| crate::security::clearance::level_from_metadata(&d.metadata),
                     );
                     linked_hidden_by_clearance += hidden;
+                    let docs = dedupe_near_duplicate_docs(docs);
                     for doc in docs.into_iter().skip(offset).take(limit) {
                         let candidate = json!({
                             "id": doc.id.clone().unwrap_or_default(),
@@ -1006,6 +1095,7 @@ async fn handle_mem_search_inner(
                                 candidate,
                                 &doc.content,
                                 &doc.metadata,
+                                query,
                                 include_content,
                             )
                             .await,
@@ -1921,11 +2011,10 @@ pub async fn handle_memory_context(
                     CONTEXT_MIN_MAX_CHARS as u64,
                     CONTEXT_ABSOLUTE_MAX_CHARS as u64,
                 ) as usize;
-            let max_chars_per_doc = arguments
+            let explicit_max_chars_per_doc = arguments
                 .get("max_chars_per_doc")
                 .and_then(|v| v.as_u64())
-                .map(|v| v as usize)
-                .unwrap_or_else(|| std::cmp::min(800, max_chars));
+                .map(|v| v as usize);
             let depth = arguments
                 .get("depth")
                 .and_then(|v| v.as_u64())
@@ -1987,6 +2076,11 @@ pub async fn handle_memory_context(
                 crate::security::clearance::split_by_clearance(caller_clearance(), results, |d| {
                     crate::security::clearance::level_from_metadata(&d.metadata)
                 });
+
+            // The default per-document budget depends on how many documents
+            // were actually found, so it is resolved only now.
+            let max_chars_per_doc =
+                resolve_max_chars_per_doc(explicit_max_chars_per_doc, max_chars, results.len());
 
             if results.is_empty() {
                 let payload = MCPContextResult {
@@ -3161,6 +3255,128 @@ mod tests {
                     assert_eq!(content, full, "{tool} max_chars={max_chars}: {payload}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dedupe_collapses_hourly_sentinel_reports_keeps_distinct() {
+        type Doc = crate::memory::qmd_memory::MemoryDocument;
+        let make = |path: &str, hour: u32, score: f32, tail: &str| Doc {
+            id: Some(path.to_string()),
+            path: path.to_string(),
+            content: format!(
+                "Sentinel hourly report {hour:02}:00 status OK all systems nominal \
+                 cpu memory disk network checks passed {} {tail}",
+                "filler detail ".repeat(12)
+            ),
+            metadata: json!({}),
+            score,
+            ..Default::default()
+        };
+
+        // Five near-identical hourly reports (only the hour and a tail past
+        // the first 120 chars differ) plus one unrelated document. The best
+        // sentinel score is deliberately not the first one seen.
+        let docs = dedupe_near_duplicate_docs(vec![
+            make("sentinel/01", 1, 0.90, "attempt alpha"),
+            make("sentinel/02", 2, 0.95, "attempt beta"),
+            Doc {
+                id: Some("distinct/01".to_string()),
+                path: "distinct/01".to_string(),
+                content: "Quarterly invoice archive with payment references and due dates."
+                    .to_string(),
+                metadata: json!({}),
+                score: 0.50,
+                ..Default::default()
+            },
+            make("sentinel/03", 3, 0.80, "attempt gamma"),
+            make("sentinel/04", 4, 0.70, "attempt delta"),
+            make("sentinel/05", 5, 0.60, "attempt epsilon"),
+        ]);
+
+        assert_eq!(
+            docs.len(),
+            2,
+            "paths: {:?}",
+            docs.iter().map(|d| &d.path).collect::<Vec<_>>()
+        );
+        assert_eq!(docs[0].path, "sentinel/02", "highest score wins the group");
+        assert_eq!(docs[0].score, 0.95);
+        assert_eq!(docs[1].path, "distinct/01", "distinct doc is preserved");
+    }
+
+    #[test]
+    fn max_chars_per_doc_default_depends_on_result_count() {
+        assert_eq!(resolve_max_chars_per_doc(None, 4000, 0), 4000);
+        assert_eq!(resolve_max_chars_per_doc(None, 4000, 1), 4000);
+        assert_eq!(resolve_max_chars_per_doc(None, 4000, 2), 2000);
+        assert_eq!(resolve_max_chars_per_doc(None, 4000, 10), 800);
+        assert_eq!(resolve_max_chars_per_doc(None, 500, 3), 500);
+        assert_eq!(resolve_max_chars_per_doc(Some(123), 4000, 1), 123);
+        assert_eq!(resolve_max_chars_per_doc(Some(800), 4000, 5), 800);
+    }
+
+    #[tokio::test]
+    async fn mem_context_single_doc_not_truncated_to_800() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let (state, workspace) = crate::server::mcp::tests::test_state().await;
+        let content = format!(
+            "{}finalquartztail",
+            "lorem ipsum dolor sit amet ".repeat(46)
+        );
+        let content_chars = content.chars().count();
+        assert!(
+            (1200..1400).contains(&content_chars),
+            "fixture should be ~1300 chars, got {content_chars}"
+        );
+        let id = workspace
+            .workspace
+            .ingest_typed(
+                "ctx/single_long".to_string(),
+                content,
+                json!({}),
+                None,
+                None,
+                false,
+            )
+            .await
+            .expect("ingest");
+
+        for tool in ["memory_context", "mem_context"] {
+            let out = with_mcp_caller(
+                McpCaller {
+                    space: None,
+                    clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+                },
+                handle_memory_tool(
+                    state.clone(),
+                    workspace.clone(),
+                    tool,
+                    json!({ "ids": [id.clone()], "max_chars": 4000 }),
+                ),
+            )
+            .await
+            .unwrap();
+            let payload = &out["structuredContent"];
+            let text = payload["content"].as_str().unwrap();
+            assert!(
+                text.contains("finalquartztail"),
+                "{tool}: tail past char 800 must survive (no 800 cap for a single doc): {payload}"
+            );
+            assert_eq!(payload["truncated"], json!(false), "{tool}: {payload}");
+            let sources = payload["sources"].as_array().unwrap();
+            assert_eq!(sources.len(), 1, "{tool}: {payload}");
+            assert_eq!(
+                sources[0]["metadata"]["truncated"],
+                json!(false),
+                "{tool}: {payload}"
+            );
+            assert_eq!(
+                sources[0]["metadata"]["total_chars"],
+                json!(content_chars),
+                "{tool}: {payload}"
+            );
         }
     }
 
