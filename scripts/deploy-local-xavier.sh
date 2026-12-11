@@ -23,8 +23,13 @@ BIN_SRC="$TARGET_DIR/release/xavier"
 # Build-speed Phase 0: the persistent target is shared by every
 # checkout/worktree, so concurrent deploys and stale binaries from another
 # tree are real risks. LOCK_FILE serialises whole build+copy runs below;
-# STAMP_FILE records which git HEAD the cached binary was built from (this
-# repo has no build.rs embedding a sha, so the stamp file is the check).
+# STAMP_FILE binds the installed binary to its source HEAD: two tokens,
+# "<HEAD_SHA> <sha256hex of installed BIN_DST>" (this repo has no build.rs
+# embedding a sha, so the stamp file is the check). It is written ONLY
+# after stop+cp+mv all succeed (step 4, via tmp+rename) and removed on
+# rollback or any install-chain failure, so a matching stamp proves the
+# installed bytes were built from that HEAD — never merely that a build
+# once succeeded, and never for bytes swapped in by anything else.
 LOCK_FILE="$TARGET_DIR/.deploy.lock"
 STAMP_FILE="$TARGET_DIR/.build-sha"
 # The systemd unit ExecStart points at ~/.local/bin/xavier (NOT xavier-real; that
@@ -60,6 +65,7 @@ mkdir -p "$TARGET_DIR" "$BUILD_DIR"
 command -v cargo >/dev/null || fail "cargo not in PATH"
 command -v systemctl >/dev/null || fail "systemctl not in PATH"
 command -v flock >/dev/null || fail "flock not in PATH"
+command -v sha256sum >/dev/null || fail "sha256sum not in PATH (required for the install stamp)"
 
 # 1. Backups (binary + drop-in) before touching anything live
 [ -e "$BIN_DST" ] && cp "$BIN_DST" "$BIN_DST.bak-$STAMP" && log "binary backup: $BIN_DST.bak-$STAMP"
@@ -70,6 +76,10 @@ else
 fi
 
 rollback() {
+    # The restored previous binary must never match a candidate stamp:
+    # invalidate it so stamp == candidate can only hold for a binary that
+    # is actually installed from that HEAD (#4264 H2a).
+    rm -f "$STAMP_FILE"
     log "ROLLBACK: restoring backups and restarting previous binary"
     # mv (rename) instead of cp: overwriting a binary that another process still
     # holds open fails with ETXTBSY (the Antigravity IDE's `xavier mcp` does hold it).
@@ -160,26 +170,33 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     exec 7>&-
     log "build slot 0 released: $BUILD_LOCK_DIR/cargo.lock"
     log "build ok"
-    # Wrong-tree guard: refuse to deploy if HEAD moved mid-build, then stamp
-    # the cached binary with the HEAD it was built from.
+    # Wrong-tree guard: refuse to deploy if HEAD moved mid-build. The
+    # build stamp is NOT written here: it is written after the install
+    # rename in step 4, so a build that then fails (lock timeout, install
+    # error) can never leave a stamp claiming this HEAD is installed.
     CUR_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
     [ "$CUR_SHA" = "$HEAD_SHA" ] || fail "HEAD moved during build ($HEAD_SHA -> $CUR_SHA); refusing to deploy a mixed binary"
-    echo "$CUR_SHA" > "$STAMP_FILE"
-    log "build stamp ok: $CUR_SHA -> $STAMP_FILE"
+    log "build ok at HEAD $HEAD_SHA (stamp written post-install, step 4)"
 else
     log "build skipped by flag"
 fi
 [ -x "$BIN_SRC" ] || fail "built binary missing: $BIN_SRC"
-# Verify the cached binary matches this tree's HEAD before installing it:
-# with --skip-build (or a no-op cargo build) the binary may predate this
-# tree, so the stamp written by the last real build must equal our HEAD.
-if [ -e "$STAMP_FILE" ]; then
-    STAMP_SHA="$(cat "$STAMP_FILE")"
+# Verify the cached binary before installing it. A full build in this
+# run is already proven by the build + wrong-tree guard above, so a stale
+# pre-existing stamp must not veto it (the stamp is rewritten post-install
+# in step 4). With --skip-build the cached binary may be anything, so
+# fail closed: the stamp must exist, name this HEAD, and its sha256 must
+# equal the cached binary's bytes (cache == last-installed bytes).
+if [ "$SKIP_BUILD" -eq 1 ]; then
     NOW_SHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+    [ -e "$STAMP_FILE" ] || fail "no build stamp $STAMP_FILE — cannot prove the cached binary matches HEAD $NOW_SHA; rebuild without --skip-build"
+    STAMP_SHA=""; STAMP_HASH=""
+    read -r STAMP_SHA STAMP_HASH _stamp_rest < "$STAMP_FILE" || true
     [ "$STAMP_SHA" = "$NOW_SHA" ] || fail "stale cache: binary stamped $STAMP_SHA but $REPO is at $NOW_SHA — rebuild without --skip-build"
-    log "stamp verified: binary matches HEAD $NOW_SHA"
-else
-    log "WARN: no build stamp $STAMP_FILE — cannot prove the binary matches HEAD; deploying anyway"
+    [ -n "$STAMP_HASH" ] || fail "build stamp has no binary sha256 — rebuild without --skip-build"
+    CACHE_HASH="$(sha256sum "$BIN_SRC" | awk '{print $1}')"
+    [ "$CACHE_HASH" = "$STAMP_HASH" ] || fail "cached binary sha256 $CACHE_HASH does not match stamp hash $STAMP_HASH — rebuild without --skip-build"
+    log "stamp verified: cached binary matches stamp for HEAD $NOW_SHA"
 fi
 
 # 4. Install + restart. Stop FIRST, then install via atomic rename:
@@ -190,10 +207,37 @@ fi
 mkdir -p "$GUARDIAN_STATE"
 exec 8>"$GUARDIAN_LOCK" || fail "cannot open guardian lock: $GUARDIAN_LOCK"
 flock -w 120 8 || fail "guardian lock busy for 120s (another deploy or a watchdog restore) — nothing installed"
-systemctl --user stop xavier.service && log "service stopped for install"
+# Every install step is fail-closed with an explicit || fail (#4264
+# H2a-1): bare `a && log` chains exempt non-final commands from errexit,
+# which let a failed stop/cp/mv fall through to stamp + service start.
+systemctl --user stop xavier.service || { rm -f "$STAMP_FILE"; systemctl --user start xavier.service && log "service start attempted after failed stop" || log "WARN: service start after failed stop did not succeed"; fail "could not stop service for install — nothing installed, stamp invalidated"; }
+log "service stopped for install"
 sleep 2
-cp "$BIN_SRC" "$BIN_DST.new" && mv -f "$BIN_DST.new" "$BIN_DST" && log "installed $BIN_DST (atomic)"
-systemctl --user start xavier.service && log "service started"
+cp "$BIN_SRC" "$BIN_DST.new" || { rm -f "$STAMP_FILE"; systemctl --user start xavier.service && log "service restart attempted after failed install (old binary still installed)" || log "WARN: service restart after failed install did not succeed"; fail "install copy failed — nothing installed, stamp invalidated"; }
+mv -f "$BIN_DST.new" "$BIN_DST" || { rm -f "$STAMP_FILE"; systemctl --user start xavier.service && log "service restart attempted after failed install (old binary still installed)" || log "WARN: service restart after failed install did not succeed"; fail "install rename failed — nothing installed, stamp invalidated"; }
+log "installed $BIN_DST (atomic)"
+# Stamp only now that stop+cp+mv have all succeeded (#4264 H2a-2): the
+# stamp binds HEAD_SHA to the sha256 of the bytes just installed at
+# BIN_DST, written via tmp+rename. Hash or stamp-write failure rolls
+# back (previous binary restored, stamp removed, service restarted by
+# rollback) instead of dying mid-script with the service stopped or
+# leaving split authority between the deploy health gate and daemon
+# identity (#4264 M-1).
+BIN_HASH=""
+BIN_HASH="$(sha256sum "$BIN_DST" | awk '{print $1}')" || BIN_HASH=""
+if [ -z "$BIN_HASH" ]; then
+    rollback
+    fail "could not hash installed binary — rolled back"
+fi
+if printf '%s %s\n' "$HEAD_SHA" "$BIN_HASH" > "$STAMP_FILE.tmp.$$" && mv -f "$STAMP_FILE.tmp.$$" "$STAMP_FILE"; then
+    log "install stamp ok: $HEAD_SHA sha256=$BIN_HASH -> $STAMP_FILE"
+else
+    rm -f "$STAMP_FILE.tmp.$$"
+    rollback
+    fail "could not write install stamp — rolled back"
+fi
+systemctl --user start xavier.service || { rollback; fail "service start failed after install — rolled back, stamp invalidated"; }
+log "service started"
 
 # 5. Health gate: 200, up to 300s of retries (fresh start warms a 1GB+ codegraph).
 # Rollback on failure.

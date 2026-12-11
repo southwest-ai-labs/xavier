@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Hermetic test for the node-wide cargo semaphore in scripts/deploy-local-xavier.sh
-# (issue #4275). Stub cargo/systemctl/curl/notify-send/sleep live in a tempdir bin
+# (issue #4275) AND the post-install build-stamp semantics (issue #4264 H2a).
+# Stub cargo/systemctl/curl/notify-send/sleep live in a tempdir bin
 # dir prepended to PATH only for the deploy subprocess; HOME, the repo, the build
 # cache and SWAL_BUILD_LOCK_DIR are all tempdirs. No real service is touched, no
 # real ~/.local/bin is read or written, and the shared /tmp/orch-1008 lock dir is
@@ -10,7 +11,10 @@
 # The suite counts FAILs and never aborts on the first one (same style as
 # local-watchdog-test.sh), so a mutated deploy script reports every guarantee
 # it breaks: waiting on a held slot 0, logging the wait, releasing the slot
-# before install, and the CARGO_BUILD_JOBS default/preset rules.
+# before install, the CARGO_BUILD_JOBS default/preset rules, and the stamp
+# contract (written only after stop+cp+mv succeed, binding HEAD to the
+# sha256 of the installed bytes, removed on rollback/install failure;
+# --skip-build fails closed unless the cache matches the stamp).
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,12 +28,16 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 
 # Stub cargo: record jobs/target and produce the binary the deploy installs.
+# FAKE_CARGO_NOBIN=1 simulates a build that "succeeds" without producing a
+# binary, failing the deploy after the build step (#4264 stamp scenario).
 cat > "$T/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 printf 'args=%s CARGO_BUILD_JOBS=%s CARGO_TARGET_DIR=%s\n' "$*" "${CARGO_BUILD_JOBS:-<unset>}" "${CARGO_TARGET_DIR:-<unset>}" >> "${FAKE_CARGO_LOG:?}"
-mkdir -p "${CARGO_TARGET_DIR:?}/release"
-printf '#!/usr/bin/env bash\necho xavier-stub\n' > "${CARGO_TARGET_DIR}/release/xavier"
-chmod +x "${CARGO_TARGET_DIR}/release/xavier"
+if [ "${FAKE_CARGO_NOBIN:-0}" != "1" ]; then
+    mkdir -p "${CARGO_TARGET_DIR:?}/release"
+    printf '#!/usr/bin/env bash\necho xavier-stub\n' > "${CARGO_TARGET_DIR}/release/xavier"
+    chmod +x "${CARGO_TARGET_DIR}/release/xavier"
+fi
 exit "${FAKE_CARGO_RC:-0}"
 EOF
 # Stub systemctl: log the call, and probe whether build slot 0 is free at that
@@ -49,7 +57,8 @@ if [ -n "${BUILD_SLOT_FILE:-}" ]; then
 fi
 exit 0
 EOF
-# Stub curl: answer the -w format the deploy asks for (200 / elapsed), empty otherwise.
+# Stub curl: answer the -w format the deploy asks for (FAKE_HEALTH / elapsed),
+# empty otherwise. FAKE_HEALTH drives the health-gate scenarios (#4264).
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FAKE_HTTP_LOG:?}"
@@ -59,22 +68,41 @@ for a in "$@"; do
     prev="$a"
 done
 case "$w" in
-    *http_code*) printf '200' ;;
+    *http_code*) printf '%s' "${FAKE_HEALTH:-200}" ;;
     *time_total*) printf '0.001' ;;
 esac
 exit 0
 EOF
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "${FAKE_SYSTEMCTL_LOG:?}.notify"\nexit 0\n' > "$T/bin/notify-send"
+# Stub cp: delegate to the real cp, except STUB_CP_FAIL=1 makes the install
+# copy (target ...new) fail deterministically (#4264 H2a-1 scenario).
+REAL_CP="$(command -v cp)"
+cat > "$T/bin/cp" <<EOF
+#!/usr/bin/env bash
+if [ "\${STUB_CP_FAIL:-0}" = "1" ]; then
+    case "\$*" in *".new"*) exit 1 ;; esac
+fi
+exec "$REAL_CP" "\$@"
+EOF
 # Stub sleep: the deploy's install "sleep 2" must not slow the hermetic run.
 # The harness itself always calls "$REAL_SLEEP", never this stub.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/sleep"
-chmod +x "$T/bin/cargo" "$T/bin/systemctl" "$T/bin/curl" "$T/bin/notify-send" "$T/bin/sleep"
+# Stub sha256sum: delegate to the real one, except STUB_SHA256_FAIL=1 makes
+# the post-install hash pipeline fail (#4264 M-1 scenario 12).
+REAL_SHA256SUM="$(command -v sha256sum)"
+cat > "$T/bin/sha256sum" <<EOF
+#!/usr/bin/env bash
+if [ "\${STUB_SHA256_FAIL:-0}" = "1" ]; then exit 1; fi
+exec "$REAL_SHA256SUM" "\$@"
+EOF
+chmod +x "$T/bin/cargo" "$T/bin/systemctl" "$T/bin/curl" "$T/bin/notify-send" "$T/bin/sleep" "$T/bin/cp" "$T/bin/sha256sum"
 
 FAILS=0; PASSED=0
 fail() { printf 'FAIL %s\n' "$1" >&2; FAILS=$((FAILS + 1)); }
 ok() { PASSED=$((PASSED + 1)); }
 assert() { if [ "$1" = "$2" ]; then ok; else fail "$3 (expected $2, got $1)"; fi; }
 assert_file() { if [ -f "$2" ]; then ok; else fail "$1: missing $2"; fi; }
+assert_nofile() { if [ ! -e "$2" ]; then ok; else fail "$1: unexpected file $2"; fi; }
 assert_grep() { if grep -q -- "$2" "$3" 2>/dev/null; then ok; else fail "$1: '$2' not in $3"; fi; }
 assert_ngrep() { if grep -q -- "$2" "$3" 2>/dev/null; then fail "$1: '$2' present in $3"; else ok; fi; }
 assert_before() { # <name> <file> <patternA> <patternB>: first A line precedes first B line
@@ -95,8 +123,18 @@ setup_scenario() { # <name>: fresh fake HOME/repo/target/lockdir and stub logs
     mkdir -p "$S_HOME/.local/bin" "$S_REPO" "$S_TARGET" "$S_LOCK"
     printf '#!/usr/bin/env bash\necho xavier-old\n' > "$S_HOME/.local/bin/xavier"
     chmod +x "$S_HOME/.local/bin/xavier"
+    # Real git repo with one commit so HEAD/stamp assertions are meaningful
+    # (#4264 scenarios); semaphore scenarios run unchanged against it.
+    git -C "$S_REPO" init -q
+    git -C "$S_REPO" config user.email semaphore-test@example.invalid
+    git -C "$S_REPO" config user.name "Semaphore Test"
+    printf 'fixture\n' > "$S_REPO/fixture.txt"
+    git -C "$S_REPO" add fixture.txt
+    git -C "$S_REPO" commit -q -m "test: fixture"
+    S_HEAD_SHA="$(git -C "$S_REPO" rev-parse HEAD)"
     FAKE_CARGO_LOG="$T/$1.cargo.log"; FAKE_SYSTEMCTL_LOG="$T/$1.systemctl.log"; FAKE_HTTP_LOG="$T/$1.http.log"
     : > "$FAKE_CARGO_LOG"; : > "$FAKE_SYSTEMCTL_LOG"; : > "$FAKE_HTTP_LOG"; : > "$FAKE_SYSTEMCTL_LOG.slot"
+    FAKE_CARGO_NOBIN=0; FAKE_HEALTH=200; STUB_CP_FAIL=0; STUB_EXTRA_ARGS=""; STUB_SHA256_FAIL=0
 }
 
 run_deploy() { # <scenario> <CARGO_BUILD_JOBS|__UNSET__> <SWAL_BUILD_SLOTS>
@@ -113,11 +151,19 @@ run_deploy() { # <scenario> <CARGO_BUILD_JOBS|__UNSET__> <SWAL_BUILD_SLOTS>
         FAKE_CARGO_LOG="$FAKE_CARGO_LOG"
         FAKE_SYSTEMCTL_LOG="$FAKE_SYSTEMCTL_LOG"
         FAKE_HTTP_LOG="$FAKE_HTTP_LOG"
+        FAKE_CARGO_NOBIN="${FAKE_CARGO_NOBIN:-0}"
+        FAKE_HEALTH="${FAKE_HEALTH:-200}"
+        STUB_CP_FAIL="${STUB_CP_FAIL:-0}"
+        STUB_SHA256_FAIL="${STUB_SHA256_FAIL:-0}"
     )
+    local extra_args=()
+    if [ -n "${STUB_EXTRA_ARGS:-}" ]; then
+        read -ra extra_args <<< "$STUB_EXTRA_ARGS"
+    fi
     if [ "$2" = "__UNSET__" ]; then
-        env -u CARGO_BUILD_JOBS "${env_args[@]}" timeout 30 bash "$DEPLOY" >"$out" 2>&1
+        env -u CARGO_BUILD_JOBS "${env_args[@]}" timeout 30 bash "$DEPLOY" "${extra_args[@]}" >"$out" 2>&1
     else
-        env CARGO_BUILD_JOBS="$2" "${env_args[@]}" timeout 30 bash "$DEPLOY" >"$out" 2>&1
+        env CARGO_BUILD_JOBS="$2" "${env_args[@]}" timeout 30 bash "$DEPLOY" "${extra_args[@]}" >"$out" 2>&1
     fi
 }
 
@@ -189,6 +235,79 @@ setup_scenario minjobs
 if run_deploy minjobs __UNSET__ 9999; then ok; else fail 'minjobs-exit-zero: deploy exited non-zero'; fi
 assert_grep minjobs-jobs-clamped 'CARGO_BUILD_JOBS=2' "$FAKE_CARGO_LOG"
 assert_grep minjobs-health-pass 'health gate PASS' "$T/minjobs.out"
+
+printf '== 6. stamp: failure after build, before install -> stamp absent, old binary intact (#4264 H2a)\n'
+setup_scenario stampfail
+FAKE_CARGO_NOBIN=1
+if run_deploy stampfail __UNSET__ 1; then fail 'stampfail-exit-nonzero: deploy exited zero'; else ok; fi
+assert_nofile stampfail-stamp-absent "$S_TARGET/.build-sha"
+assert_grep stampfail-old-intact 'xavier-old' "$S_HOME/.local/bin/xavier"
+assert_grep stampfail-build-ran 'build ok at HEAD' "$T/stampfail.out"
+
+printf '== 7. stamp: health-gate failure -> rollback ran AND stamp absent (#4264 H2a)\n'
+setup_scenario stamphealth
+FAKE_HEALTH=500
+if run_deploy stamphealth __UNSET__ 1; then fail 'stamphealth-exit-nonzero: deploy exited zero'; else ok; fi
+assert_nofile stamphealth-stamp-absent "$S_TARGET/.build-sha"
+assert_grep stamphealth-rollback-restored 'xavier-old' "$S_HOME/.local/bin/xavier"
+assert_grep stamphealth-rollback-logged 'ROLLBACK' "$T/stamphealth.out"
+
+printf '== 8. stamp: successful deploy -> stamp binds HEAD to installed bytes (#4264 H2a-2)\n'
+setup_scenario stampsuccess
+if run_deploy stampsuccess __UNSET__ 1; then ok; else fail 'stampsuccess-exit-zero: deploy exited non-zero'; fi
+read -r STAMP_SHA_TOKEN STAMP_HASH_TOKEN < "$S_TARGET/.build-sha" 2>/dev/null || true
+assert "${STAMP_SHA_TOKEN:-}" "$S_HEAD_SHA" stampsuccess-stamp-equals-head
+INSTALLED_HASH="$(sha256sum "$S_HOME/.local/bin/xavier" | awk '{print $1}')"
+assert "${STAMP_HASH_TOKEN:-}" "$INSTALLED_HASH" stampsuccess-stamp-hash-matches-installed
+assert_grep stampsuccess-new-installed 'xavier-stub' "$S_HOME/.local/bin/xavier"
+assert_grep stampsuccess-health-pass 'health gate PASS' "$T/stampsuccess.out"
+
+printf '== 9. stamp: install copy failure -> exits non-zero, pre-seeded stamp invalidated, old binary intact (#4264 H2a-1)\n'
+setup_scenario stampcpfail
+printf 'oldpresededsha oldpresededhash\n' > "$S_TARGET/.build-sha"
+STUB_CP_FAIL=1
+if run_deploy stampcpfail __UNSET__ 1; then fail 'stampcpfail-exit-nonzero: deploy exited zero'; else ok; fi
+assert_nofile stampcpfail-stamp-absent "$S_TARGET/.build-sha"
+assert_grep stampcpfail-old-intact 'xavier-old' "$S_HOME/.local/bin/xavier"
+assert_grep stampcpfail-logged 'install copy failed' "$T/stampcpfail.out"
+assert_grep stampcpfail-restart-attempted 'service restart attempted after failed install' "$T/stampcpfail.out"
+assert_grep stampcpfail-stub-start-logged 'start xavier.service' "$FAKE_SYSTEMCTL_LOG"
+
+printf '== 10. stamp: --skip-build with cache bytes != stamp hash -> fails closed (#4264 H2a-2)\n'
+setup_scenario skipmismatch
+mkdir -p "$S_TARGET/release"
+printf '#!/usr/bin/env bash\necho cache-bytes-other\n' > "$S_TARGET/release/xavier"
+chmod +x "$S_TARGET/release/xavier"
+OTHER_HASH="$(printf 'different-bytes' | sha256sum | awk '{print $1}')"
+printf '%s %s\n' "$S_HEAD_SHA" "$OTHER_HASH" > "$S_TARGET/.build-sha"
+STUB_EXTRA_ARGS="--skip-build"
+if run_deploy skipmismatch __UNSET__ 1; then fail 'skipmismatch-exit-nonzero: deploy exited zero'; else ok; fi
+assert_grep skipmismatch-old-intact 'xavier-old' "$S_HOME/.local/bin/xavier"
+assert_grep skipmismatch-logged 'does not match stamp hash' "$T/skipmismatch.out"
+
+printf '== 11. stamp: --skip-build happy path (cache == stamped bytes) -> installs and restamps (#4264 H2a-2)\n'
+setup_scenario skiphappy
+mkdir -p "$S_TARGET/release"
+printf '#!/usr/bin/env bash\necho cache-bytes-other\n' > "$S_TARGET/release/xavier"
+chmod +x "$S_TARGET/release/xavier"
+CACHE_HASH="$(sha256sum "$S_TARGET/release/xavier" | awk '{print $1}')"
+printf '%s %s\n' "$S_HEAD_SHA" "$CACHE_HASH" > "$S_TARGET/.build-sha"
+STUB_EXTRA_ARGS="--skip-build"
+if run_deploy skiphappy __UNSET__ 1; then ok; else fail 'skiphappy-exit-zero: deploy exited non-zero'; fi
+assert_grep skiphappy-cache-installed 'cache-bytes-other' "$S_HOME/.local/bin/xavier"
+read -r SKIP_SHA_TOKEN SKIP_HASH_TOKEN < "$S_TARGET/.build-sha" 2>/dev/null || true
+assert "${SKIP_SHA_TOKEN:-}" "$S_HEAD_SHA" skiphappy-restamp-head
+assert "${SKIP_HASH_TOKEN:-}" "$CACHE_HASH" skiphappy-restamp-hash
+
+printf '== 12. post-install hash failure -> rollback (old bytes, no stamp, restart attempted) (#4264 M-1)\n'
+setup_scenario sha256fail
+printf 'oldpresededsha oldpresededhash\n' > "$S_TARGET/.build-sha"
+STUB_SHA256_FAIL=1
+if run_deploy sha256fail __UNSET__ 1; then fail 'sha256fail-exit-nonzero: deploy exited zero'; else ok; fi
+assert_nofile sha256fail-stamp-absent "$S_TARGET/.build-sha"
+assert_grep sha256fail-old-restored 'xavier-old' "$S_HOME/.local/bin/xavier"
+assert_grep sha256fail-rollback-logged 'ROLLBACK' "$T/sha256fail.out"
+assert_grep sha256fail-restart-attempted 'restart xavier.service' "$FAKE_SYSTEMCTL_LOG"
 
 printf '\n'
 if [ "$FAILS" -eq 0 ]; then

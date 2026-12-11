@@ -317,6 +317,41 @@ impl MemoryDaemon {
                                 "MemoryDaemon: Startup update applied: {} ({})",
                                 report.title, report.current_sha
                             );
+                        } else if report.hook_dispatched {
+                            info!(
+                                "MemoryDaemon: Startup update hook dispatched (detached deploy in flight, outcome unconfirmed): {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "detected_no_hook" {
+                            info!(
+                                "MemoryDaemon: Startup check detected a new commit but no update hook is configured; nothing installed: {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "probation_pending" {
+                            info!(
+                                "MemoryDaemon: Startup check suppressed: candidate still in probation: {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "state_unreadable" {
+                            warn!(
+                                "MemoryDaemon: Startup check suppressed: sentinel state unreadable: {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "staged_probation" {
+                            info!(
+                                "MemoryDaemon: Startup update staged in probation (outcome unconfirmed): {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "rolled_back" {
+                            warn!(
+                                "MemoryDaemon: Startup update rolled back: {} ({})",
+                                report.title, report.current_sha
+                            );
+                        } else if report.status == "quarantined" {
+                            warn!(
+                                "MemoryDaemon: Startup update check quarantined: {} ({})",
+                                report.title, report.current_sha
+                            );
                         } else {
                             info!("MemoryDaemon: Startup check complete: system up to date or sentinel verified.");
                         }
@@ -337,6 +372,11 @@ impl MemoryDaemon {
                             if report.applied {
                                 info!(
                                     "MemoryDaemon: Silent update applied: {} ({})",
+                                    report.title, report.current_sha
+                                );
+                            } else if report.hook_dispatched {
+                                info!(
+                                    "MemoryDaemon: Silent update hook dispatched (detached deploy in flight, outcome unconfirmed): {} ({})",
                                     report.title, report.current_sha
                                 );
                             }
