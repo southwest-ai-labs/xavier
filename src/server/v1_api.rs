@@ -785,62 +785,97 @@ pub async fn v1_mesh_handshake(
 
     match mesh_load_blocking(NodeIdentity::load_or_create).await {
         Ok(identity) => {
-            // Only register new peers when a pairing secret was verified; never overwrite an existing peer's public key.
-            if let Ok(mut peers) = mesh_load_blocking(crate::mesh::PeerRegistry::load).await {
-                if let Some(mut existing_peer) = peers.get_peer(&payload.node_id).cloned() {
-                    if !existing_peer.public_key_hex.is_empty()
-                        && existing_peer.public_key_hex != payload.public_key_hex
-                    {
-                        return (
-                            StatusCode::UNAUTHORIZED,
-                            Json(serde_json::json!({
-                                "accepted": false,
-                                "reason": "Public key mismatch for registered peer"
-                            })),
-                        )
-                            .into_response();
-                    }
-                    existing_peer.last_seen_at = Some(jiff::Timestamp::now().as_second());
-                    if existing_peer.public_key_hex.is_empty() && !payload.public_key_hex.is_empty()
-                    {
-                        existing_peer.public_key_hex = payload.public_key_hex.clone();
-                    }
-                    let _ = peers.add_peer(existing_peer);
-                } else if auto_register {
-                    let peer_info = crate::mesh::PeerInfo {
-                        node_id: payload.node_id.clone(),
-                        alias: None,
-                        endpoint_url: String::new(),
-                        public_key_hex: payload.public_key_hex.clone(),
-                        added_at: jiff::Timestamp::now().as_second(),
-                        last_seen_at: Some(jiff::Timestamp::now().as_second()),
-                        sync_enabled: true,
-                        is_cloud: false,
-                        iroh_addr: None,
-                        shared_workspace_ids: Vec::new(),
-                        shared_workspace_tokens: std::collections::HashMap::new(),
-                        capabilities: Vec::new(),
-                    };
-                    let _ = peers.add_peer(peer_info);
-                    info!("Registered paired peer {} in PeerRegistry", payload.node_id);
-                }
+            // Peer-registry load/mutate/save and the ACL entry write are file
+            // I/O: run the whole block on the blocking pool (#4145). The
+            // outcome only distinguishes the public-key mismatch the caller
+            // answers 401 to; load failures keep today's silent skip and the
+            // save results stay swallowed with `let _`. The pre-existing
+            // load-modify-save race between concurrent handshakes is unchanged.
+            #[derive(Debug)]
+            enum HandshakeWriteOutcome {
+                Mismatch,
+                Done,
             }
-
-            if auto_register {
-                if let Ok(mut acl) = mesh_load_blocking(crate::mesh::MeshAcl::load).await {
-                    if acl.get_entry(&payload.node_id).is_none() {
-                        let _ = acl.set_entry(
-                            payload.node_id.clone(),
-                            crate::mesh::NodeAclEntry {
-                                role: crate::enterprise::rbac::Role::Viewer,
-                                clearance: crate::memory::schema::ClearanceLevel::Unclassified,
-                                namespaces: None,
-                                public_key_hex: payload.public_key_hex.clone(),
-                                namespace_acl: None,
-                            },
+            let handshake_node_id = payload.node_id.clone();
+            let handshake_public_key_hex = payload.public_key_hex.clone();
+            let handshake_outcome = tokio::task::spawn_blocking(move || {
+                // Only register new peers when a pairing secret was verified; never overwrite an existing peer's public key.
+                if let Ok(mut peers) = crate::mesh::PeerRegistry::load() {
+                    if let Some(mut existing_peer) = peers.get_peer(&handshake_node_id).cloned() {
+                        if !existing_peer.public_key_hex.is_empty()
+                            && existing_peer.public_key_hex != handshake_public_key_hex
+                        {
+                            return HandshakeWriteOutcome::Mismatch;
+                        }
+                        existing_peer.last_seen_at = Some(jiff::Timestamp::now().as_second());
+                        if existing_peer.public_key_hex.is_empty()
+                            && !handshake_public_key_hex.is_empty()
+                        {
+                            existing_peer.public_key_hex = handshake_public_key_hex.clone();
+                        }
+                        let _ = peers.add_peer(existing_peer);
+                    } else if auto_register {
+                        let peer_info = crate::mesh::PeerInfo {
+                            node_id: handshake_node_id.clone(),
+                            alias: None,
+                            endpoint_url: String::new(),
+                            public_key_hex: handshake_public_key_hex.clone(),
+                            added_at: jiff::Timestamp::now().as_second(),
+                            last_seen_at: Some(jiff::Timestamp::now().as_second()),
+                            sync_enabled: true,
+                            is_cloud: false,
+                            iroh_addr: None,
+                            shared_workspace_ids: Vec::new(),
+                            shared_workspace_tokens: std::collections::HashMap::new(),
+                            capabilities: Vec::new(),
+                        };
+                        let _ = peers.add_peer(peer_info);
+                        info!(
+                            "Registered paired peer {} in PeerRegistry",
+                            handshake_node_id
                         );
-                        info!("Auto-registered peer {} in MeshAcl", payload.node_id);
                     }
+                }
+
+                if auto_register {
+                    if let Ok(mut acl) = crate::mesh::MeshAcl::load() {
+                        if acl.get_entry(&handshake_node_id).is_none() {
+                            let _ = acl.set_entry(
+                                handshake_node_id.clone(),
+                                crate::mesh::NodeAclEntry {
+                                    role: crate::enterprise::rbac::Role::Viewer,
+                                    clearance: crate::memory::schema::ClearanceLevel::Unclassified,
+                                    namespaces: None,
+                                    public_key_hex: handshake_public_key_hex.clone(),
+                                    namespace_acl: None,
+                                },
+                            );
+                            info!("Auto-registered peer {} in MeshAcl", handshake_node_id);
+                        }
+                    }
+                }
+                HandshakeWriteOutcome::Done
+            })
+            .await;
+            match handshake_outcome {
+                Ok(HandshakeWriteOutcome::Mismatch) => {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({
+                            "accepted": false,
+                            "reason": "Public key mismatch for registered peer"
+                        })),
+                    )
+                        .into_response();
+                }
+                Ok(HandshakeWriteOutcome::Done) => {}
+                Err(error) => {
+                    tracing::error!(error = %error, "handshake write task failed");
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "accepted": false, "reason": error.to_string() })),
+                    )
+                        .into_response();
                 }
             }
 
@@ -933,7 +968,6 @@ pub async fn v1_mesh_manifest(
         .parent()
         .unwrap_or(&workspace.workspace.usage_state_path)
         .join("sync");
-    let _ = std::fs::create_dir_all(&sync_dir);
 
     let (clearance, namespaces) = if let Some(id) = node_id_str {
         if let Some(entry) = acl.get_entry(&crate::mesh::node::NodeId(id.clone())) {
@@ -989,58 +1023,61 @@ pub async fn v1_mesh_manifest(
 
     match mesh_load_blocking(NodeIdentity::load_or_create).await {
         Ok(identity) => {
-            // Use existing chunking logic from src/sync/chunks.rs
-            let sync_dir = workspace
-                .workspace
-                .usage_state_path
-                .parent()
-                .unwrap_or(&workspace.workspace.usage_state_path)
-                .join("sync");
-            let _ = std::fs::create_dir_all(&sync_dir);
+            // Creating the sync dir, loading the chunk manifest and importing
+            // every chunk to filter it are file I/O: keep them — clearance and
+            // namespace filtering included — on the blocking pool (#4145).
+            let manifest_sync_dir = sync_dir.clone();
+            let manifest_outcome = tokio::task::spawn_blocking(move || -> Result<Vec<ChunkRef>, String> {
+                let _ = std::fs::create_dir_all(&manifest_sync_dir);
+                let chunk_manifest = crate::sync::chunks::load_manifest(&manifest_sync_dir)
+                    .map_err(|error| error.to_string())?;
+                let mut chunks = Vec::new();
+                for c in chunk_manifest.chunks.values() {
+                    // Filter chunks: only include if at least one doc is authorized
+                    if let Ok(docs) =
+                        crate::sync::chunks::import_from_chunk(&manifest_sync_dir, &c.hash)
+                    {
+                        let all_authorized = docs.iter().all(|doc| {
+                            let clearance_ok = doc.clearance <= clearance;
+                            let namespace_ok = if let Some(ref ns_list) = namespaces {
+                                let doc_project = doc.metadata.get("namespace")
+                                    .and_then(|v| v.get("project"))
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| {
+                                        doc.metadata.get("project")
+                                            .and_then(|v| v.as_str())
+                                    })
+                                    .map(|s| s.to_string());
 
-            match crate::sync::chunks::load_manifest(&sync_dir) {
-                Ok(chunk_manifest) => {
-                    let mut chunks = Vec::new();
-                    for c in chunk_manifest.chunks.values() {
-                        // Filter chunks: only include if at least one doc is authorized
-                        if let Ok(docs) = crate::sync::chunks::import_from_chunk(&sync_dir, &c.hash)
-                        {
-                            let all_authorized = docs.iter().all(|doc| {
-                                let clearance_ok = doc.clearance <= clearance;
-                                let namespace_ok = if let Some(ref ns_list) = namespaces {
-                                    let doc_project = doc.metadata.get("namespace")
-                                        .and_then(|v| v.get("project"))
-                                        .and_then(|v| v.as_str())
-                                        .or_else(|| {
-                                            doc.metadata.get("project")
-                                                .and_then(|v| v.as_str())
-                                        })
-                                        .map(|s| s.to_string());
-
-                                    if let Some(ref doc_ns) = doc_project {
-                                        let matched = ns_list.contains(doc_ns);
-                                        tracing::debug!("Namespace check: doc_ns={}, ns_list={:?}, matched={}", doc_ns, ns_list, matched);
-                                        matched
-                                    } else {
-                                        tracing::debug!("Namespace check: doc has no project, ns_list={:?}, matched=false, metadata={:?}", ns_list, doc.metadata);
-                                        false // Restricted but doc has no namespace
-                                    }
+                                if let Some(ref doc_ns) = doc_project {
+                                    let matched = ns_list.contains(doc_ns);
+                                    tracing::debug!("Namespace check: doc_ns={}, ns_list={:?}, matched={}", doc_ns, ns_list, matched);
+                                    matched
                                 } else {
-                                    true // No restriction
-                                };
-                                clearance_ok && namespace_ok
-                            });
+                                    tracing::debug!("Namespace check: doc has no project, ns_list={:?}, matched=false, metadata={:?}", ns_list, doc.metadata);
+                                    false // Restricted but doc has no namespace
+                                }
+                            } else {
+                                true // No restriction
+                            };
+                            clearance_ok && namespace_ok
+                        });
 
-                            if all_authorized {
-                                chunks.push(ChunkRef {
-                                    hash: c.hash.clone(),
-                                    document_count: c.document_ids.len(),
-                                    created_at: c.created_at,
-                                });
-                            }
+                        if all_authorized {
+                            chunks.push(ChunkRef {
+                                hash: c.hash.clone(),
+                                document_count: c.document_ids.len(),
+                                created_at: c.created_at,
+                            });
                         }
                     }
+                }
+                Ok(chunks)
+            })
+            .await;
 
+            match manifest_outcome {
+                Ok(Ok(chunks)) => {
                     let manifest = MeshManifest {
                         node_id: identity.node_id,
                         chunks,
@@ -1048,9 +1085,14 @@ pub async fn v1_mesh_manifest(
                     };
                     Json(manifest).into_response()
                 }
-                Err(e) => (
+                Ok(Err(error)) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e.to_string() })),
+                    Json(serde_json::json!({ "error": error })),
+                )
+                    .into_response(),
+                Err(error) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": error.to_string() })),
                 )
                     .into_response(),
             }
@@ -1130,45 +1172,68 @@ pub async fn v1_mesh_chunks_request(
         )
     };
 
-    let mut response_chunks = HashMap::new();
-
-    for hash in payload.wanted_hashes {
-        if !is_valid_chunk_hash(&hash) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "Invalid chunk hash" })),
-            )
-                .into_response();
-        }
-        if let Ok(docs) = crate::sync::chunks::import_from_chunk(&sync_dir, &hash) {
-            let all_authorized = docs.iter().all(|doc| {
-                let clearance_ok = doc.clearance <= clearance;
-                let namespace_ok = if let Some(ref ns_list) = namespaces {
-                    if let Some(ref doc_ns) = doc
-                        .metadata
-                        .get("namespace")
-                        .and_then(|v| v.get("project"))
-                        .and_then(|v| v.as_str())
-                    {
-                        ns_list.contains(&doc_ns.to_string())
-                    } else {
-                        false
+    // Importing each wanted chunk and reading its bytes back are file I/O:
+    // keep the whole loop (authorization filtering included) on the blocking
+    // pool (#4145). An invalid hash anywhere in the list still discards the
+    // partially built map and answers the same 400 as before; the chunk file
+    // is still read twice (once to import, once for the response bytes).
+    #[derive(Debug)]
+    struct InvalidHash;
+    let wanted_hashes = payload.wanted_hashes;
+    let chunks_sync_dir = sync_dir.clone();
+    let chunks_outcome =
+        tokio::task::spawn_blocking(move || -> Result<HashMap<String, Vec<u8>>, InvalidHash> {
+            let mut response_chunks = HashMap::new();
+            for hash in wanted_hashes {
+                if !is_valid_chunk_hash(&hash) {
+                    return Err(InvalidHash);
+                }
+                if let Ok(docs) = crate::sync::chunks::import_from_chunk(&chunks_sync_dir, &hash) {
+                    let all_authorized = docs.iter().all(|doc| {
+                        let clearance_ok = doc.clearance <= clearance;
+                        let namespace_ok = if let Some(ref ns_list) = namespaces {
+                            if let Some(ref doc_ns) = doc
+                                .metadata
+                                .get("namespace")
+                                .and_then(|v| v.get("project"))
+                                .and_then(|v| v.as_str())
+                            {
+                                ns_list.contains(&doc_ns.to_string())
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        };
+                        clearance_ok && namespace_ok
+                    });
+                    if all_authorized {
+                        let chunk_path = chunks_sync_dir
+                            .join("chunks")
+                            .join(format!("{}.jsonl.gz", hash));
+                        if let Ok(data) = std::fs::read(chunk_path) {
+                            response_chunks.insert(hash, data);
+                        }
                     }
-                } else {
-                    true
-                };
-                clearance_ok && namespace_ok
-            });
-            if all_authorized {
-                let chunk_path = sync_dir.join("chunks").join(format!("{}.jsonl.gz", hash));
-                if let Ok(data) = std::fs::read(chunk_path) {
-                    response_chunks.insert(hash, data);
                 }
             }
-        }
-    }
+            Ok(response_chunks)
+        })
+        .await;
 
-    Json(response_chunks).into_response()
+    match chunks_outcome {
+        Ok(Ok(response_chunks)) => Json(response_chunks).into_response(),
+        Ok(Err(_invalid_hash)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid chunk hash" })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 /// V1 mesh chunks push.
@@ -1265,8 +1330,6 @@ pub async fn v1_mesh_chunks_push(
     {
         return (status, Json(serde_json::json!({ "error": msg }))).into_response();
     }
-    let chunks_dir = sync_dir.join("chunks");
-    let _ = std::fs::create_dir_all(&chunks_dir);
 
     for (hash, data) in chunks {
         if !is_valid_chunk_hash(&hash) {
@@ -1276,42 +1339,68 @@ pub async fn v1_mesh_chunks_push(
             )
                 .into_response();
         }
-        let chunk_path = chunks_dir.join(format!("{}.jsonl.gz", hash));
-        if std::fs::write(&chunk_path, &data).is_ok() {
-            // Import documents from chunk into local memory
-            if let Ok(docs) = crate::sync::chunks::import_from_chunk(&sync_dir, &hash) {
-                for doc in docs {
-                    let doc_clearance =
-                        doc.clearance
-                            .max(crate::security::clearance::level_from_metadata(
-                                &doc.metadata,
-                            ));
-                    if !crate::security::clearance::can_access(entry.clearance, doc_clearance) {
-                        return (
-                            StatusCode::FORBIDDEN,
-                            Json(serde_json::json!({
-                                "error": "Document clearance exceeds peer ACL ceiling"
-                            })),
-                        )
-                            .into_response();
-                    }
-                    let typed = crate::memory::schema::TypedMemoryPayload {
-                        clearance: Some(doc_clearance),
-                        ..Default::default()
-                    };
-                    let embedding = (!doc.embedding.is_empty()).then_some(doc.embedding);
-                    let _ = crate::memory::qmd::writer::add_document_typed_with_embedding(
-                        &workspace.workspace.memory,
-                        doc.path,
-                        doc.content,
-                        doc.metadata,
-                        Some(typed),
-                        embedding,
-                    )
-                    .await;
-                }
-                synced_hashes.push(hash);
+        // Writing the chunk file and importing its documents are file I/O:
+        // run them per chunk on the blocking pool (#4145). The clearance
+        // check and the awaited memory insert stay on this handler, so the
+        // side-effect order is unchanged — the file lands before any 403,
+        // and documents from earlier chunks stay added when a later chunk
+        // fails. `add_document_typed_with_embedding` is genuinely async
+        // (awaited locks/store/embedding), so it must not move into the
+        // closure. A failed write/import yields no documents, exactly as
+        // the guarded `if let Ok` blocks did before.
+        let chunk_sync_dir = sync_dir.clone();
+        let chunk_hash = hash.clone();
+        let chunk_docs = tokio::task::spawn_blocking(move || {
+            let chunks_dir = chunk_sync_dir.join("chunks");
+            let _ = std::fs::create_dir_all(&chunks_dir);
+            let chunk_path = chunks_dir.join(format!("{}.jsonl.gz", chunk_hash));
+            if std::fs::write(&chunk_path, &data).is_ok() {
+                // Import documents from chunk into local memory
+                crate::sync::chunks::import_from_chunk(&chunk_sync_dir, &chunk_hash).ok()
+            } else {
+                None
             }
+        })
+        .await;
+        let chunk_docs = match chunk_docs {
+            Ok(docs) => docs,
+            Err(error) => {
+                tracing::error!(error = %error, "chunk push write task failed for hash {hash}");
+                None
+            }
+        };
+        if let Some(docs) = chunk_docs {
+            for doc in docs {
+                let doc_clearance =
+                    doc.clearance
+                        .max(crate::security::clearance::level_from_metadata(
+                            &doc.metadata,
+                        ));
+                if !crate::security::clearance::can_access(entry.clearance, doc_clearance) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error": "Document clearance exceeds peer ACL ceiling"
+                        })),
+                    )
+                        .into_response();
+                }
+                let typed = crate::memory::schema::TypedMemoryPayload {
+                    clearance: Some(doc_clearance),
+                    ..Default::default()
+                };
+                let embedding = (!doc.embedding.is_empty()).then_some(doc.embedding);
+                let _ = crate::memory::qmd::writer::add_document_typed_with_embedding(
+                    &workspace.workspace.memory,
+                    doc.path,
+                    doc.content,
+                    doc.metadata,
+                    Some(typed),
+                    embedding,
+                )
+                .await;
+            }
+            synced_hashes.push(hash);
         }
     }
 
@@ -5069,6 +5158,16 @@ mod tests {
         pairing_secret: Option<String>,
     ) -> axum::response::Response {
         let identity = crate::mesh::node::NodeIdentity::generate();
+        post_handshake_for(app, &identity, pairing_secret).await
+    }
+
+    /// A handshake request signed by a fixed `identity`, so a test can replay
+    /// the same node against the handler.
+    async fn post_handshake_for(
+        app: &Router,
+        identity: &crate::mesh::node::NodeIdentity,
+        pairing_secret: Option<String>,
+    ) -> axum::response::Response {
         let nonce = format!("nonce-{}", Ulid::new());
         let handshake = crate::mesh::protocol::MeshHandshake {
             node_id: identity.node_id.clone(),
@@ -5091,6 +5190,520 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    // ── #4145 Tier 1: blocking I/O off the async handlers ───────────────────
+    // The handshake writes, manifest chunk scan, chunk request reads and
+    // chunk push writes now run inside `spawn_blocking` closures. These
+    // tests pin the observable behaviour (persisted files, status codes,
+    // clearance filtering, side-effect order) the closures must preserve.
+
+    fn tier1_mesh_license_path(dir: &std::path::Path) -> PathBuf {
+        let mut settings = crate::settings::XavierSettings::default();
+        settings.license.mesh_accepted = true;
+        let config_path = dir.join("xavier.config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+        config_path
+    }
+
+    fn tier1_write_mesh_acl(
+        config_dir: &std::path::Path,
+        identity: &crate::mesh::node::NodeIdentity,
+        role: crate::enterprise::rbac::Role,
+        clearance: crate::memory::schema::ClearanceLevel,
+        namespaces: Option<Vec<String>>,
+    ) {
+        let mut acl = crate::mesh::acl::MeshAcl::load_from(config_dir.join("mesh_acl.json"))
+            .expect("load the mesh ACL for the test");
+        acl.set_entry(
+            identity.node_id.clone(),
+            crate::mesh::NodeAclEntry {
+                role,
+                clearance,
+                namespaces,
+                public_key_hex: crate::crypto::hex_encode(&identity.public_key),
+                namespace_acl: None,
+            },
+        )
+        .expect("write the mesh ACL for the test");
+    }
+
+    fn tier1_mesh_doc(
+        id: &str,
+        path: &str,
+        content: &str,
+        clearance: crate::memory::schema::ClearanceLevel,
+    ) -> crate::memory::qmd_memory::MemoryDocument {
+        crate::memory::qmd_memory::MemoryDocument {
+            id: Some(id.to_string()),
+            path: path.to_string(),
+            content: content.to_string(),
+            // The push handler also derives clearance from metadata
+            // (`level_from_metadata`, defaulting to Internal when absent),
+            // so declare it explicitly to keep the fixture deterministic.
+            metadata: serde_json::json!({ "clearance": format!("{clearance:?}") }),
+            content_vector: Some(vec![0.1, 0.2]),
+            embedding: vec![0.1, 0.2],
+            clearance,
+            ..Default::default()
+        }
+    }
+
+    fn tier1_sync_dir(workspace: &WorkspaceContext) -> PathBuf {
+        workspace
+            .workspace
+            .usage_state_path
+            .parent()
+            .unwrap_or(&workspace.workspace.usage_state_path)
+            .join("sync")
+    }
+
+    fn tier1_now_secs() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+
+    fn tier1_signed(
+        identity: &crate::mesh::node::NodeIdentity,
+        timestamp: i64,
+        nonce: &str,
+    ) -> String {
+        crate::crypto::hex_encode(identity.sign(format!("{timestamp}:{nonce}").as_bytes()))
+    }
+
+    async fn tier1_json(resp: axum::response::Response) -> (StatusCode, serde_json::Value) {
+        let status = resp.status();
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+        (status, value)
+    }
+
+    async fn tier1_chunks_request(
+        workspace: WorkspaceContext,
+        identity: &crate::mesh::node::NodeIdentity,
+        wanted_hashes: Vec<String>,
+    ) -> (StatusCode, serde_json::Value) {
+        let timestamp = tier1_now_secs();
+        let nonce = format!("nonce-{}", Ulid::new());
+        let payload = MeshSyncRequest {
+            requesting_node_id: identity.node_id.clone(),
+            wanted_hashes,
+            timestamp,
+            nonce: nonce.clone(),
+            signature_hex: tier1_signed(identity, timestamp, &nonce),
+        };
+        tier1_json(
+            v1_mesh_chunks_request(Extension(workspace), Json(payload))
+                .await
+                .into_response(),
+        )
+        .await
+    }
+
+    async fn tier1_chunks_push(
+        workspace: WorkspaceContext,
+        identity: &crate::mesh::node::NodeIdentity,
+        chunks: std::collections::HashMap<String, Vec<u8>>,
+    ) -> (StatusCode, serde_json::Value) {
+        let timestamp = tier1_now_secs();
+        let nonce = format!("nonce-{}", Ulid::new());
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in [
+            ("x-xavier-node-id", identity.node_id.0.clone()),
+            ("x-xavier-timestamp", timestamp.to_string()),
+            ("x-xavier-nonce", nonce.clone()),
+            (
+                "x-xavier-signature",
+                tier1_signed(identity, timestamp, &nonce),
+            ),
+        ] {
+            headers.insert(
+                axum::http::HeaderName::from_static(name),
+                axum::http::HeaderValue::from_str(&value).unwrap(),
+            );
+        }
+        tier1_json(
+            v1_mesh_chunks_push(Extension(workspace), headers, Json(chunks))
+                .await
+                .into_response(),
+        )
+        .await
+    }
+
+    /// (a) A minted-secret handshake persists the peer and the ACL entry on
+    /// disk, and a later handshake whose stored public key no longer matches
+    /// the registered peer is refused with 401.
+    #[tokio::test]
+    async fn v1_mesh_handshake_persists_peer_and_acl_and_rejects_key_mismatch() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        std::env::set_var("XAVIER_CONFIG_DIR", &config_dir);
+        let config_path = tier1_mesh_license_path(tmp.path());
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        let (_state, workspace) = test_state().await;
+        let app = Router::new()
+            .route("/v1/mesh/handshake", post(v1_mesh_handshake))
+            .layer(Extension(workspace));
+
+        let secret = format!("pairing-secret-{}", Ulid::new());
+        crate::mesh::pairing_registry::PairingSecretRegistry::mint(
+            &secret,
+            tier1_now_secs() as u64 + 3600,
+        )
+        .expect("mint a pairing secret through the CLI entry point");
+
+        let identity = crate::mesh::node::NodeIdentity::generate();
+        let public_key_hex = crate::crypto::hex_encode(&identity.public_key);
+        let resp = post_handshake_for(&app, &identity, Some(secret)).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "minted handshake must succeed"
+        );
+        let (_, value) = tier1_json(resp).await;
+        assert_eq!(value["accepted"], true);
+
+        let peers_path = config_dir.join("mesh_peers.json");
+        let peers_raw =
+            std::fs::read_to_string(&peers_path).expect("handshake must persist mesh_peers.json");
+        assert!(
+            peers_raw.contains(&identity.node_id.0),
+            "persisted peers must contain the node id: {peers_raw}"
+        );
+        assert!(
+            peers_raw.contains(&public_key_hex),
+            "persisted peers must contain the public key: {peers_raw}"
+        );
+        let acl_raw = std::fs::read_to_string(config_dir.join("mesh_acl.json"))
+            .expect("handshake must persist mesh_acl.json");
+        assert!(
+            acl_raw.contains(&identity.node_id.0),
+            "persisted ACL must contain the node id: {acl_raw}"
+        );
+
+        // Mismatch: the stored key no longer matches this identity's key.
+        let foreign_hex = "ff".repeat(32);
+        let tampered = peers_raw.replace(&public_key_hex, &foreign_hex);
+        assert_ne!(tampered, peers_raw, "tamper must change the stored key");
+        std::fs::write(&peers_path, tampered).unwrap();
+        let resp = post_handshake_for(&app, &identity, None).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "public-key mismatch must be refused"
+        );
+        let (_, value) = tier1_json(resp).await;
+        assert_eq!(value["accepted"], false);
+        assert_eq!(value["reason"], "Public key mismatch for registered peer");
+    }
+
+    /// (b) The manifest lists an authorized chunk seeded through
+    /// `export_to_chunk` and excludes a chunk whose documents exceed the
+    /// caller's clearance.
+    #[tokio::test]
+    async fn tier1_v1_mesh_manifest_filters_by_clearance() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        std::env::set_var("XAVIER_CONFIG_DIR", &config_dir);
+        let config_path = tier1_mesh_license_path(tmp.path());
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        let (_state, workspace) = test_state().await;
+        let sync_dir = tier1_sync_dir(&workspace);
+        let identity = crate::mesh::node::NodeIdentity::generate();
+        tier1_write_mesh_acl(
+            &config_dir,
+            &identity,
+            crate::enterprise::rbac::Role::Viewer,
+            crate::memory::schema::ClearanceLevel::Unclassified,
+            None,
+        );
+
+        let mut manifest = crate::sync::chunks::ChunkManifest::default();
+        let allowed_hash = crate::sync::chunks::export_to_chunk(
+            &sync_dir,
+            &[tier1_mesh_doc(
+                "tier1-manifest-ok",
+                "mesh/tier1-manifest-ok",
+                "tier1 manifest allowed chunk",
+                crate::memory::schema::ClearanceLevel::Unclassified,
+            )],
+            &mut manifest,
+        )
+        .expect("seed the authorized chunk");
+        let secret_hash = crate::sync::chunks::export_to_chunk(
+            &sync_dir,
+            &[tier1_mesh_doc(
+                "tier1-manifest-secret",
+                "mesh/tier1-manifest-secret",
+                "tier1 manifest secret chunk",
+                crate::memory::schema::ClearanceLevel::TopSecret,
+            )],
+            &mut manifest,
+        )
+        .expect("seed the over-clearance chunk");
+
+        let timestamp = tier1_now_secs();
+        let nonce = format!("nonce-{}", Ulid::new());
+        let query = std::collections::HashMap::from([
+            ("node_id".to_string(), identity.node_id.0.clone()),
+            ("timestamp".to_string(), timestamp.to_string()),
+            ("nonce".to_string(), nonce.clone()),
+            (
+                "signature".to_string(),
+                tier1_signed(&identity, timestamp, &nonce),
+            ),
+        ]);
+
+        let resp = v1_mesh_manifest(Extension(workspace), Query(query))
+            .await
+            .into_response();
+        let (status, value) = tier1_json(resp).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "signed manifest must succeed: {value}"
+        );
+        let hashes: Vec<&str> = value["chunks"]
+            .as_array()
+            .expect("manifest chunks array")
+            .iter()
+            .filter_map(|chunk| chunk["hash"].as_str())
+            .collect();
+        assert!(
+            hashes.contains(&allowed_hash.as_str()),
+            "authorized chunk must be listed: {value}"
+        );
+        assert!(
+            !hashes.contains(&secret_hash.as_str()),
+            "over-clearance chunk must be excluded: {value}"
+        );
+    }
+
+    /// (c) A signed chunk request returns the exact seeded bytes, an invalid
+    /// hash is a 400, and an over-clearance chunk yields an empty map.
+    #[tokio::test]
+    async fn tier1_v1_mesh_chunks_request_roundtrip_and_guards() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        std::env::set_var("XAVIER_CONFIG_DIR", &config_dir);
+        let config_path = tier1_mesh_license_path(tmp.path());
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        let (_state, workspace) = test_state().await;
+        let sync_dir = tier1_sync_dir(&workspace);
+        let identity = crate::mesh::node::NodeIdentity::generate();
+        tier1_write_mesh_acl(
+            &config_dir,
+            &identity,
+            crate::enterprise::rbac::Role::Viewer,
+            crate::memory::schema::ClearanceLevel::Unclassified,
+            None,
+        );
+
+        let mut manifest = crate::sync::chunks::ChunkManifest::default();
+        let allowed_hash = crate::sync::chunks::export_to_chunk(
+            &sync_dir,
+            &[tier1_mesh_doc(
+                "tier1-request-ok",
+                "mesh/tier1-request-ok",
+                "tier1 chunk request allowed",
+                crate::memory::schema::ClearanceLevel::Unclassified,
+            )],
+            &mut manifest,
+        )
+        .expect("seed the authorized chunk");
+        let secret_hash = crate::sync::chunks::export_to_chunk(
+            &sync_dir,
+            &[tier1_mesh_doc(
+                "tier1-request-secret",
+                "mesh/tier1-request-secret",
+                "tier1 chunk request secret",
+                crate::memory::schema::ClearanceLevel::TopSecret,
+            )],
+            &mut manifest,
+        )
+        .expect("seed the over-clearance chunk");
+        let expected_bytes = std::fs::read(
+            sync_dir
+                .join("chunks")
+                .join(format!("{allowed_hash}.jsonl.gz")),
+        )
+        .expect("read the seeded chunk bytes");
+
+        let (status, value) =
+            tier1_chunks_request(workspace.clone(), &identity, vec![allowed_hash.clone()]).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "signed chunk request must succeed: {value}"
+        );
+        let served: Vec<u8> = serde_json::from_value(value[&allowed_hash].clone())
+            .expect("chunk bytes must decode as a byte array");
+        assert_eq!(
+            served, expected_bytes,
+            "served bytes must equal the seeded chunk"
+        );
+
+        let (status, value) =
+            tier1_chunks_request(workspace.clone(), &identity, vec!["../".to_string()]).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "invalid hash must be a 400: {value}"
+        );
+        assert_eq!(value["error"], "Invalid chunk hash");
+
+        let (status, value) = tier1_chunks_request(workspace, &identity, vec![secret_hash]).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "over-clearance request stays a 200: {value}"
+        );
+        assert_eq!(
+            value.as_object().map(|object| object.len()),
+            Some(0),
+            "over-clearance chunk must yield an empty map: {value}"
+        );
+    }
+
+    /// (d) A signed push with the Write permission lands the chunk file on
+    /// disk, reports the hash as synced and makes the document searchable;
+    /// an over-clearance document is refused with 403 after its file was
+    /// already written (the pre-existing partial-write order).
+    #[tokio::test]
+    async fn tier1_v1_mesh_chunks_push_writes_and_rejects_over_clearance() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        std::env::set_var("XAVIER_CONFIG_DIR", &config_dir);
+        let config_path = tier1_mesh_license_path(tmp.path());
+        std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
+
+        let (_state, workspace) = test_state().await;
+        let sync_dir = tier1_sync_dir(&workspace);
+        let memory = workspace.workspace.memory.clone();
+        let identity = crate::mesh::node::NodeIdentity::generate();
+        tier1_write_mesh_acl(
+            &config_dir,
+            &identity,
+            crate::enterprise::rbac::Role::Editor,
+            crate::memory::schema::ClearanceLevel::Unclassified,
+            None,
+        );
+
+        // Stage chunk bytes exactly as a syncing peer would produce them.
+        let staging = tempfile::tempdir().unwrap();
+        let mut staging_manifest = crate::sync::chunks::ChunkManifest::default();
+        let allowed_hash = crate::sync::chunks::export_to_chunk(
+            staging.path(),
+            &[tier1_mesh_doc(
+                "tier1-push-ok",
+                "mesh/tier1-push-ok",
+                "tier1 pushed document quasarnebula4145 searchable",
+                crate::memory::schema::ClearanceLevel::Unclassified,
+            )],
+            &mut staging_manifest,
+        )
+        .expect("stage the authorized chunk");
+        let allowed_bytes = std::fs::read(
+            staging
+                .path()
+                .join("chunks")
+                .join(format!("{allowed_hash}.jsonl.gz")),
+        )
+        .expect("read the staged chunk bytes");
+        let secret_hash = crate::sync::chunks::export_to_chunk(
+            staging.path(),
+            &[tier1_mesh_doc(
+                "tier1-push-secret",
+                "mesh/tier1-push-secret",
+                "tier1 secret document violetumbrella4145",
+                crate::memory::schema::ClearanceLevel::TopSecret,
+            )],
+            &mut staging_manifest,
+        )
+        .expect("stage the over-clearance chunk");
+        let secret_bytes = std::fs::read(
+            staging
+                .path()
+                .join("chunks")
+                .join(format!("{secret_hash}.jsonl.gz")),
+        )
+        .expect("read the staged secret chunk bytes");
+
+        let (status, value) = tier1_chunks_push(
+            workspace.clone(),
+            &identity,
+            std::collections::HashMap::from([(allowed_hash.clone(), allowed_bytes.clone())]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "signed push must succeed: {value}");
+        assert_eq!(value, serde_json::json!([allowed_hash.clone()]));
+        let pushed_path = sync_dir
+            .join("chunks")
+            .join(format!("{allowed_hash}.jsonl.gz"));
+        assert_eq!(
+            std::fs::read(&pushed_path).expect("pushed chunk file must exist on disk"),
+            allowed_bytes,
+            "pushed chunk bytes must land verbatim"
+        );
+        let hits = memory
+            .search("quasarnebula4145", 10)
+            .await
+            .expect("memory search must run");
+        assert!(
+            hits.iter().any(|doc| doc.path == "mesh/tier1-push-ok"),
+            "pushed document must be searchable: {hits:?}"
+        );
+
+        let (status, value) = tier1_chunks_push(
+            workspace,
+            &identity,
+            std::collections::HashMap::from([(secret_hash.clone(), secret_bytes)]),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "over-clearance push must be a 403: {value}"
+        );
+        assert_eq!(
+            value["error"],
+            "Document clearance exceeds peer ACL ceiling"
+        );
+        let secret_path = sync_dir
+            .join("chunks")
+            .join(format!("{secret_hash}.jsonl.gz"));
+        assert!(
+            secret_path.exists(),
+            "the chunk file is written before the clearance refusal (partial write, as before)"
+        );
+        let hits = memory
+            .search("violetumbrella4145", 10)
+            .await
+            .expect("memory search must run");
+        assert!(
+            !hits.iter().any(|doc| doc.path == "mesh/tier1-push-secret"),
+            "the refused document must not be indexed: {hits:?}"
+        );
     }
 
     #[tokio::test]
