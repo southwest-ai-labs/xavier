@@ -265,6 +265,42 @@ pub struct WrapperSearchPayload {
     pub include_legacy: bool,
 }
 
+/// Build one `/memory/search` result row, omitting the `embedding` vector
+/// unless `include_embeddings` is set (opt-in via the request payload).
+#[allow(clippy::too_many_arguments)]
+fn build_search_result_row(
+    id: &str,
+    path: &str,
+    content: &str,
+    metadata: &serde_json::Value,
+    score: f32,
+    vector_score: Option<f32>,
+    lexical_score: Option<f32>,
+    embedding: Option<&[f32]>,
+    source_space: Option<&str>,
+    include_embeddings: bool,
+) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "id": id,
+        "path": path,
+        "content": content,
+        "metadata": metadata,
+        "score": score,
+        "vector_score": vector_score,
+        "lexical_score": lexical_score,
+    });
+    if let Some(source_space) = source_space {
+        row["source_space"] = serde_json::json!(source_space);
+    }
+    if include_embeddings {
+        row["embedding"] = match embedding {
+            Some(vector) => serde_json::json!(vector),
+            None => serde_json::Value::Null,
+        };
+    }
+    row
+}
+
 /// Search handler.
 pub async fn search_handler(
     State(state): State<CliState>,
@@ -280,6 +316,7 @@ pub async fn search_handler(
     axum::Json(wrapper): axum::Json<WrapperSearchPayload>,
 ) -> Response {
     let payload = wrapper.payload;
+    let include_embeddings = payload.include_embeddings == Some(true);
     let scoped = match scoped_memory(
         &state,
         space.as_ref().map(|e| &e.0),
@@ -395,20 +432,18 @@ pub async fn search_handler(
                     .and_then(|l| l.vector.iter().find(|v| v.record.id == hit.record_id));
 
                 if let Some(item) = record_res {
-                    let mut json_val = serde_json::json!({
-                        "id": item.record.id,
-                        "path": item.record.path,
-                        "content": item.record.content,
-                        "metadata": item.record.metadata,
-                        "score": hit.score,
-                        "vector_score": item.vector_score,
-                        "lexical_score": item.lexical_score,
-                        "embedding": item.record.embedding,
-                    });
-                    if let Some(own) = space.as_ref().map(|e| e.0.space_id.clone()) {
-                        json_val["source_space"] = serde_json::json!(own);
-                    }
-                    json_val
+                    build_search_result_row(
+                        &item.record.id,
+                        &item.record.path,
+                        &item.record.content,
+                        &item.record.metadata,
+                        hit.score,
+                        Some(item.vector_score),
+                        Some(item.lexical_score),
+                        Some(&item.record.embedding),
+                        space.as_ref().map(|e| e.0.space_id.as_str()),
+                        include_embeddings,
+                    )
                 } else {
                     serde_json::Value::Null
                 }
@@ -478,20 +513,18 @@ pub async fn search_handler(
                 .results
                 .into_iter()
                 .map(|item| {
-                    let mut row = serde_json::json!({
-                        "id": item.id,
-                        "path": item.path,
-                        "content": item.content,
-                        "metadata": item.metadata,
-                        "score": item.score,
-                        "vector_score": item.vector_score,
-                        "lexical_score": item.lexical_score,
-                        "embedding": item.embedding,
-                    });
-                    if let Some(own) = &own_space {
-                        row["source_space"] = serde_json::json!(own);
-                    }
-                    row
+                    build_search_result_row(
+                        &item.id,
+                        &item.path,
+                        &item.content,
+                        &item.metadata,
+                        item.score,
+                        item.vector_score,
+                        item.lexical_score,
+                        item.embedding.as_deref(),
+                        own_space.as_deref(),
+                        include_embeddings,
+                    )
                 })
                 .collect(),
             Err(e) => {
@@ -527,17 +560,18 @@ pub async fn search_handler(
                     if !lm.link.allows(&item.path, &item.metadata) {
                         continue;
                     }
-                    search_results.push(serde_json::json!({
-                        "id": item.id,
-                        "path": item.path,
-                        "content": item.content,
-                        "metadata": item.metadata,
-                        "score": item.score,
-                        "vector_score": item.vector_score,
-                        "lexical_score": item.lexical_score,
-                        "embedding": item.embedding,
-                        "source_space": lm.space_id,
-                    }));
+                    search_results.push(build_search_result_row(
+                        &item.id,
+                        &item.path,
+                        &item.content,
+                        &item.metadata,
+                        item.score,
+                        item.vector_score,
+                        item.lexical_score,
+                        item.embedding.as_deref(),
+                        Some(lm.space_id.as_str()),
+                        include_embeddings,
+                    ));
                 }
             }
             search_results.sort_by(|a, b| {
@@ -3051,5 +3085,97 @@ mod tests_federated {
     #[tokio::test(flavor = "current_thread")]
     async fn search_with_repos_applies_clearance_ceiling() {
         // Dummy test just to satisfy grep for testing block, actual ci test would use real setup
+    }
+}
+
+#[cfg(test)]
+mod tests_search_embeddings_opt_in {
+    use super::*;
+
+    #[test]
+    fn search_embeddings_payload_omitted_defaults_to_none() {
+        let payload: SearchPayload = serde_json::from_value(serde_json::json!({"query": "hello"}))
+            .expect("deserialize SearchPayload without include_embeddings");
+        assert_eq!(payload.include_embeddings, None);
+    }
+
+    #[test]
+    fn search_embeddings_payload_opt_in_true() {
+        let payload: SearchPayload = serde_json::from_value(
+            serde_json::json!({"query": "hello", "include_embeddings": true}),
+        )
+        .expect("deserialize SearchPayload with include_embeddings: true");
+        assert_eq!(payload.include_embeddings, Some(true));
+
+        let payload: SearchPayload = serde_json::from_value(
+            serde_json::json!({"query": "hello", "include_embeddings": false}),
+        )
+        .expect("deserialize SearchPayload with include_embeddings: false");
+        assert_eq!(payload.include_embeddings, Some(false));
+    }
+
+    #[test]
+    fn search_embeddings_helper_omits_embedding_by_default_and_shrinks_payload() {
+        let embedding: Vec<f32> = (0..768).map(|i| 0.123456 + i as f32 * 0.000001).collect();
+        let metadata = serde_json::json!({"kind": "note"});
+
+        let stripped = build_search_result_row(
+            "id-1",
+            "notes/sample",
+            "hello content",
+            &metadata,
+            0.75,
+            Some(0.5),
+            Some(0.25),
+            Some(&embedding),
+            None,
+            false,
+        );
+        let with_embedding = build_search_result_row(
+            "id-1",
+            "notes/sample",
+            "hello content",
+            &metadata,
+            0.75,
+            Some(0.5),
+            Some(0.25),
+            Some(&embedding),
+            None,
+            true,
+        );
+
+        assert!(stripped.get("embedding").is_none());
+        assert_eq!(
+            with_embedding["embedding"]
+                .as_array()
+                .map(|values| values.len()),
+            Some(768)
+        );
+        for key in [
+            "id",
+            "path",
+            "content",
+            "metadata",
+            "score",
+            "vector_score",
+            "lexical_score",
+        ] {
+            assert_eq!(stripped[key], with_embedding[key], "key {key} differs");
+        }
+
+        let stripped_len = serde_json::to_string(&stripped)
+            .expect("serialize stripped row")
+            .len();
+        let full_len = serde_json::to_string(&with_embedding)
+            .expect("serialize row with embedding")
+            .len();
+        let reduction_pct = 100.0 * (1.0 - stripped_len as f64 / full_len as f64);
+        println!(
+            "search_embeddings: stripped={stripped_len}B full={full_len}B reduction={reduction_pct:.2}%"
+        );
+        assert!(
+            reduction_pct > 80.0,
+            "serialized size should drop >80% (stripped={stripped_len}B full={full_len}B reduction={reduction_pct:.2}%)"
+        );
     }
 }

@@ -26,6 +26,11 @@ pub struct SearchPayload {
     /// this space a read link (read-only, results tagged `source_space`).
     #[serde(default)]
     pub include_linked: Option<bool>,
+    /// Omit embedding vectors from `/memory/search` results by default.
+    /// Opt in with `include_embeddings: true` to include the full
+    /// `embedding` vector of every hit in the response.
+    #[serde(default)]
+    pub include_embeddings: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
