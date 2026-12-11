@@ -124,6 +124,14 @@ fn passwd_home() -> Option<PathBuf> {
 
     // 2. POSIX fallback via getpwuid (works on macOS and Linux)
     #[allow(unsafe_code)]
+    // SAFETY: `getpwuid` returns null or a pointer to static `passwd`
+    // storage that we neither free nor retain: both pointers are
+    // null-checked before any dereference, `pw_dir` is NUL-terminated
+    // per POSIX, its bytes are copied into an owned `PathBuf` before
+    // returning, and this fallback runs at most once (it is only
+    // called from `real_home`'s `OnceLock` initializer), so no
+    // intervening `getpwuid` call can overwrite the static buffer
+    // between the check and the copy.
     unsafe {
         let uid = libc::getuid();
         let pwd = libc::getpwuid(uid);

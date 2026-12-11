@@ -1068,6 +1068,10 @@ mod tests {
         assert!(stored.embedding.is_empty());
 
         // Cleanup: restore env vars so other tests (e.g. reindex_null_embeddings) are not affected
+        // SAFETY: cleanup counterpart to the setup block above: this only
+        // restores/removes the same two test-specific vars this test
+        // mutated (`XAVIER_EMBEDDING_URL` back to the localhost embedding
+        // URL, `XAVIER_EMBEDDER` removed) and mutates no other env state.
         unsafe {
             env::set_var(
                 "XAVIER_EMBEDDING_URL",

@@ -128,6 +128,10 @@ impl Fixture {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn deny_network(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
+    // SAFETY: `pre_exec` runs the closure in the forked child before
+    // exec; it captures nothing and only calls async-signal-safe libc
+    // (`setpgid`, `prctl`) on a stack-local filter/program, returning
+    // an I/O error if any call fails.
     unsafe {
         cmd.pre_exec(|| {
             let mut filter = [
@@ -242,6 +246,10 @@ fn offline_catalog(fixture: &Fixture, cli: &str, args: &[&str], expected: &[&str
                 .find(|message| message["id"] == 2);
             if catalog.is_some() {
                 #[cfg(unix)]
+                // SAFETY: `child` is the live, not-yet-waited test
+                // child, so `child.id()` is its current pid (not
+                // reusable before reap); the negated pid signals its
+                // process group and the child is reaped below.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
@@ -256,6 +264,10 @@ fn offline_catalog(fixture: &Fixture, cli: &str, args: &[&str], expected: &[&str
             || fs::metadata(&output_path).unwrap().len() > 1_048_576
         {
             #[cfg(unix)]
+            // SAFETY: `child` is the live, not-yet-waited test child,
+            // so `child.id()` is its current pid (not reusable before
+            // reap); the negated pid signals its process group and
+            // the child is reaped below.
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }

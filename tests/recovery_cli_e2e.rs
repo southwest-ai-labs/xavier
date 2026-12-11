@@ -96,6 +96,10 @@ impl Harness {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
+            // SAFETY: `pre_exec` runs the closure in the forked child
+            // before exec; it captures nothing and only calls the
+            // async-signal-safe `setsid`, returning an I/O error if
+            // creating the new session fails.
             unsafe {
                 command.pre_exec(|| {
                     if libc::setsid() == -1 {

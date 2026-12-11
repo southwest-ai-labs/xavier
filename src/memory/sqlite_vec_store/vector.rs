@@ -8,6 +8,15 @@ use anyhow::Result;
 
 /// Register sqlite vec extension.
 pub fn register_sqlite_vec_extension() -> Result<()> {
+    // SAFETY: `sqlite_vec::sqlite3_vec_init` is the `sqlite_vec0` C
+    // extension entry point; its real C signature is
+    // `(sqlite3*, char**, const sqlite3_api_routines*) -> int`, matching
+    // the `rusqlite::ffi` auto-extension callback type below (`c_char`
+    // is `u8` on aarch64 Linux/Android, `i8` on x86_64). Transmuting
+    // through `*const ()` only reinterprets the function-pointer
+    // address (pointer-sized, unchanged); the static `extern "C"`
+    // symbol stays valid for the program lifetime, as
+    // `sqlite3_auto_extension` requires of the registered callback.
     unsafe {
         // c_char is u8 on aarch64 Linux and Android, i8 on x86_64.
         type CharPtr = std::ffi::c_char;

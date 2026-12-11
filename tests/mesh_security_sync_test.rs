@@ -39,6 +39,9 @@ async fn start_test_server() -> (String, String, Arc<WorkspaceState>) {
         "license": { "mesh_accepted": true, "license_type": "AGPL-3.0" }
     });
     std::fs::write(&config_path, serde_json::to_string(&config_json).unwrap()).unwrap();
+    // SAFETY: test-only environment setup before the server starts;
+    // it sets this test's own temp config vars (owned values that
+    // outlive the call) and no values for any other consumer.
     unsafe {
         std::env::set_var("XAVIER_CONFIG_PATH", config_path.as_os_str());
         std::env::set_var("XAVIER_CONFIG_DIR", config_dir.path());
