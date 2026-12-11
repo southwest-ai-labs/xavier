@@ -139,13 +139,13 @@ mod checkpoint_recovery_tests {
     #[ignore = "recovery integration pending full task-system wiring"]
     async fn test_full_recovery() {
         // Test full task recovery from checkpoints
-        todo!("Implement with actual task system");
+        unimplemented!("pending integration harness");
     }
 
     #[tokio::test]
     #[ignore = "recovery integration pending full task-system wiring"]
     async fn test_partial_recovery() {
         // Test recovery from specific checkpoint
-        todo!("Implement with actual task system");
+        unimplemented!("pending integration harness");
     }
 }

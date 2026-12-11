@@ -126,6 +126,12 @@ impl ZeroizingBuffer {
 impl Drop for ZeroizingBuffer {
     fn drop(&mut self) {
         for b in self.0.iter_mut() {
+            // SAFETY: `b` is an exclusively borrowed, initialized `u8`
+            // element of `self.0`'s allocation, alive for the whole
+            // `Drop` call; writing `0` through its valid, aligned
+            // pointer (`u8` has alignment 1) cannot dangle or alias.
+            // `write_volatile` prevents the optimizer eliding this
+            // secret zeroization.
             unsafe {
                 std::ptr::write_volatile(b, 0);
             }

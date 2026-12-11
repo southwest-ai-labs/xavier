@@ -1433,7 +1433,10 @@ mod tests {
         let before = fds();
         #[allow(unsafe_code)]
         fn sqlite_heap_bytes() -> i64 {
-            // SQLite documents this counter as safe to read from any thread.
+            // SAFETY: `sqlite3_memory_used` takes no arguments and
+            // dereferences no pointers; SQLite documents this counter as
+            // safe to read from any thread, and it returns the current
+            // heap allocation counter as an `i64`.
             unsafe { rusqlite::ffi::sqlite3_memory_used() }
         }
         let memory_before = sqlite_heap_bytes();

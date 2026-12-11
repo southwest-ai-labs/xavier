@@ -105,21 +105,19 @@ members = [
 # [workspace.lints.clippy] mirrors it so member crates can opt in with
 # `[lints] workspace = true` in Capa 2. Only lints verified green under
 # `scripts/cargo-agent.sh clippy` (-D warnings) stay enabled (trial runs
-# 2026-12-10: dbg_macro fired 0 times; todo fired 3 times, see below).
+# 2026-12-10: dbg_macro fired 0 times).
 #
-# Deferred to Capa 2 (real counts from the trial clippy runs above, plus
-# grep proxies labelled as such; fixing them is a pass outside this
-# island's 3 files, so they stay commented here instead of edited in):
-# - todo: fired 3 times in suite_05 placeholder tests, all under
-#   #[ignore]: tests/integration/checkpoint_test.rs:142,149 and
-#   tests/integration/coordination_test.rs:108.
+# Enabled in Capa 2 (2026-12-10): `todo` (the 3 `#[ignore]`d suite_05
+# placeholder tests now use `unimplemented!("pending integration harness")`)
+# and `undocumented_unsafe_blocks` (the 5 trial hits in connection_manager.rs,
+# qmd/mod.rs, sqlite_vec_store/vector.rs, secrets/exec.rs and test_support.rs
+# now carry leading `// SAFETY:` comments).
+#
+# Deferred (real counts from the trial clippy runs above, plus grep proxies
+# labelled as such; they stay commented here instead of edited in):
 # - allow_attributes_without_reason: fired at 143 unique locations in the
 #   trial log (cargo tallies: lib 104 errors, lib test 259, together with
-#   the unsafe lint below). Needs a `reason = "..."` annotation pass.
-# - undocumented_unsafe_blocks: fired 5 times — src/codebase/
-#   connection_manager.rs:1437, src/memory/qmd/mod.rs:1071,
-#   src/memory/sqlite_vec_store/vector.rs:11, src/secrets/exec.rs:129,
-#   src/test_support.rs:127. Needs leading `// SAFETY:` comments.
+#   the unsafe lint above). Needs a `reason = "..."` annotation pass.
 # - unwrap_used: grep proxy 9,125 `.unwrap()` calls in src/+crates/+
 #   code-graph/ (tests included; clippy.toml already allows unwrap in
 #   tests). Enable for new crates / incremental non-test rollout.
@@ -129,14 +127,14 @@ members = [
 #   src/. Same staged rollout as missing_docs.
 [lints.clippy]
 dbg_macro = "warn"
-# todo = "warn"  # Capa 2: 3 hits in #[ignore]d suite_05 tests, see above
-# undocumented_unsafe_blocks = "warn"  # Capa 2: 5 trial hits, see above
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
 # allow_attributes_without_reason = "warn"  # Capa 2: 143 trial hits
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
-# todo = "warn"  # Capa 2
-# undocumented_unsafe_blocks = "warn"  # Capa 2
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
 # allow_attributes_without_reason = "warn"  # Capa 2
 
 [features]

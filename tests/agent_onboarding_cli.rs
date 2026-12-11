@@ -72,20 +72,28 @@ fn explicit_confirmation_still_refuses_terminal_secret_output() {
         ],
     ] {
         let (mut master, mut slave) = (-1, -1);
-        // openpty initializes both descriptors on success; each File owns one descriptor.
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                )
-            },
-            0
-        );
+        // SAFETY: `master`/`slave` are valid, exclusively owned locals
+        // whose addresses are passed to `openpty`; null termios/winsize
+        // pointers mean "use defaults". On success `openpty`
+        // initializes both descriptors.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(rc, 0);
+        // SAFETY: the successful `openpty` above initialized `master`
+        // as a valid open descriptor owned exclusively here; the
+        // `File` taking ownership of it is the sole owner, so closing
+        // it on drop cannot double-close.
         let _master = unsafe { std::fs::File::from_raw_fd(master) };
+        // SAFETY: likewise, `slave` is the other valid descriptor
+        // initialized by that same `openpty`, owned exclusively here
+        // and wrapped exactly once in the `File` handed to the child.
         let slave = unsafe { std::fs::File::from_raw_fd(slave) };
         let output = sandbox
             .command("http://127.0.0.1:1", &args)
