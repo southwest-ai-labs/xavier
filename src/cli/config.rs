@@ -215,10 +215,36 @@ pub fn require_xavier_token() -> Result<String> {
     Ok(xavier::security::auth::resolve_xavier_token())
 }
 
+/// Resolve the CodeGraph DB path for `cwd` given its git root, if any.
+///
+/// Priority (XAV-01, same layout as `code scan`/`sync` and the MCP server):
+/// 1. An existing `<cwd>/.xavier/code_graph.db`.
+/// 2. `<git_root>/.xavier/code_graph.db` when inside a git repo, ignoring
+///    `XAVIER_CODE_GRAPH_DB_PATH` (that override names the daemon's own
+///    shared graph and must never redirect a per-repo index).
+/// 3. Outside any repo, [`code_graph_db_path_for`], which honours
+///    `XAVIER_CODE_GRAPH_DB_PATH` for the daemon's own graph.
+fn resolve_code_graph_db_path_in(
+    cwd: &std::path::Path,
+    git_root: Option<&std::path::Path>,
+) -> PathBuf {
+    let local = cwd.join(".xavier").join("code_graph.db");
+    if local.exists() {
+        return local;
+    }
+    if let Some(root) = git_root {
+        return xavier::codebase::repo_identity::code_graph_db_path_for_root(root);
+    }
+    xavier::codebase::codegraph_paths::code_graph_db_path_for(cwd)
+}
+
 /// Code graph db path (canonical — same as HTTP server / doctor / sync).
 pub fn code_graph_db_path() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    xavier::codebase::codegraph_paths::code_graph_db_path_for(&cwd)
+    resolve_code_graph_db_path_in(
+        &cwd,
+        crate::cli::codegraph_sync::find_git_root(&cwd).as_deref(),
+    )
 }
 
 /// State panel root.
@@ -272,5 +298,60 @@ mod data_dir_tests {
         assert!(validate_data_dir_path("/home/user/apps/xavier/data").is_ok());
         assert!(validate_data_dir_path("data").is_ok());
         assert!(validate_data_dir_path("").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod code_graph_db_path_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_code_graph_db_path_local_existing_wins_over_env() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("repo");
+        let local = cwd.join(".xavier").join("code_graph.db");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"fixture").unwrap();
+        let shared = tmp.path().join("shared").join("code_graph.db");
+        std::env::set_var("XAVIER_CODE_GRAPH_DB_PATH", &shared);
+
+        assert_eq!(resolve_code_graph_db_path_in(&cwd, None), local);
+    }
+
+    #[test]
+    fn resolve_code_graph_db_path_git_root_wins_even_without_file_and_env() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("repo").join("src");
+        let root = tmp.path().join("repo");
+        let expected = root.join(".xavier").join("code_graph.db");
+        assert!(!expected.exists());
+        let shared = tmp.path().join("shared").join("code_graph.db");
+        std::env::set_var("XAVIER_CODE_GRAPH_DB_PATH", &shared);
+
+        assert_eq!(
+            resolve_code_graph_db_path_in(&cwd, Some(&root)),
+            xavier::codebase::repo_identity::code_graph_db_path_for_root(&root)
+        );
+        assert_eq!(resolve_code_graph_db_path_in(&cwd, Some(&root)), expected);
+    }
+
+    #[test]
+    fn resolve_code_graph_db_path_no_git_root_falls_back_to_code_graph_db_path_for() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("outside-repo");
+        let shared = tmp.path().join("shared").join("code_graph.db");
+        std::env::set_var("XAVIER_CODE_GRAPH_DB_PATH", &shared);
+        assert!(!cwd.join(".xavier").join("code_graph.db").exists());
+
+        // Outside a repo the fallback is code_graph_db_path_for(cwd), which
+        // honours XAVIER_CODE_GRAPH_DB_PATH when workspace is the process cwd
+        // (the production caller passes exactly that cwd).
+        assert_eq!(
+            resolve_code_graph_db_path_in(&cwd, None),
+            xavier::codebase::codegraph_paths::code_graph_db_path_for(&cwd)
+        );
     }
 }
