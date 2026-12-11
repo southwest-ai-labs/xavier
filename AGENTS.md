@@ -162,26 +162,26 @@ cargo test --features ci-safe > /tmp/check.log 2>&1
 - **Minimal, targeted tests:** write only the smallest test(s) needed to cover new logic or a bug regression; do not add speculative tests or touch unrelated suites.
 - **Reuse existing helpers:** use `src/test_support.rs` (`isolate_test_process!`, existing tempdir/DB fixtures) instead of duplicating setup/mock boilerplate.
 
-## Symbol map — verified 2026-10-02 (generated from source, not prose)
+## Symbol map — verified 2026-12-11 (generated from source, not prose)
 
 An audit of 10 agent sessions found **0 of 15** searched symbols documented
 anywhere in this repo's entry docs. This table is the fix. Grep here first.
 
 | Symbol | Defined at |
 |---|---|
-| `record_accesses` | `src/memory/sqlite_vec_store/store_impl.rs:869` |
-| `flush_pending` | `src/memory/access.rs:389` |
+| `record_accesses` | `src/memory/sqlite_vec_store/store_impl.rs:1363` |
+| `flush_pending` | `src/memory/access.rs:734` |
 | `maybe_flush` | `src/memory/access.rs:370` |
 | `RECORDER` (`static`) | `src/memory/access.rs:122` |
-| `MemoryStore` | `src/memory/sqlite_vec_store/store_impl.rs:52` |
-| `MemoryDaemon` | `src/scheduler/daemon.rs:25` |
+| `MemoryStore` | `src/memory/sqlite_vec_store/store_impl.rs:77` |
+| `MemoryDaemon` | `src/scheduler/daemon.rs:26` |
 | `qmd_memory` | `src/memory/qmd_memory.rs:9` |
-| `resolve_data_dir` | `src/settings/serialization.rs:59` |
+| `resolve_data_dir` | `src/settings/serialization.rs:203` |
 | `XavierSettings` | `src/settings/mod.rs:143` |
-| `code_graph_db_path_for` | `src/codebase/codegraph_paths.rs:17` |
-| `open_code_graph_db` | `src/server/headless/routes.rs:192` |
+| `code_graph_db_path_for` | `src/codebase/codegraph_paths.rs:20` |
+| `open_code_graph_db` | `src/server/headless/routes.rs:260` |
 | `execute_code_tool` | `src/server/headless/routes.rs:205` |
-| `register_project` | `code-graph/src/db/mod.rs:2096` |
+| `register_project` | `code-graph/src/db/mod.rs:2431` |
 | `QueryEngine` | `code-graph/src/query/mod.rs:434` |
 | `CodeGraphDB` | `code-graph/src/db/mod.rs:92` |
 
