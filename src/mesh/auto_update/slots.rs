@@ -602,7 +602,17 @@ impl SlotManager {
                         jiff::Timestamp::now().as_nanosecond() as i64
                     ));
                     std::os::unix::fs::symlink(&target_path, &tmp_link)?;
-                    fs::rename(&tmp_link, &self.config.active_bin)?;
+                    if let Err(err) = fs::rename(&tmp_link, &self.config.active_bin) {
+                        if let Err(unlink_err) = fs::remove_file(&tmp_link) {
+                            if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                                warn!(
+                                    "SlotManager: rollback rename failed ({err}) and temp link cleanup of {:?} also failed: {unlink_err}",
+                                    tmp_link
+                                );
+                            }
+                        }
+                        return Err(err).context("rename rollback symlink over active binary");
+                    }
                 }
 
                 #[cfg(not(unix))]
