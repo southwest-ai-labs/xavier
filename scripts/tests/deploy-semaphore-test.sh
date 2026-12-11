@@ -87,7 +87,15 @@ EOF
 # Stub sleep: the deploy's install "sleep 2" must not slow the hermetic run.
 # The harness itself always calls "$REAL_SLEEP", never this stub.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/sleep"
-chmod +x "$T/bin/cargo" "$T/bin/systemctl" "$T/bin/curl" "$T/bin/notify-send" "$T/bin/sleep" "$T/bin/cp"
+# Stub sha256sum: delegate to the real one, except STUB_SHA256_FAIL=1 makes
+# the post-install hash pipeline fail (#4264 M-1 scenario 12).
+REAL_SHA256SUM="$(command -v sha256sum)"
+cat > "$T/bin/sha256sum" <<EOF
+#!/usr/bin/env bash
+if [ "\${STUB_SHA256_FAIL:-0}" = "1" ]; then exit 1; fi
+exec "$REAL_SHA256SUM" "\$@"
+EOF
+chmod +x "$T/bin/cargo" "$T/bin/systemctl" "$T/bin/curl" "$T/bin/notify-send" "$T/bin/sleep" "$T/bin/cp" "$T/bin/sha256sum"
 
 FAILS=0; PASSED=0
 fail() { printf 'FAIL %s\n' "$1" >&2; FAILS=$((FAILS + 1)); }
@@ -126,7 +134,7 @@ setup_scenario() { # <name>: fresh fake HOME/repo/target/lockdir and stub logs
     S_HEAD_SHA="$(git -C "$S_REPO" rev-parse HEAD)"
     FAKE_CARGO_LOG="$T/$1.cargo.log"; FAKE_SYSTEMCTL_LOG="$T/$1.systemctl.log"; FAKE_HTTP_LOG="$T/$1.http.log"
     : > "$FAKE_CARGO_LOG"; : > "$FAKE_SYSTEMCTL_LOG"; : > "$FAKE_HTTP_LOG"; : > "$FAKE_SYSTEMCTL_LOG.slot"
-    FAKE_CARGO_NOBIN=0; FAKE_HEALTH=200; STUB_CP_FAIL=0; STUB_EXTRA_ARGS=""
+    FAKE_CARGO_NOBIN=0; FAKE_HEALTH=200; STUB_CP_FAIL=0; STUB_EXTRA_ARGS=""; STUB_SHA256_FAIL=0
 }
 
 run_deploy() { # <scenario> <CARGO_BUILD_JOBS|__UNSET__> <SWAL_BUILD_SLOTS>
@@ -146,6 +154,7 @@ run_deploy() { # <scenario> <CARGO_BUILD_JOBS|__UNSET__> <SWAL_BUILD_SLOTS>
         FAKE_CARGO_NOBIN="${FAKE_CARGO_NOBIN:-0}"
         FAKE_HEALTH="${FAKE_HEALTH:-200}"
         STUB_CP_FAIL="${STUB_CP_FAIL:-0}"
+        STUB_SHA256_FAIL="${STUB_SHA256_FAIL:-0}"
     )
     local extra_args=()
     if [ -n "${STUB_EXTRA_ARGS:-}" ]; then
@@ -261,6 +270,7 @@ if run_deploy stampcpfail __UNSET__ 1; then fail 'stampcpfail-exit-nonzero: depl
 assert_nofile stampcpfail-stamp-absent "$S_TARGET/.build-sha"
 assert_grep stampcpfail-old-intact 'xavier-old' "$S_HOME/.local/bin/xavier"
 assert_grep stampcpfail-logged 'install copy failed' "$T/stampcpfail.out"
+assert_grep stampcpfail-restart-attempted 'service restart attempted after failed install' "$T/stampcpfail.out"
 
 printf '== 10. stamp: --skip-build with cache bytes != stamp hash -> fails closed (#4264 H2a-2)\n'
 setup_scenario skipmismatch
@@ -287,6 +297,16 @@ assert_grep skiphappy-cache-installed 'cache-bytes-other' "$S_HOME/.local/bin/xa
 read -r SKIP_SHA_TOKEN SKIP_HASH_TOKEN < "$S_TARGET/.build-sha" 2>/dev/null || true
 assert "${SKIP_SHA_TOKEN:-}" "$S_HEAD_SHA" skiphappy-restamp-head
 assert "${SKIP_HASH_TOKEN:-}" "$CACHE_HASH" skiphappy-restamp-hash
+
+printf '== 12. post-install hash failure -> rollback (old bytes, no stamp, restart attempted) (#4264 M-1)\n'
+setup_scenario sha256fail
+printf 'oldpresededsha oldpresededhash\n' > "$S_TARGET/.build-sha"
+STUB_SHA256_FAIL=1
+if run_deploy sha256fail __UNSET__ 1; then fail 'sha256fail-exit-nonzero: deploy exited zero'; else ok; fi
+assert_nofile sha256fail-stamp-absent "$S_TARGET/.build-sha"
+assert_grep sha256fail-old-restored 'xavier-old' "$S_HOME/.local/bin/xavier"
+assert_grep sha256fail-rollback-logged 'ROLLBACK' "$T/sha256fail.out"
+assert_grep sha256fail-restart-attempted 'restart xavier.service' "$FAKE_SYSTEMCTL_LOG"
 
 printf '\n'
 if [ "$FAILS" -eq 0 ]; then

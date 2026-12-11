@@ -108,6 +108,26 @@ pub enum HealthGateDecision {
     Skipped,
 }
 
+/// RAII guard for the cross-process apply lock (#4264 H2b): removes the
+/// lockfile on drop. Removal failure is logged (a stale lockfile is
+/// recoverable via the mtime/pid steal rule, so this is not fatal).
+pub struct ApplyLock {
+    path: PathBuf,
+}
+
+impl Drop for ApplyLock {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_file(&self.path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "Sentinel: failed to remove apply lock {:?} on drop: {e}",
+                    self.path
+                );
+            }
+        }
+    }
+}
+
 /// Autonomous Sentinel supervising health gating and rollback.
 #[derive(Debug, Clone)]
 pub struct RollbackSentinel {
@@ -238,15 +258,150 @@ impl RollbackSentinel {
         Ok(())
     }
 
-    /// Parse a persisted slot name ("slot_a"/"slot_b") back into a BinarySlot.
+    /// Parse a persisted slot name ("slot_a"/"slot_b") back into a BinarySlot
+    /// (exact match only, #4264 round 5).
     fn slot_from_name(name: &str) -> Option<BinarySlot> {
-        if name.contains("slot_a") {
-            Some(BinarySlot::SlotA)
-        } else if name.contains("slot_b") {
-            Some(BinarySlot::SlotB)
-        } else {
-            None
+        match name.trim() {
+            "slot_a" => Some(BinarySlot::SlotA),
+            "slot_b" => Some(BinarySlot::SlotB),
+            _ => None,
         }
+    }
+
+    /// Disarm an interrupted cancel (#4264 M-3): `Idle` intent was persisted
+    /// but the process died before the slot pointer was restored, leaving
+    /// the candidate slot active with no gate armed. Fingerprint: status
+    /// Idle + candidate_sha non-empty + candidate slot (persisted
+    /// `active_slot`) still the detected active slot + a distinct backup
+    /// slot whose binary exists. On match: roll the pointer back to the
+    /// backup slot and clear candidate fields (no failure charge — a
+    /// completed cancel leaves the pointer at backup, and a successful
+    /// commit uses Committed status, so neither false-fires). Returns
+    /// true when a disarm happened.
+    pub fn disarm_interrupted_cancel(&self, slot_mgr: &SlotManager) -> Result<bool> {
+        let mut state = self.load_state();
+        if state.status != SentinelStatus::Idle || state.candidate_sha.is_empty() {
+            return Ok(false);
+        }
+        let (Some(candidate), Some(backup)) = (
+            Self::slot_from_name(&state.active_slot),
+            Self::slot_from_name(&state.backup_slot),
+        ) else {
+            return Ok(false);
+        };
+        if candidate == backup {
+            return Ok(false);
+        }
+        if slot_mgr.detect_active_slot().ok() != Some(candidate) {
+            return Ok(false);
+        }
+        if !slot_mgr.slot_binary_path(backup).exists() {
+            return Ok(false);
+        }
+        warn!(
+            "Sentinel: Interrupted cancel detected for candidate {} (Idle intent, candidate slot still active); restoring backup slot {} without failure charge",
+            state.candidate_sha,
+            backup.as_str()
+        );
+        slot_mgr.atomic_rollback(Some(backup)).context(
+            "SlotManager failed to restore backup slot while disarming interrupted cancel",
+        )?;
+        state.candidate_sha.clear();
+        state.previous_sha.clear();
+        state.active_slot = backup.as_str().to_string();
+        state.backup_slot.clear();
+        state.last_error = Some(
+            "interrupted-cancel-disarmed: Idle intent found with candidate slot active; pointer restored to backup"
+                .to_string(),
+        );
+        self.save_state(&state)?;
+        Ok(true)
+    }
+
+    /// Try to acquire the cross-process apply lock (#4264 H2b TOCTOU).
+    ///
+    /// The lockfile lives beside the sentinel state file and is claimed
+    /// with `create_new` (atomic). Contention is non-blocking: callers
+    /// suppress instead of queueing (`Ok(None)`). A lock whose owner pid
+    /// is dead (Linux `/proc/<pid>` absent; other platforms conservatively
+    /// treated as alive) or whose mtime is older than 30 minutes is stolen
+    /// (unlinked and re-claimed); crash-while-holding therefore recovers.
+    /// Steal race residual: two stealers can both
+    /// unlink by path — the atomic `create_new` still guarantees at most
+    /// one winner installs its lockfile, but a slow stealer may unlink a
+    /// fresh winner's file between the winner's create and its own create,
+    /// briefly allowing two holders. The re-check immediately before
+    /// `start_probation` is the defence in depth for that window. The
+    /// returned guard removes the lockfile on drop.
+    pub fn try_acquire_apply_lock(&self) -> Result<Option<ApplyLock>> {
+        use std::io::Write as _;
+        let dir = self
+            .config
+            .state_file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        fs::create_dir_all(&dir).with_context(|| format!("create sentinel state dir {:?}", dir))?;
+        let path = dir.join("update_apply.lock");
+        for _attempt in 0..2 {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let epoch = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let _ = writeln!(file, "{} {}", std::process::id(), epoch);
+                    return Ok(Some(ApplyLock { path }));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if Self::apply_lock_is_stale(&path) {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                    return Ok(None);
+                }
+                Err(e) => {
+                    return Err(e).context(format!("create apply lock {:?}", path));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn apply_lock_is_stale(path: &Path) -> bool {
+        let Ok(metadata) = fs::metadata(path) else {
+            return true;
+        };
+        if let Ok(modified) = metadata.modified() {
+            if modified
+                .elapsed()
+                .map(|d| d.as_secs() > 30 * 60)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        // Owner-dead check without unsafe (crate denies unsafe blocks):
+        // on Linux a dead pid has no /proc entry. Other platforms fall
+        // back to the mtime rule above (conservative: treated as alive).
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(content) = fs::read_to_string(path) {
+                if let Some(pid_token) = content.split_whitespace().next() {
+                    if let Ok(pid) = pid_token.parse::<u32>() {
+                        if pid > 0 && !Path::new(&format!("/proc/{pid}")).exists() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Cancel an armed probation without quarantine punishment (#4264 H1/H1c).
@@ -333,11 +488,12 @@ impl RollbackSentinel {
         // Determine backup slot enum if known
         let target_slot = Self::slot_from_name(&state.backup_slot);
 
-        // Execute atomic rollback via slot manager
-        slot_mgr
-            .atomic_rollback(target_slot)
-            .context("SlotManager failed to execute atomic rollback")?;
-
+        // #4264 M-2: failure accounting persists FIRST, regardless of the
+        // pointer restore outcome. A marker-write failure inside
+        // atomic_rollback must never strands the state in InProbation in
+        // this process (the next supervise entry would re-charge the same
+        // candidate); the durable RolledBack/Quarantined state fails
+        // updates closed via the guard/quarantine until manual repair.
         state.consecutive_failures += 1;
         state.last_error = Some(reason.to_string());
 
@@ -367,6 +523,15 @@ impl RollbackSentinel {
         };
 
         self.save_state(&state)?;
+
+        // Execute atomic rollback via slot manager. Failure here is loud
+        // but non-fatal to the decision: accounting is already durable.
+        if let Err(err) = slot_mgr.atomic_rollback(target_slot) {
+            error!(
+                "Sentinel: FAILED to restore previous slot pointer for candidate {} ({err:#}); state persisted as {:?} with failure count {}, pointer may need manual repair",
+                state.candidate_sha, state.status, state.consecutive_failures
+            );
+        }
         Ok(decision)
     }
 
@@ -392,6 +557,12 @@ impl RollbackSentinel {
         Fut: Future<Output = Result<bool>>,
         I: Fn() -> bool,
     {
+        // Interrupted-cancel fingerprint (Idle intent + candidate pointer):
+        // disarm to the backup slot before anything else (#4264 M-3).
+        if self.disarm_interrupted_cancel(slot_mgr)? {
+            return Ok(HealthGateDecision::Skipped);
+        }
+
         let mut state = self.load_state();
         if state.status != SentinelStatus::InProbation {
             return Ok(HealthGateDecision::Skipped);

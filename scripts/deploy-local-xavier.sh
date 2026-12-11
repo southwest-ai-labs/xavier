@@ -210,23 +210,31 @@ flock -w 120 8 || fail "guardian lock busy for 120s (another deploy or a watchdo
 # Every install step is fail-closed with an explicit || fail (#4264
 # H2a-1): bare `a && log` chains exempt non-final commands from errexit,
 # which let a failed stop/cp/mv fall through to stamp + service start.
-systemctl --user stop xavier.service || { rm -f "$STAMP_FILE"; fail "could not stop service for install — nothing installed, stamp invalidated"; }
+systemctl --user stop xavier.service || { rm -f "$STAMP_FILE"; systemctl --user start xavier.service && log "service start attempted after failed stop" || log "WARN: service start after failed stop did not succeed"; fail "could not stop service for install — nothing installed, stamp invalidated"; }
 log "service stopped for install"
 sleep 2
-cp "$BIN_SRC" "$BIN_DST.new" || { rm -f "$STAMP_FILE"; fail "install copy failed — nothing installed, stamp invalidated"; }
-mv -f "$BIN_DST.new" "$BIN_DST" || { rm -f "$STAMP_FILE"; fail "install rename failed — nothing installed, stamp invalidated"; }
+cp "$BIN_SRC" "$BIN_DST.new" || { rm -f "$STAMP_FILE"; systemctl --user start xavier.service && log "service restart attempted after failed install (old binary still installed)" || log "WARN: service restart after failed install did not succeed"; fail "install copy failed — nothing installed, stamp invalidated"; }
+mv -f "$BIN_DST.new" "$BIN_DST" || { rm -f "$STAMP_FILE"; systemctl --user start xavier.service && log "service restart attempted after failed install (old binary still installed)" || log "WARN: service restart after failed install did not succeed"; fail "install rename failed — nothing installed, stamp invalidated"; }
 log "installed $BIN_DST (atomic)"
 # Stamp only now that stop+cp+mv have all succeeded (#4264 H2a-2): the
 # stamp binds HEAD_SHA to the sha256 of the bytes just installed at
-# BIN_DST, written via tmp+rename. A stamp-write failure leaves the old
-# stamp untouched but its hash will not match the new installed bytes, so
-# daemon identity fails safe — warn and continue to the health gate.
-BIN_HASH="$(sha256sum "$BIN_DST" | awk '{print $1}')"
-if [ -n "$BIN_HASH" ] && printf '%s %s\n' "$HEAD_SHA" "$BIN_HASH" > "$STAMP_FILE.tmp.$$" && mv -f "$STAMP_FILE.tmp.$$" "$STAMP_FILE"; then
+# BIN_DST, written via tmp+rename. Hash or stamp-write failure rolls
+# back (previous binary restored, stamp removed, service restarted by
+# rollback) instead of dying mid-script with the service stopped or
+# leaving split authority between the deploy health gate and daemon
+# identity (#4264 M-1).
+BIN_HASH=""
+BIN_HASH="$(sha256sum "$BIN_DST" | awk '{print $1}')" || BIN_HASH=""
+if [ -z "$BIN_HASH" ]; then
+    rollback
+    fail "could not hash installed binary — rolled back"
+fi
+if printf '%s %s\n' "$HEAD_SHA" "$BIN_HASH" > "$STAMP_FILE.tmp.$$" && mv -f "$STAMP_FILE.tmp.$$" "$STAMP_FILE"; then
     log "install stamp ok: $HEAD_SHA sha256=$BIN_HASH -> $STAMP_FILE"
 else
     rm -f "$STAMP_FILE.tmp.$$"
-    log "WARN: could not write install stamp $STAMP_FILE"
+    rollback
+    fail "could not write install stamp — rolled back"
 fi
 systemctl --user start xavier.service || { rollback; fail "service start failed after install — rolled back, stamp invalidated"; }
 log "service started"
