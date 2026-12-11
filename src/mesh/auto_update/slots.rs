@@ -230,12 +230,8 @@ impl SlotManager {
     /// Checks symlink target first, then the persistent `active_slot` marker, defaulting to Slot A.
     pub fn detect_active_slot(&self) -> Result<BinarySlot> {
         if let Ok(target) = fs::read_link(&self.config.active_bin) {
-            let target_str = target.to_string_lossy();
-            if target_str.contains("slot_b") {
-                return Ok(BinarySlot::SlotB);
-            }
-            if target_str.contains("slot_a") {
-                return Ok(BinarySlot::SlotA);
+            if let Some(slot) = slot_from_path(&target) {
+                return Ok(slot);
             }
         }
 
@@ -283,14 +279,43 @@ impl SlotManager {
         );
         let stage_path = self.config.staging_dir.join(stage_filename);
 
-        fs::write(&stage_path, bytes)
-            .with_context(|| format!("Failed to write staged binary to {:?}", stage_path))?;
+        // #4264 M2 leftovers: any post-create failure must clean up the
+        // partial staged file here, since callers only learn the path on
+        // success and could not remove it themselves.
+        if let Err(err) = fs::write(&stage_path, bytes) {
+            if let Err(unlink_err) = fs::remove_file(&stage_path) {
+                if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                    warn!(
+                        "SlotManager: staged write failed ({err}) and cleanup of {:?} also failed: {unlink_err}",
+                        stage_path
+                    );
+                }
+            }
+            return Err(err).context(format!("Failed to write staged binary to {:?}", stage_path));
+        }
 
         #[cfg(unix)]
         {
-            let mut perms = fs::metadata(&stage_path)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&stage_path, perms)?;
+            let chmod_result = (|| -> Result<()> {
+                let mut perms = fs::metadata(&stage_path)?.permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&stage_path, perms)?;
+                Ok(())
+            })();
+            if let Err(err) = chmod_result {
+                if let Err(unlink_err) = fs::remove_file(&stage_path) {
+                    if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                        warn!(
+                            "SlotManager: staged chmod failed ({err:#}) and cleanup of {:?} also failed: {unlink_err}",
+                            stage_path
+                        );
+                    }
+                }
+                return Err(err).context(format!(
+                    "Failed to set executable permissions on staged binary {:?}",
+                    stage_path
+                ));
+            }
         }
 
         debug!("Staged candidate binary at {:?}", stage_path);
@@ -428,8 +453,15 @@ impl SlotManager {
             fs::set_permissions(&dest_slot_path, perms)?;
         }
 
-        // Clean up staged binary
-        let _ = fs::remove_file(staged_binary);
+        // Clean up staged binary (log unlink failures instead of hiding them)
+        if let Err(e) = fs::remove_file(staged_binary) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "SlotManager: failed to remove staged binary {:?} after swap into {:?}: {e}",
+                    staged_binary, candidate_slot
+                );
+            }
+        }
 
         match self.config.swap_mode {
             SwapMode::Symlink => {
@@ -488,13 +520,23 @@ impl SlotManager {
                     ));
                     std::os::unix::fs::symlink(&dest_slot_path, &tmp_link)
                         .with_context(|| format!("Failed to create symlink at {:?}", tmp_link))?;
-                    // Atomic rename of symlink over active pointer
-                    fs::rename(&tmp_link, &self.config.active_bin).with_context(|| {
-                        format!(
+                    // Atomic rename of symlink over active pointer. On
+                    // failure remove the temp link so it cannot linger or
+                    // be mistaken for the active pointer (#4264 M2).
+                    if let Err(err) = fs::rename(&tmp_link, &self.config.active_bin) {
+                        if let Err(unlink_err) = fs::remove_file(&tmp_link) {
+                            if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                                warn!(
+                                    "SlotManager: swap rename failed ({err}) and temp link cleanup of {:?} also failed: {unlink_err}",
+                                    tmp_link
+                                );
+                            }
+                        }
+                        return Err(err).context(format!(
                             "Failed to atomically swap symlink from {:?} to {:?}",
                             tmp_link, self.config.active_bin
-                        )
-                    })?;
+                        ));
+                    }
                 }
 
                 #[cfg(not(unix))]
@@ -560,7 +602,17 @@ impl SlotManager {
                         jiff::Timestamp::now().as_nanosecond() as i64
                     ));
                     std::os::unix::fs::symlink(&target_path, &tmp_link)?;
-                    fs::rename(&tmp_link, &self.config.active_bin)?;
+                    if let Err(err) = fs::rename(&tmp_link, &self.config.active_bin) {
+                        if let Err(unlink_err) = fs::remove_file(&tmp_link) {
+                            if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                                warn!(
+                                    "SlotManager: rollback rename failed ({err}) and temp link cleanup of {:?} also failed: {unlink_err}",
+                                    tmp_link
+                                );
+                            }
+                        }
+                        return Err(err).context("rename rollback symlink over active binary");
+                    }
                 }
 
                 #[cfg(not(unix))]
@@ -574,16 +626,11 @@ impl SlotManager {
                 }
 
                 target_slot.unwrap_or_else(|| {
-                    let path_str = target_path.to_string_lossy();
-                    if path_str.contains("slot_b") {
-                        BinarySlot::SlotB
-                    } else if path_str.contains("slot_a") {
-                        BinarySlot::SlotA
-                    } else {
+                    slot_from_path(&target_path).unwrap_or_else(|| {
                         self.read_active_slot_marker()
                             .map(|s| s.other())
                             .unwrap_or(BinarySlot::SlotA)
-                    }
+                    })
                 })
             }
             SwapMode::AtomicRename => {
@@ -593,8 +640,35 @@ impl SlotManager {
                         self.config.backup_file
                     ));
                 }
-                // Atomically rename backup over active binary
-                fs::rename(&self.config.backup_file, &self.config.active_bin)?;
+                // #4264 H1c: do NOT consume the backup with a bare rename
+                // before success is durable. Copy backup to a temp file in
+                // the same directory, atomically rename it over the active
+                // binary (ETXTBSY-safe: the running inode is untouched),
+                // and only remove the backup after the marker write below
+                // succeeds — any earlier error leaves the backup retryable.
+                let tmp_bin = self.config.base_dir.join(format!(
+                    "{}.rollback.tmp.{}",
+                    self.config.binary_name,
+                    jiff::Timestamp::now().as_nanosecond() as i64
+                ));
+                if let Err(err) = fs::copy(&self.config.backup_file, &tmp_bin) {
+                    if let Err(unlink_err) = fs::remove_file(&tmp_bin) {
+                        if unlink_err.kind() != std::io::ErrorKind::NotFound {
+                            warn!(
+                                "SlotManager: rollback temp copy failed ({err}) and cleanup of {:?} also failed: {unlink_err}",
+                                tmp_bin
+                            );
+                        }
+                    }
+                    return Err(err).context(format!(
+                        "Failed to copy backup {:?} to rollback temp {:?}",
+                        self.config.backup_file, tmp_bin
+                    ));
+                }
+                if let Err(err) = fs::rename(&tmp_bin, &self.config.active_bin) {
+                    let _ = fs::remove_file(&tmp_bin);
+                    return Err(err).context("Failed to rename rollback temp over active binary");
+                }
 
                 target_slot.unwrap_or_else(|| {
                     self.read_active_slot_marker()
@@ -604,9 +678,31 @@ impl SlotManager {
             }
         };
 
+        // In Symlink mode a marker failure here is tolerable: the link was
+        // already flipped atomically and detect_active_slot reads the link
+        // before the marker. In AtomicRename mode the backup is consumed
+        // only now, after the marker is durable (#4264 H1c).
         self.write_active_slot_marker(reverted_slot)?;
+        if self.config.swap_mode == SwapMode::AtomicRename {
+            if let Err(e) = fs::remove_file(&self.config.backup_file) {
+                warn!(
+                    "Atomic rollback: backup cleanup failed (left for next swap to overwrite): {e}"
+                );
+            }
+        }
         warn!("Atomic rollback executed: reverted to previous binary/slot.");
         Ok(())
+    }
+}
+
+/// Exact slot identification from a slot binary path: the parent directory
+/// name must be exactly `slot_a` or `slot_b` (no substring matching, so a
+/// workspace path containing "slot_a" elsewhere cannot mislead detection).
+fn slot_from_path(path: &Path) -> Option<BinarySlot> {
+    match path.parent().and_then(|p| p.file_name()) {
+        Some(name) if name == "slot_a" => Some(BinarySlot::SlotA),
+        Some(name) if name == "slot_b" => Some(BinarySlot::SlotB),
+        _ => None,
     }
 }
 
