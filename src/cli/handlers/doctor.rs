@@ -592,6 +592,72 @@ pub async fn check_embeddings(
     checks
 }
 
+/// CodeGraph Index check for `cg_path`.
+///
+/// A missing DB is a `Warn` without touching the filesystem: opening it via
+/// `CodeGraphDB::new` would create an empty stub as a side effect of a
+/// read-only diagnostic.
+fn codegraph_index_check(cg_path: &std::path::Path) -> DoctorCheck {
+    if !cg_path.exists() {
+        return DoctorCheck {
+            name: "CodeGraph Index".to_string(),
+            status: CheckStatus::Warn,
+            detail: format!("CodeGraph DB no existe en '{}'", cg_path.display()),
+            hint: Some(
+                "Ejecuta `xavier code scan .` o `xavier code sync --git` para crear el índice"
+                    .to_string(),
+            ),
+            timed_out: false,
+        };
+    }
+    let (status, detail, hint) = match ::code_graph::db::CodeGraphDB::new(cg_path) {
+        Ok(db) => match db.stats() {
+            Ok(stats) if stats.total_symbols == 0 => (
+                CheckStatus::Warn,
+                format!(
+                    "CodeGraph vacío en '{}' (total_symbols=0)",
+                    cg_path.display()
+                ),
+                Some(
+                    "Ejecuta `xavier code scan .` o `xavier code sync --git` para indexar"
+                        .to_string(),
+                ),
+            ),
+            Ok(stats) => (
+                CheckStatus::Ok,
+                format!(
+                    "CodeGraph OK: {} símbolos, {} archivos ({})",
+                    stats.total_symbols,
+                    stats.total_files,
+                    cg_path.display()
+                ),
+                None,
+            ),
+            Err(e) => (
+                CheckStatus::Warn,
+                format!("No se pudo leer stats de CodeGraph: {}", e),
+                Some(format!("Revisa permisos de {}", cg_path.display())),
+            ),
+        },
+        Err(e) => (
+            CheckStatus::Warn,
+            format!(
+                "CodeGraph DB no accesible en '{}': {}",
+                cg_path.display(),
+                e
+            ),
+            Some("Ejecuta `xavier code scan .` para crear el índice".to_string()),
+        ),
+    };
+    DoctorCheck {
+        name: "CodeGraph Index".to_string(),
+        status,
+        detail,
+        hint,
+        timed_out: false,
+    }
+}
+
 /// Check memory store health: path validity, CodeGraph status, and embedding model consistency.
 pub fn check_memory(settings: &XavierSettings, verbose: bool) -> Vec<CheckResult> {
     let mut checks = Vec::new();
@@ -622,52 +688,7 @@ pub fn check_memory(settings: &XavierSettings, verbose: bool) -> Vec<CheckResult
 
     // CodeGraph Index Check
     let cg_path = crate::cli::config::code_graph_db_path();
-    let (status, detail, hint) = match ::code_graph::db::CodeGraphDB::new(&cg_path) {
-        Ok(db) => match db.stats() {
-            Ok(stats) if stats.total_symbols == 0 => (
-                CheckStatus::Warn,
-                format!(
-                    "CodeGraph vacío en '{}' (total_symbols=0)",
-                    cg_path.display()
-                ),
-                Some(
-                    "Ejecuta `xavier code scan .` o `xavier code sync --git` para indexar"
-                        .to_string(),
-                ),
-            ),
-            Ok(stats) => (
-                CheckStatus::Ok,
-                format!(
-                    "CodeGraph OK: {} símbolos, {} archivos ({})",
-                    stats.total_symbols,
-                    stats.total_files,
-                    cg_path.display()
-                ),
-                None,
-            ),
-            Err(e) => (
-                CheckStatus::Warn,
-                format!("No se pudo leer stats de CodeGraph: {}", e),
-                Some("Revisa permisos de data/code_graph.db".to_string()),
-            ),
-        },
-        Err(e) => (
-            CheckStatus::Warn,
-            format!(
-                "CodeGraph DB no accesible en '{}': {}",
-                cg_path.display(),
-                e
-            ),
-            Some("Ejecuta `xavier code scan .` para crear el índice".to_string()),
-        ),
-    };
-    checks.push(DoctorCheck {
-        name: "CodeGraph Index".to_string(),
-        status,
-        detail,
-        hint,
-        timed_out: false,
-    });
+    checks.push(codegraph_index_check(&cg_path));
 
     // Embedding Model Consistency Check (Verbose / Soft)
     let expected_embed = resolve_expected_embedding_model(settings);
@@ -1762,6 +1783,30 @@ mod tests {
         let checks_non_verbose = check_memory(&settings, false);
         let checks_verbose = check_memory(&settings, true);
         assert!(checks_verbose.len() >= checks_non_verbose.len());
+    }
+
+    #[test]
+    fn doctor_codegraph_missing_db_warns_without_creating_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cg_path = tmp.path().join(".xavier").join("code_graph.db");
+        assert!(!cg_path.exists());
+
+        let check = codegraph_index_check(&cg_path);
+
+        assert_eq!(check.name, "CodeGraph Index");
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert_eq!(
+            check.detail,
+            format!("CodeGraph DB no existe en '{}'", cg_path.display())
+        );
+        assert_eq!(
+            check.hint.as_deref(),
+            Some("Ejecuta `xavier code scan .` o `xavier code sync --git` para crear el índice")
+        );
+        assert!(
+            !cg_path.exists(),
+            "doctor must not create the CodeGraph DB as a side effect"
+        );
     }
 
     #[test]
