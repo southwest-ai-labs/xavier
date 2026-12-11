@@ -2969,6 +2969,14 @@ category = "Updater"
 secret = false
 
 [[variables]]
+name = "XAVIER_TARGET_DIR"
+type = "string"
+default = "~/.cache/xavier-target"
+description = "Persistent build cache directory shared by the deploy script and the auto-updater; the post-install build stamp (.build-sha: installed HEAD SHA + sha256 of installed binary) is read from <target>/.build-sha for startup identity confirmation. Unset or empty falls back to $HOME/.cache/xavier-target"
+category = "Updater"
+secret = false
+
+[[variables]]
 name = "XAVIER_UPDATE_INTERVAL_SECS"
 type = "u64"
 default = "3600"
