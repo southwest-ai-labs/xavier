@@ -4097,6 +4097,186 @@ mod tests {
         assert_eq!(staging_entries, 0, "no staged artifacts under contention");
     }
 
+    /// Build a slot fixture with the candidate swapped into SlotB and a
+    /// crafted sentinel state; optionally remove the SlotA backup binary.
+    #[cfg(unix)]
+    fn interrupted_candidate_fixture(
+        temp_dir: &Path,
+        status: SentinelStatus,
+        quarantine_until_secs: Option<u64>,
+        backup_present: bool,
+    ) -> (SlotManager, RollbackSentinel) {
+        let slot_mgr = SlotManager::new(temp_dir, "xavier").unwrap();
+        let slot_a_bin = slot_mgr.slot_binary_path(BinarySlot::SlotA);
+        if backup_present {
+            fs::write(&slot_a_bin, b"#!/bin/sh\necho 'xavier v0.2.20'\n").unwrap();
+            fs::set_permissions(&slot_a_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let slot_b_bin = slot_mgr.slot_binary_path(BinarySlot::SlotB);
+        fs::write(&slot_b_bin, b"#!/bin/sh\necho 'xavier v0.2.21'\n").unwrap();
+        fs::set_permissions(&slot_b_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_file(slot_mgr.active_binary_path());
+        std::os::unix::fs::symlink(&slot_b_bin, slot_mgr.active_binary_path()).unwrap();
+
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: temp_dir.join("sentinel.json"),
+            ..SentinelConfig::default()
+        });
+        let crafted = SentinelState {
+            status,
+            candidate_sha: "candidate-sha".to_string(),
+            previous_sha: "previous-sha".to_string(),
+            active_slot: "slot_b".to_string(),
+            backup_slot: "slot_a".to_string(),
+            quarantine_until_secs,
+            ..SentinelState::default()
+        };
+        sentinel.save_state(&crafted).unwrap();
+        (slot_mgr, sentinel)
+    }
+
+    #[cfg(unix)]
+    fn interrupted_candidate_commit() -> MainCommitInfo {
+        MainCommitInfo {
+            sha: "fedcba9876543210fedcba9876543210fedcba98".to_string(),
+            short_sha: "fedcba9".to_string(),
+            title: "test: Medium A".to_string(),
+            improvements: Vec::new(),
+            commit_url: "https://Nowhere.invalid/commit/fedcba9".to_string(),
+            author: "test".to_string(),
+            date: "2026-12-10T00:00:00Z".to_string(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rolled_back_candidate_active_disarms_at_apply_entry() {
+        // #4264 Medium A (1): RolledBack persisted (accounting durable)
+        // but pointer still on candidate — guard disarms to backup,
+        // clears fields, then normal evaluation proceeds.
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+        env.remove("XAVIER_UPDATE_HOOK");
+
+        let (slot_mgr, sentinel) =
+            interrupted_candidate_fixture(temp_dir.path(), SentinelStatus::RolledBack, None, true);
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotB);
+
+        let service = AutoUpdateService::with_current_version("0.2.27")
+            .with_resilience(slot_mgr.clone(), sentinel.clone());
+        let report = service
+            .apply_silent_update(&interrupted_candidate_commit())
+            .await
+            .unwrap();
+        assert_eq!(report.status, "detected_no_hook", "proceeds after disarm");
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+        let state = sentinel.load_state();
+        assert_eq!(state.status, SentinelStatus::Idle);
+        assert!(state.candidate_sha.is_empty(), "candidate fields cleared");
+        assert!(state.previous_sha.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rolled_back_candidate_active_without_backup_suppresses() {
+        // #4264 Medium A (2): fingerprint matches but backup binary is
+        // missing -> fail-closed suppression, zero side effects.
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+        env.remove("XAVIER_UPDATE_HOOK");
+
+        let (slot_mgr, sentinel) =
+            interrupted_candidate_fixture(temp_dir.path(), SentinelStatus::RolledBack, None, false);
+
+        let service = AutoUpdateService::with_current_version("0.2.27")
+            .with_resilience(slot_mgr.clone(), sentinel.clone());
+        let report = service
+            .apply_silent_update(&interrupted_candidate_commit())
+            .await
+            .unwrap();
+        assert_eq!(report.status, "state_unreadable");
+        assert!(!report.applied);
+        assert!(!report.hook_dispatched);
+        assert_eq!(
+            slot_mgr.detect_active_slot().unwrap(),
+            BinarySlot::SlotB,
+            "pointer untouched while suppressed"
+        );
+        assert!(!temp_dir.path().join(".last_main_sha").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn expired_quarantined_candidate_active_disarms_at_entry() {
+        // #4264 Medium A (3): expired quarantine with pointer still on
+        // candidate disarms at the guard instead of proceeding to swap.
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+        env.remove("XAVIER_UPDATE_HOOK");
+
+        let (slot_mgr, sentinel) = interrupted_candidate_fixture(
+            temp_dir.path(),
+            SentinelStatus::Quarantined,
+            Some(1),
+            true,
+        );
+
+        let service = AutoUpdateService::with_current_version("0.2.27")
+            .with_resilience(slot_mgr.clone(), sentinel.clone());
+        let report = service
+            .apply_silent_update(&interrupted_candidate_commit())
+            .await
+            .unwrap();
+        assert_eq!(report.status, "detected_no_hook", "proceeds after disarm");
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+        let state = sentinel.load_state();
+        assert_eq!(state.status, SentinelStatus::Idle);
+        assert!(state.candidate_sha.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plain_rolled_back_on_backup_proceeds_without_false_positive() {
+        // #4264 Medium A (4): normal post-rollback state (pointer already
+        // on backup) must not fire the fingerprint — guard proceeds and
+        // the RolledBack record is untouched.
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.set("XAVIER_DATA_DIR", temp_dir.path());
+        env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
+        env.remove("XAVIER_UPDATE_HOOK");
+
+        let (slot_mgr, sentinel) =
+            interrupted_candidate_fixture(temp_dir.path(), SentinelStatus::RolledBack, None, true);
+        // Pointer already restored to backup (normal rollback outcome).
+        let slot_a_bin = slot_mgr.slot_binary_path(BinarySlot::SlotA);
+        let _ = fs::remove_file(slot_mgr.active_binary_path());
+        std::os::unix::fs::symlink(&slot_a_bin, slot_mgr.active_binary_path()).unwrap();
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+
+        let service = AutoUpdateService::with_current_version("0.2.27")
+            .with_resilience(slot_mgr.clone(), sentinel.clone());
+        let report = service
+            .apply_silent_update(&interrupted_candidate_commit())
+            .await
+            .unwrap();
+        assert_eq!(report.status, "detected_no_hook");
+        let state = sentinel.load_state();
+        assert_eq!(state.status, SentinelStatus::RolledBack, "record untouched");
+        assert_eq!(state.candidate_sha, "candidate-sha");
+        assert_eq!(slot_mgr.detect_active_slot().unwrap(), BinarySlot::SlotA);
+    }
+
     /// Spawn a local signed-release HTTP server (archive + sums + signature).
     /// Returns (port, release public key base64, server handle).
     #[cfg(unix)]

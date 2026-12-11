@@ -226,7 +226,11 @@ impl RollbackSentinel {
                     // Quarantine expired, reset status to Idle
                     state.status = SentinelStatus::Idle;
                     state.quarantine_until_secs = None;
-                    let _ = self.save_state(&state);
+                    if let Err(e) = self.save_state(&state) {
+                        warn!(
+                            "Sentinel: quarantine expired but resetting state to Idle failed: {e:#}; on-disk state remains expired-Quarantined (recoverable via interrupted-candidate fingerprint)"
+                        );
+                    }
                     return false;
                 }
             }
@@ -293,36 +297,64 @@ impl RollbackSentinel {
     /// Disarm an interrupted cancel (#4264 M-3): `Idle` intent was persisted
     /// but the process died before the slot pointer was restored, leaving
     /// the candidate slot active with no gate armed. Fingerprint: status
-    /// Idle + candidate_sha non-empty + candidate slot (persisted
+    /// Eligible status (Idle / RolledBack / expired Quarantined, #4264
+    /// Medium A) + candidate_sha non-empty + candidate slot (persisted
     /// `active_slot`) still the detected active slot + a distinct backup
     /// slot whose binary exists. On match: roll the pointer back to the
     /// backup slot and clear candidate fields (no failure charge — a
     /// completed cancel leaves the pointer at backup, and a successful
     /// commit uses Committed status, so neither false-fires). Returns
     /// true when a disarm happened.
-    /// Interrupted-cancel fingerprint (#4264 M-3/L-2): Idle persisted with
-    /// candidate fields retained, candidate and backup slots parse
-    /// distinctly, and the detected active slot is still the candidate.
-    /// Pure check (no backup-existence requirement): guards must suppress
-    /// fail-closed when this matches but the disarm itself cannot run
-    /// (e.g. backup binary missing), instead of proceeding as plain Idle.
+    /// Interrupted-candidate fingerprint (#4264 M-3/L-2, generalized in
+    /// Medium A): eligible status persisted with candidate fields
+    /// retained and the detected active slot still the candidate (or slot
+    /// fields malformed such that the pointer cannot be proven to be on
+    /// the backup). Pure check (no backup-existence requirement): guards
+    /// must suppress fail-closed when this matches but the disarm itself
+    /// cannot run (e.g. backup binary missing), instead of proceeding.
+    /// Statuses in which a candidate-active pointer is an interrupted
+    /// recovery (#4264 Medium A): Idle (intent persisted), RolledBack
+    /// (accounting persisted but pointer restore failed pre-flip and the
+    /// snapshot restore also failed/was killed), and Quarantined whose
+    /// cooldown has expired. Committed and InProbation are excluded —
+    /// probation has its own guard arm and supervision path.
+    fn interrupted_candidate_status_eligible(state: &SentinelState) -> bool {
+        match state.status {
+            SentinelStatus::Idle | SentinelStatus::RolledBack => true,
+            SentinelStatus::Quarantined => state
+                .quarantine_until_secs
+                .map(|until| until <= Self::current_epoch_secs())
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Generalized interrupted-candidate fingerprint (#4264 Medium A):
+    /// candidate_sha non-empty, eligible status (above), exact slot
+    /// parsing, and the detected active slot is the candidate — or the
+    /// slot fields are malformed such that the pointer cannot be proven
+    /// to be on the backup (conservative: suppress). A pointer provably
+    /// on the backup slot is the only no-fingerprint outcome besides
+    /// ineligible status / empty candidate.
     pub fn interrupted_cancel_fingerprint(&self, slot_mgr: &SlotManager) -> bool {
         let state = self.load_state();
-        if state.status != SentinelStatus::Idle || state.candidate_sha.is_empty() {
+        if state.candidate_sha.is_empty() || !Self::interrupted_candidate_status_eligible(&state) {
             return false;
         }
-        let (Some(candidate), Some(backup)) = (
-            Self::slot_from_name(&state.active_slot),
-            Self::slot_from_name(&state.backup_slot),
-        ) else {
-            return false;
-        };
-        candidate != backup && slot_mgr.detect_active_slot().ok() == Some(candidate)
+        let candidate = Self::slot_from_name(&state.active_slot);
+        let backup = Self::slot_from_name(&state.backup_slot);
+        let detected = slot_mgr.detect_active_slot().ok();
+        match (candidate, backup) {
+            (Some(c), Some(b)) => c != b && detected == Some(c),
+            (Some(c), None) => detected == Some(c),
+            (None, Some(b)) => detected != Some(b),
+            (None, None) => true,
+        }
     }
 
     pub fn disarm_interrupted_cancel(&self, slot_mgr: &SlotManager) -> Result<bool> {
         let mut state = self.load_state();
-        if state.status != SentinelStatus::Idle || state.candidate_sha.is_empty() {
+        if state.candidate_sha.is_empty() || !Self::interrupted_candidate_status_eligible(&state) {
             return Ok(false);
         }
         let (Some(candidate), Some(backup)) = (
@@ -348,6 +380,8 @@ impl RollbackSentinel {
         slot_mgr.atomic_rollback(Some(backup)).context(
             "SlotManager failed to restore backup slot while disarming interrupted cancel",
         )?;
+        state.status = SentinelStatus::Idle;
+        state.quarantine_until_secs = None;
         state.candidate_sha.clear();
         state.previous_sha.clear();
         state.active_slot = backup.as_str().to_string();
@@ -608,14 +642,27 @@ impl RollbackSentinel {
                 restore.status = SentinelStatus::InProbation;
                 restore.consecutive_failures = state.consecutive_failures;
                 restore.last_error = state.last_error.clone();
-                if let Err(save_err) = self.save_state(&restore) {
-                    error!(
-                        "Sentinel: FAILED to restore InProbation snapshot after pre-flip rollback failure ({err:#}): {save_err:#}; persisted state may be RolledBack with candidate pointer — manual repair required"
-                    );
-                }
+                // Honest outcome reporting (#4264 Medium A): claim the
+                // snapshot restored ONLY when the save actually succeeded.
+                // On save failure the persisted RolledBack(+candidate
+                // pointer) state is recoverable at the next guard entry via
+                // the generalized interrupted-candidate disarm.
+                let restore_note = match self.save_state(&restore) {
+                    Ok(()) => format!(
+                        "InProbation snapshot restored with failure count {}",
+                        state.consecutive_failures
+                    ),
+                    Err(save_err) => {
+                        error!(
+                            "Sentinel: FAILED to restore InProbation snapshot after pre-flip rollback failure ({err:#}): {save_err:#}; persisted state remains RolledBack with candidate pointer (recoverable via interrupted-candidate disarm at next guard entry)"
+                        );
+                        "InProbation snapshot restore FAILED (persisted RolledBack; recovery via interrupted-candidate disarm at next guard entry)"
+                            .to_string()
+                    }
+                };
                 return Err(err).context(format!(
-                    "atomic rollback failed before pointer flip for candidate {}; InProbation snapshot restored with failure count {}",
-                    state.candidate_sha, state.consecutive_failures
+                    "atomic rollback failed before pointer flip for candidate {}; {restore_note}",
+                    state.candidate_sha
                 ));
             }
             error!(
@@ -648,7 +695,11 @@ impl RollbackSentinel {
         Fut: Future<Output = Result<bool>>,
         I: Fn() -> bool,
     {
-        // Interrupted-cancel fingerprint (Idle intent + candidate pointer):
+        // Interrupted-candidate fingerprint (generalized statuses above):
+        // startup only enters supervision on InProbation, so RolledBack /
+        // expired-Quarantined recovery reaches disarm via the cycle/apply
+        // guard fall-through — this call covers the same fingerprint when
+        // the gate is entered with an eligible persisted state.
         // disarm to the backup slot before anything else (#4264 M-3).
         if self.disarm_interrupted_cancel(slot_mgr)? {
             return Ok(HealthGateDecision::Skipped);
