@@ -271,6 +271,7 @@ assert_nofile stampcpfail-stamp-absent "$S_TARGET/.build-sha"
 assert_grep stampcpfail-old-intact 'xavier-old' "$S_HOME/.local/bin/xavier"
 assert_grep stampcpfail-logged 'install copy failed' "$T/stampcpfail.out"
 assert_grep stampcpfail-restart-attempted 'service restart attempted after failed install' "$T/stampcpfail.out"
+assert_grep stampcpfail-stub-start-logged 'start xavier.service' "$FAKE_SYSTEMCTL_LOG"
 
 printf '== 10. stamp: --skip-build with cache bytes != stamp hash -> fails closed (#4264 H2a-2)\n'
 setup_scenario skipmismatch
