@@ -115,7 +115,19 @@ async fn test_parser_rust_plugin_execution() {
     };
 
     let debug_dir = if let Ok(target_env) = env::var("CARGO_TARGET_DIR") {
-        std::path::PathBuf::from(target_env).join("debug")
+        let target_dir = std::path::PathBuf::from(target_env);
+        // A relative CARGO_TARGET_DIR (CI sets `target`) is interpreted by
+        // cargo relative to the workspace root it is invoked from, but
+        // this test process runs with cwd = code-graph/, so joining it
+        // against cwd would point at the nonexistent
+        // code-graph/target/debug while the build below lands in
+        // workspace/target/debug. Absolutize relative values against
+        // workspace_root; absolute values are kept as-is.
+        if target_dir.is_relative() {
+            workspace_root.join(target_dir).join("debug")
+        } else {
+            target_dir.join("debug")
+        }
     } else if std::path::Path::new("/tmp/xavier-target/debug").exists() {
         std::path::PathBuf::from("/tmp/xavier-target/debug")
     } else {
