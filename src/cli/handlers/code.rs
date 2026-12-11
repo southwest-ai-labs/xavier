@@ -637,7 +637,13 @@ fn resolve_target_path(requested: Option<&str>) -> (String, String) {
 /// sides are canonicalized so a `workspace/link -> /etc` escape cannot hide
 /// behind a `starts_with` on a non-canonical root.
 fn containment_root(state: &CliState) -> PathBuf {
-    std::path::absolute(&state.workspace_dir)
+    containment_root_for(&state.workspace_dir)
+}
+
+/// [`containment_root`] over a bare workspace path, so blocking-pool closures
+/// can resolve the root from owned inputs without capturing `CliState` (#4145).
+fn containment_root_for(workspace_dir: &Path) -> PathBuf {
+    std::path::absolute(workspace_dir)
         .map(|p| p.canonicalize().unwrap_or(p))
         .unwrap_or_else(|_| PathBuf::from("."))
 }
@@ -1839,9 +1845,11 @@ fn situ_bad_request(message: impl Into<String>) -> axum::response::Response {
 
 /// Roots a situ request may touch: the daemon workspace (the containment
 /// root `/code/scan` and dump/load already enforce) plus the roots the
-/// operator declared through `XAVIER_CODE_EXTRA_ROOTS`.
-fn situ_allowed_roots(state: &CliState) -> Vec<PathBuf> {
-    let mut roots = vec![containment_root(state)];
+/// operator declared through `XAVIER_CODE_EXTRA_ROOTS`. Resolved from a bare
+/// workspace path so the validation closure can run on the blocking pool
+/// without capturing `CliState` (#4145).
+fn situ_allowed_roots_for(workspace_dir: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![containment_root_for(workspace_dir)];
     for extra in xavier::codebase::repo_identity::extra_code_roots() {
         let canonical = extra.canonicalize().unwrap_or(extra);
         if !roots.contains(&canonical) {
@@ -1937,7 +1945,9 @@ enum SituGitError {
 async fn situ_git_diff_changed_files(repo_root: &Path) -> Result<Vec<String>, SituGitError> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.current_dir(repo_root)
-        .args(["diff", "--name-only", "HEAD"]);
+        .args(["diff", "--name-only", "HEAD"])
+        // A timed-out future must not orphan the git child (#4145).
+        .kill_on_drop(true);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             cmd.env_remove(key);
@@ -1977,33 +1987,67 @@ pub async fn code_situ_handler(
         repo,
     } = payload;
     let depth = depth.clamp(1, 8);
-    let allowed_roots = situ_allowed_roots(&state);
 
-    let repo_scope_given = repo
-        .as_ref()
-        .is_some_and(|r| r.root.is_some() || r.project_id.is_some());
-    let validated_repo_root: Option<PathBuf> = if repo_scope_given {
-        let scope = repo.as_ref().expect("repo scope was just checked");
-        let Some(raw_root) = scope.root.as_deref().filter(|s| !s.trim().is_empty()) else {
-            return situ_bad_request(
-                "repo scope requires a root path, or pass an explicit files list",
-            );
-        };
-        match validate_situ_repo_root(raw_root, &allowed_roots, scope.project_id.as_deref()) {
-            Ok(root) => Some(root),
-            Err(message) => return situ_bad_request(message),
+    // Resolving the allowed roots and validating the repo scope / explicit
+    // file list are filesystem checks: run them on the blocking pool with
+    // owned inputs and no `CliState` capture (#4145). The validation bodies
+    // and their error messages are unchanged; the pre-existing
+    // canonicalize-vs-reresolve TOCTOU window is likewise unchanged. The
+    // async git diff and the graph query below stay where they were.
+    let scope_root = repo.as_ref().and_then(|scope| scope.root.clone());
+    let scope_project_id = repo.as_ref().and_then(|scope| scope.project_id.clone());
+    let validation_workspace_dir = state.workspace_dir.clone();
+    let validation_files = payload_files;
+    let validation_outcome = tokio::task::spawn_blocking(
+        move || -> Result<(Option<PathBuf>, Option<Vec<String>>), String> {
+            let allowed_roots = situ_allowed_roots_for(&validation_workspace_dir);
+
+            let repo_scope_given = scope_root.is_some() || scope_project_id.is_some();
+            let validated_repo_root: Option<PathBuf> = if repo_scope_given {
+                let Some(raw_root) = scope_root.as_deref().filter(|s| !s.trim().is_empty()) else {
+                    return Err(
+                        "repo scope requires a root path, or pass an explicit files list"
+                            .to_string(),
+                    );
+                };
+                Some(validate_situ_repo_root(
+                    raw_root,
+                    &allowed_roots,
+                    scope_project_id.as_deref(),
+                )?)
+            } else {
+                None
+            };
+
+            let validated_files = match validation_files {
+                Some(files) => {
+                    validate_situ_files(&files, &allowed_roots)?;
+                    Some(files)
+                }
+                None => None,
+            };
+
+            Ok((validated_repo_root, validated_files))
+        },
+    )
+    .await;
+    let (validated_repo_root, validated_files) = match validation_outcome {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(message)) => return situ_bad_request(message),
+        Err(error) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({
+                    "status": "error",
+                    "message": format!("situ validation task failed: {error}"),
+                })),
+            )
+                .into_response();
         }
-    } else {
-        None
     };
 
-    let files: Vec<String> = match payload_files {
-        Some(files) => {
-            if let Err(message) = validate_situ_files(&files, &allowed_roots) {
-                return situ_bad_request(message);
-            }
-            files
-        }
+    let files: Vec<String> = match validated_files {
+        Some(files) => files,
         None => {
             let Some(repo_root) = validated_repo_root else {
                 return situ_bad_request(
@@ -3997,6 +4041,39 @@ mod tests {
         assert_eq!(res["status"], "ok");
         assert_eq!(res["files"], serde_json::json!(["src/lib.rs"]));
         assert_eq!(res["changed_files"], 1);
+    }
+
+    #[tokio::test]
+    async fn test_code_situ_handler_project_id_only_scope_is_400() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = xav01_test_state(tmp.path().to_path_buf()).await;
+
+        // A scope that names only a project_id (no root) cannot be validated
+        // against the workspace, so it is refused like a missing target.
+        let payload = axum::Json(CodeSituPayload {
+            depth: 2,
+            files: None,
+            json: Some(true),
+            repo: Some(RepoIdentityPayload {
+                project_id: Some("situ-project".to_string()),
+                root: None,
+                indexed_commit: None,
+            }),
+        });
+
+        let (status, res) =
+            xav01_status_body(code_situ_handler(State(state.clone()), payload)).await;
+        assert_eq!(
+            status, 400,
+            "project_id-only repo scope must be a 400: {res}"
+        );
+        assert_eq!(res["status"], "error");
+        assert!(
+            res["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("repo scope requires a root path")),
+            "unexpected message: {res}"
+        );
     }
 
     #[tokio::test]
