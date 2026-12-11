@@ -304,7 +304,7 @@ autometrics = { version = "3.0", features = ["prometheus-exporter"] }
 
 # Time
 jiff = { version = "0.2", features = ["serde"] }
-croner = { version = "4.0", default-features = false, features = ["jiff"] }
+croner = { version = "5.0", default-features = false, features = ["jiff"] }
 # State management
 rayon = "1.10"
 parking_lot = "0.12"
