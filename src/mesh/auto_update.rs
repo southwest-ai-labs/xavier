@@ -3775,10 +3775,6 @@ mod tests {
         }
         env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
 
-        // Pre-hold the lock with a live pid (this process) + fresh epoch.
-        let lock_path = temp_dir.path().join("update_apply.lock");
-        std::fs::write(&lock_path, format!("{} 0\n", std::process::id())).unwrap();
-
         let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
         let slot_a_bin = slot_mgr.slot_binary_path(BinarySlot::SlotA);
         let v1_bytes = b"#!/bin/sh\necho 'xavier v0.2.20'\n";
@@ -3787,6 +3783,12 @@ mod tests {
             state_file: temp_dir.path().join("sentinel.json"),
             ..SentinelConfig::default()
         });
+        // Pre-hold the lock with a real flock guard (#4298): a plain
+        // lockfile without flock(2) held on its fd no longer contends.
+        let _held_lock = sentinel
+            .try_acquire_apply_lock()
+            .unwrap()
+            .expect("test holds the apply lock via a real flock guard");
         let service = AutoUpdateService::with_current_version("0.2.27")
             .with_resilience(slot_mgr.clone(), sentinel.clone());
 
@@ -3818,8 +3820,10 @@ mod tests {
 
     #[tokio::test]
     async fn stale_apply_lock_is_stolen_and_apply_proceeds() {
-        // #4264 H2b: a lockfile older than 30 minutes is stale even with a
-        // live pid recorded; the apply proceeds (subject to the guard).
+        // #4264 H2b, #4298: a leftover lockfile with no flock holder
+        // (even one older than the old 30-minute stale rule, with a live
+        // pid recorded) does not block — flock(2) on the persistent
+        // inode is the lock, not file content/mtime; the apply proceeds.
         let _lock = TEST_ENV_LOCK.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let mut env = EnvVarGuard::new();
@@ -3842,8 +3846,8 @@ mod tests {
             state_file: temp_dir.path().join("sentinel.json"),
             ..SentinelConfig::default()
         });
-        let service =
-            AutoUpdateService::with_current_version("0.2.27").with_resilience(slot_mgr, sentinel);
+        let service = AutoUpdateService::with_current_version("0.2.27")
+            .with_resilience(slot_mgr, sentinel.clone());
         let commit = MainCommitInfo {
             sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
             short_sha: "0123456".to_string(),
@@ -3859,8 +3863,12 @@ mod tests {
             "stale lock must not block"
         );
         assert!(
-            !lock_path.exists(),
-            "stolen lock is released on drop after the apply"
+            lock_path.exists(),
+            "lockfile persists on disk after the apply guard drops (flock, no unlink-on-drop, #4298)"
+        );
+        assert!(
+            sentinel.try_acquire_apply_lock().unwrap().is_some(),
+            "second acquire succeeds after the apply guard dropped"
         );
     }
 
@@ -4038,8 +4046,10 @@ mod tests {
 
     #[test]
     fn apply_lock_drop_does_not_remove_successor_lock() {
-        // #4264 M-R5-1: tokenful lock — a suspended holder whose lockfile
-        // was stolen must not delete the successor's fresh lock on drop.
+        // #4264 M-R5-1, #4298: under flock(2) Drop never unlinks the
+        // lockfile by path, so a suspended holder (A) whose file was
+        // removed and replaced by a successor (B) cannot delete B's
+        // fresh lockfile on drop.
         let temp_dir = tempfile::tempdir().unwrap();
         let state_file = temp_dir.path().join("sentinel.json");
         let sentinel_a = RollbackSentinel::with_config(SentinelConfig {
@@ -4072,7 +4082,14 @@ mod tests {
             "C still contended while B holds"
         );
         drop(guard_b);
-        assert!(!lock_path.exists(), "B's own drop removes its lockfile");
+        assert!(
+            lock_path.exists(),
+            "lockfile persists after B's drop: the flock is released by fd close, never unlink-on-drop (#4298)"
+        );
+        assert!(
+            sentinel_b.try_acquire_apply_lock().unwrap().is_some(),
+            "second acquire succeeds after B's drop"
+        );
     }
 
     #[test]
@@ -4280,17 +4297,17 @@ mod tests {
         let mut env = EnvVarGuard::new();
         env.set("XAVIER_DATA_DIR", temp_dir.path());
         env.remove("XAVIER_UPDATE_HOOK");
-        std::fs::write(
-            temp_dir.path().join("update_apply.lock"),
-            format!("{}:0:held-token\n", std::process::id()),
-        )
-        .unwrap();
-
         let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
         let sentinel = RollbackSentinel::with_config(SentinelConfig {
             state_file: temp_dir.path().join("sentinel.json"),
             ..SentinelConfig::default()
         });
+        // Hold a real flock guard (#4298): a plain pre-written lockfile
+        // without an flocked fd no longer contends the release entry.
+        let _held_lock = sentinel
+            .try_acquire_apply_lock()
+            .unwrap()
+            .expect("test holds the apply lock via a real flock guard");
         let service = AutoUpdateService::with_current_version("0.2.24")
             .with_resilience(slot_mgr.clone(), sentinel);
         let release = GitHubRelease {

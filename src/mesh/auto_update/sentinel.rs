@@ -8,7 +8,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, info, warn};
 
@@ -108,46 +108,21 @@ pub enum HealthGateDecision {
     Skipped,
 }
 
-/// RAII guard for the cross-process apply lock (#4264 H2b/M-R5-1): removes
-/// the lockfile on drop ONLY if its current content still matches this
-/// holder's token verbatim. A holder suspended past the steal window must
-/// never delete a successor's fresh lockfile when it eventually drops.
-/// Removal failure is logged (a stale lockfile is recoverable via the
-/// mtime/pid steal rule, so this is not fatal).
+/// RAII guard for the cross-process apply lock (#4264 H2b, #4298).
+///
+/// Holds the lockfile's open fd, on which `flock(2)` was taken
+/// (`LOCK_EX | LOCK_NB`). Dropping the guard closes the fd, which
+/// releases the flock in the kernel — including when the holder
+/// process dies, so crash-while-holding needs no stale-lock recovery.
+///
+/// The lockfile is deliberately NOT unlinked on drop (and never
+/// unlinked by-path anywhere in this module): every contender must
+/// flock the same persistent inode. Unlinking by path would let a
+/// successor create a second inode, flock it successfully, and run
+/// concurrently with a still-live holder — exactly the dual-holder
+/// residual the previous create_new+steal scheme left behind (#4298).
 pub struct ApplyLock {
-    path: PathBuf,
-    content: String,
-}
-
-impl Drop for ApplyLock {
-    fn drop(&mut self) {
-        match fs::read_to_string(&self.path) {
-            Ok(current) if current.trim() == self.content => {
-                if let Err(e) = fs::remove_file(&self.path) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        warn!(
-                            "Sentinel: failed to remove apply lock {:?} on drop: {e}",
-                            self.path
-                        );
-                    }
-                }
-            }
-            Ok(_) => {
-                // Stolen and re-claimed by a successor: not ours to remove.
-                debug!(
-                    "Sentinel: apply lock {:?} now owned by a successor holder; leaving it in place",
-                    self.path
-                );
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                warn!(
-                    "Sentinel: failed to read apply lock {:?} on drop: {e}",
-                    self.path
-                );
-            }
-        }
-    }
+    _file: fs::File,
 }
 
 /// Autonomous Sentinel supervising health gating and rollback.
@@ -394,23 +369,27 @@ impl RollbackSentinel {
         Ok(true)
     }
 
-    /// Try to acquire the cross-process apply lock (#4264 H2b TOCTOU).
+    /// Try to acquire the cross-process apply lock (#4264 H2b TOCTOU,
+    /// #4298).
     ///
-    /// The lockfile lives beside the sentinel state file and is claimed
-    /// with `create_new` (atomic). Contention is non-blocking: callers
-    /// suppress instead of queueing (`Ok(None)`). A lock whose owner pid
-    /// is dead (Linux `/proc/<pid>` absent; other platforms conservatively
-    /// treated as alive) or whose mtime is older than 30 minutes is stolen
-    /// (unlinked and re-claimed); crash-while-holding therefore recovers.
-    /// Steal race residual: two stealers can both
-    /// unlink by path — the atomic `create_new` still guarantees at most
-    /// one winner installs its lockfile, but a slow stealer may unlink a
-    /// fresh winner's file between the winner's create and its own create,
-    /// briefly allowing two holders. The re-check immediately before
-    /// `start_probation` is the defence in depth for that window. The
-    /// returned guard removes the lockfile on drop.
+    /// The lockfile lives beside the sentinel state file and is never
+    /// unlinked. It is opened (created if absent) and flocked with
+    /// `LOCK_EX | LOCK_NB` on the open fd; the returned guard retains
+    /// that fd for the caller's whole critical section, and dropping
+    /// it releases the flock when the fd closes. A holder that dies
+    /// (crash, SIGKILL) releases the flock in the kernel, so the next
+    /// acquirer recovers immediately — there is no mtime/pid steal
+    /// rule to race. Contention (`EWOULDBLOCK`/`EAGAIN`) is
+    /// non-blocking and has no side effects: it returns `Ok(None)`,
+    /// the same outcome callers already map to an `update_in_progress`
+    /// suppression report.
+    ///
+    /// On non-Unix targets there is no flock(2); [`Self::try_flock`]
+    /// is a documented no-op fallback there (the fd is still held by
+    /// the guard, but no mutual exclusion is provided). Unix is the
+    /// supported platform for the apply lock.
     pub fn try_acquire_apply_lock(&self) -> Result<Option<ApplyLock>> {
-        use std::io::Write as _;
+        use std::io::{Seek as _, SeekFrom, Write as _};
         let dir = self
             .config
             .state_file
@@ -420,80 +399,73 @@ impl RollbackSentinel {
             .unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&dir).with_context(|| format!("create sentinel state dir {:?}", dir))?;
         let path = dir.join("update_apply.lock");
-        // Tokenful lockfile (#4264 M-R5-1): "pid:epoch:token" — pid stays
-        // the first colon-separated token for the stale-dead-pid check,
-        // while the random-ish token binds Drop to this exact holder.
-        static LOCK_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        for _attempt in 0..2 {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default();
-                    let counter = LOCK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let token = format!(
-                        "{}-{}-{}-{}",
-                        std::process::id(),
-                        now.as_nanos(),
-                        counter,
-                        now.as_secs() % 1_000_003
-                    );
-                    let content = format!("{}:{}:{}", std::process::id(), now.as_secs(), token);
-                    let _ = writeln!(file, "{content}");
-                    return Ok(Some(ApplyLock { path, content }));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if Self::apply_lock_is_stale(&path) {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                    return Ok(None);
-                }
-                Err(e) => {
-                    return Err(e).context(format!("create apply lock {:?}", path));
-                }
-            }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("open apply lock {:?}", path))?;
+        if !Self::try_flock(&file)? {
+            // Contended: our fd closes unused; no state was touched.
+            return Ok(None);
         }
-        Ok(None)
+        // Forensic holder token ("pid:epoch:token"), same shape the
+        // create_new scheme wrote, so the lockfile still says who
+        // holds it. Best-effort only: the flock, not the content,
+        // is the lock — a write failure must not fail acquisition.
+        static LOCK_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let counter = LOCK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = format!(
+            "{}-{}-{}-{}",
+            std::process::id(),
+            now.as_nanos(),
+            counter,
+            now.as_secs() % 1_000_003
+        );
+        let _ = file.set_len(0);
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = writeln!(file, "{}:{}:{}", std::process::id(), now.as_secs(), token);
+        Ok(Some(ApplyLock { _file: file }))
     }
 
-    fn apply_lock_is_stale(path: &Path) -> bool {
-        let Ok(metadata) = fs::metadata(path) else {
-            return true;
-        };
-        if let Ok(modified) = metadata.modified() {
-            if modified
-                .elapsed()
-                .map(|d| d.as_secs() > 30 * 60)
-                .unwrap_or(false)
-            {
-                return true;
+    /// Non-blocking exclusive flock on an already-open lockfile fd.
+    /// `Ok(true)` = acquired, `Ok(false)` = contended
+    /// (`EWOULDBLOCK`/`EAGAIN`), `Err` = any other syscall failure.
+    #[cfg(unix)]
+    #[allow(unsafe_code)] // single flock(2) call; std has no flock wrapper
+    fn try_flock(file: &fs::File) -> Result<bool> {
+        use std::os::unix::io::AsRawFd as _;
+        let fd = file.as_raw_fd();
+        loop {
+            // SAFETY: `fd` is a valid, open descriptor owned by `file`,
+            // which stays alive for the whole call. flock(2) takes the
+            // operation by value and dereferences no pointers, so there
+            // are no memory-safety preconditions beyond a live fd;
+            // LOCK_EX|LOCK_NB never blocks.
+            let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                return Ok(true);
             }
-        }
-        // Owner-dead check without unsafe (crate denies unsafe blocks):
-        // on Linux a dead pid has no /proc entry. Other platforms fall
-        // back to the mtime rule above (conservative: treated as alive).
-        #[cfg(target_os = "linux")]
-        {
-            if let Ok(content) = fs::read_to_string(path) {
-                if let Some(pid_token) = content
-                    .split_whitespace()
-                    .next()
-                    .and_then(|first| first.split(':').next())
-                {
-                    if let Ok(pid) = pid_token.parse::<u32>() {
-                        if pid > 0 && !Path::new(&format!("/proc/{pid}")).exists() {
-                            return true;
-                        }
-                    }
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(code) if code == libc::EINTR => continue,
+                Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN => {
+                    return Ok(false);
                 }
+                _ => return Err(err).context("flock apply lock"),
             }
         }
-        false
+    }
+
+    #[cfg(not(unix))]
+    fn try_flock(_file: &fs::File) -> Result<bool> {
+        // No flock(2) on this platform: documented fallback, always
+        // reports acquired (see `try_acquire_apply_lock`).
+        Ok(true)
     }
 
     /// Cancel an armed probation without quarantine punishment (#4264 H1/H1c).
@@ -782,5 +754,118 @@ impl RollbackSentinel {
 
             tokio::time::sleep(poll_interval).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn sentinel_for(state_file: &Path) -> RollbackSentinel {
+        RollbackSentinel::with_config(SentinelConfig {
+            state_file: state_file.to_path_buf(),
+            ..SentinelConfig::default()
+        })
+    }
+
+    #[test]
+    fn apply_lock_second_acquire_contended_while_first_guard_alive() {
+        // #4298 test 1: a second acquire while the first guard is alive
+        // reports contention (Ok(None), which callers map to
+        // update_in_progress) and does not steal the lock.
+        let temp_dir = tempfile::tempdir().unwrap();
+        let state_file = temp_dir.path().join("sentinel.json");
+        let first_sentinel = sentinel_for(&state_file);
+        let second_sentinel = sentinel_for(&state_file);
+
+        let first = first_sentinel
+            .try_acquire_apply_lock()
+            .unwrap()
+            .expect("first acquire succeeds");
+        assert!(
+            second_sentinel.try_acquire_apply_lock().unwrap().is_none(),
+            "second acquire must be contended while the first guard is alive"
+        );
+        assert!(
+            second_sentinel.try_acquire_apply_lock().unwrap().is_none(),
+            "contention must persist (no steal) while the first guard is alive"
+        );
+        drop(first);
+    }
+
+    #[test]
+    fn apply_lock_released_on_drop_and_lockfile_persists() {
+        // #4298 test 2: dropping the guard releases the flock (fd
+        // close), so a later acquire succeeds. The lockfile itself
+        // must persist: unlinking it on drop would let a successor
+        // flock a fresh inode concurrently with a live holder.
+        let temp_dir = tempfile::tempdir().unwrap();
+        let state_file = temp_dir.path().join("sentinel.json");
+        let lock_path = temp_dir.path().join("update_apply.lock");
+        let sentinel = sentinel_for(&state_file);
+
+        let first = sentinel
+            .try_acquire_apply_lock()
+            .unwrap()
+            .expect("first acquire succeeds");
+        assert!(lock_path.exists(), "lockfile exists while held");
+
+        drop(first);
+        assert!(
+            lock_path.exists(),
+            "drop must not unlink the lockfile (#4298: same inode for every contender)"
+        );
+        assert!(
+            sentinel.try_acquire_apply_lock().unwrap().is_some(),
+            "acquire succeeds again after the first guard dropped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)] // direct flock(2) on an independent fd, test-only
+    fn apply_lock_contended_by_independent_fd_flock() {
+        // #4298 test 3: an independent open file description flocked
+        // directly (the multi-handle/cross-process shape: a separate
+        // open+flock, no lockfile unlink involved) contends the
+        // sentinel acquire; releasing it lets the acquire through.
+        use std::os::unix::io::AsRawFd as _;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let state_file = temp_dir.path().join("sentinel.json");
+        let lock_path = temp_dir.path().join("update_apply.lock");
+        let sentinel = sentinel_for(&state_file);
+
+        let manual = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        // SAFETY: `manual` is a live open fd for this call, and flock
+        // dereferences no pointers; LOCK_EX|LOCK_NB is non-blocking.
+        let rc = unsafe { libc::flock(manual.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, 0, "manual flock must succeed on a free lockfile");
+
+        assert!(
+            sentinel.try_acquire_apply_lock().unwrap().is_none(),
+            "independent flock holder must contend the sentinel acquire"
+        );
+        assert!(
+            lock_path.exists(),
+            "contention paths must not unlink the lockfile"
+        );
+
+        // SAFETY: same live fd as above; LOCK_UN drops the manual lock.
+        let rc = unsafe { libc::flock(manual.as_raw_fd(), libc::LOCK_UN) };
+        assert_eq!(rc, 0, "manual unlock must succeed");
+        drop(manual);
+
+        assert!(
+            sentinel.try_acquire_apply_lock().unwrap().is_some(),
+            "acquire succeeds once the independent holder releases"
+        );
     }
 }
