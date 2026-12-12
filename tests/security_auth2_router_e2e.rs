@@ -155,7 +155,7 @@ async fn register_check_users_and_login_through_the_production_router() {
     let (status, body) = send(&t.app, Method::GET, "/auth/check-users", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["has_users"], false);
-    assert_eq!(body["count"], 0);
+    assert!(body.get("count").is_none());
 
     let created = register(&t, "ana@example.com").await;
     assert!(!created["seed_phrase"]
@@ -171,7 +171,7 @@ async fn register_check_users_and_login_through_the_production_router() {
     let (status, body) = send(&t.app, Method::GET, "/auth/check-users", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["has_users"], true);
-    assert_eq!(body["count"], 1);
+    assert!(body.get("count").is_none());
 
     // Emails are normalised: the same address in capitals is the same account.
     let (status, body) = send(

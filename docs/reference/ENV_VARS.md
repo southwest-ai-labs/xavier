@@ -6,6 +6,7 @@
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
+| `XAVIER_AUTH_ALLOW_REGISTRATION` | `bool` | `false` | Allow public self-registration after the first account exists (`POST /auth/register`). Default false (fail closed): once any account exists, registration requires this set to `true`/`1`/`yes` or a valid one-time invitation code (`invite_code`). The first account never needs either. See `src/auth2/registration.rs::open_registration_allowed`. | ❌ |
 | `XAVIER_TURNSTILE_SECRET` | `string` | (unset: Turnstile gate on /auth/login disabled) | Cloudflare Turnstile secret key. When set, POST /auth/login requires a `turnstile_token` in the JSON body and verifies it via siteverify before checking credentials; missing, invalid or unverifiable tokens get 403 (fail closed). Set but empty also fails closed. See `src/auth2/mod.rs::turnstile_allows_login`. | ✅ |
 | `XAVIER_TURNSTILE_VERIFY_URL` | `string` | `https://challenges.cloudflare.com/turnstile/v0/siteverify` | Turnstile siteverify endpoint used by the `/auth/login` CAPTCHA gate when `XAVIER_TURNSTILE_SECRET` is set. Override only for tests or a private verifier. | ❌ |
 
