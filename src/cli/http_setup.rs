@@ -110,6 +110,12 @@ pub(crate) async fn write_permission_middleware(req: Request<Body>, next: Next) 
         .get::<OriginalUri>()
         .map_or_else(|| req.uri().path(), |uri| uri.0.path());
     let method = req.method();
+    // The mesh handshake carries no Claims: auth_middleware exempts it
+    // because the pairing secret is its credential (#4260). Without this the
+    // claims check below would answer 403 to every exempted handshake.
+    if *method == Method::POST && path == "/v1/mesh/handshake" {
+        return next.run(req).await;
+    }
     if matches!(
         *method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
@@ -468,7 +474,14 @@ pub async fn auth_middleware(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    if path == "/health"
+    // The mesh handshake is credentialed by the pairing secret, not by this
+    // node's XAVIER_TOKEN: a peer on another machine cannot present our token,
+    // so requiring it made cross-machine joins fail with a misleading 401
+    // (#4260). The handler verifies the signature and pairing secret; rate
+    // limiting is layered outside this middleware and stays active.
+    let is_mesh_handshake = *req.method() == Method::POST && path == "/v1/mesh/handshake";
+    if is_mesh_handshake
+        || path == "/health"
         || path == "/headless/health"
         || path == "/v1/mesh/workspaces/query"
         || path == "/mesh/public/nodes"
@@ -1780,6 +1793,68 @@ mod space_token_tests {
         assert_eq!(
             call(&app, "POST", "/memory/add", ROOT).await,
             StatusCode::OK
+        );
+    }
+
+    /// #4260: `POST /v1/mesh/handshake` is credentialed by the pairing secret,
+    /// not by this node's token, so auth_middleware (and the claims-based
+    /// write gate behind it) must not answer 401/403 when a peer presents a
+    /// different node's token, or no token at all. Protected routes keep
+    /// answering 401 for a wrong token.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn mesh_handshake_is_exempt_from_auth_middleware() {
+        xavier::isolate_test_process!();
+        let (state, _tmp) = test_state().await;
+        let _guard = TokenGuard::set(ROOT);
+        // The production layering for protected routes, minus clearance and
+        // rate limiting: write_permission runs inside auth_middleware.
+        let app = Router::new()
+            .fallback(any(echo))
+            .layer(axum::middleware::from_fn(write_permission_middleware))
+            .layer(from_fn_with_state(state, auth_middleware));
+        for hdr in [Hdr::XToken, Hdr::Bearer] {
+            let (status, _) = send(
+                &app,
+                "POST",
+                "/v1/mesh/handshake",
+                "other-node-token",
+                hdr,
+                None,
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "a foreign node token must not 401 the handshake"
+            );
+            let (status, _) = send(&app, "POST", "/v1/mesh/handshake", "", hdr, None).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "no node token must not 401 the handshake"
+            );
+            let (status, _) =
+                send(&app, "POST", "/memory/add", "other-node-token", hdr, None).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "protected routes still reject a wrong token"
+            );
+        }
+        // Only POST is exempt: any other verb on the path stays authenticated.
+        assert_eq!(
+            send(
+                &app,
+                "GET",
+                "/v1/mesh/handshake",
+                "other-node-token",
+                Hdr::XToken,
+                None
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
         );
     }
 
