@@ -37,7 +37,8 @@ pub fn auth_failed_message(status: u16) -> String {
     format!(
         "AUTH_FAILED (HTTP {status}): Xavier token rejected. \
 Restart `xavier http` after sourcing `.env`, or align the systemd EnvironmentFile \
-with the CLI token so both use the same XAVIER_TOKEN."
+with the CLI token so both use the same XAVIER_TOKEN, or pass `--offline-ok` \
+to query the local index offline."
     )
 }
 
@@ -352,6 +353,26 @@ mod code_graph_db_path_tests {
         assert_eq!(
             resolve_code_graph_db_path_in(&cwd, None),
             xavier::codebase::codegraph_paths::code_graph_db_path_for(&cwd)
+        );
+    }
+}
+
+#[cfg(test)]
+mod auth_failed_tests {
+    use super::*;
+
+    #[test]
+    fn auth_failed_message_includes_offline_ok_hint() {
+        let msg = auth_failed_message(401);
+        assert!(msg.contains("AUTH_FAILED"), "missing AUTH_FAILED in: {msg}");
+        assert!(msg.contains("401"), "missing 401 in: {msg}");
+        assert!(
+            msg.contains("XAVIER_TOKEN"),
+            "missing XAVIER_TOKEN in: {msg}"
+        );
+        assert!(
+            msg.contains("--offline-ok"),
+            "missing --offline-ok in: {msg}"
         );
     }
 }
