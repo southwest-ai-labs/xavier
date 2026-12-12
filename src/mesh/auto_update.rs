@@ -1377,14 +1377,83 @@ pub fn tokenize_command(cmd: &str) -> Result<Vec<String>, String> {
 /// when its program does not exist, so this check is what keeps the fail-closed
 /// guarantee when the hook is detached.
 fn program_resolves(program: &str) -> bool {
-    if program.contains('/') {
+    if program.contains('/') || (cfg!(windows) && program.contains('\\')) {
         return is_executable_file(std::path::Path::new(program));
     }
-    std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| is_executable_file(&dir.join(program)))
-        })
-        .unwrap_or(false)
+    find_bare_program_in_path(program).is_some()
+}
+
+/// Parses a Windows `PATHEXT` value (e.g. `.EXE;.CMD;.BAT;.COM`) into its
+/// individual extensions, dropping empty entries.
+fn parse_pathext(raw: &str) -> Vec<String> {
+    raw.split(';')
+        .map(|ext| ext.trim().to_string())
+        .filter(|ext| !ext.is_empty())
+        .collect()
+}
+
+/// Finds a bare program name in `dirs`. When the name has no extension, each
+/// extension in `extensions` (the caller passes the parsed `PATHEXT` list on
+/// Windows) is also tried, so `deploy-hook` resolves `deploy-hook.cmd`.
+/// Pure with respect to its inputs: the directory list and extension list are
+/// passed in instead of read from the environment, which keeps it testable on
+/// any platform. An exact extensionless match still wins per directory, and a
+/// name that already carries an extension is only tried verbatim.
+fn find_bare_program_in_path_dirs(
+    program: &str,
+    dirs: &[PathBuf],
+    extensions: &[String],
+) -> Option<PathBuf> {
+    let has_extension = Path::new(program).extension().is_some();
+    for dir in dirs {
+        let exact = dir.join(program);
+        if is_executable_file(&exact) {
+            return Some(exact);
+        }
+        if has_extension {
+            continue;
+        }
+        for ext in extensions {
+            let ext = ext.trim();
+            if ext.is_empty() {
+                continue;
+            }
+            let ext_with_dot = if let Some(stripped) = ext.strip_prefix('.') {
+                format!(".{stripped}")
+            } else {
+                format!(".{ext}")
+            };
+            let candidate = dir.join(format!("{program}{ext_with_dot}"));
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+            // Windows is case-insensitive, so `.CMD` in PATHEXT matches a
+            // `deploy-hook.cmd` file there; on a case-sensitive filesystem
+            // retry with the lowercased extension so the same lookup works.
+            let lower = ext_with_dot.to_ascii_lowercase();
+            if lower != ext_with_dot {
+                let candidate = dir.join(format!("{program}{lower}"));
+                if is_executable_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Production lookup for a bare hook name: `PATH` from the environment, plus
+/// `PATHEXT` extensions on Windows only (empty elsewhere).
+fn find_bare_program_in_path(program: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&paths).collect();
+    #[cfg(windows)]
+    let extensions = std::env::var("PATHEXT")
+        .map(|raw| parse_pathext(&raw))
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let extensions: Vec<String> = Vec::new();
+    find_bare_program_in_path_dirs(program, &dirs, &extensions)
 }
 
 /// A hook is only usable when it is a regular file with an execute bit. Checking
@@ -1537,16 +1606,73 @@ fn run_update_hook_or_fail(
     }
 }
 
+/// Minimum systemd major version whose `systemd-run` accepts
+/// `--property=Type=exec`. Older releases reject the property (or silently
+/// lose the fail-closed exec check), so they must never be used detached.
+const MIN_SYSTEMD_RUN_MAJOR: u32 = 254;
+
+/// Parses the major version from the first line of `systemd-run --version`
+/// output: `systemd 256 (256.7)` yields `Some(256)`. Anything else (empty,
+/// malformed, or a different program) yields `None`.
+fn parse_systemd_major_version(output: &str) -> Option<u32> {
+    let first_line = output.lines().next()?;
+    let mut tokens = first_line.split_whitespace();
+    if tokens.next()? != "systemd" {
+        return None;
+    }
+    let version = tokens.next()?;
+    let major = version.split('.').next()?;
+    if major.is_empty() || !major.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    major.parse().ok()
+}
+
+/// True when `systemd-run --version` output parses to a major version at or
+/// above [`MIN_SYSTEMD_RUN_MAJOR`]. Unparseable output is never eligible
+/// (fail closed).
+fn systemd_run_version_eligible(output: &str) -> bool {
+    matches!(parse_systemd_major_version(output), Some(major) if major >= MIN_SYSTEMD_RUN_MAJOR)
+}
+
 /// True when the hook can be launched as its own transient systemd unit.
+/// Requires a user bus and a `systemd-run` new enough for `Type=exec`
+/// (>= [`MIN_SYSTEMD_RUN_MAJOR`]); an older or unparseable version is treated
+/// as unavailable so `--property=Type=exec` is never passed to it.
 fn systemd_run_available() -> bool {
     if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
         return false;
     }
-    std::process::Command::new("systemd-run")
+    let output = match std::process::Command::new("systemd-run")
         .arg("--version")
         .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+    {
+        Ok(output) if output.status.success() => output,
+        Ok(output) => {
+            warn!(
+                "systemd-run --version exited with {}; treating systemd-run as unavailable",
+                output.status
+            );
+            return false;
+        }
+        Err(err) => {
+            warn!("systemd-run --version could not be run ({err}); treating systemd-run as unavailable");
+            return false;
+        }
+    };
+    let version_output = String::from_utf8_lossy(&output.stdout);
+    if systemd_run_version_eligible(&version_output) {
+        return true;
+    }
+    match parse_systemd_major_version(&version_output) {
+        Some(major) => warn!(
+            "systemd-run major version {major} is below the minimum {MIN_SYSTEMD_RUN_MAJOR} required for --property=Type=exec; treating systemd-run as unavailable"
+        ),
+        None => warn!(
+            "could not parse systemd-run --version output '{version_output}'; treating systemd-run as unavailable (minimum major {MIN_SYSTEMD_RUN_MAJOR})"
+        ),
+    }
+    false
 }
 
 /// Builds the command that starts the update hook.
@@ -2622,6 +2748,95 @@ mod tests {
         assert!(
             not_executable.to_string().contains("was not applied"),
             "unexpected error: {not_executable}"
+        );
+    }
+
+    #[test]
+    fn parse_systemd_major_version_reads_the_first_line() {
+        assert_eq!(
+            parse_systemd_major_version("systemd 256 (256.7)"),
+            Some(256)
+        );
+        assert_eq!(
+            parse_systemd_major_version("systemd 253 (253.1)"),
+            Some(253)
+        );
+        // Only the first line is considered.
+        assert_eq!(
+            parse_systemd_major_version("systemd 254 (254.1)\nsystemd 999 (999.0)"),
+            Some(254)
+        );
+    }
+
+    #[test]
+    fn parse_systemd_major_version_rejects_empty_and_malformed_output() {
+        assert_eq!(parse_systemd_major_version(""), None);
+        assert_eq!(parse_systemd_major_version("   \n"), None);
+        assert_eq!(parse_systemd_major_version("systemd"), None);
+        assert_eq!(parse_systemd_major_version("systemd abc (1.0)"), None);
+        assert_eq!(parse_systemd_major_version("systemd (256.7)"), None);
+        assert_eq!(parse_systemd_major_version("systemd 256garbage"), None);
+        assert_eq!(parse_systemd_major_version("not-systemd 256"), None);
+        // A valid version on a later line does not rescue a bad first line.
+        assert_eq!(
+            parse_systemd_major_version("garbage\nsystemd 256 (256.7)"),
+            None
+        );
+    }
+
+    #[test]
+    fn systemd_run_version_eligibility_gates_at_254() {
+        assert!(systemd_run_version_eligible("systemd 256 (256.7)"));
+        assert!(systemd_run_version_eligible("systemd 254 (254.1)"));
+        assert!(!systemd_run_version_eligible("systemd 253 (253.1)"));
+        assert!(!systemd_run_version_eligible("systemd 1 (1.0)"));
+        assert!(!systemd_run_version_eligible(""));
+        assert!(!systemd_run_version_eligible("garbage"));
+    }
+
+    #[test]
+    fn bare_hook_resolves_pathext_extension_from_path_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let hook_cmd = dir.path().join("deploy-hook.cmd");
+        std::fs::write(&hook_cmd, "@echo off\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook_cmd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let extensions = parse_pathext(".EXE;.CMD;.BAT;.COM");
+        let dirs = vec![dir.path().to_path_buf()];
+
+        // A bare hook name resolves through PATHEXT (`.CMD` matches the
+        // lowercase `.cmd` file even on a case-sensitive filesystem).
+        assert_eq!(
+            find_bare_program_in_path_dirs("deploy-hook", &dirs, &extensions),
+            Some(hook_cmd.clone())
+        );
+        // Without `.CMD` in the extension list the same file does not resolve.
+        assert_eq!(
+            find_bare_program_in_path_dirs("deploy-hook", &dirs, &parse_pathext(".EXE;.BAT;.COM")),
+            None
+        );
+        // A name that already carries an extension is only tried verbatim.
+        assert_eq!(
+            find_bare_program_in_path_dirs("deploy-hook.cmd", &dirs, &extensions),
+            Some(hook_cmd)
+        );
+    }
+
+    #[test]
+    fn bare_hook_without_matching_file_resolves_to_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let extensions = parse_pathext(".EXE;.CMD;.BAT;.COM");
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(
+            find_bare_program_in_path_dirs("deploy-hook", &dirs, &extensions),
+            None
+        );
+        assert_eq!(
+            find_bare_program_in_path_dirs("deploy-hook", &[], &extensions),
+            None
         );
     }
 
