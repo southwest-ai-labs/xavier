@@ -39,8 +39,10 @@ pub mod detector;
 pub mod distributed_tracer;
 pub mod fixer;
 pub mod health;
+pub mod metrics;
 pub mod middleware;
 pub mod notifier;
+pub mod panic_hook;
 pub mod service_log;
 pub mod token_accounting;
 pub mod usage_counters;
@@ -53,8 +55,13 @@ pub use distributed_tracer::{
 };
 pub use fixer::Fixer;
 pub use health::{HealthMonitor, HealthStatus, HEALTH};
+pub use metrics::{
+    global_counters, panics_total, record_auth_failure, record_ingested, record_memory_deletion,
+    record_panic, record_rate_limited, render_prometheus_text, set_memory_count, SecurityCounters,
+};
 pub use middleware::{request_logger, ObservabilityState};
 pub use notifier::Notifier;
+pub use panic_hook::{install_panic_hook, PanicRecord};
 pub use service_log::{LogEntry, LogLevel, LogSource, ServiceLogStore};
 pub use usage_counters::{ProviderUsage, UsageCounters, UsageSnapshot};
 
