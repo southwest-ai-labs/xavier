@@ -208,6 +208,28 @@ mod tests {
         }
     }
 
+    /// Restores the process working directory captured at construction on
+    /// drop, including during unwinding from a panic. Declare it after any
+    /// tempdir so it drops (and restores cwd) before that tempdir is removed,
+    /// never leaving the process in a deleted tempdir (or `/tmp`).
+    struct CwdGuard {
+        prev: std::path::PathBuf,
+    }
+
+    impl CwdGuard {
+        fn new() -> Self {
+            Self {
+                prev: std::env::current_dir().expect("current_dir"),
+            }
+        }
+    }
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.prev);
+        }
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn test_build_mcp_state_missing_db_fallback_warning() {
@@ -217,6 +239,8 @@ mod tests {
             "XAVIER_EMBEDDER",
             "XAVIER_TOKEN",
         ]);
+        // Declared after `temp` so it drops (restoring cwd) before `temp`.
+        let _cwd_guard = CwdGuard::new();
         std::env::remove_var("XAVIER_CODE_GRAPH_DB_PATH");
         std::env::set_var("XAVIER_EMBEDDER", "disabled");
         std::env::set_var("XAVIER_TOKEN", "mcp-token");
@@ -246,6 +270,8 @@ mod tests {
             "XAVIER_EMBEDDER",
             "XAVIER_TOKEN",
         ]);
+        // Declared after `temp` so it drops (restoring cwd) before `temp`.
+        let _cwd_guard = CwdGuard::new();
         std::env::remove_var("XAVIER_CODE_GRAPH_DB_PATH");
         std::env::set_var("XAVIER_EMBEDDER", "disabled");
         std::env::set_var("XAVIER_TOKEN", "mcp-token");
@@ -287,5 +313,41 @@ mod tests {
             Some(shared)
         );
         assert_eq!(resolve_code_db_in(&plain, None, None), None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn cwd_guard_restores_previous_dir_after_panic() {
+        let prev = std::env::current_dir().expect("current_dir before guard");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let temp_path = temp.path().to_path_buf();
+
+        // Normal drop restores the previous directory.
+        {
+            let _cwd_guard = CwdGuard::new();
+            std::env::set_current_dir(&temp_path).expect("set_current_dir to tempdir");
+            assert_ne!(
+                std::env::current_dir().expect("current_dir in tempdir"),
+                prev
+            );
+        }
+        assert_eq!(
+            std::env::current_dir().expect("current_dir after normal drop"),
+            prev
+        );
+
+        // Unwinding from a panic must also restore the previous directory.
+        // `_cwd_guard` is declared after `temp`, so it drops before `temp`.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _cwd_guard = CwdGuard::new();
+            std::env::set_current_dir(&temp_path).expect("set_current_dir to tempdir");
+            panic!("intentional panic to verify CwdGuard restores cwd on unwind");
+        }));
+        assert!(result.is_err(), "expected intentional panic");
+        assert_eq!(
+            std::env::current_dir().expect("current_dir after panic"),
+            prev,
+            "CwdGuard must restore the previous cwd even when the test panics"
+        );
     }
 }
