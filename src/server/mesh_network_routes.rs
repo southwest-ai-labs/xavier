@@ -234,7 +234,25 @@ impl MeshNetworkStore {
         }
     }
 
+    /// Synchronous variant for non-async callers: mutates and persists inline.
+    /// Async handlers must use [`Self::create_network_offloaded`] instead, so
+    /// the filesystem write never runs on a Tokio worker (#4145 Tier 2).
     pub fn create_network(
+        &self,
+        id: String,
+        name: String,
+        template: NetworkTemplate,
+        is_host: bool,
+        is_public: bool,
+        owner_node: String,
+    ) -> Result<NetworkRecord, String> {
+        let record = self
+            .create_network_without_persist(id, name, template, is_host, is_public, owner_node)?;
+        self.save();
+        Ok(record)
+    }
+
+    fn create_network_without_persist(
         &self,
         id: String,
         name: String,
@@ -264,8 +282,34 @@ impl MeshNetworkStore {
 
         lock.insert(id, record.clone());
         drop(lock);
-        self.save();
         Ok(record)
+    }
+
+    /// Async-handler variant: mutates in memory (releasing the write lock),
+    /// then persists the snapshot on the blocking pool before returning.
+    pub async fn create_network_offloaded(
+        &self,
+        id: String,
+        name: String,
+        template: NetworkTemplate,
+        is_host: bool,
+        is_public: bool,
+        owner_node: String,
+    ) -> Result<NetworkRecord, String> {
+        let record = self
+            .create_network_without_persist(id, name, template, is_host, is_public, owner_node)?;
+        self.save_offloaded().await;
+        Ok(record)
+    }
+
+    /// Persists the current snapshot via `spawn_blocking`. Save errors keep the
+    /// historical best-effort semantics of `save` (logged, never panicked,
+    /// never turned into an HTTP error).
+    async fn save_offloaded(&self) {
+        let store = self.clone();
+        if let Err(join_error) = tokio::task::spawn_blocking(move || store.save()).await {
+            tracing::warn!(error = %join_error, "mesh network persistence task failed");
+        }
     }
 
     pub fn list_networks(&self) -> Vec<NetworkRecord> {
@@ -284,7 +328,19 @@ impl MeshNetworkStore {
         }
     }
 
+    /// Synchronous variant for non-async callers: mutates and persists inline.
+    /// Async handlers must use [`Self::add_member_offloaded`] instead (#4145).
     pub fn add_member(&self, id: &str, node_id: String) -> Result<NetworkRecord, String> {
+        let record = self.add_member_without_persist(id, node_id)?;
+        self.save();
+        Ok(record)
+    }
+
+    fn add_member_without_persist(
+        &self,
+        id: &str,
+        node_id: String,
+    ) -> Result<NetworkRecord, String> {
         let mut lock = self.networks.write().map_err(|e| e.to_string())?;
         let record = lock
             .get_mut(id)
@@ -295,8 +351,19 @@ impl MeshNetworkStore {
         }
         let record_cloned = record.clone();
         drop(lock);
-        self.save();
         Ok(record_cloned)
+    }
+
+    /// Async-handler variant: mutates in memory (releasing the write lock),
+    /// then persists the snapshot on the blocking pool before returning.
+    pub async fn add_member_offloaded(
+        &self,
+        id: &str,
+        node_id: String,
+    ) -> Result<NetworkRecord, String> {
+        let record = self.add_member_without_persist(id, node_id)?;
+        self.save_offloaded().await;
+        Ok(record)
     }
 }
 
@@ -350,14 +417,18 @@ pub async fn create_network(
         .owner_node
         .unwrap_or_else(|| "node-self".to_string());
 
-    match state.store.create_network(
-        network_id,
-        payload.name,
-        payload.template,
-        payload.is_host,
-        payload.is_public,
-        owner_node,
-    ) {
+    match state
+        .store
+        .create_network_offloaded(
+            network_id,
+            payload.name,
+            payload.template,
+            payload.is_host,
+            payload.is_public,
+            owner_node,
+        )
+        .await
+    {
         Ok(record) => (
             StatusCode::CREATED,
             Json(MeshNetworkResponse::from(&record)),
@@ -496,7 +567,7 @@ pub async fn join_network(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "node-self".to_string());
 
-    match state.store.add_member(&net_id, node_id) {
+    match state.store.add_member_offloaded(&net_id, node_id).await {
         Ok(record) => (StatusCode::OK, Json(MeshNetworkResponse::from(&record))).into_response(),
         Err(err) => (
             StatusCode::NOT_FOUND,
@@ -537,7 +608,7 @@ pub async fn join_network_by_id(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "node-self".to_string());
 
-    match state.store.add_member(&net_id, node_id) {
+    match state.store.add_member_offloaded(&net_id, node_id).await {
         Ok(record) => (StatusCode::OK, Json(MeshNetworkResponse::from(&record))).into_response(),
         Err(err) => (
             StatusCode::NOT_FOUND,
@@ -569,7 +640,7 @@ pub async fn accept_invite(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "node-self".to_string());
 
-    match state.store.add_member(&net_id, node_id) {
+    match state.store.add_member_offloaded(&net_id, node_id).await {
         Ok(record) => (StatusCode::OK, Json(MeshNetworkResponse::from(&record))).into_response(),
         Err(err) => (
             StatusCode::NOT_FOUND,
@@ -851,5 +922,77 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(invalid_join_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// #4145 Tier 2: create/add_member saves run via `spawn_blocking`; by the
+    /// time each response returns, the snapshot must already be on disk in the
+    /// tempdir (the handler awaits the blocking persist before responding).
+    #[tokio::test]
+    async fn offloaded_create_and_join_persist_to_tempdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = MeshNetworkState::new(dir.path().to_path_buf());
+        let app = router(state);
+
+        let create_req = Request::builder()
+            .method("POST")
+            .uri("/v1/mesh/networks")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "id": "net-offload-01",
+                    "name": "Offload Mesh",
+                    "template": "enterprise",
+                    "is_host": true
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        let invite_req = Request::builder()
+            .method("GET")
+            .uri("/v1/mesh/networks/net-offload-01/invite")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(invite_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let invite_resp: NetworkInviteResponse = serde_json::from_slice(&body).unwrap();
+
+        let join_req = Request::builder()
+            .method("POST")
+            .uri("/v1/mesh/networks/join")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "token": invite_resp.token,
+                    "node_id": "node-offload-peer"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = app.oneshot(join_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let path = dir.path().join("mesh/networks.json");
+        let raw = std::fs::read_to_string(&path)
+            .expect("offloaded save must persist before the response returns");
+        let persisted: HashMap<String, NetworkRecord> = serde_json::from_str(&raw).unwrap();
+        let record = persisted
+            .get("net-offload-01")
+            .expect("created network persisted to disk");
+        assert!(
+            record.members.contains(&"node-offload-peer".to_string()),
+            "join must be persisted by the offloaded save: {raw}"
+        );
+
+        // A fresh store over the same dir reloads the persisted record.
+        let reloaded = MeshNetworkState::new(dir.path().to_path_buf());
+        let record = reloaded
+            .store
+            .get_network("net-offload-01")
+            .expect("persisted network reloads from disk");
+        assert!(record.members.contains(&"node-offload-peer".to_string()));
     }
 }

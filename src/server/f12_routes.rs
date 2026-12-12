@@ -728,7 +728,7 @@ fn start_private_sync(
                 // Detached: the accept loop lives as long as the endpoint.
                 drop(iroh.spawn_accept_loop().await);
                 let addr = serde_json::to_string(&addr).unwrap_or_default();
-                advertise_receiver_addr(&registry, &data_dir, &local_node, &addr);
+                advertise_receiver_addr(registry.clone(), &data_dir, &local_node, &addr).await;
                 tracing::info!(node = %local_node.as_str(), "private sync receiver listening");
                 ReceiverStatus::Listening { addr }
             }
@@ -752,9 +752,30 @@ fn start_private_sync(
 }
 
 /// Records the receiver address on the local node's registry entry, if any, so
-/// the node list a peer reads points at the live endpoint.
+/// the node list a peer reads points at the live endpoint. The registry lock
+/// and its synchronous `save()` run on the blocking pool (#4145 Tier 2), never
+/// on the async receiver task.
 #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
-fn advertise_receiver_addr(
+async fn advertise_receiver_addr(
+    registry: Arc<Mutex<F12Registries>>,
+    data_dir: &FsPath,
+    local_node: &NodeId,
+    addr: &str,
+) {
+    let data_dir = data_dir.to_path_buf();
+    let local_node = local_node.clone();
+    let addr = addr.to_string();
+    if let Err(join_error) = tokio::task::spawn_blocking(move || {
+        advertise_receiver_addr_blocking(&registry, &data_dir, &local_node, &addr)
+    })
+    .await
+    {
+        tracing::warn!(error = %join_error, "could not persist private sync receiver address");
+    }
+}
+
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+fn advertise_receiver_addr_blocking(
     registry: &Mutex<F12Registries>,
     data_dir: &FsPath,
     local_node: &NodeId,
@@ -939,6 +960,35 @@ macro_rules! registry {
     };
 }
 
+/// Runs a registry mutation (including its synchronous `save()`) on Tokio's
+/// blocking pool instead of an async worker (#4145 Tier 2). The cloned state
+/// owns the registry lock inside the blocking closure, so no synchronous lock
+/// is ever held across an `.await` here. A `RegistryUnavailable` keeps its 503
+/// response; a `JoinError` is logged and answered 500 rather than panicking.
+async fn persist_offloaded<T>(
+    state: F12State,
+    operation: &'static str,
+    work: impl FnOnce(&F12State) -> Result<T, RegistryUnavailable> + Send + 'static,
+) -> Result<T, Box<Response>>
+where
+    T: Send + 'static,
+{
+    match tokio::task::spawn_blocking(move || work(&state)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(unavailable)) => Err(Box::new(unavailable.into_response())),
+        Err(join_error) => {
+            tracing::error!(operation, error = %join_error, "registry persistence task failed");
+            Err(Box::new(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "registry persistence failed",
+                )
+                    .into_response(),
+            ))
+        }
+    }
+}
+
 pub async fn rag_search(
     State(_state): State<F12State>,
     Json(req): Json<RAGRequest>,
@@ -972,29 +1022,37 @@ pub async fn create_group(
     State(state): State<F12State>,
     Json(req): Json<CreateGroupRequest>,
 ) -> Response {
-    registry!(state.with_groups(|groups| {
-        let group = crate::security::groups::InfoGroup {
-            id: req.id,
-            name: req.name,
-            members: Vec::new(),
-            acl: crate::security::groups::GroupAcl {
-                read: true,
-                write: false,
-                audit: false,
-            },
-            // F3.1: sin nivel explícito el grupo no eleva a nadie por encima del default.
-            clearance: req
-                .clearance
-                .unwrap_or_else(crate::security::clearance::default_clearance),
-        };
-        match groups.create(group) {
-            Ok(_) => {
-                let _ = groups.save();
-                (StatusCode::CREATED, "group created").into_response()
+    let (status, body) = match persist_offloaded(state.clone(), "create group", move |state| {
+        state.with_groups(move |groups| {
+            let group = crate::security::groups::InfoGroup {
+                id: req.id,
+                name: req.name,
+                members: Vec::new(),
+                acl: crate::security::groups::GroupAcl {
+                    read: true,
+                    write: false,
+                    audit: false,
+                },
+                // F3.1: sin nivel explícito el grupo no eleva a nadie por encima del default.
+                clearance: req
+                    .clearance
+                    .unwrap_or_else(crate::security::clearance::default_clearance),
+            };
+            match groups.create(group) {
+                Ok(_) => {
+                    let _ = groups.save();
+                    (StatusCode::CREATED, "group created".to_string())
+                }
+                Err(e) => (StatusCode::CONFLICT, e.to_string()),
             }
-            Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-        }
-    }))
+        })
+    })
+    .await
+    {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    (status, body).into_response()
 }
 
 pub async fn list_directory(State(state): State<F12State>) -> Response {
@@ -1005,30 +1063,38 @@ pub async fn register_node(
     State(state): State<F12State>,
     Json(req): Json<RegisterNodeRequest>,
 ) -> Response {
-    registry!(state.with_directory(|dir| {
-        let entry = crate::mesh::public_directory::PublicNodeEntry {
-            node_id: crate::mesh::node::NodeId(req.node_id),
-            name: req.name,
-            capabilities: req.capabilities,
-            iroh_addr: None,
-            last_heartbeat: jiff::Timestamp::now().as_millisecond() as u64,
-            tree: crate::mesh::public_directory::InfoTree {
-                repos: std::collections::HashMap::new(),
-                memorias: crate::mesh::public_directory::MemoriaInfo {
-                    count: 0,
-                    kinds: Vec::new(),
+    let (status, body) = match persist_offloaded(state.clone(), "register node", move |state| {
+        state.with_directory(move |dir| {
+            let entry = crate::mesh::public_directory::PublicNodeEntry {
+                node_id: crate::mesh::node::NodeId(req.node_id),
+                name: req.name,
+                capabilities: req.capabilities,
+                iroh_addr: None,
+                last_heartbeat: jiff::Timestamp::now().as_millisecond() as u64,
+                tree: crate::mesh::public_directory::InfoTree {
+                    repos: std::collections::HashMap::new(),
+                    memorias: crate::mesh::public_directory::MemoriaInfo {
+                        count: 0,
+                        kinds: Vec::new(),
+                    },
+                    skills: crate::mesh::public_directory::SkillInfo { count: 0 },
                 },
-                skills: crate::mesh::public_directory::SkillInfo { count: 0 },
-            },
-        };
-        match dir.register_node(entry) {
-            Ok(_) => {
-                let _ = dir.save();
-                (StatusCode::CREATED, "node registered").into_response()
+            };
+            match dir.register_node(entry) {
+                Ok(_) => {
+                    let _ = dir.save();
+                    (StatusCode::CREATED, "node registered".to_string())
+                }
+                Err(e) => (StatusCode::CONFLICT, e.to_string()),
             }
-            Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-        }
-    }))
+        })
+    })
+    .await
+    {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    (status, body).into_response()
 }
 
 /// Issues a one-shot challenge that the wallet key must sign before a node can be
@@ -1087,19 +1153,29 @@ pub async fn register_wallet_node(
         },
     };
 
-    registry!(state.with_private_mesh(|mesh| {
-        let registered = match public_key {
-            Some(pk) => mesh.register_wallet_node_with_key(node, &req.wallet_id, &pk),
-            None => mesh.register_wallet_node(node, &req.wallet_id),
+    let wallet_id = req.wallet_id.clone();
+    let (status, body) =
+        match persist_offloaded(state.clone(), "register wallet node", move |state| {
+            state.with_private_mesh(move |mesh| {
+                let registered = match public_key {
+                    Some(pk) => mesh.register_wallet_node_with_key(node, &wallet_id, &pk),
+                    None => mesh.register_wallet_node(node, &wallet_id),
+                };
+                match registered {
+                    Ok(_) => {
+                        let _ = mesh.save();
+                        (StatusCode::CREATED, "wallet node registered".to_string())
+                    }
+                    Err(e) => (StatusCode::CONFLICT, e.to_string()),
+                }
+            })
+        })
+        .await
+        {
+            Ok(value) => value,
+            Err(response) => return *response,
         };
-        match registered {
-            Ok(_) => {
-                let _ = mesh.save();
-                (StatusCode::CREATED, "wallet node registered").into_response()
-            }
-            Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-        }
-    }))
+    (status, body).into_response()
 }
 
 /// Reads the wallet-owner proof from the `x-wallet-*` request headers.
@@ -1364,31 +1440,47 @@ pub async fn submit_curation(
     State(state): State<F12State>,
     Json(req): Json<SubmitCurationRequest>,
 ) -> Response {
-    registry!(state.with_curation(|queue| {
-        let item = queue.submit_for_curation(req.content_ref, req.proposed_clearance, req.source);
-        let _ = queue.save();
-        (StatusCode::CREATED, Json(item)).into_response()
-    }))
+    match persist_offloaded(state.clone(), "submit curation", move |state| {
+        state.with_curation(move |queue| {
+            let item =
+                queue.submit_for_curation(req.content_ref, req.proposed_clearance, req.source);
+            let _ = queue.save();
+            item
+        })
+    })
+    .await
+    {
+        Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
+        Err(response) => *response,
+    }
 }
 
 pub async fn approve_curation(
     State(state): State<F12State>,
     Json(req): Json<ApproveCurationRequest>,
 ) -> Response {
-    registry!(state.with_curation(|queue| {
-        match queue.approve(
-            &req.id,
-            req.curator.clone(),
-            req.classification,
-            req.clearance,
-        ) {
-            Ok(item) => {
-                let _ = queue.save();
-                Json(item).into_response()
+    match persist_offloaded(state.clone(), "approve curation", move |state| {
+        state.with_curation(move |queue| {
+            match queue.approve(
+                &req.id,
+                req.curator.clone(),
+                req.classification,
+                req.clearance,
+            ) {
+                Ok(item) => {
+                    let _ = queue.save();
+                    Ok(item)
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
-        }
-    }))
+        })
+    })
+    .await
+    {
+        Ok(Ok(item)) => Json(item).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(response) => *response,
+    }
 }
 
 pub async fn list_curation(State(state): State<F12State>) -> Response {
@@ -1411,15 +1503,23 @@ pub async fn approve_curation_review(
     {
         return (StatusCode::BAD_REQUEST, "Invalid item ID").into_response();
     }
-    registry!(state.with_curation(|queue| {
-        match queue.approve(&id, req.curator, req.classification, req.clearance) {
-            Ok(item) => {
-                let _ = queue.save();
-                (StatusCode::OK, Json(item)).into_response()
+    match persist_offloaded(state.clone(), "approve curation review", move |state| {
+        state.with_curation(move |queue| {
+            match queue.approve(&id, req.curator, req.classification, req.clearance) {
+                Ok(item) => {
+                    let _ = queue.save();
+                    Ok(item)
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
-        }
-    }))
+        })
+    })
+    .await
+    {
+        Ok(Ok(item)) => (StatusCode::OK, Json(item)).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(response) => *response,
+    }
 }
 
 pub async fn reject_curation_review(
@@ -1434,15 +1534,23 @@ pub async fn reject_curation_review(
     {
         return (StatusCode::BAD_REQUEST, "Invalid item ID").into_response();
     }
-    registry!(state.with_curation(|queue| {
-        match queue.reject(&id, req.curator, req.reason) {
-            Ok(item) => {
-                let _ = queue.save();
-                (StatusCode::OK, Json(item)).into_response()
-            }
-            Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
-        }
-    }))
+    match persist_offloaded(state.clone(), "reject curation review", move |state| {
+        state.with_curation(
+            move |queue| match queue.reject(&id, req.curator, req.reason) {
+                Ok(item) => {
+                    let _ = queue.save();
+                    Ok(item)
+                }
+                Err(e) => Err(e),
+            },
+        )
+    })
+    .await
+    {
+        Ok(Ok(item)) => (StatusCode::OK, Json(item)).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(response) => *response,
+    }
 }
 
 pub async fn telemetry_metrics() -> impl IntoResponse {
@@ -2185,6 +2293,101 @@ mod tests {
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         let pending_after: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(pending_after.as_array().unwrap().len(), 0);
+    }
+
+    /// #4145 Tier 2: the offloaded (`spawn_blocking`) saves must be durable by
+    /// the time each HTTP response returns; asserted against the files written
+    /// into a tempdir. The async runtime is only ever awaited on, never blocked
+    /// by the synchronous registry writes.
+    #[tokio::test]
+    async fn offloaded_saves_persist_to_tempdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = F12State::new(dir.path().to_path_buf());
+        let app = router(state.clone());
+
+        // Groups: create + explicit save, offloaded.
+        let resp = post_json(
+            &app,
+            "/v1/f12/groups",
+            r#"{"id":"g-offload","name":"offload group"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let groups_raw = std::fs::read_to_string(dir.path().join("security/groups.json"))
+            .expect("groups save must persist before the response returns");
+        let groups: serde_json::Value = serde_json::from_str(&groups_raw).unwrap();
+        assert!(groups.get("g-offload").is_some(), "{groups_raw}");
+
+        // Public directory: register + explicit save, offloaded.
+        let resp = post_json(
+            &app,
+            "/v1/f12/directory/nodes",
+            r#"{"node_id":"n-offload","name":"offload node","capabilities":[]}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let directory_raw = std::fs::read_to_string(dir.path().join("mesh/public-directory.json"))
+            .expect("directory save must persist before the response returns");
+        assert!(directory_raw.contains("n-offload"), "{directory_raw}");
+
+        // Private mesh: wallet node registration + explicit save, offloaded.
+        let key = NodeIdentity::generate();
+        let wallet = derive_wallet_id(&key.public_key);
+        let challenge = fetch_wallet_challenge(&app, &wallet).await;
+        let proof = sign_wallet_registration(&key, &challenge, "n-offload-wallet");
+        assert_eq!(
+            post_wallet_node(&app, &wallet, "n-offload-wallet", &proof).await,
+            StatusCode::CREATED
+        );
+        let mesh_raw = std::fs::read_to_string(dir.path().join("mesh/private-mesh.json"))
+            .expect("private mesh save must persist before the response returns");
+        assert!(mesh_raw.contains("n-offload-wallet"), "{mesh_raw}");
+
+        // Curation submit + approve saves, offloaded.
+        let resp = post_json(
+            &app,
+            "/v1/f12/curation",
+            r#"{"content_ref":"mem-offload","proposed_clearance":"INTERNAL","source":"session"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let item: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let id = item["id"].as_str().unwrap().to_string();
+        let queue_raw = std::fs::read_to_string(dir.path().join("curation/queue.json"))
+            .expect("curation save must persist before the response returns");
+        assert!(queue_raw.contains("mem-offload"), "{queue_raw}");
+
+        let resp = post_json(
+            &app,
+            &format!("/v1/f12/curation/review/{id}/approve"),
+            r#"{"curator":"bela","classification":"internal_doc","clearance":"INTERNAL"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let queue_raw = std::fs::read_to_string(dir.path().join("curation/queue.json")).unwrap();
+        assert!(queue_raw.contains("internal_doc"), "{queue_raw}");
+
+        // Curation reject save, offloaded.
+        let resp = post_json(
+            &app,
+            "/v1/f12/curation",
+            r#"{"content_ref":"mem-offload-2","proposed_clearance":"RESTRICTED","source":"import"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let item: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let id2 = item["id"].as_str().unwrap().to_string();
+        let resp = post_json(
+            &app,
+            &format!("/v1/f12/curation/review/{id2}/reject"),
+            r#"{"curator":"bela","reason":"untrusted_source"}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let queue_raw = std::fs::read_to_string(dir.path().join("curation/queue.json")).unwrap();
+        assert!(queue_raw.contains("untrusted_source"), "{queue_raw}");
     }
 
     async fn fetch_wallet_challenge(app: &Router, wallet_id: &str) -> WalletChallenge {
