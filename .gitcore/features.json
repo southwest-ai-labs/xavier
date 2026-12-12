@@ -15,7 +15,7 @@
     "features_stable": 113,
     "overall_progress_pct": 100.0,
     "complete": 6,
-    "percent": 90.0,
+    "percent": 100.0,
     "updated": "2026-11-23",
     "verification_note": "WAVE-31 (2026-10-02) registered 4 E2E test and vault namespace features as stable (WAVE-31.01 feat-e2e-clavis-http, WAVE-31.02 feat-e2e-keygen, WAVE-31.03 feat-e2e-smoke-ci, WAVE-31.04 fix-clavis-vault-namespace). All 19 tests passing green, PRs #2812, #2813, #2814, #2818 merged.",
     "features_implemented": 0,
