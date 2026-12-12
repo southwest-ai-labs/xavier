@@ -1,5 +1,7 @@
 # AGENTS.md — Xavier
 
+> Antes de trabajar, lee `../../AGENTS.md` (fuente única de verdad para el protocolo de delegación: conductor único, contrato de 4 líneas `OWNS / MUST NOT TOUCH / DONE MEANS / HANDS BACK TO`, corte a 25 min, evidencia cruda de 20 líneas, coexistencia de builds/colas y gate final GPT-6.2 Sol low).
+
 Xavier is a **high-performance vector memory runtime for AI agents**, written in
 Rust. It provides persistent, searchable, interpretable memory with native HTTP,
 CLI, and MCP entry points (SQLite + `sqlite-vec`, BM25, hybrid search).
@@ -18,7 +20,7 @@ This file is a contract for anyone — human or AI agent — working on this rep
   - `docs/` — SRS requirements (`docs/SRS/REQUIREMENTS.md`), design ADRs, and operational guides.
 - **Xavier Namespace:** `swal/{app_id}/{instance_id}` for workspace isolation across multi-instance agent nodes.
 - **SWAL Mesh & Node Identity:** Node identity authenticated via Ed25519 BIP39-24 keypair (`src/node_identity/`) with zero central user accounts. Pro features gated by SWAL active node state (`pro_gate.rs`), never Stripe or paywalls.
-- **Protocol Reference:** GitCore 3.8.0 specification compliant (`.git-core-protocol-version`).
+- **Protocol Reference:** GitCore v4.0.0 Lean compliant (`.git-core-protocol-version`, `gitcore` CLI).
 
 ## 1. Purpose & vision
 
@@ -35,15 +37,15 @@ cargo test --workspace                         # full suite
 cargo clippy --all-targets -- -D warnings      # warnings are errors
 ```
 
-### Canonical execution provider (Google Antigravity & agy CLI)
+### Execution & pre-push checks
 
-Google Antigravity and the `agy` CLI are the sole canonical execution provider for Xavier waves and implementation tasks. All wave development is executed locally or via Antigravity workflows with strict verification standards.
+Agent routing, multi-agent delegation (T3 `delegate_task`, Codex, agy, Ember / `llm-routing`), and the mandatory adversarial final review (**GPT-6.2 Sol low**) are governed centrally by `../../AGENTS.md` and the `llm-routing` / `swal-t3-orchestration` skills.
 
-Prior to pushing changes or opening PRs, all changes must pass the standard pre-push checks:
-- Code formatting: `cargo fmt --all -- --check`
-- Compiler & type checks: `cargo check --package xavier --all-targets --features ci-safe`
-- Linter verification: `cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`
-- Test validation: `cargo test --package xavier --lib --features ci-safe -- --test-threads=1` (or relevant unit/integration suites)
+Prior to pushing changes or opening PRs, all changes must pass the standard pre-push checks (always through `scripts/cargo-agent.sh` to respect the shared build semaphore):
+- Code formatting: `scripts/cargo-agent.sh fmt` (or `fmt-diff` for targeted fixes)
+- Compiler & type checks: `scripts/cargo-agent.sh check` (`cargo check --package xavier --all-targets --features ci-safe`)
+- Linter verification: `scripts/cargo-agent.sh clippy` (`cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`)
+- Test validation: `scripts/cargo-agent.sh test [filter]` (`cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, requiring `N passed > 0` and raw last 20 lines pasted)
 
 ### panel-ui / UI tasks (owner rule, 2026-11-06)
 
@@ -232,7 +234,7 @@ module: `memory` (51 files / 25.2k lines), `server` (12k), `cli` (6.1k),
 >
 > - Refresh: `~/.hermes/scripts/skill-registry-refresh.sh --cwd <proyecto>`
 > - Index: `~/.hermes/scripts/xavier-index-skills.sh --cwd <proyecto>` (Xavier tags [skill])
-> - Antes de delegar: `xavier_search(tags=[skill]) -> skill_view(paths)`
+> - Antes de delegar: `mem_search` en Xavier para ubicar la skill y luego `skill_view` para leerla
 > Ver skills `skill-registry` y `xavier-skill-indexer`.
 <!-- SWAL-REGISTRY-END -->
 
