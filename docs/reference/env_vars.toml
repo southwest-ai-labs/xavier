@@ -513,6 +513,14 @@ category = "Auth"
 secret = false
 
 [[variables]]
+name = "XAVIER_AUTH_ALLOW_REGISTRATION"
+type = "bool"
+default = "false"
+description = "Allow public self-registration after the first account exists (`POST /auth/register`). Default false (fail closed): once any account exists, registration requires this set to `true`/`1`/`yes` or a valid one-time invitation code (`invite_code`). The first account never needs either. See `src/auth2/registration.rs::open_registration_allowed`."
+category = "Auth"
+secret = false
+
+[[variables]]
 name = "XAVIER_AUTH_RATE_LIMIT"
 type = "u32"
 default = "20"

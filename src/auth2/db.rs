@@ -115,6 +115,14 @@ impl AuthDb {
                 PRIMARY KEY (provider, subject)
             );
 
+            -- One-time registration invitations (#4144): only the SHA-256 hex
+            -- of the (high-entropy) code is stored, never the plaintext.
+            CREATE TABLE IF NOT EXISTS registration_invites (
+                code_hash TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                used_at INTEGER
+            );
+
             -- One-time login codes: only the SHA-256 hex of the code is stored.
             CREATE TABLE IF NOT EXISTS login_codes (
                 id TEXT PRIMARY KEY,
@@ -529,6 +537,45 @@ impl AuthDb {
             .map_err(|e| anyhow!("Failed to count users: {}", e))
     }
 
+    // Registration Invitation Operations (#4144)
+    /// Store a one-time registration invitation by its SHA-256 hex digest.
+    pub fn insert_registration_invite(&self, code_hash: &str, created_at: i64) -> AnyhowResult<()> {
+        self.conn
+            .execute(
+                "INSERT INTO registration_invites (code_hash, created_at, used_at)
+                 VALUES (?1, ?2, NULL)",
+                params![code_hash, created_at],
+            )
+            .map_err(|e| anyhow!("Failed to store registration invite: {}", e))?;
+        Ok(())
+    }
+
+    /// True only when an unused invite with this digest exists. Read-only peek:
+    /// it does NOT spend the invite (see `consume_registration_invite`).
+    pub fn has_unused_registration_invite(&self, code_hash: &str) -> AnyhowResult<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM registration_invites
+             WHERE code_hash = ?1 AND used_at IS NULL)",
+                params![code_hash],
+                |row| row.get(0),
+            )
+            .map_err(|e| anyhow!("Failed to check registration invite: {}", e))
+    }
+
+    /// Atomically spend an invite; true only for the single caller that wins
+    /// the race. The `UPDATE ... WHERE used_at IS NULL` is atomic in SQLite
+    /// itself, so this stays correct even across separate `AuthDb` instances
+    /// pointing at the same file (not just callers sharing one mutex).
+    pub fn consume_registration_invite(&self, code_hash: &str, used_at: i64) -> AnyhowResult<bool> {
+        let n = self.conn.execute(
+            "UPDATE registration_invites SET used_at = ?2
+             WHERE code_hash = ?1 AND used_at IS NULL",
+            params![code_hash, used_at],
+        )?;
+        Ok(n == 1)
+    }
+
     // Login Code Operations
     /// Store a login code hash, invalidating the user's older unused codes atomically.
     pub fn insert_login_code(
@@ -866,6 +913,26 @@ mod tests {
             .reset_user_password("fantasma@ejemplo.com")
             .expect_err("Should fail for unknown email");
         assert!(err.to_string().contains("fantasma@ejemplo.com"));
+    }
+
+    #[test]
+    fn test_registration_invite_is_consumed_exactly_once() {
+        let dir = tempdir().unwrap();
+        let db = open_test_db(&dir);
+        let code_hash = "a".repeat(64);
+
+        assert!(!db.has_unused_registration_invite(&code_hash).unwrap());
+        assert!(!db.consume_registration_invite(&code_hash, 100).unwrap());
+
+        db.insert_registration_invite(&code_hash, 90).unwrap();
+        assert!(db.has_unused_registration_invite(&code_hash).unwrap());
+        // A peek spends nothing: the invite is still there to consume.
+        assert!(db.has_unused_registration_invite(&code_hash).unwrap());
+
+        assert!(db.consume_registration_invite(&code_hash, 100).unwrap());
+        assert!(!db.has_unused_registration_invite(&code_hash).unwrap());
+        // Reuse must fail — that is what makes the invite one-time.
+        assert!(!db.consume_registration_invite(&code_hash, 101).unwrap());
     }
 
     #[test]

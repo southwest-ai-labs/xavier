@@ -12,6 +12,7 @@ pub mod middleware;
 pub mod oauth;
 pub mod password;
 pub mod refresh;
+pub mod registration;
 
 pub use google_oauth::*;
 
@@ -31,8 +32,11 @@ use totp_rs::{Algorithm as TOTPAlgorithm, Builder, Secret, Totp};
 // use crate::cli::server::CliState;
 use crate::auth2::db::{AuditLog, AuthDb, User};
 use crate::auth2::jwt::JwtManager;
-use crate::auth2::password::{hash_password, verify_password};
+use crate::auth2::password::{hash_password, verify_password_async};
 use crate::auth2::refresh::RefreshTokenManager;
+use crate::auth2::registration::{
+    hash_invite_code, open_registration_allowed, registration_permitted,
+};
 use crate::security::recovery::RecoverySystem;
 use anyhow::Result;
 
@@ -52,6 +56,11 @@ pub struct RegisterRequest {
     pub email: String,
     pub password: String,
     pub name: String,
+    /// One-time invitation code (#4144). Only needed for accounts after the
+    /// first one, and only when `XAVIER_AUTH_ALLOW_REGISTRATION` is not
+    /// `true`. Absent/empty means "no invitation presented".
+    #[serde(default)]
+    pub invite_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -368,6 +377,27 @@ pub fn new_account(
     })
 }
 
+/// Async twin of [`new_account`] for HTTP handlers: the whole computation —
+/// Argon2id password hash plus Argon2id recovery-seed hash — runs in
+/// `tokio::task::spawn_blocking`, so it neither stalls the runtime thread
+/// nor keeps any caller-held lock busy (#4144). The synchronous
+/// [`new_account`] stays for the CLI, which has no runtime to protect.
+pub async fn new_account_async(
+    email: String,
+    password: String,
+    name: String,
+    role: String,
+) -> std::result::Result<NewAccount, (&'static str, String)> {
+    tokio::task::spawn_blocking(move || new_account(&email, &password, &name, &role))
+        .await
+        .map_err(|_| {
+            (
+                "hash_error",
+                "no se pudo procesar la contrasena".to_string(),
+            )
+        })?
+}
+
 async fn register_handler<S>(
     State(state): State<S>,
     axum::Extension(base_path): axum::Extension<std::sync::Arc<String>>,
@@ -388,6 +418,23 @@ where
     // conviven como dos cuentas distintas.
     let email = payload.email.trim().to_ascii_lowercase();
 
+    let invite_code = payload
+        .invite_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(str::to_string);
+    let open_registration = open_registration_allowed();
+    let registration_closed = || {
+        json_err(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error": "registration_closed",
+                "message": "el registro esta cerrado; se requiere una invitacion valida o XAVIER_AUTH_ALLOW_REGISTRATION=true",
+            }),
+        )
+    };
+
     let auth_db_lock = match state.auth_db() {
         Some(db) => db,
         None => {
@@ -403,9 +450,96 @@ where
             }
         }
     };
-    let auth_db = auth_db_lock.lock();
+    // Fase 1 (lock breve): unicidad de correo y gate de registro (#4144).
+    // La invitacion aqui solo se mira (peek), no se gasta: el consumo es
+    // atomico en la fase 3. El guard muere al salir del bloque, ANTES del
+    // hashing Argon2 de la fase 2.
+    {
+        let auth_db = auth_db_lock.lock();
 
-    // Correo ya registrado
+        // Correo ya registrado
+        match auth_db.get_user_by_email(&email) {
+            Ok(Some(_)) => {
+                return json_err(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "error": "email_taken",
+                        "message": "ese correo ya tiene cuenta; inicia sesion",
+                    }),
+                )
+            }
+            Ok(None) => {}
+            Err(_) => {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({ "error": "auth db error" }),
+                )
+            }
+        }
+
+        let existing_count = match auth_db.count_users() {
+            Ok(count) => count,
+            Err(_) => {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({ "error": "auth db error" }),
+                )
+            }
+        };
+        if existing_count > 0 && !open_registration {
+            let invite_valid = match &invite_code {
+                Some(code) => {
+                    match auth_db.has_unused_registration_invite(&hash_invite_code(code)) {
+                        Ok(valid) => valid,
+                        Err(_) => {
+                            return json_err(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                serde_json::json!({ "error": "auth db error" }),
+                            )
+                        }
+                    }
+                }
+                None => false,
+            };
+            if !registration_permitted(existing_count, open_registration, invite_valid) {
+                return registration_closed();
+            }
+        }
+    }
+
+    // Fase 2 (sin lock): Argon2id de contrasena y de semilla en spawn_blocking.
+    let account = match new_account_async(
+        payload.email.clone(),
+        payload.password.clone(),
+        payload.name.clone(),
+        "user".to_string(),
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err((codigo, motivo)) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": codigo, "message": motivo }),
+            )
+        }
+    };
+    let user = account.user;
+    let seed_phrase_str = account.seed_phrase;
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    // Fase 3 (lock breve, autoritativa): se re-verifica correo y gate ya con
+    // el hash hecho. Dos altas simultaneas que pasaron la fase 1 como
+    // "primera cuenta" no pueden colarse las dos: la que pierde ve el
+    // conteo actualizado y sale 403. La invitacion se gasta aqui, a
+    // proposito justo antes de crear la cuenta y bajo el mismo lock; el
+    // UPDATE condicional de consume_registration_invite es ademas atomico
+    // en SQLite frente a instancias AuthDb separadas.
+    let auth_db = auth_db_lock.lock();
     match auth_db.get_user_by_email(&email) {
         Ok(Some(_)) => {
             return json_err(
@@ -424,18 +558,32 @@ where
             )
         }
     }
-
-    let account = match new_account(&payload.email, &payload.password, &payload.name, "user") {
-        Ok(a) => a,
-        Err((codigo, motivo)) => {
+    let existing_count = match auth_db.count_users() {
+        Ok(count) => count,
+        Err(_) => {
             return json_err(
-                StatusCode::BAD_REQUEST,
-                serde_json::json!({ "error": codigo, "message": motivo }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error": "auth db error" }),
             )
         }
     };
-    let user = account.user;
-    let seed_phrase_str = account.seed_phrase;
+    if existing_count > 0 && !open_registration {
+        let consumed = match &invite_code {
+            Some(code) => match auth_db.consume_registration_invite(&hash_invite_code(code), now) {
+                Ok(consumed) => consumed,
+                Err(_) => {
+                    return json_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "error": "auth db error" }),
+                    )
+                }
+            },
+            None => false,
+        };
+        if !registration_permitted(existing_count, open_registration, consumed) {
+            return registration_closed();
+        }
+    }
 
     if auth_db.create_user(&user).is_err() {
         return json_err(
@@ -444,10 +592,6 @@ where
         );
     }
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
     auth_db
         .log_audit(&AuditLog {
             id: ulid::Ulid::new().to_string(),
@@ -546,20 +690,26 @@ where
             Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         },
     };
-    let auth_db = auth_db_lock.lock();
-
-    let user = match auth_db.get_user_by_email(&payload.email) {
-        Ok(Some(u)) => u,
-        Ok(None) => {
-            return json_err(
-                StatusCode::UNAUTHORIZED,
-                serde_json::json!({ "error": "invalid_credentials" }),
-            )
+    // Fase 1 (lock breve): leer la cuenta y soltar el lock ANTES de verificar
+    // la contrasena. Argon2id es trabajo CPU de decenas de ms; retener el
+    // lock de la DB durante la verificacion bloqueaba al resto del trafico
+    // auth (#4144).
+    let user = {
+        let auth_db = auth_db_lock.lock();
+        match auth_db.get_user_by_email(&payload.email) {
+            Ok(Some(u)) => u,
+            Ok(None) => {
+                return json_err(
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({ "error": "invalid_credentials" }),
+                )
+            }
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
 
-    match verify_password(&payload.password, &user.password_hash) {
+    // Fase 2 (sin lock): verificacion Argon2id en spawn_blocking.
+    match verify_password_async(payload.password.clone(), user.password_hash.clone()).await {
         Ok(true) => {}
         Ok(false) => {
             return json_err(
@@ -571,7 +721,11 @@ where
     }
 
     // TOTP check if enabled (shared with /auth/2fa/verify and the CLI: see `verify_totp_code`).
+    // Still sin lock de DB: verificar un codigo de respaldo tambien es Argon2id
+    // (`consume_backup_code`, puro), asi que el JSON restante se calcula aqui y
+    // solo se persiste en la fase 3 (#4144).
     let requires_2fa = user.totp_enabled;
+    let mut remaining_backup_codes: Option<String> = None;
     if user.totp_enabled {
         let code = match payload.totp_code.as_deref() {
             Some(c) if !c.trim().is_empty() => c.to_string(),
@@ -601,9 +755,7 @@ where
             // authenticator device; the matched code is removed from the stored set on success.
             if let Some(ref backup_codes_json) = user.backup_codes {
                 if let Some(remaining) = consume_backup_code(backup_codes_json, &code) {
-                    if auth_db.update_backup_codes(&user.id, &remaining).is_err() {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    }
+                    remaining_backup_codes = Some(remaining);
                     ok = true;
                 }
             }
@@ -627,6 +779,15 @@ where
         Ok(t) => t,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+
+    // Fase 3 (lock breve): persistir el codigo de respaldo consumido, emitir
+    // el refresh token y auditar. Todo el trabajo Argon2 ya quedo atras.
+    let auth_db = auth_db_lock.lock();
+    if let Some(ref remaining) = remaining_backup_codes {
+        if auth_db.update_backup_codes(&user.id, remaining).is_err() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
 
     let refresh_manager = RefreshTokenManager::new(&auth_db);
     let refresh_token = match refresh_manager.generate_token(&user.id, None) {
@@ -1000,29 +1161,41 @@ where
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         )),
     };
-    let auth_db = auth_db_lock.lock();
-
     // The account this setup applies to is the one from the validated JWT (claims.sub),
     // NEVER `list_users().next()` — that took whichever account happened to be first in
     // the DB (typically the admin), so any authenticated user could re-enroll/overwrite
     // someone else's TOTP secret and backup codes. See verify_2fa_handler below for the
     // matching fix and `two_factor_scoped_to_jwt_user_not_first_user` for the regression test.
-    let user = auth_db
-        .get_user_by_id(&claims.sub)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    //
+    // Fase 1 (lock breve): leer la cuenta del JWT y soltar el lock. Generar el
+    // enrolamiento + los 10 hashes Argon2id de codigos de respaldo es trabajo
+    // CPU puro y va en spawn_blocking, sin el lock retenido (#4144).
+    let user = {
+        let auth_db = auth_db_lock.lock();
+        auth_db
+            .get_user_by_id(&claims.sub)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::UNAUTHORIZED)?
+    };
 
-    // Generate TOTP secret + otpauth URL + Unicode QR (shared with the CLI: see
-    // `generate_totp_enrollment`).
-    let enrollment =
-        generate_totp_enrollment(&user.email).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let email = user.email.clone();
+    let (enrollment, backup_codes, hashed_codes) =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            // Generate TOTP secret + otpauth URL + Unicode QR (shared with the CLI: see
+            // `generate_totp_enrollment`), plus the 10 backup codes and their Argon2id
+            // hashes (shared with the CLI: see `generate_backup_codes_with_hashes`).
+            let enrollment = generate_totp_enrollment(&email)?;
+            let (backup_codes, hashed_codes) = generate_backup_codes_with_hashes();
+            Ok((enrollment, backup_codes, hashed_codes))
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let secret_encoded = enrollment.secret_base32;
     let qr_unicode = enrollment.qr_unicode;
 
-    // Generate backup codes (10 codes, shared with the CLI: see `generate_backup_codes_with_hashes`).
-    let (backup_codes, hashed_codes) = generate_backup_codes_with_hashes();
-
-    // Store secret + backup codes in DB
+    // Fase 3 (lock breve): persistir secreto + codigos de respaldo.
+    let auth_db = auth_db_lock.lock();
     auth_db
         .update_totp_secret(&user.id, &secret_encoded)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1130,33 +1303,43 @@ where
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         )),
     };
-    let auth_db = auth_db_lock.lock();
-
-    let user = auth_db
-        .get_user_by_email(&payload.email)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    // Fase 1 (lock breve): leer id + hash de la semilla y soltar el lock antes
+    // del trabajo Argon2 (#4144).
+    let (user_id, seed_hash) = {
+        let auth_db = auth_db_lock.lock();
+        let user = auth_db
+            .get_user_by_email(&payload.email)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        (user.id, user.recovery_seed_hash)
+    };
 
     // Verify seed phrase (Argon2id; legacy SHA-256 hashes still accepted).
-    let seed_hash = user
-        .recovery_seed_hash
-        .as_ref()
-        .ok_or(StatusCode::BAD_REQUEST)?;
+    let seed_hash = seed_hash.ok_or(StatusCode::BAD_REQUEST)?;
 
-    if !RecoverySystem::verify_seed_phrase(&payload.seed_phrase, seed_hash) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    // Fase 2 (sin lock): verify + hash de la nueva contrasena en spawn_blocking.
+    let seed_phrase = payload.seed_phrase.clone();
+    let new_password = payload.new_password.clone();
+    let new_hash = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+        if !RecoverySystem::verify_seed_phrase(&seed_phrase, &seed_hash) {
+            return Ok(None);
+        }
+        Ok(Some(hash_password(&new_password)?))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    // Reset password
-    let new_hash =
-        hash_password(&payload.new_password).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Fase 3 (lock breve): resetear contrasena y desactivar 2FA.
+    let auth_db = auth_db_lock.lock();
     auth_db
-        .update_password(&user.id, &new_hash)
+        .update_password(&user_id, &new_hash)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Disable 2FA
     auth_db
-        .disable_totp(&user.id)
+        .disable_totp(&user_id)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let now = SystemTime::now()
@@ -1166,7 +1349,7 @@ where
     auth_db
         .log_audit(&AuditLog {
             id: ulid::Ulid::new().to_string(),
-            user_id: Some(user.id),
+            user_id: Some(user_id),
             action: "recovery_completed".to_string(),
             ip_address: None,
             details: None,
@@ -1195,13 +1378,13 @@ where
         )),
     };
     let auth_db = auth_db_lock.lock();
-    let count = auth_db
+    let has_users = auth_db
         .count_users()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(serde_json::json!({
-        "has_users": count > 0,
-        "count": count,
-    })))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        > 0;
+    // Existence endpoint minimo (#4144): solo el booleano. El conteo exacto
+    // de cuentas no se expone a llamantes anonimos.
+    Ok(Json(serde_json::json!({ "has_users": has_users })))
 }
 
 async fn status_handler(req: Request) -> Result<impl IntoResponse, StatusCode> {
