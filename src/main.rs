@@ -50,6 +50,8 @@ use xavier_lib::cli::Cli;
 use xavier_lib::settings::{self, XavierSettings};
 
 fn main() -> Result<()> {
+    // Log panic location + payload and count panics (xavier_panics_total, #4150).
+    observability::install_panic_hook();
     std::thread::Builder::new()
         .name("xavier-main".to_string())
         .stack_size(8 * 1024 * 1024)
