@@ -77,6 +77,11 @@ pub async fn hybrid_search(
             query_vector: None,
             total_available: 0,
             search_type: "hybrid".to_string(),
+            search_mode: "lexical".to_string(),
+            degraded: true,
+            degraded_reason: Some("search backend error".to_string()),
+            reranker_adapter: String::new(),
+            intent: None,
         });
 
     let response = SearchResponse {

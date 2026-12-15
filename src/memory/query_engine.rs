@@ -91,6 +91,21 @@ pub struct SearchResults {
     pub query_vector: Option<Vec<f32>>,
     pub total_available: usize,
     pub search_type: String,
+    /// Retrieval mode actually used: `"hybrid"` when the vector signal
+    /// contributed, `"lexical"` when search degraded to FTS/BM25.
+    #[serde(default)]
+    pub search_mode: String,
+    /// True when an embedder/vector backend or a reranker degraded.
+    #[serde(default)]
+    pub degraded: bool,
+    #[serde(default)]
+    pub degraded_reason: Option<String>,
+    /// Reranker adapter that produced the final ordering.
+    #[serde(default)]
+    pub reranker_adapter: String,
+    /// Query intent classified by the hybrid retrieval pipeline.
+    #[serde(default)]
+    pub intent: Option<xavier_retrieval::QueryIntent>,
 }
 
 /// Parameters for context page-in requests.
@@ -145,48 +160,72 @@ impl MemoryQueryEngine {
         let limit = if req.limit == 0 { 10 } else { req.limit };
         let filter_ref = req.filters.as_ref();
 
-        let raw_docs =
-            if req.rrf_k.is_some() || req.keyword_weight != 0.5 || req.vector_weight != 0.5 {
+        let custom_weights =
+            req.rrf_k.is_some() || req.keyword_weight != 0.5 || req.vector_weight != 0.5;
+        let (raw_docs, search_mode, degraded, degraded_reason, reranker_adapter, intent) =
+            if custom_weights {
                 let mut searcher = HybridSearcher::new();
                 searcher.keyword_weight = req.keyword_weight;
                 searcher.vector_weight = req.vector_weight;
                 if let Some(rrf_k) = req.rrf_k {
                     searcher.rrf_k = rrf_k;
                 }
-                if let Ok(scored) = searcher.search(memory, &req.query, limit, filter_ref).await {
-                    let mut docs = Vec::new();
-                    for res in scored {
-                        let mut doc =
-                            memory.get(&res.id).await.ok().flatten().unwrap_or_else(|| {
-                                MemoryDocument {
-                                    id: Some(res.id.clone()),
-                                    path: res.path.clone(),
-                                    content: res.content.clone(),
-                                    score: res.score,
-                                    metadata: serde_json::json!({}),
-                                    ..Default::default()
-                                }
-                            });
-                        doc.score = res.score;
-                        if let Some(obj) = doc.metadata.as_object_mut() {
-                            if !obj.contains_key("source") {
-                                obj.insert("source".to_string(), serde_json::json!(res.source));
-                            }
-                        }
-                        docs.push(doc);
-                    }
-                    docs
-                } else {
-                    memory
-                        .search_filtered(&req.query, limit, filter_ref)
-                        .await
-                        .unwrap_or_default()
-                }
-            } else {
-                memory
-                    .search_filtered(&req.query, limit, filter_ref)
+                let scored = searcher
+                    .search(memory, &req.query, limit, filter_ref)
                     .await
-                    .unwrap_or_default()
+                    .map_err(|err| anyhow::anyhow!("hybrid search failed: {err}"))?;
+                let mut docs = Vec::new();
+                for res in scored {
+                    let mut doc = match memory.get(&res.id).await? {
+                        Some(doc) => doc,
+                        None => MemoryDocument {
+                            id: Some(res.id.clone()),
+                            path: res.path.clone(),
+                            content: res.content.clone(),
+                            score: res.score,
+                            metadata: serde_json::json!({}),
+                            ..Default::default()
+                        },
+                    };
+                    doc.score = res.score;
+                    if let Some(obj) = doc.metadata.as_object_mut() {
+                        if !obj.contains_key("source") {
+                            obj.insert("source".to_string(), serde_json::json!(res.source));
+                        }
+                    }
+                    docs.push(doc);
+                }
+                let (ordered, response) =
+                    crate::memory::hybrid_retrieval::rerank_with_pipeline(
+                        crate::memory::hybrid_retrieval::global_pipeline(),
+                        &req.query,
+                        docs,
+                        true,
+                    )
+                    .map_err(|err| anyhow::anyhow!("hybrid retrieval pipeline failed: {err}"))?;
+                let degraded = response.degraded;
+                let reason = degraded.then(|| "reranker degraded to fallback adapter".to_string());
+                (
+                    ordered,
+                    "hybrid".to_string(),
+                    degraded,
+                    reason,
+                    response.reranker_adapter,
+                    Some(response.intent),
+                )
+            } else {
+                let pipelined = crate::memory::hybrid_retrieval::search_pipelined(
+                    memory, &req.query, limit, filter_ref,
+                )
+                .await?;
+                (
+                    pipelined.docs,
+                    pipelined.mode.as_str().to_string(),
+                    pipelined.degraded,
+                    pipelined.degraded_reason,
+                    pipelined.reranker_adapter,
+                    Some(pipelined.intent),
+                )
             };
 
         let mut documents = Vec::with_capacity(raw_docs.len());
@@ -282,13 +321,18 @@ impl MemoryQueryEngine {
             None
         };
 
-        let total_available = memory.count().await.unwrap_or(0);
+        let total_available = memory.count().await?;
 
         Ok(SearchResults {
             results: documents,
             query_vector,
             total_available,
             search_type: "hybrid".to_string(),
+            search_mode,
+            degraded,
+            degraded_reason,
+            reranker_adapter,
+            intent,
         })
     }
 

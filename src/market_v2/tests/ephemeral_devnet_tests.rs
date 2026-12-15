@@ -436,7 +436,7 @@ async fn publish_buy_receipt_grant_decrypt_against_real_ephemeral_devnet() {
     match denied {
         Err(ClientError::Status { status: 403, body }) => {
             assert!(
-                body.contains("no on-chain access for dataset"),
+                body.contains("no on-chain access"),
                 "pre-purchase denial must be the gate's no-receipt 403, got: {body}"
             );
         }

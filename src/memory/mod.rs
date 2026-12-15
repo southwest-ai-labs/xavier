@@ -24,6 +24,7 @@ pub mod graph_store;
 pub mod graph_traversal;
 pub mod hermes_importer;
 pub mod hierarchy;
+pub mod hybrid_retrieval;
 pub mod ingest_cursor;
 pub mod languages;
 pub mod layers_config;
