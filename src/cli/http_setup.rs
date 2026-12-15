@@ -3973,10 +3973,7 @@ name = "demo"
             )
             .await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "dup X: {body}");
-            assert!(body["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("duplicate"));
+            assert!(body["message"].as_str().unwrap_or("").contains("duplicate"));
         }
         // Duplicate Authorization headers -> 400.
         let (st, body) = send_raw(
@@ -3990,10 +3987,7 @@ name = "demo"
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "dup Authorization: {body}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("duplicate"));
+        assert!(body["message"].as_str().unwrap_or("").contains("duplicate"));
         let (st, _) = send_raw(
             &app,
             "GET",
@@ -4021,10 +4015,7 @@ name = "demo"
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "conflicting headers: {body}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Ambiguous"));
+        assert!(body["message"].as_str().unwrap_or("").contains("Ambiguous"));
 
         // Positive control: matching values in both headers still authenticate.
         let (st, _) = send_raw(
@@ -4052,10 +4043,7 @@ name = "demo"
                     HeaderValue::from_str("Bearer other-token").unwrap(),
                 ),
             ],
-            vec![(
-                "Authorization",
-                HeaderValue::from_str("Bearer ").unwrap(),
-            )],
+            vec![("Authorization", HeaderValue::from_str("Bearer ").unwrap())],
         ];
         for headers in public_header_sets {
             let (st, _) = send_raw(&app, "GET", "/health", &headers).await;

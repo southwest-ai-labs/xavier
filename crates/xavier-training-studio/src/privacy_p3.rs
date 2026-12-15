@@ -227,8 +227,8 @@ fn compute_url_starts(chars: &[char]) -> Vec<bool> {
     let mut starts = vec![false; len];
     let mut i = 0usize;
     while i < len {
-        let candidate = chars[i].is_ascii_alphabetic()
-            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
+        let candidate =
+            chars[i].is_ascii_alphabetic() && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
         if !candidate {
             i += 1;
             continue;
@@ -372,9 +372,7 @@ fn path_starts_at(chars: &[char], i: usize) -> bool {
             return true;
         }
         let mut j = i + 1;
-        while j < len
-            && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '_' | '-' | '.'))
-        {
+        while j < len && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '_' | '-' | '.')) {
             j += 1;
         }
         if j > i + 1 && j < len && (chars[j] == '/' || chars[j] == '\\') {
