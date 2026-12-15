@@ -288,6 +288,7 @@ mod tests {
             query: Arc::new(::code_graph::query::QueryEngine::new(cg_db)),
         }));
         CliState {
+            xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(None),
             memory: memory_port,
             qmd_memory,
             store: store.clone(),
