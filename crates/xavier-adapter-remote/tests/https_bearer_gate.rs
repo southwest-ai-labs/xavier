@@ -114,7 +114,11 @@ fn loopback_http_dev_hosts_are_allowed() {
         adapter
             .put_chunk("app_xavier", "deadbeef12345678", b"opaque")
             .unwrap_or_else(|e| panic!("{base_url} must be allowed, got {e:?}"));
-        assert_eq!(http.count(), 1, "{base_url} must reach the client exactly once");
+        assert_eq!(
+            http.count(),
+            1,
+            "{base_url} must reach the client exactly once"
+        );
     }
 }
 
