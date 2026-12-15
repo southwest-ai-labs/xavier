@@ -289,13 +289,26 @@ async fn fasec_http_search_reports_pipeline_reranker_and_degradation() {
         "LexicalWindowReranker must be always active in the HTTP search path: {res}"
     );
     assert_eq!(res["search_mode"], "lexical", "{res}");
-    assert_eq!(res["degraded"], false, "no embedder configured is not degraded: {res}");
+    assert_eq!(
+        res["degraded"], false,
+        "no embedder configured is not degraded: {res}"
+    );
     let results = res["results"].as_array().expect("results array");
     assert!(!results.is_empty(), "search returned no results: {res}");
     assert_eq!(results[0]["path"], "decisions/fasec-probe");
     // Existing response keys stay available (backward compatible shape).
-    for key in ["results", "query", "count", "hidden_by_clearance", "workspace_id", "linked_skipped"] {
-        assert!(res.get(key).is_some(), "missing backward-compatible key {key}: {res}");
+    for key in [
+        "results",
+        "query",
+        "count",
+        "hidden_by_clearance",
+        "workspace_id",
+        "linked_skipped",
+    ] {
+        assert!(
+            res.get(key).is_some(),
+            "missing backward-compatible key {key}: {res}"
+        );
     }
     match previous_embedder {
         Some(value) => std::env::set_var("XAVIER_EMBEDDER", value),
@@ -335,7 +348,12 @@ async fn fasec_http_search_backend_error_never_returns_200_empty() {
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["results"], serde_json::json!([]));
-    assert!(body["error"].as_str().is_some_and(|e| e.contains("store unavailable")), "body: {body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("store unavailable")),
+        "body: {body}"
+    );
 }
 
 /// Seeds a small dataset that mirrors the production shape reported in the

@@ -195,14 +195,13 @@ impl MemoryQueryEngine {
                     }
                     docs.push(doc);
                 }
-                let (ordered, response) =
-                    crate::memory::hybrid_retrieval::rerank_with_pipeline(
-                        crate::memory::hybrid_retrieval::global_pipeline(),
-                        &req.query,
-                        docs,
-                        true,
-                    )
-                    .map_err(|err| anyhow::anyhow!("hybrid retrieval pipeline failed: {err}"))?;
+                let (ordered, response) = crate::memory::hybrid_retrieval::rerank_with_pipeline(
+                    crate::memory::hybrid_retrieval::global_pipeline(),
+                    &req.query,
+                    docs,
+                    true,
+                )
+                .map_err(|err| anyhow::anyhow!("hybrid retrieval pipeline failed: {err}"))?;
                 let degraded = response.degraded;
                 let reason = degraded.then(|| "reranker degraded to fallback adapter".to_string());
                 (
