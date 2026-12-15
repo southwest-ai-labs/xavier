@@ -192,15 +192,15 @@ fn finish_pipelined_search(
             .map_err(|err| anyhow::anyhow!("hybrid retrieval pipeline failed: {err}"))?;
 
     let mut degraded = response.degraded;
-    let mut degraded_reason = forced_degraded_reason.or_else(|| {
-        if mode == SearchMode::Lexical && embedder_was_configured {
-            Some(
+    let mut degraded_reason = forced_degraded_reason;
+    if mode == SearchMode::Lexical && embedder_was_configured {
+        degraded = true;
+        if degraded_reason.is_none() {
+            degraded_reason = Some(
                 "embedding/vector backend unavailable; degraded to lexical/BM25".to_string(),
-            )
-        } else {
-            None
+            );
         }
-    });
+    }
     if response.degraded {
         degraded = true;
         if degraded_reason.is_none() {
