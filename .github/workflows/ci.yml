@@ -351,6 +351,15 @@ jobs:
         # See commit message for full rationale and reproduction log.
         run: cargo nextest run -p xavier --features ci-safe --lib --profile ci
 
+      - name: Run Fases 1-5 crate tests + Training Studio route tests
+        # These crates are workspace members but no other job runs their tests,
+        # and `experimental-training` is not part of ci-safe, so the Studio
+        # permission-denial test would otherwise never execute. nextest fails
+        # when a filter matches zero tests (no silent green).
+        run: |
+          cargo nextest run --profile ci -p xavier-ports -p xavier-retrieval -p xavier-vpack -p xavier-adapter-chain -p xavier-adapter-remote -p xavier-auth-guard -p xavier-training-studio
+          cargo nextest run --profile ci -p xavier --features ci-safe,experimental-training --lib -E 'test(/training_studio/)'
+
   # Job 3b: Affected Rust Tests Validation (informational batch validation)
   rust-affected:
     name: Affected Rust Tests
