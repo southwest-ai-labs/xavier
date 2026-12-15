@@ -256,6 +256,8 @@ impl xavier::memory::store::MemoryStore for FailingStore {
 
 #[tokio::test]
 async fn fasec_http_search_reports_pipeline_reranker_and_degradation() {
+    let previous_embedder = std::env::var_os("XAVIER_EMBEDDER");
+    std::env::set_var("XAVIER_EMBEDDER", "disabled");
     let temp = tempfile::tempdir().unwrap();
     let state = create_test_cli_state(&temp).await;
     let app = Router::new()
@@ -291,6 +293,10 @@ async fn fasec_http_search_reports_pipeline_reranker_and_degradation() {
     // Existing response keys stay available (backward compatible shape).
     for key in ["results", "query", "count", "hidden_by_clearance", "workspace_id", "linked_skipped"] {
         assert!(res.get(key).is_some(), "missing backward-compatible key {key}: {res}");
+    }
+    match previous_embedder {
+        Some(value) => std::env::set_var("XAVIER_EMBEDDER", value),
+        None => std::env::remove_var("XAVIER_EMBEDDER"),
     }
 }
 

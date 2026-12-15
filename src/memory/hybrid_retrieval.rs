@@ -418,6 +418,9 @@ mod tests {
         ] {
             std::env::remove_var(key);
         }
+        // The default config falls back to a local Ollama endpoint, so an
+        // explicitly disabled embedder is the honest "not configured" state.
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
         let memory = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![doc(
             "d1",
             "notes/one.md",
@@ -458,6 +461,7 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         drop(listener);
         let base = format!("http://{addr}");
+        std::env::set_var("XAVIER_EMBEDDER", "ollama");
         std::env::set_var("XAVIER_OLLAMA_URL", format!("{base}/api/embed"));
         std::env::set_var("XAVIER_OLLAMA_MODEL", "test-embed");
         std::env::set_var("XAVIER_OLLAMA_DIMS", "8");

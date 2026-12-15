@@ -3208,11 +3208,18 @@ mod tests {
             .await
             .unwrap();
 
-        let out = handle_memory_tool(
-            state.clone(),
-            workspace.clone(),
-            "mem_search",
-            json!({ "query": "alpha beta gamma retrieval pipeline" }),
+        let caller = McpCaller {
+            space: None,
+            clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+        };
+        let out = with_mcp_caller(
+            caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "mem_search",
+                json!({ "query": "alpha beta gamma retrieval pipeline" }),
+            ),
         )
         .await
         .unwrap();
@@ -3222,11 +3229,14 @@ mod tests {
         assert_eq!(payload["degraded"], false);
         assert!(payload["count"].as_u64().unwrap_or(0) > 0, "payload: {payload}");
 
-        let out = handle_memory_tool(
-            state.clone(),
-            workspace.clone(),
-            "mem_context",
-            json!({ "query": "alpha beta gamma retrieval pipeline" }),
+        let out = with_mcp_caller(
+            caller,
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "mem_context",
+                json!({ "query": "alpha beta gamma retrieval pipeline" }),
+            ),
         )
         .await
         .unwrap();
