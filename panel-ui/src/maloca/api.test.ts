@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  bindApiToken,
+  clearApiTokenBinding,
+  getEffectiveApiOrigin,
+  setRemoteUrl,
+} from "../api/client";
 import { MalocaHttpError, malocaApi, probeMarketplaceAvailable } from "./api";
-import { AUTH_TOKEN_KEY } from "./authPrompt";
 
 const session = {
   id: "is_1",
@@ -205,11 +210,19 @@ describe("malocaApi prefixes and introspection contract", () => {
 });
 
 describe("marketplace availability probe and consent scope", () => {
-  beforeEach(() => localStorage.clear());
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => {
+    localStorage.clear();
+    setRemoteUrl(null);
+    clearApiTokenBinding();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setRemoteUrl(null);
+    clearApiTokenBinding();
+  });
 
-  it("sends the stored X-Xavier-Token when checking the marketplace routes", async () => {
-    localStorage.setItem(AUTH_TOKEN_KEY, "tok_probe");
+  it("sends the origin-bound X-Xavier-Token when checking the marketplace routes", async () => {
+    bindApiToken("tok_probe", getEffectiveApiOrigin());
     const fn = mockFetch([]);
     expect(await probeMarketplaceAvailable()).toBe(true);
     expect(fn.mock.calls[0][0]).toBe("/v2/marketplace/listings");
@@ -220,6 +233,20 @@ describe("marketplace availability probe and consent scope", () => {
     const fn = mockFetch([]);
     expect(await probeMarketplaceAvailable()).toBe(true);
     expect(fn.mock.calls[0][1].headers["X-Xavier-Token"]).toBeUndefined();
+  });
+
+  it("sends no token to a newly configured server after a remote switch", async () => {
+    setRemoteUrl("https://server-a.example");
+    bindApiToken("tok_origin_a", "https://server-a.example");
+    // A stale legacy credential store must never be read or forwarded either.
+    localStorage.setItem("auth_token", "tok_legacy_store");
+    setRemoteUrl("https://server-b.example");
+    const fn = mockFetch({});
+    await malocaApi.getPack();
+    expect(fn.mock.calls[0][0]).toBe("https://server-b.example/maloca/pack");
+    expect(fn.mock.calls[0][1].headers["X-Xavier-Token"]).toBeUndefined();
+    expect(JSON.stringify(fn.mock.calls[0][1].headers)).not.toContain("tok_origin_a");
+    expect(JSON.stringify(fn.mock.calls[0][1].headers)).not.toContain("tok_legacy_store");
   });
 
   it("reports the marketplace unavailable on 404 or 401", async () => {

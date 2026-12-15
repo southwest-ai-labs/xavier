@@ -86,8 +86,15 @@ members = [
     "code-graph",
     "crates/xavier-core-logic",
     "crates/xavier-market",
+    "crates/xavier-training-studio",
     "crates/xavier-pageindex",
     "crates/xavier-wasm",
+    "crates/xavier-ports",
+    "crates/xavier-vpack",
+    "crates/xavier-adapter-chain",
+    "crates/xavier-adapter-remote",
+    "crates/xavier-auth-guard",
+    "crates/xavier-retrieval",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
@@ -138,6 +145,8 @@ undocumented_unsafe_blocks = "warn"
 # allow_attributes_without_reason = "warn"  # Capa 2
 
 [features]
+chain-bridge = ["dep:xavier-adapter-chain"]
+byo-remote = ["dep:xavier-adapter-remote"]
 # V1.0 Core (Lean, Audited, Cross-Platform)
 default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "telegram"]
 
@@ -151,7 +160,7 @@ panel = ["panel-ui"]
 experimental-tokenomics = []
 experimental-telecom = []
 experimental-humanchallenge = []
-experimental-training = []
+experimental-training = ["dep:xavier-training-studio"]
 experimental-wiki-vram = []
 # Server build: HTTP + MCP + CLI only, no TUI and no panel routes. Build it with
 # `--no-default-features --features headless` (see docs/DEPLOY/LINUX_SERVER.md).
@@ -176,7 +185,7 @@ pageindex-pdf = ["pageindex", "xavier-pageindex/pdf-outline"]
 pageindex-pdfium = ["pageindex-pdf", "xavier-pageindex/pdf-layout"]
 # Marketplace v2 beta (persistent listings and receipts). Off by default; the
 # routes are mounted only when XAVIER_MARKET_V2=beta is also set at runtime.
-market-v2 = ["dep:xavier-market"]
+market-v2 = ["dep:xavier-market", "dep:xavier-adapter-chain"]
 self-manage = []
 # NOTE (build-speed Phase 0): the dead gpu-search feature was removed —
 # nothing in src/tests/benches/crates referenced it. Re-add only with a caller.
@@ -245,6 +254,12 @@ harness = false
 [dependencies]
 xavier-crypto = { path = "crates/xavier-crypto" }
 xavier-core-logic = { path = "crates/xavier-core-logic" }
+xavier-retrieval = { path = "crates/xavier-retrieval" }
+xavier-auth-guard = { path = "crates/xavier-auth-guard" }
+xavier-adapter-remote = { path = "crates/xavier-adapter-remote", optional = true }
+xavier-adapter-chain = { path = "crates/xavier-adapter-chain", optional = true }
+xavier-ports = { path = "crates/xavier-ports" }
+xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }
 xavier-market = { path = "crates/xavier-market", optional = true }
 xavier-embed-ort = { path = "crates/xavier-embed-ort", optional = true }
 xavier-pageindex = { path = "crates/xavier-pageindex", default-features = false, features = ["sqlite", "markdown"], optional = true }

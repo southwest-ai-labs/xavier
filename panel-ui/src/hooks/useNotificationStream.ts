@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { authorizedFetch, buildAuthorizedEventSourceUrl } from "../api/client";
 import type { Notification } from "../components/NotificationsDropdown";
 import { getApiTokenSync } from "./useApiToken";
 
@@ -39,9 +39,8 @@ export function useNotificationStream(): UseNotificationStreamReturn {
   // Initial and refetch REST call to sync notifications state
   const fetchNotifications = useCallback(async () => {
     try {
-      const token = getToken();
-      const response = await fetch(getApiUrl("/notifications"), {
-        headers: { "X-Xavier-Token": token },
+      const response = await authorizedFetch("/notifications", {
+        token: getToken(),
       });
 
       if (!response.ok) {
@@ -104,11 +103,9 @@ export function useNotificationStream(): UseNotificationStreamReturn {
       eventSourceRef.current = null;
     }
 
-    const token = getToken();
-    const basePath = getApiUrl("/notifications/stream");
-    const streamUrl = token
-      ? `${basePath}${basePath.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`
-      : basePath;
+    const streamUrl = buildAuthorizedEventSourceUrl("/notifications/stream", {
+      token: getToken(),
+    });
 
     try {
       const es = new EventSource(streamUrl);
@@ -231,10 +228,9 @@ export function useNotificationStream(): UseNotificationStreamReturn {
     }
 
     try {
-      const token = getToken();
-      await fetch(getApiUrl(`/notifications/${id}/read`), {
+      await authorizedFetch(`/notifications/${id}/read`, {
         method: "PATCH",
-        headers: { "X-Xavier-Token": token },
+        token: getToken(),
       });
     } catch (err) {
       console.error("Failed to mark notification as read:", err);
@@ -253,10 +249,9 @@ export function useNotificationStream(): UseNotificationStreamReturn {
     }
 
     try {
-      const token = getToken();
-      await fetch(getApiUrl("/notifications/read-all"), {
+      await authorizedFetch("/notifications/read-all", {
         method: "PATCH",
-        headers: { "X-Xavier-Token": token },
+        token: getToken(),
       });
     } catch (err) {
       console.error("Failed to mark all notifications as read:", err);

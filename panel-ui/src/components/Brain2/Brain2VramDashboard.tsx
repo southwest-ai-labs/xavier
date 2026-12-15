@@ -15,7 +15,7 @@ import {
   Search,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { getApiUrl } from "../../api/client";
+import { authorizedFetch } from "../../api/client";
 
 interface Brain2VramDashboardProps {
   token?: string;
@@ -62,12 +62,6 @@ function getAuthToken(token?: string): string {
   if (token && token.trim().length > 0 && token !== "null" && token !== "undefined") {
     return token;
   }
-  if (typeof window !== "undefined") {
-    const stored =
-      localStorage.getItem("xavier_desktop_token") ||
-      localStorage.getItem("xavier_api_token");
-    if (stored && stored.trim().length > 0) return stored;
-  }
   return "";
 }
 
@@ -95,15 +89,19 @@ export function Brain2VramDashboard({ token }: Brain2VramDashboardProps) {
       "Content-Type": "application/json",
       "X-Workspace-Id": activeWorkspace,
     };
-    if (authToken) {
-      headers["X-Xavier-Token"] = authToken;
-      headers["Authorization"] = `Bearer ${authToken}`;
-    }
 
     try {
       const [healthRes, statsRes] = await Promise.allSettled([
-        fetch(getApiUrl("/health"), { headers }),
-        fetch(getApiUrl("/code/stats"), { headers }),
+        authorizedFetch("/health", {
+          headers,
+          token: authToken,
+          auth: "both",
+        }),
+        authorizedFetch("/code/stats", {
+          headers,
+          token: authToken,
+          auth: "both",
+        }),
       ]);
 
       if (healthRes.status === "fulfilled" && healthRes.value.ok) {
@@ -146,14 +144,12 @@ export function Brain2VramDashboard({ token }: Brain2VramDashboardProps) {
         "Content-Type": "application/json",
         "X-Workspace-Id": activeWorkspace,
       };
-      if (authToken) {
-        headers["X-Xavier-Token"] = authToken;
-        headers["Authorization"] = `Bearer ${authToken}`;
-      }
 
-      const res = await fetch(getApiUrl("/code/find"), {
+      const res = await authorizedFetch("/code/find", {
         method: "POST",
         headers,
+        token: authToken,
+        auth: "both",
         body: JSON.stringify({ query: trimmed, limit: 12 }),
       });
 

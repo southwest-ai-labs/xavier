@@ -266,9 +266,20 @@ test.describe("Onboarding Flow (pending wave-theme)", () => {
     // Assert that 'INITIALIZING XAVIER_' is skipped only after /auth/status succeeds
     await expect(page.getByText('INITIALIZING XAVIER_')).toBeHidden();
 
-    // Assert that sessionStorage.getItem("xavier.rt") contains swal_sess_test_123
+    // The refresh token is stored bound to the origin that issued it: {origin, token}.
     await expect
-      .poll(async () => page.evaluate(() => sessionStorage.getItem("xavier.rt")))
+      .poll(async () =>
+        page.evaluate(() => {
+          const raw = sessionStorage.getItem("xavier.rt");
+          if (!raw) return null;
+          try {
+            const parsed = JSON.parse(raw) as { origin?: string; token?: string };
+            return parsed.origin === window.location.origin ? parsed.token ?? null : `wrong-origin:${parsed.origin}`;
+          } catch {
+            return `unbound:${raw}`;
+          }
+        }),
+      )
       .toBe("swal_sess_test_123");
 
     // Assert that window.location.hash is cleaned or updated to remove sensitive query parameters

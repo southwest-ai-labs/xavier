@@ -4,7 +4,12 @@ import {
 } from "motion/react";
 import { Filter } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { getApiUrl } from "../../api/client";
+import {
+  authorizedFetch,
+  bindLocalDesktopToken,
+  getEffectiveApiOrigin,
+  resolveAuthorizedTokenForPath,
+} from "../../api/client";
 import { useDebounce } from "../../hooks/useDebounce";
 import { PureRagDetailCard } from "./PureRagDetailCard";
 import { PureRagFilterSidebar } from "./PureRagFilterSidebar";
@@ -92,18 +97,37 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
           t === "null" ||
           t === "undefined";
 
-        let authToken = "";
-        if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-          try {
-            const { invoke } = await import("@tauri-apps/api/core");
-            authToken = await invoke<string>("get_auth_token");
-          } catch {
-            // Fall back to the current session token.
+        // Acquire a fresh credential candidate at send time. Never reuse a
+        // token captured before an await; origin validation happens inside the
+        // authorizedFetch primitive synchronously right before the request.
+        const acquireCandidateToken = async (): Promise<string> => {
+          const originAtStart = getEffectiveApiOrigin();
+          let candidate = "";
+          if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              const desktopCandidate = await invoke<string>("get_auth_token");
+              if (!isBadToken(desktopCandidate)) {
+                if (getEffectiveApiOrigin() !== originAtStart) return "";
+                // The Tauri token is a local desktop credential: bind it ONLY
+                // to the exact native sidecar origin captured at module load
+                // and never send it to a remote server or another loopback port.
+                if (bindLocalDesktopToken(desktopCandidate, originAtStart)) {
+                  return desktopCandidate;
+                }
+                candidate = "";
+              }
+            } catch {
+              // Fall back to the current session token.
+            }
           }
-        }
-        if (isBadToken(authToken)) {
-          authToken = token ?? "";
-        }
+          if (isBadToken(candidate)) {
+            candidate = token ?? "";
+          }
+          if (isBadToken(candidate)) return "";
+          if (getEffectiveApiOrigin() !== originAtStart) return "";
+          return candidate;
+        };
 
         const showUnauthenticated = () => {
           setError("Inicia sesión para buscar en la memoria RAG.");
@@ -112,18 +136,22 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
           setLatencyMs(null);
         };
 
-        if (isBadToken(authToken)) {
+        const primaryCandidate = await acquireCandidateToken();
+        if (
+          !primaryCandidate ||
+          !resolveAuthorizedTokenForPath("/v1/memories/search", primaryCandidate)
+        ) {
           showUnauthenticated();
           return;
         }
 
-        const response = await fetch(getApiUrl("/v1/memories/search"), {
+        const response = await authorizedFetch("/v1/memories/search", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Xavier-Token": authToken,
             "X-Workspace-Id": activeWorkspace,
           },
+          token: primaryCandidate,
           body: JSON.stringify(requestBody),
         });
 
@@ -144,12 +172,13 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
         // Si v1 retorna pocos o ningún resultado, consultar /memory/search para ampliar
         if (results.length < 10) {
           try {
-            const fallbackRes = await fetch(getApiUrl("/memory/search"), {
+            const fallbackCandidate = await acquireCandidateToken();
+            const fallbackRes = await authorizedFetch("/memory/search", {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Xavier-Token": authToken,
               },
+              token: fallbackCandidate,
               body: JSON.stringify({ query: searchQuery, limit: 30 }),
             });
 
@@ -245,7 +274,7 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
         setIsLoading(false);
       }
     },
-    [token]
+    [token],
   );
 
   // Trigger search on debounced query or filter change

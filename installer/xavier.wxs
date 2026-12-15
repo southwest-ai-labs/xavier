@@ -27,7 +27,9 @@
             <Directory Id="ProgramFiles64Folder">
                 <Directory Id="ManufacturerFolder" Name="$(var.ProductManufacturer)">
                     <Directory Id="INSTALLFOLDER" Name="$(var.ProductName)">
-                        <Directory Id="PANELUIFOLDER" Name="panel-ui" />
+                        <Directory Id="PANELUIFOLDER" Name="panel-ui">
+                            <Directory Id="PANELBUILDFOLDER" Name="build" />
+                        </Directory>
                     </Directory>
                 </Directory>
             </Directory>

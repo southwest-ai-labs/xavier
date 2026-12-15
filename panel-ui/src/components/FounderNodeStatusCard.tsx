@@ -12,7 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { authorizedFetch } from "../api/client";
 import { getApiTokenSync } from "../hooks/useApiToken";
 
 export interface ConnectedPeerInfo {
@@ -92,13 +92,10 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
   const fetchTelemetry = useCallback(async () => {
     setIsLoading(true);
     try {
-      const token = getToken();
-      const headers: Record<string, string> = { "X-Xavier-Token": token };
-
       // 1. Fetch health endpoint
       let healthData: any = null;
       try {
-        const res = await fetch(getApiUrl("/health"), { headers });
+        const res = await authorizedFetch("/health", { token: getToken() });
         if (res.ok) {
           healthData = await res.json();
         }
@@ -109,9 +106,9 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
       // 2. Fetch sync check endpoint
       let syncData: any = null;
       try {
-        const res = await fetch(getApiUrl("/xavier/sync/check"), {
+        const res = await authorizedFetch("/xavier/sync/check", {
           method: "POST",
-          headers,
+          token: getToken(),
         });
         if (res.ok) {
           syncData = await res.json();
@@ -123,8 +120,8 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
       // 3. Fetch public nodes endpoint
       let nodesData: ConnectedPeerInfo[] = [];
       try {
-        const res = await fetch(getApiUrl("/v1/mesh/public/nodes"), {
-          headers,
+        const res = await authorizedFetch("/v1/mesh/public/nodes", {
+          token: getToken(),
         });
         if (res.ok) {
           const list = await res.json();

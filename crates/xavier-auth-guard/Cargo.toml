@@ -1,0 +1,10 @@
+[package]
+name = "xavier-auth-guard"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Startup-cached constant-time XAVIER_TOKEN verifier (#4147) and strict fail-closed public route allowlist (#4152) for Xavier v1.0."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+zeroize = { version = "1", features = ["derive"] }

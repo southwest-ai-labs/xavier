@@ -1,0 +1,13 @@
+[package]
+name = "xavier-ports"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Hexagonal outbound/inbound port traits, FallbackChain<P>, crypto-agility contracts, and anti-correlation transport policies for Xavier (ADR-019 / ADR-033)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"

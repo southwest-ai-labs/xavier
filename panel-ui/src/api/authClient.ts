@@ -1,5 +1,9 @@
 import type { User } from "../types";
-import { getApiUrl } from "./client";
+import {
+  type AuthorizedRequestInit,
+  authorizedFetch,
+  sanitizeTokenForCurrentOrigin,
+} from "./client";
 
 export interface RegisterResponse {
   user: User;
@@ -43,14 +47,19 @@ export class AuthApiError extends Error {
 }
 
 export class AuthClient {
-  private async fetch<T>(path: string, options?: RequestInit): Promise<T> {
-    const response = await fetch(getApiUrl(path), {
+  private async fetch<T>(path: string, options?: AuthorizedRequestInit): Promise<T> {
+    const response = await authorizedFetch(path, {
+      auth: "none",
       ...options,
       headers: {
         "Content-Type": "application/json",
         ...(options?.headers ?? {}),
       },
       credentials: "include",
+      // Every auth request carries credentials in a header or body; redirects
+      // are forbidden so a 307/308 can never forward them to another origin.
+      // Placed after spreading caller options so it cannot be overridden.
+      redirect: "error",
     });
 
     if (!response.ok) {
@@ -116,28 +125,33 @@ export class AuthClient {
   // not cookie-based, so a bodyless POST fails deserialization before it ever
   // reaches the revocation logic.
   async logout(refreshToken: string | null): Promise<void> {
+    // Send-time origin check: a refresh token bound to another origin is
+    // forgotten and never transmitted to the current server.
+    const safeToken = sanitizeTokenForCurrentOrigin(refreshToken);
     await this.fetch("/auth/logout", {
       method: "POST",
-      body: JSON.stringify({ refresh_token: refreshToken ?? "" }),
+      body: JSON.stringify({ refresh_token: safeToken }),
     });
   }
 
   // Same as logout: `refresh_handler` requires `{ refresh_token }` in the body.
   async refresh(refreshToken: string | null): Promise<RefreshResponse> {
+    const safeToken = sanitizeTokenForCurrentOrigin(refreshToken);
     return this.fetch<RefreshResponse>("/auth/refresh", {
       method: "POST",
-      body: JSON.stringify({ refresh_token: refreshToken ?? "" }),
+      body: JSON.stringify({ refresh_token: safeToken }),
     });
   }
 
   // `/auth/2fa/setup` and `/auth/2fa/verify` are behind `auth_middleware`
-  // (src/auth2/middleware.rs), which requires a strict `Authorization: Bearer
-  // <jwt>` header — there is no cookie fallback, so the operator's access
-  // token must be attached explicitly.
+  // (src/auth2/middleware.rs), which requires a strict `Bearer <jwt>` header
+  // — there is no cookie fallback, so the operator's access token must be
+  // attached explicitly.
   async setup2FA(accessToken: string | null): Promise<TwoFactorSetupResponse> {
     return this.fetch<TwoFactorSetupResponse>("/auth/2fa/setup", {
       method: "POST",
-      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      auth: "bearer",
+      token: accessToken ?? "",
     });
   }
 
@@ -147,7 +161,8 @@ export class AuthClient {
   ): Promise<{ status: string }> {
     return this.fetch<{ status: string }>("/auth/2fa/verify", {
       method: "POST",
-      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      auth: "bearer",
+      token: accessToken ?? "",
       body: JSON.stringify({ code }),
     });
   }

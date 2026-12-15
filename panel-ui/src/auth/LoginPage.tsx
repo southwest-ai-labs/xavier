@@ -1,10 +1,18 @@
 import { motion } from "motion/react";
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ParticleBackground from "../components/ParticleBackground";
 import { PasswordInput } from "../components/PasswordInput";
 import { TwoFactorInput } from "../components/TwoFactorInput";
 import { useAuth } from "../hooks/useAuth";
+import {
+  getApiUrl,
+  getEffectiveApiOrigin,
+  getRemoteUrl,
+  normalizeApiBaseUrl,
+  setRemoteUrl,
+} from "../api/client";
+import { MAGIC_LINK_ORIGIN } from "../config/magicLink";
 import { useAuthStore } from "./AuthProvider";
 import { useTurnstile } from "./useTurnstile";
 
@@ -22,6 +30,8 @@ export const LoginPage: React.FC = () => {
   const [totpCode, setTotpCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [serverUrl, setServerUrl] = useState(() => getRemoteUrl());
+  const [serverMessage, setServerMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const {
     containerRef: turnstileRef,
@@ -30,15 +40,53 @@ export const LoginPage: React.FC = () => {
   } = useTurnstile();
 
   const { login, requires2FA } = useAuth();
+  const sessionError = useAuthStore((state) => state.sessionError);
+  const displayedError = error ?? sessionError;
+  const [, setOriginTick] = useState(0);
+  const magicLinkAvailable = getEffectiveApiOrigin() === MAGIC_LINK_ORIGIN;
+  const activeMode: "magic" | "password" = magicLinkAvailable ? mode : "password";
+
+  useEffect(() => {
+    const onOriginChanged = () => setOriginTick((tick) => tick + 1);
+    window.addEventListener("xavier-api-origin-changed", onOriginChanged);
+    return () =>
+      window.removeEventListener("xavier-api-origin-changed", onOriginChanged);
+  }, []);
+
+  const handleSaveServerUrl = () => {
+    const trimmed = serverUrl.trim();
+    if (!trimmed) {
+      setRemoteUrl(null);
+      setServerUrl("");
+      setServerMessage("Using default server resolution.");
+      return;
+    }
+    const normalized = normalizeApiBaseUrl(trimmed);
+    if (!normalized) {
+      setServerMessage(
+        "Enter a valid http(s) URL without credentials, query or fragment.",
+      );
+      return;
+    }
+    setRemoteUrl(normalized);
+    setServerUrl(normalized);
+    setServerMessage(`Server set to ${normalized}`);
+  };
 
   const handleMagicSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setStatus(null);
+    if (getEffectiveApiOrigin() !== MAGIC_LINK_ORIGIN) {
+      setError(
+        `Magic link sign-in is only available on ${MAGIC_LINK_ORIGIN}.`,
+      );
+      return;
+    }
     setIsLoading(true);
     try {
       const res = await fetch(
-        "https://xavier-cloud.swal.network/auth/magic-link",
+        `${MAGIC_LINK_ORIGIN}/auth/magic-link`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -46,6 +94,7 @@ export const LoginPage: React.FC = () => {
             email,
             turnstile_token: turnstileToken || undefined,
           }),
+          redirect: "error",
         },
       );
       // A backend (or proxy) that omits the header must not crash the login
@@ -59,7 +108,7 @@ export const LoginPage: React.FC = () => {
       const data = (await res.json()) as MagicLinkResponse;
       if (res.ok && data.ok) {
         if (data.magic_url) {
-          setStatus("MAGIC LINK GENERATED - REDIRECTING...");
+          let tokenRejected = false;
           try {
             const url = new URL(data.magic_url, window.location.origin);
             const h = url.hash;
@@ -70,13 +119,27 @@ export const LoginPage: React.FC = () => {
                 const sessionToken = params.get("token");
                 const mail = params.get("email");
                 if (sessionToken) {
-                  await useAuthStore.getState().verifySessionToken(sessionToken, mail || undefined);
+                  const verified = await useAuthStore
+                    .getState()
+                    .verifySessionToken(sessionToken, mail || undefined, {
+                      // The magic-link service issued the token; only verify it
+                      // when the effective API origin is that same origin.
+                      issuingOrigin: MAGIC_LINK_ORIGIN,
+                    });
+                  if (!verified) {
+                    tokenRejected = true;
+                    setError(
+                      "Magic link was issued by a different server than the configured Xavier API; refusing to use the credential.",
+                    );
+                  }
                 }
               }
             }
           } catch {
             // Redirect still proceeds so the session route can handle verification
           }
+          if (tokenRejected) return;
+          setStatus("MAGIC LINK GENERATED - REDIRECTING...");
           window.location.href = data.magic_url;
         } else {
           setError("Magic link generated but no redirect URL was returned");
@@ -119,9 +182,43 @@ export const LoginPage: React.FC = () => {
         <h1 className="text-xl mb-2 font-bold tracking-widest text-[#39ff14]">
           XAVIER LOGIN
         </h1>
-        <p className="text-xs opacity-60 mb-8 leading-relaxed uppercase tracking-tighter">
+        <p className="text-xs opacity-60 mb-6 leading-relaxed uppercase tracking-tighter">
           Connect to the secure cognitive core
         </p>
+
+        <div className="mb-6 p-3 rounded-lg border border-white/10 bg-white/5 space-y-2">
+          <label
+            htmlFor="xavier-server-url"
+            className="block text-[10px] text-white/60 uppercase tracking-widest"
+          >
+            Xavier Server URL
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="xavier-server-url"
+              type="url"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="https://xavier.example.com"
+              disabled={isLoading}
+              className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg p-2 text-xs focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
+            />
+            <button
+              type="button"
+              onClick={handleSaveServerUrl}
+              disabled={isLoading}
+              className="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] uppercase tracking-widest disabled:opacity-50"
+            >
+              Save URL
+            </button>
+          </div>
+          <p className="text-[9px] text-white/40 uppercase tracking-widest break-all">
+            Active base: {getApiUrl("") || "same origin"}
+          </p>
+          {serverMessage && (
+            <p className="text-[10px] text-[#39ff14]/80 break-all">{serverMessage}</p>
+          )}
+        </div>
 
         <div
           id="turnstile-container"
@@ -130,7 +227,17 @@ export const LoginPage: React.FC = () => {
           className="my-1 flex justify-center min-h-[65px]"
         />
 
-        {mode === "magic" ? (
+        {!magicLinkAvailable && (
+          <div
+            data-testid="magic-link-unavailable"
+            className="mb-4 p-3 rounded-lg border border-white/10 bg-white/5 text-[10px] text-white/60 uppercase tracking-widest leading-relaxed"
+          >
+            Magic link sign-in is only available on {MAGIC_LINK_ORIGIN}. Use
+            password and 2FA for this server.
+          </div>
+        )}
+
+        {activeMode === "magic" ? (
           <form onSubmit={handleMagicSubmit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1 w-full">
               <label
@@ -152,9 +259,9 @@ export const LoginPage: React.FC = () => {
               />
             </div>
 
-            {error && (
+            {displayedError && (
               <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
-                {error}
+                {displayedError}
               </div>
             )}
 
@@ -237,9 +344,9 @@ export const LoginPage: React.FC = () => {
               </motion.div>
             )}
 
-            {error && (
+            {displayedError && (
               <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
-                {error}
+                {displayedError}
               </div>
             )}
 
@@ -252,17 +359,19 @@ export const LoginPage: React.FC = () => {
             </button>
 
             <div className="mt-4 flex flex-col gap-3 items-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setStatus(null);
-                  setMode("magic");
-                }}
-                className="text-[11px] text-white/60 hover:text-white transition-colors underline uppercase tracking-wider"
-              >
-                ← Volver a acceso por Magic Link
-              </button>
+              {magicLinkAvailable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setStatus(null);
+                    setMode("magic");
+                  }}
+                  className="text-[11px] text-white/60 hover:text-white transition-colors underline uppercase tracking-wider"
+                >
+                  ← Volver a acceso por Magic Link
+                </button>
+              )}
               <div className="flex gap-4 mt-2">
                 <button
                   type="button"
@@ -284,7 +393,7 @@ export const LoginPage: React.FC = () => {
         )}
 
         <p className="mt-8 text-[10px] text-white/40 text-center uppercase tracking-widest leading-relaxed">
-          {mode === "magic"
+          {activeMode === "magic"
             ? "No passwords. No accounts to recover. A one-time link is sent to your inbox."
             : "Protected by Argon2id cryptographic password hashing and RFC 6238 TOTP 2FA."}
         </p>

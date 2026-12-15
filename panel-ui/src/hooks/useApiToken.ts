@@ -16,16 +16,17 @@
  * preventing 401 unauthorized errors when accessing protected endpoints like `/v1/memories` or `/notifications`.
  */
 
+import { sanitizeTokenForCurrentOrigin } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 
 /**
- * Custom React hook to get the active API token for X-Xavier-Token requests.
+ * Custom React hook to get the active session token for panel credential headers.
  *
  * @returns {string} The operator's session token (JWT) or empty string when unauthenticated.
  */
 export function useApiToken(): string {
   const token = useAuthStore((state) => state.token);
-  return token ?? "";
+  return sanitizeTokenForCurrentOrigin(token);
 }
 
 /**
@@ -37,7 +38,7 @@ export function useApiToken(): string {
  */
 export function getApiTokenSync(): string {
   const stateToken = useAuthStore.getState().token;
-  return stateToken ?? "";
+  return sanitizeTokenForCurrentOrigin(stateToken);
 }
 
 export default useApiToken;

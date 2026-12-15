@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { authorizedFetch } from "../api/client";
 
 interface ProviderUsage {
 	requests: number;
@@ -45,11 +45,11 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 				setRefreshing(true);
 			}
 			try {
-				const response = await fetch(getApiUrl("/v1/account/usage"), {
+				const response = await authorizedFetch("/v1/account/usage", {
 					headers: {
 						"Content-Type": "application/json",
-						"X-Xavier-Token": token,
 					},
+					token,
 				});
 
 				if (!response.ok) {

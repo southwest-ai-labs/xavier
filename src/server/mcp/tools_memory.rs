@@ -957,7 +957,7 @@ async fn handle_mem_search_inner(
 
     // Ranking and depth expansion are CPU-heavy: drive them from the blocking
     // pool so the async worker stays free and the tool timeout can fire.
-    let (results, search_mode) = {
+    let (results, search_mode, degraded, degraded_reason, reranker_adapter, intent) = {
         let memory = std::sync::Arc::clone(&workspace.workspace.memory);
         let query = query.to_string();
         let filters = filter_ref.cloned();
@@ -965,15 +965,34 @@ async fn handle_mem_search_inner(
         tokio::task::spawn_blocking(move || {
             runtime.block_on(async move {
                 let filter_ref = filters.as_ref();
-                let (results, mode) = memory
-                    .search_filtered_with_mode(&query, fetch_limit, filter_ref)
-                    .await?;
+                let search = crate::memory::hybrid_retrieval::search_pipelined(
+                    &memory,
+                    &query,
+                    fetch_limit,
+                    filter_ref,
+                )
+                .await?;
+                let crate::memory::hybrid_retrieval::PipelinedSearch {
+                    docs,
+                    mode,
+                    degraded,
+                    degraded_reason,
+                    reranker_adapter,
+                    intent,
+                } = search;
                 let results = if depth > 0 {
-                    memory.expand_depth(&results, depth, filter_ref).await?
+                    memory.expand_depth(&docs, depth, filter_ref).await?
                 } else {
-                    results
+                    docs
                 };
-                anyhow::Ok((results, mode))
+                anyhow::Ok((
+                    results,
+                    mode,
+                    degraded,
+                    degraded_reason,
+                    reranker_adapter,
+                    intent,
+                ))
             })
         })
         .await
@@ -1059,18 +1078,20 @@ async fn handle_mem_search_inner(
                 // Link filters and the ceiling run after the search: over-fetch.
                 let linked_fetch = crate::espacio::linked_fetch_limit(fetch_limit);
                 for lm in resolved.searchable {
-                    let Ok((docs, _)) = lm
-                        .ctx
-                        .workspace
-                        .memory
-                        .search_filtered_with_mode(query, linked_fetch, filter_ref)
-                        .await
+                    let Ok(pipelined) = crate::memory::hybrid_retrieval::search_pipelined(
+                        &lm.ctx.workspace.memory,
+                        query,
+                        linked_fetch,
+                        filter_ref,
+                    )
+                    .await
                     else {
                         linked_skipped
                             .push(json!({"space": lm.space_id, "reason": "SearchFailed"}));
                         continue;
                     };
-                    let docs: Vec<_> = docs
+                    let docs: Vec<_> = pipelined
+                        .docs
                         .into_iter()
                         .filter(|d| lm.link.allows(&d.path, &d.metadata))
                         .collect();
@@ -1173,6 +1194,10 @@ async fn handle_mem_search_inner(
         // results are FTS/BM25-only (no embedder configured, or it timed out /
         // failed and search degraded gracefully instead of hanging).
         "mode": search_mode.as_str(),
+        "degraded": degraded,
+        "degraded_reason": degraded_reason,
+        "reranker_adapter": reranker_adapter,
+        "intent": intent,
         "requested_search_mode": requested_search_mode,
     });
 
@@ -1981,6 +2006,9 @@ fn context_payload(
     payload: MCPContextResult,
     search_mode: Option<crate::memory::qmd_memory::SearchMode>,
     degraded: bool,
+    degraded_reason: Option<&str>,
+    reranker_adapter: Option<&str>,
+    intent: Option<xavier_retrieval::QueryIntent>,
 ) -> anyhow::Result<Value> {
     let mut value = serde_json::to_value(payload)?;
     if let Some(obj) = value.as_object_mut() {
@@ -1988,6 +2016,15 @@ fn context_payload(
             obj.insert("mode".to_string(), json!(mode.as_str()));
         }
         obj.insert("degraded".to_string(), json!(degraded));
+        if let Some(reason) = degraded_reason {
+            obj.insert("degraded_reason".to_string(), json!(reason));
+        }
+        if let Some(adapter) = reranker_adapter {
+            obj.insert("reranker_adapter".to_string(), json!(adapter));
+        }
+        if let Some(intent) = intent {
+            obj.insert("intent".to_string(), json!(intent));
+        }
     }
     Ok(value)
 }
@@ -2023,7 +2060,10 @@ pub async fn handle_memory_context(
 
             let mut results = Vec::new();
             let mut degraded = false;
+            let mut degraded_reason: Option<String> = None;
             let mut search_mode = None;
+            let mut reranker_adapter: Option<String> = None;
+            let mut intent: Option<xavier_retrieval::QueryIntent> = None;
 
             if let Some(ids) = ids {
                 for id_val in ids {
@@ -2047,27 +2087,43 @@ pub async fn handle_memory_context(
                 let memory = &workspace.workspace.memory;
                 match tokio::time::timeout(
                     CONTEXT_EMBED_TIMEOUT,
-                    memory.search_filtered_with_mode(q, limit, context_filters.as_ref()),
+                    crate::memory::hybrid_retrieval::search_pipelined(
+                        memory,
+                        q,
+                        limit,
+                        context_filters.as_ref(),
+                    ),
                 )
                 .await
                 {
                     Ok(searched) => {
-                        let (docs, mode) = searched?;
-                        degraded = mode == crate::memory::qmd_memory::SearchMode::Lexical
-                            && embedder_configured();
-                        search_mode = Some(mode);
-                        results = docs;
+                        let pipelined = searched?;
+                        degraded = pipelined.degraded;
+                        degraded_reason = pipelined.degraded_reason;
+                        search_mode = Some(pipelined.mode);
+                        reranker_adapter = Some(pipelined.reranker_adapter);
+                        intent = Some(pipelined.intent);
+                        results = pipelined.docs;
                     }
                     Err(_) => {
                         tracing::warn!(
                             timeout_secs = CONTEXT_EMBED_TIMEOUT.as_secs(),
                             "memory_context: hybrid search timed out, using lexical results"
                         );
-                        results = memory
-                            .bm25_search(q, limit, context_filters.as_ref())
-                            .await?;
+                        let pipelined = crate::memory::hybrid_retrieval::search_lexical_fallback(
+                            memory,
+                            q,
+                            limit,
+                            context_filters.as_ref(),
+                            "hybrid search timed out; degraded to lexical/BM25",
+                        )
+                        .await?;
                         degraded = true;
-                        search_mode = Some(crate::memory::qmd_memory::SearchMode::Lexical);
+                        degraded_reason = pipelined.degraded_reason;
+                        search_mode = Some(pipelined.mode);
+                        reranker_adapter = Some(pipelined.reranker_adapter);
+                        intent = Some(pipelined.intent);
+                        results = pipelined.docs;
                     }
                 }
             }
@@ -2101,7 +2157,14 @@ pub async fn handle_memory_context(
                     has_more: Some(false),
                 };
                 return Ok(serde_json::to_value(MCPToolResult::structured(
-                    context_payload(payload, search_mode, degraded)?,
+                    context_payload(
+                        payload,
+                        search_mode,
+                        degraded,
+                        degraded_reason.as_deref(),
+                        reranker_adapter.as_deref(),
+                        intent,
+                    )?,
                     false,
                 ))?);
             }
@@ -2161,7 +2224,14 @@ pub async fn handle_memory_context(
                 has_more: None,
             };
             Ok(serde_json::to_value(MCPToolResult::structured(
-                context_payload(payload, search_mode, degraded)?,
+                context_payload(
+                    payload,
+                    search_mode,
+                    degraded,
+                    degraded_reason.as_deref(),
+                    reranker_adapter.as_deref(),
+                    intent,
+                )?,
                 false,
             ))?)
         }
@@ -3119,6 +3189,68 @@ mod tests {
             docs.push((id, path, content));
         }
         docs
+    }
+
+    #[tokio::test]
+    async fn fasec_mcp_search_and_context_use_pipeline_and_report_reranker() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let (state, workspace) = crate::server::mcp::tests::test_state().await;
+        workspace
+            .workspace
+            .ingest_typed(
+                "notes/fasec_pipeline".to_string(),
+                "alpha beta gamma retrieval pipeline probe exact phrase".to_string(),
+                json!({}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let caller = McpCaller {
+            space: None,
+            clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+        };
+        let out = with_mcp_caller(
+            caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "mem_search",
+                json!({ "query": "alpha beta gamma retrieval pipeline" }),
+            ),
+        )
+        .await
+        .unwrap();
+        let payload = &out["structuredContent"];
+        assert_eq!(payload["reranker_adapter"], "lexical-window-deterministic");
+        assert_eq!(payload["mode"], "lexical");
+        assert_eq!(payload["degraded"], false);
+        assert!(
+            payload["count"].as_u64().unwrap_or(0) > 0,
+            "payload: {payload}"
+        );
+
+        let out = with_mcp_caller(
+            caller,
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "mem_context",
+                json!({ "query": "alpha beta gamma retrieval pipeline" }),
+            ),
+        )
+        .await
+        .unwrap();
+        let payload = &out["structuredContent"];
+        assert_eq!(payload["reranker_adapter"], "lexical-window-deterministic");
+        assert_eq!(payload["mode"], "lexical");
+        assert_eq!(payload["degraded"], false);
+        assert!(payload["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("notes/fasec_pipeline")));
     }
 
     #[tokio::test]

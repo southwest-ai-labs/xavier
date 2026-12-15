@@ -1,0 +1,13 @@
+[package]
+name = "xavier-training-studio"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Xavier Training Studio core: Privacy Level P3 dataset sanitizer/auditor, ToS-compliant Google Colab manifest builder, SHA-256 GGUF/ONNX artifact verifier, and before/after benchmark delta gate."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+thiserror = "2"

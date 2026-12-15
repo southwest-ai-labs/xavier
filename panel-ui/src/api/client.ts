@@ -10,34 +10,580 @@ import type {
 } from "../types";
 
 export const REMOTE_URL_KEY = "xavier_remote_url";
+export const BUILD_TIME_API_URL_KEY = "VITE_XAVIER_API_URL";
+export const DEFAULT_LOCAL_TAURI_URL = "http://127.0.0.1:8006";
+
+/** Hostnames for which plaintext `http://` is allowed (local desktop sidecar / loopback). */
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+export function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
+}
+
+/** True only for http(s) origins whose hostname is loopback (any port). */
+export function isLoopbackOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return isLoopbackHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Trusted origin for local desktop credentials (Tauri `get_auth_token` and the
+ * legacy `xavier_desktop_token` storage key).
+ *
+ * Captured ONCE at module load from the Tauri-injected
+ * `window.__XAVIER_API_BASE__` when it is a string that normalizes to a
+ * loopback http(s) URL. The value is a module-private constant: it is never
+ * re-read and has no setter, so a later reassignment of the window property
+ * cannot widen trust. When no native base was captured, desktop tokens are
+ * never sent (fail closed).
+ */
+const TRUSTED_DESKTOP_ORIGIN: string = (() => {
+  if (typeof window === "undefined") return "";
+  const raw = (window as unknown as { __XAVIER_API_BASE__?: unknown })
+    .__XAVIER_API_BASE__;
+  if (typeof raw !== "string") return "";
+  const normalized = normalizeApiBaseUrl(raw);
+  if (!normalized || !isLoopbackOrigin(normalized)) return "";
+  try {
+    return new URL(normalized).origin;
+  } catch {
+    return "";
+  }
+})();
+
+export function isTrustedDesktopOrigin(origin: string): boolean {
+  return TRUSTED_DESKTOP_ORIGIN !== "" && origin === TRUSTED_DESKTOP_ORIGIN;
+}
+
+/**
+ * Normalizes a configurable Xavier base URL. Accepts only absolute http(s)
+ * URLs without embedded credentials, query strings or fragments; returns ""
+ * for anything else so callers fail closed instead of fetching a malformed or
+ * unsafe target.
+ *
+ * Remote servers MUST use https://: plaintext http:// is accepted only for
+ * loopback (127.0.0.1, localhost, [::1]) so a bearer token can never cross the
+ * network in clear text.
+ */
+export function normalizeApiBaseUrl(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname)) {
+      return "";
+    }
+    if (!parsed.hostname) return "";
+    if (parsed.username || parsed.password) return "";
+    if (parsed.search || parsed.hash) return "";
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${path}`;
+  } catch {
+    return "";
+  }
+}
 
 export const getRemoteUrl = (): string => {
   if (typeof window === "undefined") return "";
-  return localStorage.getItem(REMOTE_URL_KEY) || "";
+  try {
+    return localStorage.getItem(REMOTE_URL_KEY) || "";
+  } catch {
+    return "";
+  }
 };
 
 export const setRemoteUrl = (url: string | null): void => {
   if (typeof window === "undefined") return;
+  const previousOrigin = getEffectiveApiOrigin();
   if (url && url.trim().length > 0) {
     localStorage.setItem(REMOTE_URL_KEY, url.trim());
   } else {
     localStorage.removeItem(REMOTE_URL_KEY);
   }
+  const nextOrigin = getEffectiveApiOrigin();
+  if (previousOrigin !== nextOrigin) {
+    invalidateApiTokenForOriginChange();
+  }
+};
+
+/**
+ * Origin a saved API token (or refresh token) was issued for. During local
+ * development/statically served bundles the effective origin is the page
+ * origin; with a configured base URL it is that URL's origin.
+ */
+export function getEffectiveApiOrigin(): string {
+  const base = getApiBaseUrl();
+  if (base) {
+    try {
+      return new URL(base).origin;
+    } catch {
+      return "";
+    }
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return "";
+}
+
+export interface BoundApiToken {
+  origin: string;
+  token: string;
+}
+
+// In-memory binding for the active session access token. The token itself is
+// never persisted here; only the `{origin, token}` pair lives in memory (and
+// the refresh token in sessionStorage under the same shape).
+let boundApiToken: BoundApiToken | null = null;
+// Tokens known to have belonged to a specific origin. Once a token is bound,
+// it can never be sent to another origin even if a component still holds it.
+const tokenOrigins = new Map<string, string>();
+
+/**
+ * Record which server origin a token (access or refresh) belongs to. A token
+ * already bound to an origin is never rebound to a different one.
+ */
+export function bindTokenOrigin(token: string, origin: string): void {
+  const clean = token.trim();
+  if (!clean || !origin) return;
+  if (!tokenOrigins.has(clean)) {
+    tokenOrigins.set(clean, origin);
+  }
+}
+
+/**
+ * Bind the current session token to the explicit server origin that issued it.
+ * Callers must pass the issuing origin; there is no "current origin" fallback.
+ * Provenance is immutable: a token already recorded for a different origin is
+ * refused (returns false) and nothing is activated for the requested origin.
+ * Returns true when provenance was accepted (newly recorded or already mapped
+ * to the same origin), even if the origin is not the currently effective one.
+ */
+export function bindApiToken(token: string, origin: string): boolean {
+  const clean = token.trim();
+  if (!clean) {
+    clearApiTokenBinding();
+    return false;
+  }
+  const boundOrigin = origin.trim();
+  if (!boundOrigin) return false;
+  const existing = tokenOrigins.get(clean);
+  if (existing !== undefined && existing !== boundOrigin) {
+    if (boundApiToken?.token === clean && boundApiToken.origin !== existing) {
+      boundApiToken = null;
+    }
+    return false;
+  }
+  bindTokenOrigin(clean, boundOrigin);
+  if (tokenOrigins.get(clean) !== boundOrigin) return false;
+  if (boundOrigin !== getEffectiveApiOrigin()) {
+    if (boundApiToken?.token === clean) boundApiToken = null;
+    return true;
+  }
+  boundApiToken = { origin: boundOrigin, token: clean };
+  return true;
+}
+
+/**
+ * Bind a local desktop credential (Tauri sidecar token or legacy desktop
+ * token) ONLY to the exact native sidecar origin captured at module load from
+ * `window.__XAVIER_API_BASE__`. Other loopback ports/hostnames, non-loopback
+ * origins, a missing native base and tokens already bound to another origin
+ * are rejected (returns false).
+ */
+export function bindLocalDesktopToken(token: string, origin: string): boolean {
+  const clean = token.trim();
+  const target = origin.trim();
+  if (!clean || !target || !isTrustedDesktopOrigin(target)) return false;
+  const existing = tokenOrigins.get(clean);
+  if (existing !== undefined && existing !== target) return false;
+  return bindApiToken(clean, target) && tokenOrigins.get(clean) === target;
+}
+
+export function clearApiTokenBinding(): void {
+  boundApiToken = null;
+}
+
+/**
+ * True only when the token's provenance is known and equals the current
+ * effective API origin. Unknown tokens are invalid (unknown means not sent).
+ */
+export function isApiTokenValidForCurrentOrigin(token: string): boolean {
+  if (!token) return false;
+  const currentOrigin = getEffectiveApiOrigin();
+  if (!currentOrigin) return false;
+  if (
+    boundApiToken &&
+    boundApiToken.token === token &&
+    boundApiToken.origin !== currentOrigin
+  ) {
+    bindTokenOrigin(boundApiToken.token, boundApiToken.origin);
+    boundApiToken = null;
+  }
+  const boundOrigin =
+    tokenOrigins.get(token) ??
+    (boundApiToken && boundApiToken.token === token
+      ? boundApiToken.origin
+      : undefined);
+  return boundOrigin !== undefined && boundOrigin === currentOrigin;
+}
+
+/**
+ * Send-time guard: returns `token` only when its bound origin matches the
+ * current effective API origin. A token known to belong elsewhere is cleared
+ * and `""` is returned so callers send no credential (fail-closed).
+ */
+export function sanitizeTokenForCurrentOrigin(
+  token: string | null | undefined,
+): string {
+  const clean = token?.trim() ?? "";
+  if (!clean) return "";
+  if (!isApiTokenValidForCurrentOrigin(clean)) {
+    if (boundApiToken?.token === clean) {
+      bindTokenOrigin(boundApiToken.token, boundApiToken.origin);
+      boundApiToken = null;
+    }
+    return "";
+  }
+  return clean;
+}
+
+function invalidateApiTokenForOriginChange(): void {
+  if (boundApiToken) {
+    bindTokenOrigin(boundApiToken.token, boundApiToken.origin);
+    boundApiToken = null;
+  }
+  if (typeof window !== "undefined" && window.dispatchEvent) {
+    window.dispatchEvent(
+      new CustomEvent("xavier-api-origin-changed", {
+        detail: { origin: getEffectiveApiOrigin() },
+      }),
+    );
+  }
+}
+
+/** Build-time default remote URL for static/desktop/mobile bundles (VITE_XAVIER_API_URL). */
+export const getBuildTimeApiUrl = (): string => {
+  try {
+    return normalizeApiBaseUrl(import.meta.env.VITE_XAVIER_API_URL);
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * Resolves the API base URL with fail-closed precedence:
+ * 1. operator runtime setting in localStorage (`xavier_remote_url`)
+ * 2. build-time `VITE_XAVIER_API_URL`
+ * 3. Tauri-injected local sidecar base (`window.__XAVIER_API_BASE__`)
+ * 4. desktop Tauri local sidecar default; web builds stay same-origin ("")
+ */
+export const getApiBaseUrl = (): string => {
+  if (typeof window === "undefined") return "";
+  let stored = "";
+  try {
+    stored = normalizeApiBaseUrl(localStorage.getItem(REMOTE_URL_KEY));
+  } catch {
+    stored = "";
+  }
+  if (stored) return stored;
+
+  const buildUrl = getBuildTimeApiUrl();
+  if (buildUrl) return buildUrl;
+
+  const isTauri = "__TAURI_INTERNALS__" in window;
+  if (!isTauri) return "";
+
+  const injected = normalizeApiBaseUrl(
+    (window as unknown as { __XAVIER_API_BASE__?: string }).__XAVIER_API_BASE__,
+  );
+  return injected || DEFAULT_LOCAL_TAURI_URL;
 };
 
 export const getApiUrl = (path: string) => {
-  if (typeof window !== "undefined") {
-    const remoteUrl = localStorage.getItem(REMOTE_URL_KEY);
-    if (remoteUrl && remoteUrl.trim().length > 0) {
-      const cleanRemote = remoteUrl.trim().replace(/\/+$/, "");
-      const cleanPath = path.startsWith("/") ? path : `/${path}`;
-      return `${cleanRemote}${cleanPath}`;
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  if (!path) return base;
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  return `${base}${cleanPath}`;
+};
+
+export type AuthHeaderMode = "xavier" | "bearer" | "both" | "none";
+
+export interface TokenResolutionOptions {
+  /**
+   * Explicit provenance for a candidate token. Only honored when it equals the
+   * request target origin; it binds the token to that origin before the send.
+   */
+  provenanceOrigin?: string;
+}
+
+export interface AuthorizedRequestInit extends RequestInit {
+  /** Credential candidate. Omit to use the in-memory token bound to the resolved origin. */
+  token?: string | null;
+  /** Which auth header(s) to attach. Defaults to `"xavier"` (X-Xavier-Token). */
+  auth?: AuthHeaderMode;
+  /** Override the base URL (used by callers with a dedicated endpoint such as node identity). */
+  baseUrl?: string;
+  /** Explicit provenance for a candidate token (must equal the resolved origin). */
+  provenanceOrigin?: string;
+}
+
+export interface AuthorizedUrlOptions {
+  token?: string | null;
+  baseUrl?: string;
+  provenanceOrigin?: string;
+}
+
+/**
+ * Resolve a request target and its effective origin in one synchronous step.
+ * Relative targets resolve against the current effective API base (or the
+ * current page origin when no base is configured); absolute http(s) targets
+ * resolve against their own origin.
+ */
+export function resolveAuthorizedTarget(
+  path: string,
+  options: { baseUrl?: string } = {},
+): { url: string; origin: string } {
+  const base = options.baseUrl !== undefined ? options.baseUrl : getApiBaseUrl();
+  const pageOrigin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "";
+  const absoluteScheme = /^[a-z][a-z0-9+.-]*:/i.test(path);
+  const networkPath = /^[\\/]{2}/.test(path);
+  if (absoluteScheme || networkPath) {
+    // Absolute URLs and network-path references (`//host/path`) never inherit
+    // the page/API origin: resolve them and take the origin from the URL.
+    try {
+      const resolved = new URL(path, base || pageOrigin || undefined);
+      const origin =
+        resolved.protocol === "http:" || resolved.protocol === "https:"
+          ? resolved.origin
+          : "";
+      return { url: resolved.href, origin };
+    } catch {
+      return { url: path, origin: "" };
     }
   }
-  const isTauri =
-    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  return isTauri ? `http://127.0.0.1:8006${path}` : path;
-};
+  let url = path;
+  if (base) {
+    const cleanPath = path.startsWith("/") ? path : `/${path}`;
+    url = `${base}${cleanPath}`;
+  }
+  let origin = "";
+  try {
+    const resolved = new URL(url, pageOrigin || undefined);
+    if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+      origin = resolved.origin;
+    }
+  } catch {
+    origin = "";
+  }
+  return { url, origin };
+}
+
+/**
+ * The single send-time credential resolver. Returns a token only when the
+ * candidate (or the active in-memory bound token) belongs to `origin`.
+ * An unknown-origin candidate is rejected unless the caller supplies explicit
+ * provenance for this exact origin; tokens are never pinned on first send.
+ */
+export function resolveAuthorizedTokenForOrigin(
+  origin: string,
+  candidate?: string | null,
+  options: TokenResolutionOptions = {},
+): string {
+  if (!origin) return "";
+  let token = "";
+  if (candidate === undefined || candidate === null) {
+    token =
+      boundApiToken && boundApiToken.origin === origin
+        ? boundApiToken.token
+        : "";
+  } else {
+    token = candidate.trim();
+  }
+  if (!token) return "";
+  const boundOrigin = tokenOrigins.get(token);
+  if (boundOrigin === undefined) {
+    const provenance = options.provenanceOrigin?.trim() ?? "";
+    if (!provenance || provenance !== origin) {
+      return "";
+    }
+    bindTokenOrigin(token, origin);
+    return tokenOrigins.get(token) === origin ? token : "";
+  }
+  if (boundOrigin !== origin) {
+    if (boundApiToken?.token === token) boundApiToken = null;
+    return "";
+  }
+  return token;
+}
+
+/** Synchronous pre-check for callers that must not issue an unauthenticated request. */
+export function resolveAuthorizedTokenForPath(
+  path: string,
+  candidate?: string | null,
+  baseUrl?: string,
+  options: TokenResolutionOptions = {},
+): string {
+  const { origin } = resolveAuthorizedTarget(path, { baseUrl });
+  return resolveAuthorizedTokenForOrigin(origin, candidate, options);
+}
+
+function isExclusiveAuthHeaderName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === "x-xavier-token" || lower === "authorization";
+}
+
+function headersToRecord(headers?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      if (isExclusiveAuthHeaderName(key)) return;
+      out[key] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) {
+      if (isExclusiveAuthHeaderName(key)) continue;
+      out[key] = value;
+    }
+    return out;
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined) continue;
+    if (isExclusiveAuthHeaderName(key)) continue;
+    out[key] = String(value);
+  }
+  return out;
+}
+
+/**
+ * Send-time authorized fetch. Resolves the effective API origin, reads the
+ * token bound to THAT origin (or validates the candidate against it), builds
+ * the URL and attaches the auth header(s) — all synchronously before fetch.
+ * Caller-supplied auth headers are always stripped: this primitive owns auth
+ * headers exclusively. A mismatched origin yields no credential header at all
+ * (fail closed).
+ */
+export function authorizedFetch(
+  path: string,
+  init: AuthorizedRequestInit = {},
+): Promise<Response> {
+  const {
+    token: candidate,
+    auth = "xavier",
+    baseUrl,
+    provenanceOrigin,
+    headers: rawHeaders,
+    ...rest
+  } = init;
+  const hasExplicitToken = Object.prototype.hasOwnProperty.call(init, "token");
+  const { url, origin } = resolveAuthorizedTarget(path, { baseUrl });
+  const token = resolveAuthorizedTokenForOrigin(
+    origin,
+    hasExplicitToken ? (candidate ?? "") : undefined,
+    hasExplicitToken ? { provenanceOrigin } : undefined,
+  );
+  const headers = headersToRecord(rawHeaders);
+  const authAttached = Boolean(token && auth !== "none");
+  if (authAttached) {
+    if (auth === "xavier" || auth === "both") {
+      headers["X-Xavier-Token"] = token;
+    }
+    if (auth === "bearer" || auth === "both") {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+  // Requests with auth attached must never follow redirects: a cross-origin
+  // 307/308 could forward the auth header or body to another origin. This is
+  // forced after spreading caller options so callers cannot override it.
+  return fetch(url, {
+    ...rest,
+    headers,
+    ...(authAttached ? { redirect: "error" as const } : {}),
+  });
+}
+
+function appendTokenQuery(url: string, token: string): string {
+  if (!token) return url;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}token=${encodeURIComponent(token)}`;
+}
+
+/** Remove any caller-supplied `token` query parameter (case-insensitive). */
+function stripTokenQueryParam(url: string): string {
+  const hashIndex = url.indexOf("#");
+  const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  const queryIndex = beforeHash.indexOf("?");
+  if (queryIndex < 0) return url;
+  const base = beforeHash.slice(0, queryIndex);
+  const query = beforeHash.slice(queryIndex + 1);
+  const kept = query.split("&").filter((part) => {
+    if (!part) return false;
+    const rawKey = part.split("=")[0];
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+      // keep the raw key on malformed encoding
+    }
+    return key.toLowerCase() !== "token";
+  });
+  const rebuiltQuery = kept.length > 0 ? `?${kept.join("&")}` : "";
+  return `${base}${rebuiltQuery}${hash}`;
+}
+
+function toWebSocketUrl(url: string): string {
+  if (typeof window === "undefined") return url;
+  if (url.startsWith("/")) {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${window.location.host}${url}`;
+  }
+  if (url.startsWith("http://")) {
+    return url.replace(/^http:\/\//i, "ws://");
+  }
+  if (url.startsWith("https://")) {
+    return url.replace(/^https:\/\//i, "wss://");
+  }
+  return url;
+}
+
+/** Build a WebSocket URL whose `token` query param is bound to the resolved origin. */
+export function buildAuthorizedWebSocketUrl(
+  path: string,
+  options: AuthorizedUrlOptions = {},
+): string {
+  const { url, origin } = resolveAuthorizedTarget(path, { baseUrl: options.baseUrl });
+  const token = resolveAuthorizedTokenForOrigin(origin, options.token, {
+    provenanceOrigin: options.provenanceOrigin,
+  });
+  return appendTokenQuery(toWebSocketUrl(stripTokenQueryParam(url)), token);
+}
+
+/** Build an EventSource (SSE) URL whose `token` query param is bound to the resolved origin. */
+export function buildAuthorizedEventSourceUrl(
+  path: string,
+  options: AuthorizedUrlOptions = {},
+): string {
+  const { url, origin } = resolveAuthorizedTarget(path, { baseUrl: options.baseUrl });
+  const token = resolveAuthorizedTokenForOrigin(origin, options.token, {
+    provenanceOrigin: options.provenanceOrigin,
+  });
+  return appendTokenQuery(stripTokenQueryParam(url), token);
+}
 
 /**
  * Parse Retry-After header into seconds.
@@ -97,11 +643,44 @@ export interface ApiRequestOptions extends RequestInit {
 
 export class ApiClient {
   private token: string;
+  private tokenOrigin: string;
   private rateLimitUntil = 0;
   private backoffAttempts = 0;
 
   constructor(token: string) {
-    this.token = token;
+    const origin = getEffectiveApiOrigin();
+    const clean = token ? token.trim() : "";
+    // Only a token whose provenance is already known to equal this origin is
+    // activated. Unknown-origin tokens are never bound here and never sent.
+    if (clean && origin && tokenOrigins.get(clean) === origin) {
+      this.token = clean;
+    } else {
+      this.token = "";
+    }
+    this.tokenOrigin = origin;
+  }
+
+  private tokenForCurrentOrigin(): string {
+    const currentOrigin = getEffectiveApiOrigin();
+    if (this.token && this.tokenOrigin !== currentOrigin) {
+      // Effective API origin changed: clear the stored token and require
+      // re-authentication. Never send the old credential to the new server.
+      this.token = "";
+      this.tokenOrigin = currentOrigin;
+    }
+    if (!this.token) return "";
+    if (!isApiTokenValidForCurrentOrigin(this.token)) {
+      this.token = "";
+      this.tokenOrigin = currentOrigin;
+      return "";
+    }
+    const boundOrigin = tokenOrigins.get(this.token);
+    if (boundOrigin !== undefined && boundOrigin !== currentOrigin) {
+      this.token = "";
+      this.tokenOrigin = currentOrigin;
+      return "";
+    }
+    return this.token;
   }
 
   public getRateLimitCooldown(): number {
@@ -132,14 +711,17 @@ export class ApiClient {
       }
 
       try {
-        const response = await fetch(getApiUrl(path), {
-          ...options,
-          headers: {
-            "Content-Type": "application/json",
-            "X-Xavier-Token": this.token,
-            "X-Workspace-Id": activeWorkspace,
-            ...(options?.headers ?? {}),
-          },
+        const tokenForRequest = this.tokenForCurrentOrigin();
+        const requestHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          "X-Workspace-Id": activeWorkspace,
+          ...((options?.headers as Record<string, string> | undefined) ?? {}),
+        };
+        const response = await authorizedFetch(path, {
+          ...(options ?? {}),
+          headers: requestHeaders,
+          token: tokenForRequest,
+          auth: "xavier",
         });
 
         if (response.status === 429) {
@@ -633,6 +1215,52 @@ export class ApiClient {
     return this.fetch<{ status: string; message: string }>("/api/settings/telegram/test", {
       method: "POST",
     });
+  }
+
+  // Training Studio — Privacy Level P3 gate.
+  // Route implemented by the Rust `xavier-training-studio` crate report
+  // (`privacy_p3::P3AuditReport`); the caller must validate the payload with
+  // `parseP3AuditReport` before trusting any number in it.
+  async auditTrainingStudioP3(namespace: string): Promise<unknown> {
+    const trimmed = namespace.trim();
+    if (trimmed.length === 0) {
+      throw new Error("Namespace vacío: se aborta la auditoría P3 antes de llamar al nodo.");
+    }
+    try {
+      return await this.fetch<unknown>("/v1/studio/audit-p3", {
+        method: "POST",
+        body: JSON.stringify({ namespace: trimmed }),
+      });
+    } catch (err) {
+      const detail =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : "respuesta vacía o no JSON";
+      throw new Error(
+        `POST /v1/studio/audit-p3 no devolvió un reporte P3 del nodo (${detail}). La auditoría no está disponible en este nodo; no se asume ningún resultado.`,
+      );
+    }
+  }
+
+  // Training Studio — prepares the sanitized Colab bundle (dataset + notebook) on the node.
+  // The payload must be validated with `parsePreparedBundle` before it is uploaded anywhere.
+  async prepareTrainingStudioBundle(
+    spec: Record<string, unknown>,
+  ): Promise<unknown> {
+    try {
+      return await this.fetch<unknown>("/v1/studio/prepare-bundle", {
+        method: "POST",
+        body: JSON.stringify(spec),
+      });
+    } catch (err) {
+      const detail =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : "respuesta vacía o no JSON";
+      throw new Error(
+        `POST /v1/studio/prepare-bundle no devolvió un bundle válido del nodo (${detail}). No se sube nada a Google Drive.`,
+      );
+    }
   }
 
   // Code Graph Sidecar

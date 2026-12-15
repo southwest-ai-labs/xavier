@@ -73,6 +73,9 @@ async fn create_test_cli_state(temp_dir: &TempDir) -> CliState {
         query: Arc::new(code_graph::query::QueryEngine::new(cg_db)),
     }));
     CliState {
+        xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(Some(
+            xavier::security::auth::resolve_xavier_token(),
+        )),
         memory: memory_port,
         qmd_memory,
         store,

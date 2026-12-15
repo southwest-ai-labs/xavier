@@ -1,7 +1,7 @@
-import { Brain, MessageSquare, Zap } from "lucide-react";
+import { Brain, FlaskConical, MessageSquare, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getApiUrl } from "./api/client";
+import { authorizedFetch, getApiUrl } from "./api/client";
 import { isXavierCloudHostname } from "./config/cloud";
 import { useAuthStore } from "./auth/AuthProvider";
 import { BackupCodesPage } from "./auth/BackupCodesPage";
@@ -32,6 +32,7 @@ import ErrorToast from "./components/ui/ErrorToast";
 import WalletView from "./components/WalletView";
 import { XavierLandingView } from "./components/XavierLandingView";
 import { initialBookmarks } from "./data";
+import { TrainingStudioView } from "./features/training-studio/TrainingStudioView";
 import { ThemeProvider } from "./lib/theme/theme-provider";
 import { MalocaView } from "./maloca";
 import type {
@@ -108,7 +109,7 @@ function AppContent() {
 	const graphSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const [activeTopTab, setActiveTopTab] = useState<
-		"chat" | "purerag" | "brain2"
+		"chat" | "purerag" | "brain2" | "studio"
 	>(() => {
 		if (typeof window !== "undefined") {
 			const params = new URLSearchParams(
@@ -118,18 +119,24 @@ function AppContent() {
 			if (
 				tabParam === "brain2" ||
 				tabParam === "purerag" ||
-				tabParam === "chat"
+				tabParam === "chat" ||
+				tabParam === "studio"
 			)
 				return tabParam;
 			const saved = localStorage.getItem("xavier_active_top_tab");
-			if (saved === "chat" || saved === "purerag" || saved === "brain2")
+			if (
+				saved === "chat" ||
+				saved === "purerag" ||
+				saved === "brain2" ||
+				saved === "studio"
+			)
 				return saved;
 		}
 		return "chat";
 	});
 
 	const handleSelectTopTab = useCallback(
-		(tab: "chat" | "purerag" | "brain2") => {
+		(tab: "chat" | "purerag" | "brain2" | "studio") => {
 			setActiveTopTab(tab);
 			if (typeof window !== "undefined") {
 				localStorage.setItem("xavier_active_top_tab", tab);
@@ -165,14 +172,14 @@ function AppContent() {
 					? localStorage.getItem("xavier_active_workspace") || "default"
 					: "default";
 
-			const response = await fetch(getApiUrl(path), {
+			const response = await authorizedFetch(path, {
 				...options,
 				headers: {
 					"Content-Type": "application/json",
-					"X-Xavier-Token": token ?? "",
 					"X-Workspace-Id": activeWorkspace,
 					...(options?.headers ?? {}),
 				},
+				token: token ?? "",
 			});
 
 			if (!response.ok) {
@@ -200,15 +207,11 @@ function AppContent() {
 			try {
 				const [bookmarksData, _widgetsData, graphDataResult] =
 					await Promise.all([
-						api<Bookmark[]>("/panel/api/bookmarks", {
-							headers: { "X-Xavier-Token": currentToken },
-						}),
-						api<Widget[]>("/panel/api/widgets", {
-							headers: { "X-Xavier-Token": currentToken },
-						}).catch(() => []),
-						api<BackendGraphData>("/panel/api/graph", {
-							headers: { "X-Xavier-Token": currentToken },
-						}).catch(() => null as unknown as BackendGraphData),
+						api<Bookmark[]>("/panel/api/bookmarks"),
+						api<Widget[]>("/panel/api/widgets").catch(() => []),
+						api<BackendGraphData>("/panel/api/graph").catch(
+							() => null as unknown as BackendGraphData,
+						),
 					]);
 				setBookmarks(bookmarksData);
 				if (graphDataResult) {
@@ -272,8 +275,8 @@ function AppContent() {
 			} else {
 				try {
 					const currentToken = token ?? "";
-					const res = await fetch(getApiUrl("/v1/config/providers"), {
-						headers: { "X-Xavier-Token": currentToken },
+					const res = await authorizedFetch("/v1/config/providers", {
+						token: currentToken,
 					});
 					if (res.ok) {
 						const _cfg = await res.json();
@@ -301,10 +304,10 @@ function AppContent() {
 			if (!currentToken) return;
 			try {
 				setError(null);
-				const response = await fetch(
-					getApiUrl(`/panel/api/threads/${threadId}`),
+				const response = await authorizedFetch(
+					`/panel/api/threads/${threadId}`,
 					{
-						headers: { "X-Xavier-Token": currentToken },
+						token: currentToken,
 					},
 				);
 				if (!response.ok) throw new Error("Failed to load thread");
@@ -324,8 +327,8 @@ function AppContent() {
 		async (currentToken: string) => {
 			try {
 				setError(null);
-				const response = await fetch(getApiUrl("/panel/api/threads"), {
-					headers: { "X-Xavier-Token": currentToken },
+				const response = await authorizedFetch("/panel/api/threads", {
+					token: currentToken,
 				});
 				if (!response.ok) throw new Error("Token rejected by Xavier");
 				const data = (await response.json()) as ThreadSummary[];
@@ -782,6 +785,19 @@ function AppContent() {
 					</button>
 					<button
 						type="button"
+						data-testid="studio-tab"
+						onClick={() => handleSelectTopTab("studio")}
+						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
+							activeTopTab === "studio"
+								? "bg-orange-500/20 text-orange-600 dark:text-orange-300 border border-orange-500/40 shadow-xs"
+								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
+						}`}
+					>
+						<FlaskConical className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400 shrink-0" />
+						<span className="truncate">Training Studio</span>
+					</button>
+					<button
+						type="button"
 						data-testid="chat-tab"
 						onClick={() => handleSelectTopTab("chat")}
 						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
@@ -852,6 +868,10 @@ function AppContent() {
 							setIsConfigOpen(true);
 						}}
 					/>
+				</main>
+			) : activeTopTab === "studio" ? (
+				<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+					<TrainingStudioView token={token || undefined} />
 				</main>
 			) : (
 				<>

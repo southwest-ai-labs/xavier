@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, Loader2, Info } from "lucide-react";
-import { getApiUrl } from "../api/client";
+import { authorizedFetch } from "../api/client";
 
 export type AuthState = "disconnected" | "connecting" | "connected";
 
@@ -44,24 +44,21 @@ export function ColabAuthButton({
   const [showTooltip, setShowTooltip] = useState<boolean>(false);
 
   const getHeaders = useCallback(() => {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (token) {
-      headers["X-Xavier-Token"] = token;
-    }
     const activeWorkspace =
       typeof localStorage !== "undefined"
         ? localStorage.getItem("xavier_active_workspace") || "default"
         : "default";
-    headers["X-Workspace-Id"] = activeWorkspace;
-    return headers;
-  }, [token]);
+    return {
+      "Content-Type": "application/json",
+      "X-Workspace-Id": activeWorkspace,
+    };
+  }, []);
 
   const checkStatus = useCallback(async () => {
     try {
-      const res = await fetch(getApiUrl("/auth/google/status"), {
+      const res = await authorizedFetch("/auth/google/status", {
         headers: getHeaders(),
+        token: token ?? "",
       });
       if (!res.ok) {
         setStatus("disconnected");
@@ -85,7 +82,7 @@ export function ColabAuthButton({
       setUserEmail(null);
       onStatusChange?.("disconnected");
     }
-  }, [getHeaders, onStatusChange]);
+  }, [getHeaders, onStatusChange, token]);
 
   useEffect(() => {
     void checkStatus();
@@ -95,8 +92,9 @@ export function ColabAuthButton({
     setStatus("connecting");
     onStatusChange?.("connecting");
     try {
-      const res = await fetch(getApiUrl("/auth/google/connect"), {
+      const res = await authorizedFetch("/auth/google/connect", {
         headers: getHeaders(),
+        token: token ?? "",
       });
       if (!res.ok) {
         throw new Error("API not available");
@@ -129,9 +127,10 @@ export function ColabAuthButton({
   const handleDisconnect = async () => {
     setStatus("connecting");
     try {
-      await fetch(getApiUrl("/auth/google/disconnect"), {
+      await authorizedFetch("/auth/google/disconnect", {
         method: "DELETE",
         headers: getHeaders(),
+        token: token ?? "",
       });
     } catch {
       // Ignore errors when calling disconnect on missing endpoint

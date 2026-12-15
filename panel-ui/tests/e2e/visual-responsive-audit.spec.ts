@@ -257,7 +257,7 @@ for (const vp of VIEWPORTS) {
         window.localStorage.setItem("xavier_security_onboarding_completed", "true");
         window.localStorage.setItem("xavier_token", "mock-jwt-token");
         window.localStorage.setItem("vite-ui-theme", "studio-dark");
-        window.sessionStorage.setItem("xavier.rt", "mock-rt-token");
+        window.sessionStorage.setItem("xavier.rt", JSON.stringify({ origin: window.location.origin, token: "mock-rt-token" }));
         window.localStorage.setItem(
           "auth-storage",
           JSON.stringify({
@@ -481,7 +481,7 @@ for (const vp of VIEWPORTS) {
         window.localStorage.setItem("xavier_security_onboarding_completed", "true");
         window.localStorage.setItem("xavier_token", "mock-jwt-token");
         window.localStorage.setItem("vite-ui-theme", "studio-bone");
-        window.sessionStorage.setItem("xavier.rt", "mock-rt-token");
+        window.sessionStorage.setItem("xavier.rt", JSON.stringify({ origin: window.location.origin, token: "mock-rt-token" }));
         window.localStorage.setItem(
           "auth-storage",
           JSON.stringify({

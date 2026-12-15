@@ -183,7 +183,7 @@ test.describe("Xavier Studio Dark & Antigravity Appearance E2E Verification", ()
     await page.addInitScript(() => {
       window.localStorage.setItem("xavier_onboarding_completed", "true");
       window.localStorage.setItem("xavier_token", "mock-jwt-token");
-      window.sessionStorage.setItem("xavier.rt", "mock-rt-token");
+      window.sessionStorage.setItem("xavier.rt", JSON.stringify({ origin: window.location.origin, token: "mock-rt-token" }));
       window.localStorage.setItem(
         "auth-storage",
         JSON.stringify({

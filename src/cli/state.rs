@@ -62,6 +62,10 @@ pub struct CliState {
     pub embedder: Arc<dyn Embedder>,
     pub agent_indexer: Arc<crate::memory::agent_indexer::AgentIndexer>,
     pub auth_store: Option<Arc<AuthStore>>,
+    /// Startup-cached root `XAVIER_TOKEN` (#4147). Resolved once when the HTTP
+    /// server builds its state; `auth_middleware` verifies against this cache
+    /// and never re-reads the environment per request.
+    pub xavier_token: xavier_auth_guard::CachedXavierToken,
     pub openclaw_indexer: Arc<crate::memory::openclaw_indexer::OpenClawAgentIndexer>,
     pub system_scan_cache:
         Arc<tokio::sync::RwLock<Option<crate::cli::handlers::system_scan::SystemScanResult>>>,
