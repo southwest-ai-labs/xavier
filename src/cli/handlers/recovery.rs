@@ -380,6 +380,7 @@ mod tests {
                 None,
             ))),
             auth_store: None,
+            xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(None),
             openclaw_indexer: Arc::new(OpenClawAgentIndexer::new(Arc::new(NoopEmbedder))),
             multi_db: xavier::storage::multi_db::MultiDbManager::new(),
             system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
