@@ -1735,20 +1735,55 @@ pub async fn v1_memories_search(
         filters.zones = Some(zones);
     }
 
-    let search_result = query_with_embedding_filtered(
+    let search_result = match query_with_embedding_filtered(
         &workspace.workspace.memory,
         &payload.query,
         limit,
         Some(&filters),
     )
     .await
-    .unwrap_or_else(
-        |_| crate::memory::qmd_memory::search::EmbeddingSearchResult {
-            documents: Vec::new(),
-            degraded: true,
-        },
-    );
-    let degraded = search_result.degraded;
+    {
+        Ok(result) => result,
+        Err(err) => {
+            // Backend errors must not look like a successful empty search.
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "error": err.to_string(),
+                    "degraded": true,
+                    "results": [],
+                })),
+            )
+                .into_response();
+        }
+    };
+    let (search_docs, pipeline_response) =
+        match crate::memory::hybrid_retrieval::rerank_with_pipeline(
+            crate::memory::hybrid_retrieval::global_pipeline(),
+            &payload.query,
+            search_result.documents,
+            !search_result.degraded,
+        ) {
+            Ok((docs, response)) => (docs, response),
+            Err(err) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({
+                        "status": "error",
+                        "error": format!("hybrid retrieval pipeline failed: {err}"),
+                        "degraded": true,
+                        "results": [],
+                    })),
+                )
+                    .into_response();
+            }
+        };
+    let degraded = search_result.degraded || pipeline_response.degraded;
+    let search_result = crate::memory::qmd_memory::search::EmbeddingSearchResult {
+        documents: search_docs,
+        degraded,
+    };
 
     // F2.2: techo de lectura derivado de la identidad (F1). Sin extensión se
     // asume el default del sistema (`Internal`), nunca un nivel elevado.

@@ -24,6 +24,18 @@ pub async fn health_handler() -> Response {
     let status = xavier::observability::health::HEALTH.get_status().await;
     #[allow(unused_mut)]
     let mut body = serde_json::to_value(status).unwrap_or_default();
+    // Always expose the live capability chains (retrieval, remote store, chain)
+    // under `capabilities`, even before the first background health cycle or
+    // when a chain was registered after the cached snapshot was produced.
+    if let Some(obj) = body.as_object_mut() {
+        let capabilities = xavier::observability::health::HEALTH.capability_snapshots();
+        if !capabilities.is_empty() {
+            obj.insert(
+                "capabilities".to_string(),
+                serde_json::to_value(capabilities).unwrap_or_default(),
+            );
+        }
+    }
     // Report whether HumanChallenge/introspection persists to a file or fell back to memory.
     #[cfg(feature = "experimental-humanchallenge")]
     xavier::humanchallenge::store::annotate_health(
