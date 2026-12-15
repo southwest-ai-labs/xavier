@@ -547,11 +547,22 @@ async fn e2e_login_code_exchange_failure_uniformity() {
     let unknown_email = "e2e_never_registered@example.com";
 
     // Independent fixture users, registered over HTTP, so each failure mode is isolated.
+    // Public registration is closed after the first account (#4144), so each fixture
+    // opts in explicitly with its own one-time invitation instead of mutating process env.
     let mut user_ids = Vec::new();
     for (email, name) in [(expired_email, "Expired"), (wrong_email, "Wrong Code")] {
+        let invite_code = {
+            let db = auth_db.lock();
+            xavier::auth2::registration::issue_registration_invite(&db).unwrap()
+        };
         let reg_res = client
             .post(format!("{}/auth/register", base_url))
-            .json(&json!({ "email": email, "password": password, "name": name }))
+            .json(&json!({
+                "email": email,
+                "password": password,
+                "name": name,
+                "invite_code": invite_code,
+            }))
             .send()
             .await
             .unwrap();
