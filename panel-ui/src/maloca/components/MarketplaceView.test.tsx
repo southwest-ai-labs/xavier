@@ -5,7 +5,11 @@ import React from "react";
 import { MarketplaceView } from "./MarketplaceView";
 import { MarketplaceStatusCard } from "../../components/MarketplaceStatusCard";
 import MalocaView from "../MalocaView";
-import { bindApiToken, clearApiTokenBinding } from "../../api/client";
+import {
+  bindApiToken,
+  clearApiTokenBinding,
+  getEffectiveApiOrigin,
+} from "../../api/client";
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -159,7 +163,7 @@ describe("MarketplaceView and MarketplaceStatusCard", () => {
   });
 
   it("MalocaView checks marketplace availability with the origin-bound token", async () => {
-    bindApiToken("tok_maloca_test");
+    bindApiToken("tok_maloca_test", getEffectiveApiOrigin());
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       if (url.includes("/v2/marketplace/listings")) {

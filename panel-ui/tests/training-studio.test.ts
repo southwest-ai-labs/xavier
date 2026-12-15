@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiClient } from "../src/api/client";
+import {
+  ApiClient,
+  bindTokenOrigin,
+  getEffectiveApiOrigin,
+} from "../src/api/client";
 import {
   buildColabLaunchUrl,
   launchColabTrainingBundle,
@@ -465,6 +469,7 @@ describe("Training Studio — authenticated panel client for POST /v1/studio/aud
       });
     });
 
+    bindTokenOrigin("session-token-abc", getEffectiveApiOrigin());
     const client = new ApiClient("session-token-abc");
     const payload = await client.auditTrainingStudioP3("app/xavier/default");
 

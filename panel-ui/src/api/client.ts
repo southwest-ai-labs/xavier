@@ -130,17 +130,19 @@ export function bindTokenOrigin(token: string, origin: string): void {
 }
 
 /**
- * Bind the current session token to the server origin it was minted for
- * (defaults to the effective origin when omitted). A token explicitly bound to
- * a different origin is recorded there but never activated here.
+ * Bind the current session token to the explicit server origin that issued it.
+ * Callers must pass the issuing origin; there is no "current origin" fallback.
+ * A token explicitly bound to a different origin is recorded there but never
+ * activated here.
  */
-export function bindApiToken(token: string, origin?: string): void {
+export function bindApiToken(token: string, origin: string): void {
   const clean = token.trim();
   if (!clean) {
     clearApiTokenBinding();
     return;
   }
-  const boundOrigin = origin ?? getEffectiveApiOrigin();
+  const boundOrigin = origin.trim();
+  if (!boundOrigin) return;
   bindTokenOrigin(clean, boundOrigin);
   if (boundOrigin !== getEffectiveApiOrigin()) {
     if (boundApiToken?.token === clean) boundApiToken = null;
@@ -151,12 +153,12 @@ export function bindApiToken(token: string, origin?: string): void {
 
 /**
  * Bind a local desktop credential (Tauri sidecar token or legacy desktop
- * token) ONLY to a loopback origin. Non-loopback origins and tokens already
- * bound to another origin are rejected (returns false).
+ * token) ONLY to an explicit loopback origin. Non-loopback origins and tokens
+ * already bound to another origin are rejected (returns false).
  */
-export function bindLocalDesktopToken(token: string, origin?: string): boolean {
+export function bindLocalDesktopToken(token: string, origin: string): boolean {
   const clean = token.trim();
-  const target = origin ?? getEffectiveApiOrigin();
+  const target = origin.trim();
   if (!clean || !target || !isLoopbackOrigin(target)) return false;
   const existing = tokenOrigins.get(clean);
   if (existing !== undefined && existing !== target) return false;
@@ -168,10 +170,14 @@ export function clearApiTokenBinding(): void {
   boundApiToken = null;
 }
 
-/** True only when the token was never bound to a different origin. */
+/**
+ * True only when the token's provenance is known and equals the current
+ * effective API origin. Unknown tokens are invalid (unknown means not sent).
+ */
 export function isApiTokenValidForCurrentOrigin(token: string): boolean {
   if (!token) return false;
   const currentOrigin = getEffectiveApiOrigin();
+  if (!currentOrigin) return false;
   if (
     boundApiToken &&
     boundApiToken.token === token &&
@@ -185,10 +191,7 @@ export function isApiTokenValidForCurrentOrigin(token: string): boolean {
     (boundApiToken && boundApiToken.token === token
       ? boundApiToken.origin
       : undefined);
-  if (boundOrigin !== undefined) {
-    return boundOrigin === currentOrigin;
-  }
-  return true;
+  return boundOrigin !== undefined && boundOrigin === currentOrigin;
 }
 
 /**
@@ -309,22 +312,39 @@ export function resolveAuthorizedTarget(
   options: { baseUrl?: string } = {},
 ): { url: string; origin: string } {
   const base = options.baseUrl !== undefined ? options.baseUrl : getApiBaseUrl();
-  let url = path;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
-    if (base) {
-      const cleanPath = path.startsWith("/") ? path : `/${path}`;
-      url = `${base}${cleanPath}`;
+  const pageOrigin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "";
+  const absoluteScheme = /^[a-z][a-z0-9+.-]*:/i.test(path);
+  const networkPath = /^[\\/]{2}/.test(path);
+  if (absoluteScheme || networkPath) {
+    // Absolute URLs and network-path references (`//host/path`) never inherit
+    // the page/API origin: resolve them and take the origin from the URL.
+    try {
+      const resolved = new URL(path, base || pageOrigin || undefined);
+      const origin =
+        resolved.protocol === "http:" || resolved.protocol === "https:"
+          ? resolved.origin
+          : "";
+      return { url: resolved.href, origin };
+    } catch {
+      return { url: path, origin: "" };
     }
   }
+  let url = path;
+  if (base) {
+    const cleanPath = path.startsWith("/") ? path : `/${path}`;
+    url = `${base}${cleanPath}`;
+  }
   let origin = "";
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
-    try {
-      origin = new URL(url).origin;
-    } catch {
-      origin = "";
+  try {
+    const resolved = new URL(url, pageOrigin || undefined);
+    if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+      origin = resolved.origin;
     }
-  } else if (typeof window !== "undefined" && window.location?.origin) {
-    origin = window.location.origin;
+  } catch {
+    origin = "";
   }
   return { url, origin };
 }
@@ -581,13 +601,10 @@ export class ApiClient {
   constructor(token: string) {
     const origin = getEffectiveApiOrigin();
     const clean = token ? token.trim() : "";
-    // A token that was already issued for another origin is discarded, never
-    // rebound to the current server. The constructor is an explicit
-    // provenance declaration: an unbound token passed to this client is bound
-    // to the origin captured here, never implicitly on first send.
-    if (clean && origin && isApiTokenValidForCurrentOrigin(clean)) {
-      bindTokenOrigin(clean, origin);
-      this.token = tokenOrigins.get(clean) === origin ? clean : "";
+    // Only a token whose provenance is already known to equal this origin is
+    // activated. Unknown-origin tokens are never bound here and never sent.
+    if (clean && origin && tokenOrigins.get(clean) === origin) {
+      this.token = clean;
     } else {
       this.token = "";
     }

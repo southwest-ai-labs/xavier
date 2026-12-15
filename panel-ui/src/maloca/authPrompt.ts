@@ -7,7 +7,7 @@
 
 import { bindApiToken, getEffectiveApiOrigin } from "../api/client";
 
-type Listener = (open: boolean) => void;
+type Listener = (origin: string | null) => void;
 
 interface PendingEntry {
   origin: string;
@@ -18,8 +18,26 @@ interface PendingEntry {
 const pendingByOrigin = new Map<string, PendingEntry>();
 const listeners = new Set<Listener>();
 
-function notify(open: boolean) {
-  for (const l of listeners) l(open);
+/**
+ * The single pending origin the prompt should display right now: the effective
+ * API origin when it has a pending 401, otherwise the oldest pending origin.
+ */
+export function getPendingMalocaOrigin(): string | null {
+  if (pendingByOrigin.size === 0) return null;
+  const current = getEffectiveApiOrigin();
+  if (current && pendingByOrigin.has(current)) return current;
+  return pendingByOrigin.keys().next().value ?? null;
+}
+
+function notify() {
+  const origin = getPendingMalocaOrigin();
+  for (const l of listeners) l(origin);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("xavier-api-origin-changed", () => {
+    notify();
+  });
 }
 
 /** Resolves with the saved token, or null if the user dismissed the prompt.
@@ -39,7 +57,7 @@ export function requestMalocaToken(origin: string): Promise<string | null> {
     promise,
     settle,
   });
-  notify(true);
+  notify();
   return promise;
 }
 
@@ -47,24 +65,18 @@ function closeOrigin(origin: string, token: string | null) {
   const entry = pendingByOrigin.get(origin);
   if (!entry) return;
   pendingByOrigin.delete(origin);
-  notify(pendingByOrigin.size > 0);
+  notify();
   entry.settle(token);
 }
 
-function selectPendingEntry(origin?: string): PendingEntry | null {
-  if (pendingByOrigin.size === 0) return null;
-  if (origin !== undefined) {
-    return pendingByOrigin.get(origin.trim()) ?? null;
-  }
-  if (pendingByOrigin.size === 1) {
-    const only = pendingByOrigin.values().next().value;
-    return only ?? null;
-  }
-  const current = getEffectiveApiOrigin();
-  return current ? pendingByOrigin.get(current) ?? null : null;
+/** Explicit origin lookup: there is no implicit "current origin" fallback. */
+function selectPendingEntry(origin: string): PendingEntry | null {
+  const clean = (origin ?? "").trim();
+  if (!clean) return null;
+  return pendingByOrigin.get(clean) ?? null;
 }
 
-export function submitMalocaToken(raw: string, origin?: string): boolean {
+export function submitMalocaToken(raw: string, origin: string): boolean {
   const token = raw.trim();
   if (!token) return false;
   const entry = selectPendingEntry(origin);

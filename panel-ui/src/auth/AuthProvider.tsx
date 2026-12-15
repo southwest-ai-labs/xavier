@@ -79,11 +79,11 @@ const readRt = (): string | null => {
 		return null;
 	}
 };
-const writeRt = (rt: string | null | undefined, origin?: string) => {
+const writeRt = (rt: string | null | undefined, origin: string) => {
 	try {
 		if (rt) {
-			const boundOrigin = origin ?? getEffectiveApiOrigin();
-			if (boundOrigin !== getEffectiveApiOrigin()) {
+			const boundOrigin = origin.trim();
+			if (!boundOrigin || boundOrigin !== getEffectiveApiOrigin()) {
 				// Credentials minted for a previous origin must never be stored
 				// as active credentials for the current one.
 				sessionStorage.removeItem(RT_KEY);
@@ -111,12 +111,13 @@ const clearedSessionState = {
 	isVerifyingSession: false,
 	requires2FA: false,
 	pendingBackupCodes: null,
+	sessionError: null,
 };
 
 /** Drop the current tab session and never keep credentials for another origin. */
 function discardSession(set: (partial: Partial<AuthStore>) => void) {
 	clearApiTokenBinding();
-	writeRt(null);
+	writeRt(null, "");
 	set(clearedSessionState);
 }
 
@@ -166,14 +167,26 @@ const initialSession = getInitialSession();
 
 type SessionVerificationProvenance = "session" | "desktop";
 
+type SessionVerificationOptions = {
+	/** Explicit origin that issued the session token. Must equal the effective API origin. */
+	issuingOrigin: string;
+	provenance?: SessionVerificationProvenance;
+};
+
 type AuthStore = AuthState & {
 	isVerifyingSession: boolean;
+	sessionError: string | null;
 	loginWithCode: (email: string, code: string) => Promise<void>;
-	setSession: (sessionToken: string, email?: string, tenant?: string) => void;
+	setSession: (
+		sessionToken: string,
+		email: string | undefined,
+		tenant: string | undefined,
+		issuingOrigin: string,
+	) => void;
 	verifySessionToken: (
 		sessionToken: string,
 		email?: string,
-		options?: { provenance?: SessionVerificationProvenance },
+		options?: SessionVerificationOptions,
 	) => Promise<boolean>;
 };
 
@@ -186,6 +199,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 	isVerifyingSession: initialSession.isVerifyingSession,
 	requires2FA: false,
 	pendingBackupCodes: null,
+	sessionError: null,
 
 	loginWithCode: async (email, code) => {
 		const requestOrigin = getEffectiveApiOrigin();
@@ -211,45 +225,61 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			isAuthenticated: true,
 			isVerifyingSession: false,
 			requires2FA: false,
+			sessionError: null,
 		});
 	},
 
 	verifySessionToken: async (
 		sessionToken: string,
 		email?: string,
-		options?: { provenance?: SessionVerificationProvenance },
+		options?: SessionVerificationOptions,
 	) => {
 		if (!sessionToken || sessionToken.trim() === "") {
 			return false;
 		}
+		const issuingOrigin = (options?.issuingOrigin ?? "").trim();
 		const requestOrigin = getEffectiveApiOrigin();
+		const reject = (message: string) => {
+			// Never send or bind a credential whose issuing origin does not
+			// equal the effective API origin; surface the rejection in the UI.
+			set({ sessionError: message });
+			return false;
+		};
+		if (!issuingOrigin || !requestOrigin || issuingOrigin !== requestOrigin) {
+			return reject(
+				"Session token was issued by a different server; refusing to send it.",
+			);
+		}
 		const provenance: SessionVerificationProvenance = options?.provenance ?? "session";
-		if (provenance === "desktop" && !isLoopbackOrigin(requestOrigin)) {
+		if (provenance === "desktop" && !isLoopbackOrigin(issuingOrigin)) {
 			// Legacy desktop tokens are local credentials: never send them to a remote server.
-			return false;
+			return reject("Desktop credentials may only be sent to a loopback server.");
 		}
-		const safeToken = sanitizeTokenForCurrentOrigin(sessionToken);
-		if (!safeToken) {
-			// Token belongs to another origin: never send it to this server.
-			discardSession(set);
-			return false;
-		}
+		const cleanToken = sessionToken.trim();
+		let safeToken = "";
 		if (provenance === "desktop") {
-			if (!bindLocalDesktopToken(safeToken, requestOrigin)) {
-				return false;
+			if (!bindLocalDesktopToken(cleanToken, issuingOrigin)) {
+				return reject("Desktop credential does not belong to this server.");
 			}
-		} else if (requestOrigin) {
-			// This verification/login flow explicitly targets the current origin.
-			bindTokenOrigin(safeToken, requestOrigin);
+			safeToken = sanitizeTokenForCurrentOrigin(cleanToken);
+		} else {
+			// Explicit issuing-origin proof: bind only to the issuing origin and
+			// reject a token already bound to a different server.
+			bindTokenOrigin(cleanToken, issuingOrigin);
+			safeToken = sanitizeTokenForCurrentOrigin(cleanToken);
 		}
+		if (!safeToken) {
+			return reject("Session token belongs to a different server; refusing to send it.");
+		}
+		set({ sessionError: null });
 		try {
 			// 1. Verify with backend /auth/status using the token as Bearer
 			const res = await authorizedFetch("/auth/status", {
 				token: safeToken,
 				auth: "both",
 			});
-			if (getEffectiveApiOrigin() !== requestOrigin) {
-				bindApiToken(safeToken, requestOrigin);
+			if (getEffectiveApiOrigin() !== issuingOrigin) {
+				bindApiToken(safeToken, issuingOrigin);
 				return false;
 			}
 			if (res.ok) {
@@ -259,8 +289,8 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					email?: string;
 					role?: string;
 				} | null;
-				if (getEffectiveApiOrigin() !== requestOrigin) {
-					bindApiToken(safeToken, requestOrigin);
+				if (getEffectiveApiOrigin() !== issuingOrigin) {
+					bindApiToken(safeToken, issuingOrigin);
 					return false;
 				}
 				if (data && (data.status === "authenticated" || data.user_id || data.email)) {
@@ -274,8 +304,8 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 						created_at: now,
 						updated_at: now,
 					};
-					bindApiToken(safeToken, requestOrigin);
-					writeRt(safeToken, requestOrigin);
+					bindApiToken(safeToken, issuingOrigin);
+					writeRt(safeToken, issuingOrigin);
 					try {
 						localStorage.setItem("xavier_onboarding_completed", "true");
 						localStorage.setItem("xavier_security_onboarding_completed", "true");
@@ -288,6 +318,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 						isAuthenticated: true,
 						isVerifyingSession: false,
 						requires2FA: false,
+						sessionError: null,
 					});
 					return true;
 				}
@@ -295,25 +326,25 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 
 			// 2. Fallback: if sessionToken is an exchange code
 			if (email && safeToken.length <= 32) {
-				if (getEffectiveApiOrigin() !== requestOrigin) {
-					bindApiToken(safeToken, requestOrigin);
+				if (getEffectiveApiOrigin() !== issuingOrigin) {
+					bindApiToken(safeToken, issuingOrigin);
 					return false;
 				}
 				try {
 					const loginRes = await authClient.exchange(email, safeToken);
-					if (getEffectiveApiOrigin() !== requestOrigin) {
+					if (getEffectiveApiOrigin() !== issuingOrigin) {
 						discardCredentialsFromOrigin(
 							loginRes.access_token,
 							loginRes.refresh_token,
-							requestOrigin,
+							issuingOrigin,
 							get,
 							set,
 						);
 						return false;
 					}
-					if (loginRes.access_token) bindApiToken(loginRes.access_token, requestOrigin);
+					if (loginRes.access_token) bindApiToken(loginRes.access_token, issuingOrigin);
 					else clearApiTokenBinding();
-					writeRt(loginRes.refresh_token, requestOrigin);
+					writeRt(loginRes.refresh_token, issuingOrigin);
 					set({
 						user: loginRes.user,
 						token: loginRes.access_token ?? null,
@@ -322,22 +353,23 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 						isAuthenticated: true,
 						isVerifyingSession: false,
 						requires2FA: false,
+						sessionError: null,
 					});
 					return true;
 				} catch {}
 			}
 		} catch {}
-		if (getEffectiveApiOrigin() !== requestOrigin) {
-			bindApiToken(safeToken, requestOrigin);
+		if (getEffectiveApiOrigin() !== issuingOrigin) {
+			bindApiToken(safeToken, issuingOrigin);
 			return false;
 		}
 		discardSession(set);
 		return false;
 	},
 
-	setSession: (sessionToken, email, _tenant) => {
+	setSession: (sessionToken, email, _tenant, issuingOrigin) => {
 		// SECURITY [C-1]: Never mark authenticated synchronously before backend verification.
-		void get().verifySessionToken(sessionToken, email);
+		void get().verifySessionToken(sessionToken, email, { issuingOrigin });
 	},
 
 	login: async (email, password, totpCode, turnstileToken) => {
@@ -365,6 +397,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				isAuthenticated: true,
 				isVerifyingSession: false,
 				requires2FA: false,
+				sessionError: null,
 			});
 		} catch (error) {
 			if (getEffectiveApiOrigin() !== requestOrigin) {
@@ -390,7 +423,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		const rt = rawRt ? sanitizeTokenForCurrentOrigin(rawRt) : rawRt;
 		const originMismatch = Boolean(rawRt) && !rt;
 		clearApiTokenBinding();
-		writeRt(null);
+		writeRt(null, "");
 		try {
 			localStorage.removeItem("xavier_desktop_token");
 		} catch {}
@@ -419,7 +452,9 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		try {
 			// Cloudflare mesh web session token - verify against backend status before accepting
 			if (rt && rt.startsWith("swal_sess_")) {
-				await get().verifySessionToken(rt);
+				await get().verifySessionToken(rt, undefined, {
+					issuingOrigin: requestOrigin,
+				});
 				return;
 			}
 			// /auth/refresh returns { access_token, refresh_token } or { token } in test mocks
@@ -443,6 +478,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				refreshToken: nextRt,
 				isAuthenticated: true,
 				isVerifyingSession: false,
+				sessionError: null,
 			});
 		} catch (_error) {
 			if (getEffectiveApiOrigin() !== requestOrigin) {
@@ -464,7 +500,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					const verified = await get().verifySessionToken(
 						desktopToken,
 						undefined,
-						{ provenance: "desktop" },
+						{ provenance: "desktop", issuingOrigin: requestOrigin },
 					);
 					if (verified) return;
 					try {
@@ -484,7 +520,7 @@ export { useAuthStore };
 
 const dropSessionForOriginChange = () => {
 	clearApiTokenBinding();
-	writeRt(null);
+	writeRt(null, "");
 	useAuthStore.setState(clearedSessionState);
 };
 
@@ -537,7 +573,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 			try {
 				window.history.replaceState(null, "", window.location.pathname);
 			} catch {}
-			const verifyPromise = verifySessionToken(sessionToken, email).finally(() => {
+			const verifyPromise = verifySessionToken(sessionToken, email, {
+				// A `#/session?token=` link is issued by the origin that served this page.
+				issuingOrigin: window.location.origin,
+			}).finally(() => {
 				if (inFlightHashVerify === verifyPromise) {
 					inFlightHashVerify = null;
 				}
