@@ -15,7 +15,7 @@ import {
   Search,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { getApiUrl } from "../../api/client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../../api/client";
 
 interface Brain2VramDashboardProps {
   token?: string;
@@ -60,13 +60,15 @@ interface QueryResultItem {
 
 function getAuthToken(token?: string): string {
   if (token && token.trim().length > 0 && token !== "null" && token !== "undefined") {
-    return token;
+    return sanitizeTokenForCurrentOrigin(token);
   }
   if (typeof window !== "undefined") {
     const stored =
       localStorage.getItem("xavier_desktop_token") ||
       localStorage.getItem("xavier_api_token");
-    if (stored && stored.trim().length > 0) return stored;
+    if (stored && stored.trim().length > 0) {
+      return sanitizeTokenForCurrentOrigin(stored);
+    }
   }
   return "";
 }

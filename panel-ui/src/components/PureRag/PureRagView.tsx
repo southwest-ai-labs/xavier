@@ -4,7 +4,7 @@ import {
 } from "motion/react";
 import { Filter } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { getApiUrl } from "../../api/client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../../api/client";
 import { useDebounce } from "../../hooks/useDebounce";
 import { PureRagDetailCard } from "./PureRagDetailCard";
 import { PureRagFilterSidebar } from "./PureRagFilterSidebar";
@@ -104,6 +104,7 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
         if (isBadToken(authToken)) {
           authToken = token ?? "";
         }
+        authToken = sanitizeTokenForCurrentOrigin(authToken);
 
         const showUnauthenticated = () => {
           setError("Inicia sesión para buscar en la memoria RAG.");

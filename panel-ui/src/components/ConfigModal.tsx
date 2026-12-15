@@ -28,7 +28,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { ApiClient, getApiUrl } from "../api/client";
+import { ApiClient, getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
 import {
   canvasToForceData,
   codeViewToCanvas,
@@ -179,7 +179,7 @@ export default function ConfigModal({
       const res = await fetch(getApiUrl("/memory/graph/view"), {
         headers: {
           "Content-Type": "application/json",
-          "X-Xavier-Token": token || "",
+          "X-Xavier-Token": sanitizeTokenForCurrentOrigin(token),
           "X-Workspace-Id": activeWorkspace,
         },
       });
@@ -212,7 +212,7 @@ export default function ConfigModal({
           {
             headers: {
               "Content-Type": "application/json",
-              "X-Xavier-Token": token || "",
+              "X-Xavier-Token": sanitizeTokenForCurrentOrigin(token),
               "X-Workspace-Id": activeWorkspace,
             },
           },
@@ -252,7 +252,7 @@ export default function ConfigModal({
         const statsRes = await fetch(getApiUrl("/code/stats"), {
           headers: {
             "Content-Type": "application/json",
-            "X-Xavier-Token": token || "",
+            "X-Xavier-Token": sanitizeTokenForCurrentOrigin(token),
             "X-Workspace-Id": activeWorkspace,
           },
         });
@@ -270,7 +270,7 @@ export default function ConfigModal({
           const graphRes = await fetch(url, {
             headers: {
               "Content-Type": "application/json",
-              "X-Xavier-Token": token || "",
+              "X-Xavier-Token": sanitizeTokenForCurrentOrigin(token),
               "X-Workspace-Id": activeWorkspace,
             },
           });
@@ -302,7 +302,7 @@ export default function ConfigModal({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Xavier-Token": token || "",
+          "X-Xavier-Token": sanitizeTokenForCurrentOrigin(token),
           "X-Workspace-Id": activeWorkspace,
         },
         body: JSON.stringify({ path: "src" }),

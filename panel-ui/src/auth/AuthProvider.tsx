@@ -19,10 +19,14 @@ import { create } from "zustand";
 import { AuthApiError, authClient, type RefreshResponse } from "../api/authClient";
 import {
 	bindApiToken,
+	bindTokenOrigin,
 	clearApiTokenBinding,
 	getApiUrl,
 	getEffectiveApiOrigin,
 	getRemoteUrl,
+	isApiTokenValidForCurrentOrigin,
+	REMOTE_URL_KEY,
+	sanitizeTokenForCurrentOrigin,
 } from "../api/client";
 import type { AuthState, User } from "../types";
 
@@ -55,6 +59,7 @@ const readRt = (): string | null => {
 					sessionStorage.removeItem(RT_KEY);
 					return null;
 				}
+				bindTokenOrigin(parsed.token, parsed.origin);
 				return parsed.token;
 			}
 		} catch {
@@ -65,17 +70,26 @@ const readRt = (): string | null => {
 			sessionStorage.removeItem(RT_KEY);
 			return null;
 		}
+		bindTokenOrigin(raw, getEffectiveApiOrigin());
 		return raw;
 	} catch {
 		return null;
 	}
 };
-const writeRt = (rt: string | null | undefined) => {
+const writeRt = (rt: string | null | undefined, origin?: string) => {
 	try {
 		if (rt) {
+			const boundOrigin = origin ?? getEffectiveApiOrigin();
+			if (boundOrigin !== getEffectiveApiOrigin()) {
+				// Credentials minted for a previous origin must never be stored
+				// as active credentials for the current one.
+				sessionStorage.removeItem(RT_KEY);
+				return;
+			}
+			bindTokenOrigin(rt, boundOrigin);
 			sessionStorage.setItem(
 				RT_KEY,
-				JSON.stringify({ origin: getEffectiveApiOrigin(), token: rt }),
+				JSON.stringify({ origin: boundOrigin, token: rt }),
 			);
 		} else {
 			sessionStorage.removeItem(RT_KEY);
@@ -84,6 +98,44 @@ const writeRt = (rt: string | null | undefined) => {
 		// storage unavailable: session simply won't survive reloads
 	}
 };
+
+const clearedSessionState = {
+	user: null,
+	token: null,
+	accessToken: null,
+	refreshToken: null,
+	isAuthenticated: false,
+	isVerifyingSession: false,
+	requires2FA: false,
+	pendingBackupCodes: null,
+};
+
+/** Drop the current tab session and never keep credentials for another origin. */
+function discardSession(set: (partial: Partial<AuthStore>) => void) {
+	clearApiTokenBinding();
+	writeRt(null);
+	set(clearedSessionState);
+}
+
+/**
+ * A response arrived after the active origin changed: record its tokens as
+ * belonging to the origin they were requested from, discard the response, and
+ * leave any session belonging to the current origin untouched.
+ */
+function discardCredentialsFromOrigin(
+	accessToken: string | null | undefined,
+	refreshToken: string | null | undefined,
+	requestOrigin: string,
+	get: () => AuthStore,
+	set: (partial: Partial<AuthStore>) => void,
+) {
+	if (accessToken) bindApiToken(accessToken, requestOrigin);
+	if (refreshToken) bindTokenOrigin(refreshToken, requestOrigin);
+	const currentToken = get().accessToken ?? get().token;
+	if (!currentToken || !isApiTokenValidForCurrentOrigin(currentToken)) {
+		discardSession(set);
+	}
+}
 
 function getInitialSession(): {
 	token: string | null;
@@ -127,10 +179,21 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 	pendingBackupCodes: null,
 
 	loginWithCode: async (email, code) => {
+		const requestOrigin = getEffectiveApiOrigin();
 		const response = await authClient.exchange(email, code);
-		if (response.access_token) bindApiToken(response.access_token);
+		if (getEffectiveApiOrigin() !== requestOrigin) {
+			discardCredentialsFromOrigin(
+				response.access_token,
+				response.refresh_token,
+				requestOrigin,
+				get,
+				set,
+			);
+			throw new Error("API origin changed during login; credentials discarded");
+		}
+		if (response.access_token) bindApiToken(response.access_token, requestOrigin);
 		else clearApiTokenBinding();
-		writeRt(response.refresh_token);
+		writeRt(response.refresh_token, requestOrigin);
 		set({
 			user: response.user,
 			token: response.access_token ?? null,
@@ -146,14 +209,25 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		if (!sessionToken || sessionToken.trim() === "") {
 			return false;
 		}
+		const requestOrigin = getEffectiveApiOrigin();
+		const safeToken = sanitizeTokenForCurrentOrigin(sessionToken);
+		if (!safeToken) {
+			// Token belongs to another origin: never send it to this server.
+			discardSession(set);
+			return false;
+		}
 		try {
 			// 1. Verify with backend /auth/status using the token as Bearer
 			const res = await fetch(getApiUrl("/auth/status"), {
 				headers: {
-					Authorization: `Bearer ${sessionToken}`,
-					"X-Xavier-Token": sessionToken,
+					Authorization: `Bearer ${safeToken}`,
+					"X-Xavier-Token": safeToken,
 				},
 			});
+			if (getEffectiveApiOrigin() !== requestOrigin) {
+				bindApiToken(safeToken, requestOrigin);
+				return false;
+			}
 			if (res.ok) {
 				const data = (await res.json().catch(() => null)) as {
 					status?: string;
@@ -161,6 +235,10 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					email?: string;
 					role?: string;
 				} | null;
+				if (getEffectiveApiOrigin() !== requestOrigin) {
+					bindApiToken(safeToken, requestOrigin);
+					return false;
+				}
 				if (data && (data.status === "authenticated" || data.user_id || data.email)) {
 					const now = Math.floor(Date.now() / 1000);
 					const verifiedEmail = data.email || email || "operator@xavier.local";
@@ -172,17 +250,17 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 						created_at: now,
 						updated_at: now,
 					};
-					bindApiToken(sessionToken);
-					writeRt(sessionToken);
+					bindApiToken(safeToken, requestOrigin);
+					writeRt(safeToken, requestOrigin);
 					try {
 						localStorage.setItem("xavier_onboarding_completed", "true");
 						localStorage.setItem("xavier_security_onboarding_completed", "true");
 					} catch {}
 					set({
 						user,
-						token: sessionToken,
-						accessToken: sessionToken,
-						refreshToken: sessionToken,
+						token: safeToken,
+						accessToken: safeToken,
+						refreshToken: safeToken,
 						isAuthenticated: true,
 						isVerifyingSession: false,
 						requires2FA: false,
@@ -192,12 +270,26 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			}
 
 			// 2. Fallback: if sessionToken is an exchange code
-			if (email && sessionToken.length <= 32) {
+			if (email && safeToken.length <= 32) {
+				if (getEffectiveApiOrigin() !== requestOrigin) {
+					bindApiToken(safeToken, requestOrigin);
+					return false;
+				}
 				try {
-					const loginRes = await authClient.exchange(email, sessionToken);
-					if (loginRes.access_token) bindApiToken(loginRes.access_token);
+					const loginRes = await authClient.exchange(email, safeToken);
+					if (getEffectiveApiOrigin() !== requestOrigin) {
+						discardCredentialsFromOrigin(
+							loginRes.access_token,
+							loginRes.refresh_token,
+							requestOrigin,
+							get,
+							set,
+						);
+						return false;
+					}
+					if (loginRes.access_token) bindApiToken(loginRes.access_token, requestOrigin);
 					else clearApiTokenBinding();
-					writeRt(loginRes.refresh_token);
+					writeRt(loginRes.refresh_token, requestOrigin);
 					set({
 						user: loginRes.user,
 						token: loginRes.access_token ?? null,
@@ -211,16 +303,11 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				} catch {}
 			}
 		} catch {}
-		clearApiTokenBinding();
-		writeRt(null);
-		set({
-			user: null,
-			token: null,
-			accessToken: null,
-			refreshToken: null,
-			isAuthenticated: false,
-			isVerifyingSession: false,
-		});
+		if (getEffectiveApiOrigin() !== requestOrigin) {
+			bindApiToken(safeToken, requestOrigin);
+			return false;
+		}
+		discardSession(set);
 		return false;
 	},
 
@@ -230,11 +317,22 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 	},
 
 	login: async (email, password, totpCode, turnstileToken) => {
+		const requestOrigin = getEffectiveApiOrigin();
 		try {
 			const response = await authClient.login(email, password, totpCode, turnstileToken);
-			if (response.access_token) bindApiToken(response.access_token);
+			if (getEffectiveApiOrigin() !== requestOrigin) {
+				discardCredentialsFromOrigin(
+					response.access_token,
+					response.refresh_token,
+					requestOrigin,
+					get,
+					set,
+				);
+				throw new Error("API origin changed during login; credentials discarded");
+			}
+			if (response.access_token) bindApiToken(response.access_token, requestOrigin);
 			else clearApiTokenBinding();
-			writeRt(response.refresh_token);
+			writeRt(response.refresh_token, requestOrigin);
 			set({
 				user: response.user,
 				token: response.access_token ?? null,
@@ -245,6 +343,10 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				requires2FA: false,
 			});
 		} catch (error) {
+			if (getEffectiveApiOrigin() !== requestOrigin) {
+				discardCredentialsFromOrigin(null, null, requestOrigin, get, set);
+				throw error;
+			}
 			// `mfa_required` (no/empty code sent yet) and `mfa_invalid` (wrong code) both mean
 			// "keep the TOTP field open" — see login_handler in src/auth2/mod.rs.
 			if (
@@ -259,23 +361,19 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 
 	logout: async () => {
 		// logout_handler needs the refresh token in the body to revoke it server-side.
-		const rt = get().refreshToken ?? readRt();
+		const rawRt = get().refreshToken ?? readRt();
+		// Send-time origin check: never send a refresh token to a new server.
+		const rt = rawRt ? sanitizeTokenForCurrentOrigin(rawRt) : rawRt;
+		const originMismatch = Boolean(rawRt) && !rt;
 		clearApiTokenBinding();
 		writeRt(null);
 		try {
 			localStorage.removeItem("xavier_desktop_token");
 		} catch {}
-		await authClient.logout(rt);
-		set({
-			user: null,
-			token: null,
-			accessToken: null,
-			refreshToken: null,
-			isAuthenticated: false,
-			isVerifyingSession: false,
-			requires2FA: false,
-			pendingBackupCodes: null,
-		});
+		if (!originMismatch) {
+			await authClient.logout(rt ?? null);
+		}
+		set(clearedSessionState);
 	},
 
 	register: async (email, name, password) => {
@@ -286,8 +384,15 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 	},
 
 	refreshSession: async () => {
+		const requestOrigin = getEffectiveApiOrigin();
+		const rawRt = get().refreshToken ?? readRt();
+		const rt = rawRt ? sanitizeTokenForCurrentOrigin(rawRt) : rawRt;
+		if (rawRt && !rt) {
+			// The stored refresh token belongs to another origin: send nothing.
+			discardSession(set);
+			return;
+		}
 		try {
-			const rt = get().refreshToken ?? readRt();
 			// Cloudflare mesh web session token - verify against backend status before accepting
 			if (rt && rt.startsWith("swal_sess_")) {
 				await get().verifySessionToken(rt);
@@ -299,11 +404,15 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			};
 			const nextToken = response.access_token ?? response.token ?? null;
 			const nextRt = response.refresh_token ?? response.token ?? null;
+			if (getEffectiveApiOrigin() !== requestOrigin) {
+				discardCredentialsFromOrigin(nextToken, nextRt, requestOrigin, get, set);
+				return;
+			}
 			if (!nextToken) {
 				throw new Error("missing access token from /auth/refresh");
 			}
-			bindApiToken(nextToken);
-			if (nextRt) writeRt(nextRt);
+			bindApiToken(nextToken, requestOrigin);
+			if (nextRt) writeRt(nextRt, requestOrigin);
 			set({
 				token: nextToken,
 				accessToken: nextToken,
@@ -312,6 +421,10 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				isVerifyingSession: false,
 			});
 		} catch (_error) {
+			if (getEffectiveApiOrigin() !== requestOrigin) {
+				discardCredentialsFromOrigin(null, null, requestOrigin, get, set);
+				return;
+			}
 			// If refresh fails, allow a stored desktop token to authenticate ONLY after
 			// backend /auth/status verification (never synthesize admin role client-side).
 			if (typeof window !== "undefined") {
@@ -328,18 +441,10 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					try {
 						localStorage.removeItem("xavier_desktop_token");
 					} catch {}
+					if (getEffectiveApiOrigin() !== requestOrigin) return;
 				}
 			}
-			clearApiTokenBinding();
-			writeRt(null);
-			set({
-				user: null,
-				token: null,
-				accessToken: null,
-				refreshToken: null,
-				isAuthenticated: false,
-				isVerifyingSession: false,
-			});
+			discardSession(set);
 		}
 	},
 
@@ -359,25 +464,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 	const verifySessionToken = useAuthStore((state) => state.verifySessionToken);
 
 	useEffect(() => {
-		// The effective API origin changed (operator switched servers): never
-		// reuse the previous server's session — drop it and require re-login.
-		const onOriginChanged = () => {
+		// The effective API origin changed (operator switched servers in this tab
+		// or another tab wrote `xavier_remote_url`): never reuse the previous
+		// server's session — drop it and require re-login.
+		const dropCurrentSession = () => {
 			clearApiTokenBinding();
 			writeRt(null);
-			useAuthStore.setState({
-				user: null,
-				token: null,
-				accessToken: null,
-				refreshToken: null,
-				isAuthenticated: false,
-				isVerifyingSession: false,
-				requires2FA: false,
-				pendingBackupCodes: null,
-			});
+			useAuthStore.setState(clearedSessionState);
+		};
+		const onOriginChanged = () => {
+			dropCurrentSession();
+		};
+		const onStorage = (event: StorageEvent) => {
+			// key === null covers storage.clear().
+			if (event.key !== null && event.key !== REMOTE_URL_KEY) return;
+			dropCurrentSession();
 		};
 		window.addEventListener("xavier-api-origin-changed", onOriginChanged);
-		return () =>
+		window.addEventListener("storage", onStorage);
+		return () => {
 			window.removeEventListener("xavier-api-origin-changed", onOriginChanged);
+			window.removeEventListener("storage", onStorage);
+		};
 	}, []);
 
 	useEffect(() => {

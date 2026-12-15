@@ -16,7 +16,7 @@
  * preventing 401 unauthorized errors when accessing protected endpoints like `/v1/memories` or `/notifications`.
  */
 
-import { isApiTokenValidForCurrentOrigin } from "../api/client";
+import { sanitizeTokenForCurrentOrigin } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 
 /**
@@ -26,8 +26,7 @@ import { useAuthStore } from "../auth/AuthProvider";
  */
 export function useApiToken(): string {
   const token = useAuthStore((state) => state.token);
-  if (!token || !isApiTokenValidForCurrentOrigin(token)) return "";
-  return token;
+  return sanitizeTokenForCurrentOrigin(token);
 }
 
 /**
@@ -39,8 +38,7 @@ export function useApiToken(): string {
  */
 export function getApiTokenSync(): string {
   const stateToken = useAuthStore.getState().token;
-  if (!stateToken || !isApiTokenValidForCurrentOrigin(stateToken)) return "";
-  return stateToken;
+  return sanitizeTokenForCurrentOrigin(stateToken);
 }
 
 export default useApiToken;
