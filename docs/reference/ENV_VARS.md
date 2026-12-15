@@ -223,6 +223,12 @@
 | `XAVIER_CONTRACT_LITERAL` | `string` | (unset) | Test-only value used to verify env-contract values are loaded literally; not read in production | ❌ |
 | `XAVIER_TEST_MODE` | `bool` | (unset) | Alias of XAVIER_TEST: when set, `xavier doctor` treats a data dir under the system temp dir as an expected test setup instead of reporting test pollution | ❌ |
 
+## Training
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `VITE_GOOGLE_OAUTH_CLIENT_ID` | `string` |  | Public OAuth client ID for Training Studio. Leave unset to disable Google sign-in. Never put a client secret in a Vite variable. | ❌ |
+
 ## Training Jobs API
 
 | Variable | Type | Default | Description | Secret |
