@@ -90,6 +90,8 @@ members = [
     "crates/xavier-wasm",
     "crates/xavier-ports",
     "crates/xavier-vpack",
+    "crates/xavier-retrieval",
+    "crates/xavier-auth-guard",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
@@ -248,6 +250,8 @@ harness = false
 xavier-crypto = { path = "crates/xavier-crypto" }
 xavier-core-logic = { path = "crates/xavier-core-logic" }
 xavier-ports = { path = "crates/xavier-ports" }
+xavier-retrieval = { path = "crates/xavier-retrieval" }
+xavier-auth-guard = { path = "crates/xavier-auth-guard" }
 xavier-market = { path = "crates/xavier-market", optional = true }
 xavier-embed-ort = { path = "crates/xavier-embed-ort", optional = true }
 xavier-pageindex = { path = "crates/xavier-pageindex", default-features = false, features = ["sqlite", "markdown"], optional = true }

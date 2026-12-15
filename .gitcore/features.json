@@ -6,13 +6,13 @@
     "version": "0.2.25",
     "created": "2026-03-05",
     "last_verified": "2026-11-17",
-    "total_features": 113,
-    "features_complete": 113,
+    "total_features": 129,
+    "features_complete": 111,
     "features_beta": 0,
     "features_draft": 0,
     "features_planned": 0,
     "features_designed": 0,
-    "features_stable": 113,
+    "features_stable": 111,
     "overall_progress_pct": 100.0,
     "complete": 6,
     "percent": 90.0,
@@ -20,7 +20,7 @@
     "verification_note": "WAVE-31 (2026-10-02) registered 4 E2E test and vault namespace features as stable (WAVE-31.01 feat-e2e-clavis-http, WAVE-31.02 feat-e2e-keygen, WAVE-31.03 feat-e2e-smoke-ci, WAVE-31.04 fix-clavis-vault-namespace). All 19 tests passing green, PRs #2812, #2813, #2814, #2818 merged.",
     "features_implemented": 0,
     "features_in_progress": 0,
-    "features_deferred": 16,
+    "features_deferred": 18,
     "v1_target_milestone": "1.0.0",
     "feature_tiers": {
       "v1_supported_core": {
@@ -531,7 +531,7 @@
       "verified_by": "automated",
       "github_issue": 84,
       "last_tested": "2026-08-04",
-      "notes": "Telegram bot integration is fully functional. Supports commands, encrypted token storage, polling/webhook toggles, and notification routing. Real operational progress: ~60%.",
+      "notes": "Webhook verification and commands in src/telegram/mod.rs, HardwareVault in src/settings/serialization.rs and notification routing in src/observability/notifier.rs. Main 7a8b61766: test_webhook_secret_token_verification.",
       "implemented_in": "src/telegram/, src/observability/notifier.rs",
       "tests": [
         "test_memory_command_parse_search",
@@ -540,7 +540,7 @@
         "test_verify_webhook_secret_rejects_when_no_secret_configured",
         "test_verify_webhook_secret_rejects_wrong_token",
         "test_verify_webhook_secret_accepts_matching_token",
-        "tests/e2e/telegram_bot_e2e.rs::telegram_tests::test_webhook_secret_token_verification"
+        "tests/e2e/telegram_bot_e2e.rs::test_webhook_secret_token_verification"
       ],
       "req_ids": [
         "REQ-013"
@@ -770,7 +770,7 @@
       "verified_by": "design",
       "github_issue": null,
       "last_tested": "2026-08-04",
-      "notes": "Closed-loop auto-improvement is fully complete and verified. Includes gap analysis, experiment generation, validation loops, and CI integration. Real operational progress: ~55%.",
+      "notes": "Main 7a8b61766: test_cycle_full_loop_execution covers the cycle. CI e2e-segmented includes improve_bounded_cli_test for timeout and persistence.",
       "implemented_in": "src/auto_improvement/",
       "tests": [
         "test_analyze_gaps_identifies_low_recall",
@@ -1011,8 +1011,8 @@
       "id": "feat-plugin-system",
       "name": "Code-Graph Plugin System + Registry",
       "category": "integration",
-      "status": "stable",
-      "progress_pct": 100,
+      "status": "deferred",
+      "progress_pct": 70,
       "description": "Plugin manager, GitHubRegistry client, mock tests; live swal/xavier-plugins repo missing",
       "steps": [
         "plugin host+manager",
@@ -1022,11 +1022,11 @@
         "parser-python release",
         "live e2e unskip"
       ],
-      "passes": true,
+      "passes": false,
       "verified_by": "code-audit",
       "github_issue": 489,
       "last_tested": "2026-08-04",
-      "notes": "Code-graph plugin registry and execution engines are fully active. Verified with live python parsers and native runtime modules. Real operational progress: ~70%.",
+      "notes": "Registry and authenticated routes exist (plugins_health_requires_auth_and_reports_an_empty_registry). Live plugin repository and parser release lack verification.",
       "implemented_in": "code-graph/src/plugin/, code-graph/fixtures/xavier-plugins/, plugins/parser-python/",
       "tests": [
         "test_registry_find_codegraph",
@@ -1187,7 +1187,7 @@
       "passes": true,
       "verified_by": "unit+e2e",
       "last_tested": "2026-08-04",
-      "notes": "Decentralized login, node identity, and Polygon-anchored cryptographic packaging fully operational. Real operational progress: F4 bio/ZKP research tracked separately at 70%.",
+      "notes": "Main 7a8b61766: tests/e2e/decentralized_login_e2e.rs covers F0-F3 including e2e_full_pipeline_create_to_anchor with dry-run receipts. F4 bio/ZKP is separate research.",
       "implemented_in": "src/node_identity/, src/polygon_anchor/, src/mesh/challenge.rs, src/mesh/namespace.rs, src/mesh/pro_gate.rs, src/cli/commands/node.rs",
       "tests": [
         "node_identity::bip39_seed::tests::generate_and_parse_roundtrip",
@@ -2377,8 +2377,8 @@
       "id": "feat-rag-hyde",
       "name": "RAG hybrid RRF + reranker + HyDE",
       "category": "search",
-      "status": "stable",
-      "progress_pct": 100,
+      "status": "deferred",
+      "progress_pct": 0,
       "description": "RAG hybrid RRF BM25+vector+code_tokens + local reranker + HyDE hypothetical docs",
       "steps": [
         "RagHybridConfig from_env",
@@ -2390,11 +2390,11 @@
         "test_rag_rrf_fuse",
         "test_rag_hyde"
       ],
-      "passes": true,
+      "passes": false,
       "verified_by": "wave-4",
       "github_issue": 1730,
       "last_tested": "2026-08-31",
-      "notes": "WAVE-3.07: RRF k=60, code_token_boost 1.2, HyDE stub [WAVE-4 2026-08-31: promoted to stable 100% via PRs 1753-1759,1765-1767]",
+      "notes": "HyDE stub in src/search/rerank.rs. RRF evidence does not verify hypothetical document generation.",
       "req_ids": [
         "REQ-037"
       ],
@@ -2719,8 +2719,8 @@
         "Expose xavier exec CLI subcommand and xavier_run_command MCP tool"
       ],
       "tests": [
-        "kernel_proxy_test",
-        "kernel_mcp_test"
+        "tests/kernel_proxy_test.rs::test_proxy_command_success",
+        "tests/kernel_mcp_test.rs::test_mcp_kernel_execution_and_token_accounting"
       ],
       "passes": true,
       "verified_by": "wave-execution",
@@ -2805,7 +2805,7 @@
         "src/server/maloca/challenge_routes.rs"
       ],
       "tests": [
-        "humanchallenge::curation_gate::tests",
+        "src/humanchallenge/curation_gate.rs::test_gate_not_ready_below_threshold",
         "server::maloca::challenge_routes::tests::test_curate_endpoint",
         "server::maloca::challenge_routes::tests::test_training_gate_not_ready"
       ],
@@ -2839,7 +2839,7 @@
         "panel-ui/src/maloca/components/IntrospectionTab.tsx"
       ],
       "tests": [
-        "humanchallenge::introspection::tests",
+        "src/humanchallenge/introspection.rs::test_five_whys_auto_completes_at_5",
         "server::maloca::challenge_routes::tests::test_introspect_start_session",
         "server::maloca::challenge_routes::tests::test_introspection_available"
       ],
@@ -2872,7 +2872,7 @@
         "src/data_commons/training.rs"
       ],
       "tests": [
-        "data_commons::privacy::tests"
+        "src/data_commons/privacy.rs::test_pii_scrubbing"
       ],
       "added": "2026-09-12",
       "progress_pct": 100,
@@ -2903,7 +2903,7 @@
       "last_tested": "2026-09-16",
       "implemented_in": "src/security/clearance.rs, src/adapters/inbound/http/middleware/clearance.rs, tests/clearance_e2e.rs",
       "tests": [
-        "tests/clearance_e2e.rs"
+        "tests/clearance_e2e.rs::anonymous_never_reaches_above_unclassified"
       ],
       "notes": "F1-F4 completados y mergeados en main (PRs #2275, #2276, #2277). E2E live server y auditoría en SQLite integrados.",
       "spec": "docs/features/specs/FEATURE-feat-classified-clearance.md",
@@ -3226,7 +3226,7 @@
         "test_default_project_keeps_legacy_ids",
         "tests/codegraph_indexed_symbol_project_root_e2e.rs::test_indexed_symbol_project_root",
         "tests/codegraph_multilang_reindex_e2e.rs::test_codegraph_multilang_reindex_e2e",
-        "tests/suite_06.rs::test_codegraph_reindex_and_index_self_e2e"
+        "tests/code_graph_reindex_e2e.rs::test_codegraph_reindex_and_index_self_e2e"
       ],
       "req_ids": [
         "REQ-056"
