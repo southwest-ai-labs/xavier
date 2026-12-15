@@ -1,0 +1,195 @@
+{
+  "version": "2.0.0",
+  "description": "Xavier Golden RAG & CodeGraph Precision Benchmark Fixture (ES/EN, multi-domain)",
+  "thresholds": {
+    "min_recall_at_5": 0.9,
+    "min_mrr": 0.78,
+    "min_ndcg_at_10": 0.82,
+    "max_p95_latency_ms": 250.0,
+    "min_token_savings_pct": 70.0
+  },
+  "corpus": [
+    {
+      "id": "doc-adr-009",
+      "path": "docs/SWAL/ADR-009-red-soberana-rust-dual-token-karma-swal.md",
+      "kind": "decision",
+      "content": "ADR-009 adopta una App-Chain soberana en Rust (swal-chain) con suministro fijo SUPPLY_CAP de $SWAL en aritmetica entera u128, Karma Soulbound 0..=10000 bps con zero-fee desde 1000 bps, AMM nativo x*y=k y DataMarketplace 90/8/2."
+    },
+    {
+      "id": "doc-adr-033",
+      "path": "apps/xavier/docs/adr/ADR-033-hexagonal-crates-and-fallback.md",
+      "kind": "decision",
+      "content": "ADR-033 establece arquitectura hexagonal por crates (xavier-domain, xavier-ports, xavier-adapter-*) y un generico FallbackChain<P> con circuit breaker y reporte explicito de modo degradado en /health."
+    },
+    {
+      "id": "doc-market-p0",
+      "path": "docs/audits/STABILITY_VALIDATION_2026-12-06.md",
+      "kind": "audit",
+      "content": "Bloqueo P0 en xavier-market v2: GET /v1/marketplace/access/{dataset_id}/{buyer} enviaba buyer_x25519_pubkey_hex pero swal-chain espera AccountId Ed25519 de 32 bytes."
+    },
+    {
+      "id": "doc-edge-mesh-tor",
+      "path": "cores/edge-mesh/src/transport/tor.ts",
+      "kind": "code",
+      "content": "TorOnionTransport habilita servicios ocultos Tor Onion v3 opt-in (HiddenServiceVersion 3) con llave persistente en ~/.local/share/edge-mesh/tor y degradacion segura si el binario tor no esta instalado."
+    },
+    {
+      "id": "doc-xavier-cloud",
+      "path": "cores/xavier-cloud/XAVIER_CLOUD_WORKER.md",
+      "kind": "architecture",
+      "content": "xavier-cloud es un Cloudflare Worker zero-knowledge sobre R2 y KV con reparto Shamir 2-de-3 (x1 dispositivo, x2 recuperacion offline, x3 KV) y shim PostgREST (/rest/v1/mesh_chunks) compatible con PGHEART_URL."
+    },
+    {
+      "id": "doc-codegraph-pr4302",
+      "path": "docs/work-history/2026-12-12/01-HANDOFF-XAVIER-STABILIZATION-12PRS.md",
+      "kind": "handoff",
+      "content": "PR #4302 unifica code_graph_db_path() hacia <repo>/.xavier/code_graph.db (1912 archivos, 106360 simbolos). PR #4303 omite embeddings por defecto reduciendo payloads en -90.85%."
+    },
+    {
+      "id": "doc-colab-p3",
+      "path": "apps/xavier/scripts/training/colab_cli_runner.py",
+      "kind": "code",
+      "content": "colab_cli_runner verifica anonymization_audit.json bajo nivel de privacidad P3 y genera notebooks de fine-tuning LoRA sobre Qwen2.5-Coder con exportacion a GGUF Q4_K_M."
+    },
+    {
+      "id": "doc-fize-gaps",
+      "path": "apps/hosteler-ia/docs/NUBE-SWAL-Y-FACTURACION.md",
+      "kind": "audit",
+      "content": "Brechas P0 de Fi'ze antes de cobrar suscripcion nube: G1 respaldo diario automatico inexistente, G7 sin recuperacion de contrasena, y corregir serverReadable que subia las 3 shares Shamir a D1."
+    },
+    {
+      "id": "doc-pq-crypto",
+      "path": "apps/swal-vault/ARCHITECTURE.md",
+      "kind": "security",
+      "content": "SWAL Vault usa StrongBox/TPM con criptografia hibrida Ed25519 + NIST FIPS 204 ML-DSA-65 (crate ml-dsa 0.1.1) y emite SessionDelegation acotada anti-TOCTOU."
+    },
+    {
+      "id": "doc-ksm-scanner",
+      "path": "apps/ksm/docs/KSM_ATLAS.md",
+      "kind": "security",
+      "content": "Kernel Security Memory (KSM) construye un corpus CVE del top-30 OSS con fingerprints AST desde code-graph de Xavier y guardrails inyectables para auditoria defensiva."
+    }
+  ],
+  "queries": [
+    {
+      "id": "q1",
+      "query": "por que falla xavier-market v2 contra swal-chain buyer x25519 ed25519",
+      "relevant_ids": [
+        "doc-market-p0"
+      ],
+      "expected_keywords": [
+        "ed25519",
+        "x25519",
+        "marketplace"
+      ]
+    },
+    {
+      "id": "q2",
+      "query": "arquitectura hexagonal FallbackChain circuit breaker degradado /health",
+      "relevant_ids": [
+        "doc-adr-033"
+      ],
+      "expected_keywords": [
+        "FallbackChain",
+        "hexagonal",
+        "degradado"
+      ]
+    },
+    {
+      "id": "q3",
+      "query": "como funciona Tor Onion v3 en edge-mesh con llave persistente",
+      "relevant_ids": [
+        "doc-edge-mesh-tor"
+      ],
+      "expected_keywords": [
+        "TorOnionTransport",
+        "HiddenServiceVersion",
+        "tor"
+      ]
+    },
+    {
+      "id": "q4",
+      "query": "reparto Shamir 2-de-3 en xavier-cloud Cloudflare R2 PGHEART_URL",
+      "relevant_ids": [
+        "doc-xavier-cloud"
+      ],
+      "expected_keywords": [
+        "Shamir",
+        "R2",
+        "PGHEART_URL"
+      ]
+    },
+    {
+      "id": "q5",
+      "query": "cual es el suministro fijo de $SWAL Karma bps y split 90 8 2",
+      "relevant_ids": [
+        "doc-adr-009"
+      ],
+      "expected_keywords": [
+        "SUPPLY_CAP",
+        "Karma",
+        "90/8/2"
+      ]
+    },
+    {
+      "id": "q6",
+      "query": "unificacion de code_graph_db_path y reduccion de payload sin embeddings",
+      "relevant_ids": [
+        "doc-codegraph-pr4302"
+      ],
+      "expected_keywords": [
+        "4302",
+        "4303",
+        "code_graph_db_path"
+      ]
+    },
+    {
+      "id": "q7",
+      "query": "entrenamiento LoRA en Google Colab con privacidad P3 y export GGUF",
+      "relevant_ids": [
+        "doc-colab-p3"
+      ],
+      "expected_keywords": [
+        "P3",
+        "LoRA",
+        "GGUF"
+      ]
+    },
+    {
+      "id": "q8",
+      "query": "brechas P0 de Fize respaldo diario G1 y serverReadable Shamir D1",
+      "relevant_ids": [
+        "doc-fize-gaps"
+      ],
+      "expected_keywords": [
+        "G1",
+        "G7",
+        "serverReadable"
+      ]
+    },
+    {
+      "id": "q9",
+      "query": "criptografia post-cuantica ML-DSA-65 StrongBox SessionDelegation SWAL Vault",
+      "relevant_ids": [
+        "doc-pq-crypto"
+      ],
+      "expected_keywords": [
+        "ML-DSA-65",
+        "StrongBox",
+        "SessionDelegation"
+      ]
+    },
+    {
+      "id": "q10",
+      "query": "corpus CVE top-30 OSS fingerprints AST code-graph auditoria defensiva KSM",
+      "relevant_ids": [
+        "doc-ksm-scanner"
+      ],
+      "expected_keywords": [
+        "KSM",
+        "CVE",
+        "AST"
+      ]
+    }
+  ]
+}

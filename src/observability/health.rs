@@ -179,6 +179,12 @@ pub struct HealthStatus {
     pub vector_db: VectorDbHealth,
     pub mesh: MeshHealth,
     pub tgd_consolidation: Option<crate::tgd::consolidation::ProgressReport>,
+    /// Per-port `FallbackChain<A>` snapshots (ADR-033): primary vs. degraded vs.
+    /// fail-closed mode for each hexagonal port. Omitted from the payload while no
+    /// chain is registered, so pre-Fase-1 clients see the exact same JSON, and
+    /// absent on older payloads (`default`), so newer clients still parse them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<xavier_ports::CapabilityHealth>,
 }
 
 impl HealthStatus {
@@ -305,6 +311,7 @@ impl Default for HealthStatus {
                 maturity: MeshMaturityReport::unmeasured(),
             },
             tgd_consolidation: None,
+            capabilities: Vec::new(),
         }
     }
 }
@@ -452,6 +459,7 @@ impl HealthMonitor {
             vector_db,
             mesh,
             tgd_consolidation,
+            capabilities: Vec::new(),
         };
         new_status.degraded_reasons = new_status.compute_degraded_reasons();
 
@@ -1365,5 +1373,38 @@ mod tests {
         config.model = String::new();
         let llm = llm_health_unconfigured(&config).expect("disabled is unconfigured");
         assert_eq!(llm.status, HealthLevel::Healthy);
+    }
+
+    #[test]
+    fn capabilities_are_omitted_when_empty_and_tolerated_when_absent() {
+        // Backward compatibility (ADR-019): no registered chain -> no new key.
+        let status = HealthStatus::default();
+        let json = serde_json::to_value(&status).expect("serialize");
+        assert!(
+            json.get("capabilities").is_none(),
+            "empty capabilities must not change the /health payload, got: {json}"
+        );
+
+        // A payload from an older node (no `capabilities`) still parses.
+        let old: HealthStatus = serde_json::from_value(json).expect("old payload parses");
+        assert!(old.capabilities.is_empty());
+    }
+
+    #[test]
+    fn capabilities_report_degraded_fallback_chain() {
+        let mut status = HealthStatus::default();
+        status.capabilities.push(xavier_ports::CapabilityHealth {
+            port_name: "remote_pack_store".to_string(),
+            state: xavier_ports::SubsystemHealthState::Degraded,
+            active_adapter: Some("cpanel-byo".to_string()),
+            degraded_reason: Some("primary unavailable; failing over to 'cpanel-byo'".to_string()),
+            adapters: Vec::new(),
+        });
+        let json = serde_json::to_value(&status).expect("serialize");
+        assert_eq!(json["capabilities"][0]["state"], "degraded");
+        assert_eq!(json["capabilities"][0]["active_adapter"], "cpanel-byo");
+
+        let back: HealthStatus = serde_json::from_value(json).expect("roundtrip");
+        assert_eq!(back.capabilities, status.capabilities);
     }
 }
