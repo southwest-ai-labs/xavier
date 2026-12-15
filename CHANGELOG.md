@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.2.32] — 2026-12-15
+
+The `v0.2.31` tag exists but its release run failed and published nothing; 0.2.32 is the first published release with everything listed under [0.2.31] below.
+
+### Fixed
+- **Release: Windows installer check** (#4326). `installer/build-installer.ps1` leaves the session in `installer/`, so the release step looked for `dist\XavierInstaller.msi` in the wrong directory and failed the 0.2.31 run although WiX had built it. Paths now resolve from `$GITHUB_WORKSPACE`, and archive names stay flat when `release.yml` runs on a branch.
+- **E2E mesh private sync** (#4323). The test queried node B before its Iroh receiver was listening; it now waits (bounded to 30 s) for both receivers. Test-only.
+- **Ledger verification** (#4324). Three `src/` test ids are declared by module path so `verify-pipeline.sh` executes them (the `file.rs::fn` form matched 0 tests).
+- **Docs** (#4331). The Windows service guide points at `E:\proyectosSWAL\apps\xavier`.
+
 ## [0.2.31] — 2026-12-15
 
 ### Added
