@@ -471,6 +471,7 @@ fn malformed_credential_response(message: &str) -> Response {
 /// `Authorization: Bearer <token>`. Fail-closed: a header that is present but
 /// not valid UTF-8, or an `Authorization` value without the `Bearer ` scheme,
 /// is an explicit 400 — never silently treated as an absent header.
+#[allow(clippy::result_large_err)]
 fn extract_provided_token(headers: &HeaderMap) -> Result<&str, Response> {
     let x_token = match headers.get("X-Xavier-Token") {
         Some(value) => Some(value.to_str().map_err(|_| {
