@@ -21,8 +21,8 @@ use std::sync::{Arc, LazyLock};
 
 use xavier_ports::{CapabilityHealth, CircuitBreakerConfig, PortError};
 use xavier_retrieval::{
-    HybridRetrievalPipeline, LexicalWindowReranker, QueryIntent, RetrievalCandidate,
-    RetrievalConfig, RetrievalResponse, RerankerPort,
+    HybridRetrievalPipeline, LexicalWindowReranker, QueryIntent, RerankerPort, RetrievalCandidate,
+    RetrievalConfig, RetrievalResponse,
 };
 
 use crate::memory::qmd_memory::{MemoryDocument, QmdMemory, SearchMode};
@@ -44,8 +44,7 @@ static GLOBAL_PIPELINE: LazyLock<Arc<HybridRetrievalPipeline>> = LazyLock::new(|
         ast_max_neighbors: 12,
         ast_boost_factor: 0.18,
     };
-    let rerankers: Vec<Arc<dyn RerankerPort>> =
-        vec![Arc::new(LexicalWindowReranker::default())];
+    let rerankers: Vec<Arc<dyn RerankerPort>> = vec![Arc::new(LexicalWindowReranker::default())];
     Arc::new(HybridRetrievalPipeline::new(
         config,
         CircuitBreakerConfig::default(),
@@ -138,11 +137,7 @@ pub fn rerank_with_pipeline(
         ranked_ids.push(key);
     }
 
-    let dense_ids: &[String] = if hybrid_signal {
-        &ranked_ids
-    } else {
-        &[]
-    };
+    let dense_ids: &[String] = if hybrid_signal { &ranked_ids } else { &[] };
     let response = pipeline.execute(query, &candidates, &ranked_ids, dense_ids, &[], None)?;
 
     let ordered_docs = response
@@ -166,7 +161,9 @@ pub async fn search_pipelined(
     // a store failure is a backend error and must propagate, never look like
     // an empty result set.
     memory.ensure_loaded().await?;
-    let (docs, mode) = memory.search_filtered_with_mode(query, limit, filters).await?;
+    let (docs, mode) = memory
+        .search_filtered_with_mode(query, limit, filters)
+        .await?;
     let hybrid_signal = mode == SearchMode::Hybrid;
     let embedder_was_configured = embedder_configured();
     finish_pipelined_search(
@@ -196,9 +193,8 @@ fn finish_pipelined_search(
     if mode == SearchMode::Lexical && embedder_was_configured {
         degraded = true;
         if degraded_reason.is_none() {
-            degraded_reason = Some(
-                "embedding/vector backend unavailable; degraded to lexical/BM25".to_string(),
-            );
+            degraded_reason =
+                Some("embedding/vector backend unavailable; degraded to lexical/BM25".to_string());
         }
     }
     if response.degraded {

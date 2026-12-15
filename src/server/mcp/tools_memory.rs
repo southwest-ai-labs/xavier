@@ -965,11 +965,13 @@ async fn handle_mem_search_inner(
         tokio::task::spawn_blocking(move || {
             runtime.block_on(async move {
                 let filter_ref = filters.as_ref();
-                let search =
-                    crate::memory::hybrid_retrieval::search_pipelined(
-                        &memory, &query, fetch_limit, filter_ref,
-                    )
-                    .await?;
+                let search = crate::memory::hybrid_retrieval::search_pipelined(
+                    &memory,
+                    &query,
+                    fetch_limit,
+                    filter_ref,
+                )
+                .await?;
                 let crate::memory::hybrid_retrieval::PipelinedSearch {
                     docs,
                     mode,
@@ -3226,7 +3228,10 @@ mod tests {
         assert_eq!(payload["reranker_adapter"], "lexical-window-deterministic");
         assert_eq!(payload["mode"], "lexical");
         assert_eq!(payload["degraded"], false);
-        assert!(payload["count"].as_u64().unwrap_or(0) > 0, "payload: {payload}");
+        assert!(
+            payload["count"].as_u64().unwrap_or(0) > 0,
+            "payload: {payload}"
+        );
 
         let out = with_mcp_caller(
             caller,

@@ -336,13 +336,13 @@ fn redact_health_text(input: &str) -> String {
     });
     let step1 = BEARER_RE.replace_all(input, "${1}[redacted]");
     let step2 = USERINFO_RE.replace_all(&step1, "${1}[redacted]@");
-    ASSIGN_RE
-        .replace_all(&step2, "${1}[redacted]")
-        .into_owned()
+    ASSIGN_RE.replace_all(&step2, "${1}[redacted]").into_owned()
 }
 
 /// Sanitizes a `CapabilityHealth` snapshot so `/health` never leaks secrets.
-pub fn sanitize_capability_health(cap: xavier_ports::CapabilityHealth) -> xavier_ports::CapabilityHealth {
+pub fn sanitize_capability_health(
+    cap: xavier_ports::CapabilityHealth,
+) -> xavier_ports::CapabilityHealth {
     xavier_ports::CapabilityHealth {
         port_name: redact_health_text(&cap.port_name),
         state: cap.state,
@@ -1539,10 +1539,7 @@ mod tests {
             retrieval.active_adapter.as_deref(),
             Some("lexical-window-deterministic")
         );
-        assert_eq!(
-            retrieval.state,
-            xavier_ports::SubsystemHealthState::Healthy
-        );
+        assert_eq!(retrieval.state, xavier_ports::SubsystemHealthState::Healthy);
     }
 
     #[test]

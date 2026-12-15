@@ -175,8 +175,7 @@ impl SwalChainGate {
             };
         }
 
-        let mut endpoints: Vec<(String, String)> =
-            vec![("swal-node-primary".to_string(), raw)];
+        let mut endpoints: Vec<(String, String)> = vec![("swal-node-primary".to_string(), raw)];
         if let Some(standby) = standby_rpcs {
             for entry in standby.split(',') {
                 let entry = entry.trim();

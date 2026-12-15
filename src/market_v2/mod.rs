@@ -491,15 +491,13 @@ fn grant_request_for(
     buyer_account_hex: &str,
     buyer_wrap_key_hex: &str,
 ) -> Result<MarketGrantRequest, Response> {
-    let buyer_ed25519 =
-        Ed25519AccountId::parse_hex(buyer_account_hex.trim().to_ascii_lowercase()).map_err(
-            |err| {
-                error_status(
-                    StatusCode::BAD_REQUEST,
-                    format!("buyer chain id is not a valid Ed25519 account id: {err}"),
-                )
-            },
-        )?;
+    let buyer_ed25519 = Ed25519AccountId::parse_hex(buyer_account_hex.trim().to_ascii_lowercase())
+        .map_err(|err| {
+            error_status(
+                StatusCode::BAD_REQUEST,
+                format!("buyer chain id is not a valid Ed25519 account id: {err}"),
+            )
+        })?;
     let (dataset_id, content_hash) = listing_chain_binding(listing)?;
     Ok(MarketGrantRequest {
         on_chain_dataset_id: dataset_id.to_string(),
@@ -584,11 +582,8 @@ async fn create_grant_handler(
             "buyer_x25519_pubkey_hex is not the Montgomery form of buyer_chain_id_hex",
         );
     }
-    let request = match grant_request_for(
-        &listing,
-        &chain_buyer,
-        &payload.buyer_x25519_pubkey_hex,
-    ) {
+    let request = match grant_request_for(&listing, &chain_buyer, &payload.buyer_x25519_pubkey_hex)
+    {
         Ok(request) => request,
         Err(response) => return response,
     };
@@ -1661,8 +1656,7 @@ mod tests {
     impl GrantChainStub {
         fn spawn() -> Self {
             use std::io::{Read, Write};
-            let listener =
-                std::net::TcpListener::bind("127.0.0.1:0").expect("bind chain stub");
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind chain stub");
             let addr = listener.local_addr().expect("addr");
             listener.set_nonblocking(true).expect("nonblocking");
             let (stop, stop_rx) = std::sync::mpsc::channel();
@@ -1737,16 +1731,13 @@ mod tests {
         expires_at: i64,
     ) -> (serde_json::Value, String, String, String) {
         use xavier_market::{grant_signing_bytes, wrap_key_for_buyer};
-        let buyer_bytes: [u8; 32] =
-            crate::crypto::hex_decode(buyer_pub_hex).unwrap().try_into().unwrap();
+        let buyer_bytes: [u8; 32] = crate::crypto::hex_decode(buyer_pub_hex)
+            .unwrap()
+            .try_into()
+            .unwrap();
         let package_key = b"super-secret-content-key-123456";
-        let (wrapped, eph_pub, nonce_hex) = wrap_key_for_buyer(
-            package_key,
-            &buyer_bytes,
-            &[77u8; 32],
-            &[88u8; 12],
-        )
-        .unwrap();
+        let (wrapped, eph_pub, nonce_hex) =
+            wrap_key_for_buyer(package_key, &buyer_bytes, &[77u8; 32], &[88u8; 12]).unwrap();
         let owner_signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
         let signing_bytes = grant_signing_bytes(
             listing_id,

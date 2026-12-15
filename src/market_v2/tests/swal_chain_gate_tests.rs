@@ -347,13 +347,8 @@ fn owner_actor() -> xavier_market::Actor {
 /// bypassing the HTTP handler and its chain gate.
 fn insert_grant_direct(listing_id: &str, buyer_wrap_hex: &str, expires_at: i64) -> String {
     let wrap_bytes = hex_to_arr(buyer_wrap_hex);
-    let (wrapped, ephemeral, nonce) = wrap_key_for_buyer(
-        PACKAGE_KEY,
-        &wrap_bytes,
-        &[77u8; 32],
-        &[88u8; 12],
-    )
-    .expect("wrap");
+    let (wrapped, ephemeral, nonce) =
+        wrap_key_for_buyer(PACKAGE_KEY, &wrap_bytes, &[77u8; 32], &[88u8; 12]).expect("wrap");
     let signing_bytes = grant_signing_bytes(
         listing_id,
         buyer_wrap_hex,
