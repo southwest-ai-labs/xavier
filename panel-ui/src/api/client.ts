@@ -105,16 +105,36 @@ let boundApiToken: BoundApiToken | null = null;
 // it can never be sent to another origin even if a component still holds it.
 const tokenOrigins = new Map<string, string>();
 
-/** Bind the current session token to the effective server origin. */
-export function bindApiToken(token: string): void {
+/**
+ * Record which server origin a token (access or refresh) belongs to. A token
+ * already bound to an origin is never rebound to a different one.
+ */
+export function bindTokenOrigin(token: string, origin: string): void {
+  const clean = token.trim();
+  if (!clean || !origin) return;
+  if (!tokenOrigins.has(clean)) {
+    tokenOrigins.set(clean, origin);
+  }
+}
+
+/**
+ * Bind the current session token to the server origin it was minted for
+ * (defaults to the effective origin when omitted). A token explicitly bound to
+ * a different origin is recorded there but never activated here.
+ */
+export function bindApiToken(token: string, origin?: string): void {
   const clean = token.trim();
   if (!clean) {
     clearApiTokenBinding();
     return;
   }
-  const origin = getEffectiveApiOrigin();
-  boundApiToken = { origin, token: clean };
-  tokenOrigins.set(clean, origin);
+  const boundOrigin = origin ?? getEffectiveApiOrigin();
+  bindTokenOrigin(clean, boundOrigin);
+  if (boundOrigin !== getEffectiveApiOrigin()) {
+    if (boundApiToken?.token === clean) boundApiToken = null;
+    return;
+  }
+  boundApiToken = { origin: boundOrigin, token: clean };
 }
 
 export function clearApiTokenBinding(): void {
@@ -144,11 +164,35 @@ export function isApiTokenValidForCurrentOrigin(token: string): boolean {
     tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
     boundApiToken = null;
   }
-  const boundOrigin = tokenOrigins.get(token);
+  const boundOrigin =
+    tokenOrigins.get(token) ??
+    (boundApiToken && boundApiToken.token === token
+      ? boundApiToken.origin
+      : undefined);
   if (boundOrigin !== undefined) {
     return boundOrigin === currentOrigin;
   }
   return true;
+}
+
+/**
+ * Send-time guard: returns `token` only when its bound origin matches the
+ * current effective API origin. A token known to belong elsewhere is cleared
+ * and `""` is returned so callers send no credential (fail-closed).
+ */
+export function sanitizeTokenForCurrentOrigin(
+  token: string | null | undefined,
+): string {
+  const clean = token?.trim() ?? "";
+  if (!clean) return "";
+  if (!isApiTokenValidForCurrentOrigin(clean)) {
+    if (boundApiToken?.token === clean) {
+      tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
+      boundApiToken = null;
+    }
+    return "";
+  }
+  return clean;
 }
 
 function invalidateApiTokenForOriginChange(): void {

@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
 
 interface ProviderUsage {
 	requests: number;
@@ -48,7 +48,7 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 				const response = await fetch(getApiUrl("/v1/account/usage"), {
 					headers: {
 						"Content-Type": "application/json",
-						"X-Xavier-Token": token,
+						"X-Xavier-Token": sanitizeTokenForCurrentOrigin(token),
 					},
 				});
 

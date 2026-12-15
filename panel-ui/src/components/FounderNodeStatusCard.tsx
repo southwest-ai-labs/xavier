@@ -12,7 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
 import { getApiTokenSync } from "../hooks/useApiToken";
 
 export interface ConnectedPeerInfo {
@@ -92,8 +92,8 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
   const fetchTelemetry = useCallback(async () => {
     setIsLoading(true);
     try {
-      const token = getToken();
-      const headers: Record<string, string> = { "X-Xavier-Token": token };
+      const token = sanitizeTokenForCurrentOrigin(getToken());
+      const headers: Record<string, string> = token ? { "X-Xavier-Token": token } : {};
 
       // 1. Fetch health endpoint
       let healthData: any = null;

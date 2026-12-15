@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, Loader2, Info } from "lucide-react";
-import { getApiUrl } from "../api/client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
 
 export type AuthState = "disconnected" | "connecting" | "connected";
 
@@ -47,8 +47,9 @@ export function ColabAuthButton({
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    if (token) {
-      headers["X-Xavier-Token"] = token;
+    const safeToken = sanitizeTokenForCurrentOrigin(token);
+    if (safeToken) {
+      headers["X-Xavier-Token"] = safeToken;
     }
     const activeWorkspace =
       typeof localStorage !== "undefined"

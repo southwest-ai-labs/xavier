@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
 import { XAVIER_CLOUD_HOSTNAME, XAVIER_CLOUD_URL } from "../config/cloud";
 
 export interface CloudSyncStatus {
@@ -82,8 +82,9 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (token) {
-        headers["X-Xavier-Token"] = token;
+      const safeToken = sanitizeTokenForCurrentOrigin(token);
+      if (safeToken) {
+        headers["X-Xavier-Token"] = safeToken;
       }
 
       let authStatus: any = null;
@@ -194,7 +195,8 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (token) headers["X-Xavier-Token"] = token;
+      const safeToken = sanitizeTokenForCurrentOrigin(token);
+      if (safeToken) headers["X-Xavier-Token"] = safeToken;
 
       let res = await fetch(getApiUrl("/api/v1/memory/sync/push"), {
         method: "POST",

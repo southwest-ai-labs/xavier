@@ -1,5 +1,5 @@
 import type { User } from "../types";
-import { getApiUrl } from "./client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "./client";
 
 export interface RegisterResponse {
   user: User;
@@ -116,17 +116,21 @@ export class AuthClient {
   // not cookie-based, so a bodyless POST fails deserialization before it ever
   // reaches the revocation logic.
   async logout(refreshToken: string | null): Promise<void> {
+    // Send-time origin check: a refresh token bound to another origin is
+    // forgotten and never transmitted to the current server.
+    const safeToken = sanitizeTokenForCurrentOrigin(refreshToken);
     await this.fetch("/auth/logout", {
       method: "POST",
-      body: JSON.stringify({ refresh_token: refreshToken ?? "" }),
+      body: JSON.stringify({ refresh_token: safeToken }),
     });
   }
 
   // Same as logout: `refresh_handler` requires `{ refresh_token }` in the body.
   async refresh(refreshToken: string | null): Promise<RefreshResponse> {
+    const safeToken = sanitizeTokenForCurrentOrigin(refreshToken);
     return this.fetch<RefreshResponse>("/auth/refresh", {
       method: "POST",
-      body: JSON.stringify({ refresh_token: refreshToken ?? "" }),
+      body: JSON.stringify({ refresh_token: safeToken }),
     });
   }
 
@@ -135,9 +139,10 @@ export class AuthClient {
   // <jwt>` header — there is no cookie fallback, so the operator's access
   // token must be attached explicitly.
   async setup2FA(accessToken: string | null): Promise<TwoFactorSetupResponse> {
+    const safeToken = sanitizeTokenForCurrentOrigin(accessToken);
     return this.fetch<TwoFactorSetupResponse>("/auth/2fa/setup", {
       method: "POST",
-      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      headers: safeToken ? { Authorization: `Bearer ${safeToken}` } : {},
     });
   }
 
@@ -145,9 +150,10 @@ export class AuthClient {
     accessToken: string | null,
     code: string,
   ): Promise<{ status: string }> {
+    const safeToken = sanitizeTokenForCurrentOrigin(accessToken);
     return this.fetch<{ status: string }>("/auth/2fa/verify", {
       method: "POST",
-      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      headers: safeToken ? { Authorization: `Bearer ${safeToken}` } : {},
       body: JSON.stringify({ code }),
     });
   }

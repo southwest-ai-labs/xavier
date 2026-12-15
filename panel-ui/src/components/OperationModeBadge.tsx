@@ -1,6 +1,6 @@
 import { motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 
 export default function OperationModeBadge() {
@@ -19,9 +19,10 @@ export default function OperationModeBadge() {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
-        if (token) {
-          headers["X-Xavier-Token"] = token;
-          headers["Authorization"] = `Bearer ${token}`;
+        const safeToken = sanitizeTokenForCurrentOrigin(token);
+        if (safeToken) {
+          headers["X-Xavier-Token"] = safeToken;
+          headers["Authorization"] = `Bearer ${safeToken}`;
         }
 
         // Fetch from /health first as it has most details
