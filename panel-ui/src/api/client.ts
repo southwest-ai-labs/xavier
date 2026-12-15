@@ -635,6 +635,52 @@ export class ApiClient {
     });
   }
 
+  // Training Studio — Privacy Level P3 gate.
+  // Route implemented by the Rust `xavier-training-studio` crate report
+  // (`privacy_p3::P3AuditReport`); the caller must validate the payload with
+  // `parseP3AuditReport` before trusting any number in it.
+  async auditTrainingStudioP3(namespace: string): Promise<unknown> {
+    const trimmed = namespace.trim();
+    if (trimmed.length === 0) {
+      throw new Error("Namespace vacío: se aborta la auditoría P3 antes de llamar al nodo.");
+    }
+    try {
+      return await this.fetch<unknown>("/v1/studio/audit-p3", {
+        method: "POST",
+        body: JSON.stringify({ namespace: trimmed }),
+      });
+    } catch (err) {
+      const detail =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : "respuesta vacía o no JSON";
+      throw new Error(
+        `POST /v1/studio/audit-p3 no devolvió un reporte P3 del nodo (${detail}). La auditoría no está disponible en este nodo; no se asume ningún resultado.`,
+      );
+    }
+  }
+
+  // Training Studio — prepares the sanitized Colab bundle (dataset + notebook) on the node.
+  // The payload must be validated with `parsePreparedBundle` before it is uploaded anywhere.
+  async prepareTrainingStudioBundle(
+    spec: Record<string, unknown>,
+  ): Promise<unknown> {
+    try {
+      return await this.fetch<unknown>("/v1/studio/prepare-bundle", {
+        method: "POST",
+        body: JSON.stringify(spec),
+      });
+    } catch (err) {
+      const detail =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : "respuesta vacía o no JSON";
+      throw new Error(
+        `POST /v1/studio/prepare-bundle no devolvió un bundle válido del nodo (${detail}). No se sube nada a Google Drive.`,
+      );
+    }
+  }
+
   // Code Graph Sidecar
   async getCodeSidecarStatus() {
     return this.fetch<CodeSidecarStatus>("/code/sidecar/status");
