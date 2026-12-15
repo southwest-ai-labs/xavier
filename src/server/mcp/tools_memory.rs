@@ -1091,7 +1091,6 @@ async fn handle_mem_search_inner(
                     let docs: Vec<_> = pipelined
                         .docs
                         .into_iter()
-                        .into_iter()
                         .filter(|d| lm.link.allows(&d.path, &d.metadata))
                         .collect();
                     let (docs, hidden) = crate::security::clearance::split_by_clearance(

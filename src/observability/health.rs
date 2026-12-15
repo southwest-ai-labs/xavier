@@ -1585,8 +1585,10 @@ mod tests {
         assert!(json.contains("[redacted]"));
         assert!(json.contains("token=[redacted]"));
         // The same capabilities are exported under the `capabilities` key.
-        let mut status = HealthStatus::default();
-        status.capabilities = capabilities;
+        let status = HealthStatus {
+            capabilities,
+            ..Default::default()
+        };
         let status_json = serde_json::to_value(&status).expect("serialize status");
         assert_eq!(
             status_json["capabilities"][0]["port_name"],
