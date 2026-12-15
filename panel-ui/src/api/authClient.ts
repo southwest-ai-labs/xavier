@@ -1,5 +1,9 @@
 import type { User } from "../types";
-import { getApiUrl, sanitizeTokenForCurrentOrigin } from "./client";
+import {
+  type AuthorizedRequestInit,
+  authorizedFetch,
+  sanitizeTokenForCurrentOrigin,
+} from "./client";
 
 export interface RegisterResponse {
   user: User;
@@ -43,8 +47,9 @@ export class AuthApiError extends Error {
 }
 
 export class AuthClient {
-  private async fetch<T>(path: string, options?: RequestInit): Promise<T> {
-    const response = await fetch(getApiUrl(path), {
+  private async fetch<T>(path: string, options?: AuthorizedRequestInit): Promise<T> {
+    const response = await authorizedFetch(path, {
+      auth: "none",
       ...options,
       headers: {
         "Content-Type": "application/json",
@@ -139,10 +144,10 @@ export class AuthClient {
   // <jwt>` header — there is no cookie fallback, so the operator's access
   // token must be attached explicitly.
   async setup2FA(accessToken: string | null): Promise<TwoFactorSetupResponse> {
-    const safeToken = sanitizeTokenForCurrentOrigin(accessToken);
     return this.fetch<TwoFactorSetupResponse>("/auth/2fa/setup", {
       method: "POST",
-      headers: safeToken ? { Authorization: `Bearer ${safeToken}` } : {},
+      auth: "bearer",
+      token: accessToken ?? "",
     });
   }
 
@@ -150,10 +155,10 @@ export class AuthClient {
     accessToken: string | null,
     code: string,
   ): Promise<{ status: string }> {
-    const safeToken = sanitizeTokenForCurrentOrigin(accessToken);
     return this.fetch<{ status: string }>("/auth/2fa/verify", {
       method: "POST",
-      headers: safeToken ? { Authorization: `Bearer ${safeToken}` } : {},
+      auth: "bearer",
+      token: accessToken ?? "",
       body: JSON.stringify({ code }),
     });
   }

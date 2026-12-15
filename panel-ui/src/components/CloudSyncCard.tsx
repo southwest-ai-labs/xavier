@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
+import { authorizedFetch, getApiUrl } from "../api/client";
 import { XAVIER_CLOUD_HOSTNAME, XAVIER_CLOUD_URL } from "../config/cloud";
 
 export interface CloudSyncStatus {
@@ -82,19 +82,21 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      const safeToken = sanitizeTokenForCurrentOrigin(token);
-      if (safeToken) {
-        headers["X-Xavier-Token"] = safeToken;
-      }
 
       let authStatus: any = null;
       let syncStatus: any = null;
 
       // 1. Attempt to fetch /auth/status (live daemon route) or /v1/auth/status
       try {
-        let res = await fetch(getApiUrl("/auth/status"), { headers });
+        let res = await authorizedFetch("/auth/status", {
+          headers,
+          token: token ?? "",
+        });
         if (!res.ok) {
-          res = await fetch(getApiUrl("/v1/auth/status"), { headers });
+          res = await authorizedFetch("/v1/auth/status", {
+            headers,
+            token: token ?? "",
+          });
         }
         if (res.ok) {
           authStatus = await res.json();
@@ -105,8 +107,9 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
 
       // 2. Attempt to fetch /api/v1/memory/sync/status or /health
       try {
-        const res = await fetch(getApiUrl("/api/v1/memory/sync/status"), {
+        const res = await authorizedFetch("/api/v1/memory/sync/status", {
           headers,
+          token: token ?? "",
         });
         if (res.ok) {
           syncStatus = await res.json();
@@ -195,12 +198,11 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      const safeToken = sanitizeTokenForCurrentOrigin(token);
-      if (safeToken) headers["X-Xavier-Token"] = safeToken;
 
-      let res = await fetch(getApiUrl("/api/v1/memory/sync/push"), {
+      let res = await authorizedFetch("/api/v1/memory/sync/push", {
         method: "POST",
         headers,
+        token: token ?? "",
         body: JSON.stringify({
           peer_url: XAVIER_CLOUD_URL,
           workspace_id: "default",
@@ -209,9 +211,10 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
 
       if (!res.ok) {
         // fallback to /xavier/sync/check
-        res = await fetch(getApiUrl("/xavier/sync/check"), {
+        res = await authorizedFetch("/xavier/sync/check", {
           method: "POST",
           headers,
+          token: token ?? "",
         });
       }
 

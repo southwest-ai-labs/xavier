@@ -432,3 +432,214 @@ fn p3_redaction_is_linear_on_adversarial_input_and_panic_free_on_utf8() {
         let _ = out.chars().count();
     }
 }
+
+#[test]
+fn p3_redacts_file_urls_and_preserves_network_urls() {
+    for input in [
+        "see file:///home/alice/x end",
+        "open file://C:/Users/alice/secret.txt now",
+        "raw FILE:///home/alice/private/data",
+        "win File://C:\\Users\\alice\\secret.txt",
+    ] {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "got: {out}");
+        let lower = out.to_ascii_lowercase();
+        assert!(!lower.contains("file://"), "file URL leaked: {out}");
+        assert!(!lower.contains("alice"), "path content leaked: {out}");
+        assert!(!lower.contains("users"), "path content leaked: {out}");
+    }
+
+    for url in [
+        "https://example.com/home/alice",
+        "http://example.com/a/b?x=1",
+        "ws://example.com/chat",
+        "wss://example.com/stream",
+        "ftp://example.com/pub/file.txt",
+        "ftps://example.com/priv/file.txt",
+    ] {
+        let input = format!("see {url} end");
+        let (out, count) = redact_pii_and_paths(&input);
+        assert_eq!(
+            count, 0,
+            "network URL {url} must not be redacted, got: {out}"
+        );
+        assert_eq!(out, input);
+    }
+}
+
+#[test]
+fn p3_redacts_unclosed_and_mismatched_quote_paths_fail_closed() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            r#"open "/srv/secret rest of line"#,
+            &["/srv/secret", "secret", "rest of line"],
+        ),
+        (
+            r#"config="/srv/my data/secret.txt and tail"#,
+            &["/srv/my", "my data", "secret.txt", "and tail"],
+        ),
+        (
+            "open \u{201c}/srv/private data/x.json and tail",
+            &["/srv", "private data", "x.json", "and tail"],
+        ),
+        (
+            "open \u{201c}/srv/secret\" mismatched close and tail",
+            &["/srv", "secret", "mismatched", "and tail"],
+        ),
+        (
+            "open \u{2018}/home/alice/my docs/report.txt",
+            &["/home", "alice", "my docs", "report.txt"],
+        ),
+        (
+            "open \u{ab}C:\\Users\\alice\\secret folder\\x and tail",
+            &["C:", "alice", "secret folder", "and tail"],
+        ),
+    ];
+    for (input, leaked) in cases {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "got: {out}");
+        for needle in *leaked {
+            assert!(
+                !out.contains(needle),
+                "{input} leaked {needle:?} in output: {out}"
+            );
+        }
+    }
+
+    // Unclosed quote redaction stops at end of line, preserving following lines.
+    let (out, count) = redact_pii_and_paths("first \"/srv/multi word/path\nsecond /etc/other tail");
+    assert!(count >= 2, "got: {out}");
+    assert!(out.contains("second"), "next line lost: {out}");
+    assert!(!out.contains("multi word"), "spaced path leaked: {out}");
+    assert!(!out.contains("word/path"), "path suffix leaked: {out}");
+    assert!(!out.contains("/etc/other"), "second path leaked: {out}");
+}
+
+#[test]
+fn p3_redacts_bare_tilde_tokens_and_preserves_non_boundary_tilde() {
+    for input in [
+        "~",
+        "see ~",
+        "see ~ end",
+        "line1\n~\nline2",
+        "see ~, end",
+        "see ~; end",
+        "see ~: end",
+        "see ~= end",
+        "see ~( end",
+        "see ~) end",
+        "see ~[ end",
+        "see ~] end",
+        "see ~{ end",
+        "see ~} end",
+        "see ~< end",
+        "see ~> end",
+        "see ~\" end",
+        "see ~' end",
+        "see ~\u{201d} end",
+    ] {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input:?} must be redacted, got: {out:?}");
+        assert!(out.contains("<redacted-path>"), "got: {out:?}");
+        assert!(
+            !out.contains('~'),
+            "bare tilde survived for {input:?}: {out:?}"
+        );
+        assert!(
+            out.contains("$HOME/<redacted-path>"),
+            "expected home redaction for {input:?}: {out:?}"
+        );
+    }
+
+    for path in [
+        "~/secret.txt",
+        "~user/x",
+        "~/x",
+        "path=~",
+        "path=~bob/projects/x",
+    ] {
+        let (out, count) = redact_pii_and_paths(&format!("see {path} end"));
+        assert!(count >= 1, "{path} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "got: {out}");
+        assert!(!out.contains(path), "{path} leaked in: {out}");
+    }
+
+    let (out, count) = redact_pii_and_paths("approx a~/x value");
+    assert_eq!(count, 0, "non-boundary tilde must not be redacted: {out}");
+    assert_eq!(out, "approx a~/x value");
+}
+
+#[test]
+fn p3_quote_matching_is_linear_on_200k_unmatched_unicode_quotes() {
+    let input = "\u{201c}".repeat(200_000);
+    assert_eq!(input.chars().count(), 200_000);
+    let started = std::time::Instant::now();
+    let (out, count) = redact_pii_and_paths(&input);
+    let elapsed = started.elapsed();
+    assert_eq!(count, 0, "no path/email in unmatched quotes");
+    assert_eq!(out, input);
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "quadratic quote scan suspected: 200k unmatched quotes took {elapsed:?}"
+    );
+}
+
+#[test]
+fn p3_e2e_file_url_unclosed_quote_and_bare_tilde_do_not_survive_audit() {
+    let raw = vec![
+        RawTrainingSample {
+            id: "p3-fail-closed-1".to_string(),
+            sync_scope: "project".to_string(),
+            consent_granted: true,
+            consent_revoked: false,
+            instruction: "Fetch file:///home/alice/secret/config.toml now".to_string(),
+            input_context: "open \"/srv/my secret data/keys.txt and more".to_string(),
+            output: "roughly ~ is home".to_string(),
+        },
+        RawTrainingSample {
+            id: "p3-clean-2".to_string(),
+            sync_scope: "public".to_string(),
+            consent_granted: true,
+            consent_revoked: false,
+            instruction: "Explain circuit breaker.".to_string(),
+            input_context: String::new(),
+            output: "Ordered adapters.".to_string(),
+        },
+    ];
+
+    let res = audit_and_sanitize_p3(&raw).expect("consented non-secret records survive");
+    assert!(res.report.passed);
+    assert_eq!(res.report.total_scanned, 2);
+    assert_eq!(res.report.included_records, 2);
+    let sum: u32 = res.samples.iter().map(|s| s.redactions_applied).sum();
+    assert_eq!(res.report.total_redactions, sum);
+    assert!(res.report.total_redactions >= 3);
+    assert_eq!(res.report.secrets_remaining, 0);
+
+    let s = &res.samples[0];
+    for field in [&s.instruction, &s.input_context, &s.output] {
+        let lower = field.to_ascii_lowercase();
+        assert!(!lower.contains("file://"), "file URL leaked: {field}");
+        assert!(!lower.contains("alice"), "path content leaked: {field}");
+        assert!(
+            !lower.contains("/srv"),
+            "unclosed quote path leaked: {field}"
+        );
+        assert!(
+            !lower.contains("secret data"),
+            "spaced path leaked: {field}"
+        );
+        assert!(!lower.contains("keys.txt"), "path suffix leaked: {field}");
+        assert!(!field.contains('~'), "bare tilde leaked: {field}");
+        assert!(
+            !lower.contains("and more"),
+            "unclosed quote tail leaked: {field}"
+        );
+    }
+    assert!(s.redactions_applied >= 3, "got {}", s.redactions_applied);
+    assert!(s.instruction.contains("<redacted-path>"));
+    assert!(s.input_context.contains("<redacted-path>"));
+    assert!(s.output.contains("<redacted-path>"));
+}

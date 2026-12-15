@@ -82,16 +82,21 @@ fn contains_secret_pattern(text: &str) -> bool {
 }
 
 /// Redacts ANY absolute host filesystem path (unix `/a/b/...`, windows drive
-/// `C:\...` / `C:/...`, UNC `\\host\share\...`) and email addresses without
-/// external regex dependencies. Absolute paths are detected even when embedded
-/// inside a larger token (`config=/srv/x`, `--file=/etc/y`, `"path":"/srv/x"`)
-/// and quoted paths containing spaces (`"/srv/my data/x.json"`) are replaced
-/// as a whole. URLs (`scheme://...`) are never redacted as paths.
+/// `C:\...` / `C:/...`, UNC `\\host\share\...`), local-scheme URLs such as
+/// `file://...`, and email addresses without external regex dependencies.
+/// Absolute paths are detected even when embedded inside a larger token
+/// (`config=/srv/x`, `--file=/etc/y`, `"path":"/srv/x"`) and quoted paths
+/// containing spaces (`"/srv/my data/x.json"`) are replaced as a whole.
+/// Only known network URL schemes (`http`, `https`, `ws`, `ftp`, ...) are
+/// preserved as non-paths; everything else fails closed.
 /// Over-redaction is the safe direction for a pre-upload gate.
 pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
     let mut out = String::with_capacity(input.len());
     let mut redactions = 0u32;
     let chars: Vec<char> = input.chars().collect();
+    let next_close = compute_next_closes(&chars);
+    let next_line_break = compute_next_line_breaks(&chars);
+    let next_path_start = compute_next_path_starts(&chars);
     let mut i = 0usize;
 
     while i < chars.len() {
@@ -101,27 +106,44 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
             i += 1;
             continue;
         }
-        if let Some((close_char, close)) = quote_span_end(&chars, i) {
-            let inner: String = chars[i + 1..close].iter().collect();
-            let (inner_redacted, _) = redact_paths_in_chunk(&inner);
-            let (inner_out, inner_count) = if inner_redacted.contains("<redacted-path>") {
-                ("$HOME/<redacted-path>".to_string(), 1)
-            } else {
-                (inner, 0)
-            };
-            redactions += inner_count;
+        if quote_kind(c).is_some() && is_quote_boundary(&chars, i) {
+            if let Some((close_char, close)) = quote_span_end(&chars, i, &next_close) {
+                let inner: String = chars[i + 1..close].iter().collect();
+                let (inner_redacted, _) = redact_paths_in_chunk(&inner);
+                let (inner_out, inner_count) = if inner_redacted.contains("<redacted-path>") {
+                    ("$HOME/<redacted-path>".to_string(), 1)
+                } else {
+                    (inner, 0)
+                };
+                redactions += inner_count;
+                out.push(c);
+                out.push_str(&inner_out);
+                out.push(close_char);
+                i = close + 1;
+                continue;
+            }
+            // Unclosed/mismatched opening quote: if a path starts later on the
+            // same line, fail closed by redacting from that path start to the
+            // end of the line (or end of input).
+            let line_end = next_line_break[i + 1];
+            let path_start = next_path_start[i + 1];
+            if path_start != NO_INDEX && path_start < line_end {
+                out.extend(&chars[i..path_start]);
+                out.push_str("$HOME/<redacted-path>");
+                redactions += 1;
+                i = line_end;
+                continue;
+            }
             out.push(c);
-            out.push_str(&inner_out);
-            out.push(close_char);
-            i = close + 1;
+            i += 1;
             continue;
         }
         let start = i;
-        while i < chars.len() && !chars[i].is_whitespace() && quote_span_end(&chars, i).is_none() {
+        while i < chars.len() && !chars[i].is_whitespace() && !is_quote_opener(&chars, i) {
             i += 1;
         }
         if i == start {
-            // Degenerate quote at the end of a token: copy it as a plain char.
+            // Degenerate delimiter at the end of a token: copy it as a plain char.
             out.push(chars[i]);
             i += 1;
             continue;
@@ -156,6 +178,10 @@ fn redact_emails(input: &str) -> (String, u32) {
     (tokens.join(" "), redactions)
 }
 
+const NO_INDEX: usize = usize::MAX;
+const QUOTE_KINDS: usize = 5;
+const NO_CLOSE: usize = usize::MAX;
+
 fn is_quote_boundary(chars: &[char], i: usize) -> bool {
     i == 0 || {
         let prev = chars[i - 1];
@@ -166,8 +192,11 @@ fn is_quote_boundary(chars: &[char], i: usize) -> bool {
                     | ';'
                     | ','
                     | '('
+                    | ')'
                     | '['
+                    | ']'
                     | '{'
+                    | '}'
                     | '<'
                     | '>'
                     | '"'
@@ -182,53 +211,126 @@ fn is_quote_boundary(chars: &[char], i: usize) -> bool {
     }
 }
 
-/// Closing delimiter for an opening quote, including Unicode quotes.
-fn closing_quote_for(c: char) -> Option<char> {
+/// Quote kind index for opening/closing Unicode and ASCII quote characters.
+fn quote_kind(c: char) -> Option<usize> {
     match c {
-        '"' => Some('"'),
-        '\'' => Some('\''),
-        '“' | '”' => Some('”'),
-        '‘' | '’' => Some('’'),
-        '«' | '»' => Some('»'),
+        '"' => Some(0),
+        '\'' => Some(1),
+        '“' | '”' => Some(2),
+        '‘' | '’' => Some(3),
+        '«' | '»' => Some(4),
         _ => None,
     }
 }
 
+/// Closing delimiter for a quote kind.
+fn quote_close_char(kind: usize) -> char {
+    match kind {
+        0 => '"',
+        1 => '\'',
+        2 => '”',
+        3 => '’',
+        _ => '»',
+    }
+}
+
+/// Precomputes, for every position and quote kind, the next closing quote
+/// strictly to the right in one right-to-left linear pass.
+fn compute_next_closes(chars: &[char]) -> Vec<[usize; QUOTE_KINDS]> {
+    let mut next_close = vec![[NO_CLOSE; QUOTE_KINDS]; chars.len()];
+    let mut nearest = [NO_CLOSE; QUOTE_KINDS];
+    for i in (0..chars.len()).rev() {
+        next_close[i] = nearest;
+        if let Some(kind) = quote_kind(chars[i]) {
+            if chars[i] == quote_close_char(kind) {
+                nearest[kind] = i;
+            }
+        }
+    }
+    next_close
+}
+
+fn is_quote_opener(chars: &[char], i: usize) -> bool {
+    quote_kind(chars[i]).is_some() && is_quote_boundary(chars, i)
+}
+
 /// If a complete quote span starts at `i`, returns its closing char and index.
-fn quote_span_end(chars: &[char], i: usize) -> Option<(char, usize)> {
-    let close_char = closing_quote_for(chars[i])?;
+fn quote_span_end(
+    chars: &[char],
+    i: usize,
+    next_close: &[[usize; QUOTE_KINDS]],
+) -> Option<(char, usize)> {
+    let kind = quote_kind(chars[i])?;
     if !is_quote_boundary(chars, i) {
         return None;
     }
-    find_closing_quote(chars, i, close_char).map(|close| (close_char, close))
+    let close = next_close[i][kind];
+    if close == NO_CLOSE {
+        return None;
+    }
+    Some((quote_close_char(kind), close))
 }
 
-fn find_closing_quote(chars: &[char], open: usize, quote: char) -> Option<usize> {
-    let mut j = open + 1;
-    while j < chars.len() {
-        if chars[j] == quote {
-            return Some(j);
-        }
-        j += 1;
+fn compute_next_line_breaks(chars: &[char]) -> Vec<usize> {
+    let len = chars.len();
+    let mut next = vec![len; len + 1];
+    for i in (0..len).rev() {
+        next[i] = if matches!(chars[i], '\n' | '\r') {
+            i
+        } else {
+            next[i + 1]
+        };
     }
-    None
+    next
+}
+
+fn compute_next_path_starts(chars: &[char]) -> Vec<usize> {
+    let len = chars.len();
+    let mut next = vec![NO_INDEX; len + 1];
+    for i in (0..len).rev() {
+        next[i] = if path_starts_at(chars, i) {
+            i
+        } else {
+            next[i + 1]
+        };
+    }
+    next
 }
 
 fn is_scheme_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
 }
 
-/// Precomputes URL scheme starts in one linear pass. A failed scheme scan can
+/// Network URL schemes that are preserved as non-filesystem references.
+/// Every other `scheme://...` (including `file://`) is treated as a local
+/// path and redacted.
+const NETWORK_URL_SCHEMES: &[&str] = &[
+    "http", "https", "ws", "wss", "ftp", "ftps", "sftp", "ssh", "git+ssh", "ssh+git", "git", "svn",
+    "svn+ssh", "smb", "smtp", "smtps", "imap", "imaps", "pop", "pop3", "ldap", "ldaps", "telnet",
+    "rtsp", "rtmp", "nntp", "gopher", "irc", "ircs",
+];
+
+fn is_network_url_scheme(scheme: &str) -> bool {
+    NETWORK_URL_SCHEMES
+        .iter()
+        .any(|known| scheme.eq_ignore_ascii_case(known))
+}
+
+const SCHEME_NONE: u8 = 0;
+const SCHEME_NETWORK_URL: u8 = 1;
+const SCHEME_LOCAL_PATH: u8 = 2;
+
+/// Precomputes scheme starts in one linear pass. A failed scheme scan can
 /// skip the whole scanned run because every inner position ends at the same
-/// blocker and therefore cannot start a URL either; this removes the quadratic
-/// suffix rescanning on inputs such as `a-a-a-...`.
-fn compute_url_starts(chars: &[char]) -> Vec<bool> {
+/// blocker and therefore cannot start a scheme either; this removes the
+/// quadratic suffix rescanning on inputs such as `a-a-a-...`.
+fn compute_scheme_starts(chars: &[char]) -> Vec<u8> {
     let len = chars.len();
-    let mut starts = vec![false; len];
+    let mut starts = vec![SCHEME_NONE; len];
     let mut i = 0usize;
     while i < len {
         let candidate =
-            chars[i].is_ascii_alphabetic() && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
+            chars[i].is_ascii_alphabetic() && (i == 0 || !chars[i - 1].is_ascii_alphabetic());
         if !candidate {
             i += 1;
             continue;
@@ -238,7 +340,12 @@ fn compute_url_starts(chars: &[char]) -> Vec<bool> {
             j += 1;
         }
         if j + 2 < len && chars[j] == ':' && chars[j + 1] == '/' && chars[j + 2] == '/' {
-            starts[i] = true;
+            let scheme: String = chars[i..j].iter().collect();
+            starts[i] = if is_network_url_scheme(&scheme) {
+                SCHEME_NETWORK_URL
+            } else {
+                SCHEME_LOCAL_PATH
+            };
         }
         i = j.max(i + 1);
     }
@@ -247,19 +354,23 @@ fn compute_url_starts(chars: &[char]) -> Vec<bool> {
 
 fn redact_paths_in_chunk(chunk: &str) -> (String, u32) {
     let chars: Vec<char> = chunk.chars().collect();
-    let url_starts = compute_url_starts(&chars);
+    let scheme_starts = compute_scheme_starts(&chars);
     let mut out = String::with_capacity(chunk.len());
     let mut redactions = 0u32;
     let mut i = 0usize;
     while i < chars.len() {
-        if url_starts[i] {
+        if scheme_starts[i] == SCHEME_NETWORK_URL {
             let end = url_end(&chars, i);
             out.extend(&chars[i..end]);
             i = end;
             continue;
         }
-        if path_starts_at(&chars, i) {
-            let end = path_end(&chars, i);
+        if scheme_starts[i] == SCHEME_LOCAL_PATH || path_starts_at(&chars, i) {
+            let end = if scheme_starts[i] == SCHEME_LOCAL_PATH {
+                url_end(&chars, i)
+            } else {
+                path_end(&chars, i)
+            };
             out.push_str("$HOME/<redacted-path>");
             redactions += 1;
             i = end;
@@ -309,8 +420,11 @@ fn is_path_boundary(c: char) -> bool {
                 | ';'
                 | ','
                 | '('
+                | ')'
                 | '['
+                | ']'
                 | '{'
+                | '}'
                 | '<'
                 | '>'
                 | '"'
@@ -366,9 +480,14 @@ fn path_starts_at(chars: &[char], i: usize) -> bool {
             return true;
         }
     }
-    // Home-relative paths: `~/x` and `~user/x` (also backslash spelling).
-    if c == '~' && boundary && i + 1 < len {
-        if chars[i + 1] == '/' || chars[i + 1] == '\\' {
+    // Home-relative paths and bare home tokens: `~/x`, `~user/x` (also
+    // backslash spelling), and `~` at EOF or followed by a separator.
+    if c == '~' && boundary {
+        if i + 1 >= len {
+            return true;
+        }
+        let next = chars[i + 1];
+        if next == '/' || next == '\\' || next == '~' || is_path_boundary(next) {
             return true;
         }
         let mut j = i + 1;

@@ -1,4 +1,4 @@
-import { getApiUrl, sanitizeTokenForCurrentOrigin } from "./client";
+import { authorizedFetch } from "./client";
 
 export interface MeshNetwork {
   id: string;
@@ -44,15 +44,13 @@ export class MeshApiClient {
   }
 
   private async fetch<T>(path: string, options?: RequestInit): Promise<T> {
-    const token = sanitizeTokenForCurrentOrigin(this.token);
-    if (!token) this.token = "";
-    const response = await fetch(getApiUrl(path), {
+    const response = await authorizedFetch(path, {
       ...options,
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { "X-Xavier-Token": token } : {}),
         ...(options?.headers ?? {}),
       },
+      token: this.token,
     });
 
     if (!response.ok) {

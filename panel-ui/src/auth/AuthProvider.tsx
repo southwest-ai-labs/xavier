@@ -18,12 +18,11 @@ import { createContext, useEffect } from "react";
 import { create } from "zustand";
 import { AuthApiError, authClient, type RefreshResponse } from "../api/authClient";
 import {
+	authorizedFetch,
 	bindApiToken,
 	bindTokenOrigin,
 	clearApiTokenBinding,
-	getApiUrl,
 	getEffectiveApiOrigin,
-	getRemoteUrl,
 	isApiTokenValidForCurrentOrigin,
 	REMOTE_URL_KEY,
 	sanitizeTokenForCurrentOrigin,
@@ -46,32 +45,34 @@ const readRt = (): string | null => {
 	try {
 		const raw = sessionStorage.getItem(RT_KEY);
 		if (!raw) return null;
+		let parsed: unknown;
 		try {
-			const parsed = JSON.parse(raw) as { origin?: unknown; token?: unknown };
+			parsed = JSON.parse(raw);
+		} catch {
+			// Legacy plain refresh token without origin provenance: it cannot be
+			// bound safely, so reject it, delete it and require re-login.
+			sessionStorage.removeItem(RT_KEY);
+			return null;
+		}
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			const { origin, token } = parsed as { origin?: unknown; token?: unknown };
 			if (
-				parsed &&
-				typeof parsed === "object" &&
-				typeof parsed.origin === "string" &&
-				typeof parsed.token === "string"
+				typeof origin === "string" &&
+				typeof token === "string" &&
+				token.trim().length > 0
 			) {
-				if (parsed.origin !== getEffectiveApiOrigin()) {
+				if (origin !== getEffectiveApiOrigin()) {
 					// The stored refresh token belongs to another server origin.
 					sessionStorage.removeItem(RT_KEY);
 					return null;
 				}
-				bindTokenOrigin(parsed.token, parsed.origin);
-				return parsed.token;
+				bindTokenOrigin(token, origin);
+				return token;
 			}
-		} catch {
-			// Legacy raw refresh token without origin binding: only accept it
-			// when no remote server has been configured.
 		}
-		if (getRemoteUrl()) {
-			sessionStorage.removeItem(RT_KEY);
-			return null;
-		}
-		bindTokenOrigin(raw, getEffectiveApiOrigin());
-		return raw;
+		// Malformed bound shape: fail closed and drop it.
+		sessionStorage.removeItem(RT_KEY);
+		return null;
 	} catch {
 		return null;
 	}
@@ -218,11 +219,9 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		}
 		try {
 			// 1. Verify with backend /auth/status using the token as Bearer
-			const res = await fetch(getApiUrl("/auth/status"), {
-				headers: {
-					Authorization: `Bearer ${safeToken}`,
-					"X-Xavier-Token": safeToken,
-				},
+			const res = await authorizedFetch("/auth/status", {
+				token: safeToken,
+				auth: "both",
 			});
 			if (getEffectiveApiOrigin() !== requestOrigin) {
 				bindApiToken(safeToken, requestOrigin);

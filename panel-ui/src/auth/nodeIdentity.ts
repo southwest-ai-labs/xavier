@@ -12,6 +12,8 @@
 export { isWebAuthnPrfSupported, deriveHardwareSeedWithPrf, DEFAULT_XAVIER_PRF_SALT } from "./webauthnPrf";
 export type { HardwareSeedResult } from "./webauthnPrf";
 
+import { authorizedFetch, bindTokenOrigin } from "../api/client";
+
 const STORAGE_KEY_KEYPAIR = "swal_node_keypair_v1";
 const STORAGE_KEY_SESSION = "swal_node_session_v1";
 
@@ -213,9 +215,17 @@ export async function performNodeLogin(): Promise<NodeSession> {
     connectedAt: Date.now(),
   };
 
+  const sessionOrigin = endpoint
+    ? new URL(endpoint).origin
+    : typeof window !== "undefined"
+      ? window.location.origin
+      : "";
+  if (sessionOrigin) {
+    bindTokenOrigin(session.token, sessionOrigin);
+  }
+
   if (typeof localStorage !== "undefined") {
     localStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(session));
-    localStorage.setItem("xavier_token", session.token);
   }
 
   return session;
@@ -232,12 +242,13 @@ export async function sendNodeHeartbeat(): Promise<{ karma: number; ok: boolean 
   try {
     const session = JSON.parse(sessionRaw) as NodeSession;
     const endpoint = getGenesisEndpoint();
-    const res = await fetch(`${endpoint}/v1/mesh/heartbeat`, {
+    const res = await authorizedFetch(`${endpoint}/v1/mesh/heartbeat`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${session.token}`,
         "Content-Type": "application/json",
       },
+      token: session.token,
+      auth: "bearer",
     });
 
     if (res.ok) {

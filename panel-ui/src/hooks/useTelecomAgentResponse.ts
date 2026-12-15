@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { authorizedFetch } from "../api/client";
 import { getApiTokenSync } from "./useApiToken";
-import { sanitizeTokenForCurrentOrigin } from "../api/client";
 
 export interface TelecomAgentChunk {
   delta?: string;
@@ -266,13 +265,12 @@ export function useTelecomAgentResponse(
       const targetAgentId = overrideOptions?.agentId || defaultAgentId;
 
       try {
-        const token = sanitizeTokenForCurrentOrigin(getApiTokenSync());
-        const response = await fetch(getApiUrl(apiEndpoint), {
+        const response = await authorizedFetch(apiEndpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            ...(token ? { "X-Xavier-Token": token } : {}),
           },
+          token: getApiTokenSync(),
           body: JSON.stringify({
             prompt,
             room_id: targetRoomId,

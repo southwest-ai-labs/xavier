@@ -149,7 +149,7 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
     // Inject corrupt JSON into auth-storage and invalid token into sessionStorage
     await page.addInitScript(() => {
       window.localStorage.setItem("auth-storage", "{ malformed json... }}}");
-      window.sessionStorage.setItem("xavier.rt", "CORRUPTED_TOKEN_###");
+      window.sessionStorage.setItem("xavier.rt", JSON.stringify({ origin: window.location.origin, token: "CORRUPTED_TOKEN_###" }));
     });
 
     // Mock refresh failure on corrupted token

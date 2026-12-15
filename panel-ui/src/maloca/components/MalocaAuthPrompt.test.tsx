@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { clearApiTokenBinding, getBoundApiToken } from "../../api/client";
 import { malocaApi } from "../api";
 import { MalocaAuthPrompt } from "./MalocaAuthPrompt";
 
@@ -10,8 +11,14 @@ function json(body: unknown, status = 200) {
 }
 
 describe("MalocaAuthPrompt on 401", () => {
-  beforeEach(() => localStorage.clear());
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => {
+    localStorage.clear();
+    clearApiTokenBinding();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearApiTokenBinding();
+  });
 
   it("shows the prompt, saves the token, retries with X-Xavier-Token and never logs it", async () => {
     const logs = [
@@ -39,7 +46,8 @@ describe("MalocaAuthPrompt on 401", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save and retry" }));
 
     await expect(call).resolves.toEqual([{ id: "t1" }]);
-    expect(localStorage.getItem("auth_token")).toBe(SECRET);
+    expect(localStorage.getItem("auth_token")).toBeNull();
+    expect(getBoundApiToken()).toBe(SECRET);
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(fetchFn.mock.calls[0][0]).toBe("/maloca/support");
     expect((fetchFn.mock.calls[1][1]?.headers as Record<string, string>)["X-Xavier-Token"]).toBe(SECRET);
@@ -58,5 +66,6 @@ describe("MalocaAuthPrompt on 401", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     await assertion;
     expect(localStorage.getItem("auth_token")).toBeNull();
+    expect(getBoundApiToken()).toBe("");
   });
 });

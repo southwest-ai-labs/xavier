@@ -255,6 +255,192 @@ export const getApiUrl = (path: string) => {
   return `${base}${cleanPath}`;
 };
 
+export type AuthHeaderMode = "xavier" | "bearer" | "both" | "none";
+
+export interface AuthorizedRequestInit extends RequestInit {
+  /** Credential candidate. Omit to use the in-memory token bound to the resolved origin. */
+  token?: string | null;
+  /** Which auth header(s) to attach. Defaults to `"xavier"` (X-Xavier-Token). */
+  auth?: AuthHeaderMode;
+  /** Override the base URL (used by callers with a dedicated endpoint such as node identity). */
+  baseUrl?: string;
+}
+
+export interface AuthorizedUrlOptions {
+  token?: string | null;
+  baseUrl?: string;
+}
+
+/**
+ * Resolve a request target and its effective origin in one synchronous step.
+ * Relative targets resolve against the current effective API base (or the
+ * current page origin when no base is configured); absolute http(s) targets
+ * resolve against their own origin.
+ */
+export function resolveAuthorizedTarget(
+  path: string,
+  options: { baseUrl?: string } = {},
+): { url: string; origin: string } {
+  const base = options.baseUrl !== undefined ? options.baseUrl : getApiBaseUrl();
+  let url = path;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+    if (base) {
+      const cleanPath = path.startsWith("/") ? path : `/${path}`;
+      url = `${base}${cleanPath}`;
+    }
+  }
+  let origin = "";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      origin = "";
+    }
+  } else if (typeof window !== "undefined" && window.location?.origin) {
+    origin = window.location.origin;
+  }
+  return { url, origin };
+}
+
+/**
+ * The single send-time credential resolver. Returns a token only when the
+ * candidate (or the active in-memory bound token) belongs to `origin`.
+ * Unknown tokens are pinned to the origin they are first sent to so a later
+ * origin switch fails closed; never rebinds a token already bound elsewhere.
+ */
+export function resolveAuthorizedTokenForOrigin(
+  origin: string,
+  candidate?: string | null,
+): string {
+  if (!origin) return "";
+  let token = "";
+  if (candidate === undefined || candidate === null) {
+    token =
+      boundApiToken && boundApiToken.origin === origin
+        ? boundApiToken.token
+        : "";
+  } else {
+    token = candidate.trim();
+  }
+  if (!token) return "";
+  const boundOrigin = tokenOrigins.get(token);
+  if (boundOrigin !== undefined && boundOrigin !== origin) {
+    if (boundApiToken?.token === token) boundApiToken = null;
+    return "";
+  }
+  if (boundOrigin === undefined) {
+    tokenOrigins.set(token, origin);
+  }
+  return token;
+}
+
+/** Synchronous pre-check for callers that must not issue an unauthenticated request. */
+export function resolveAuthorizedTokenForPath(
+  path: string,
+  candidate?: string | null,
+  baseUrl?: string,
+): string {
+  const { origin } = resolveAuthorizedTarget(path, { baseUrl });
+  return resolveAuthorizedTokenForOrigin(origin, candidate);
+}
+
+function headersToRecord(headers?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) {
+      out[key] = value;
+    }
+    return out;
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (value !== undefined) out[key] = String(value);
+  }
+  return out;
+}
+
+/**
+ * Send-time authorized fetch. Resolves the effective API origin, reads the
+ * token bound to THAT origin (or validates the candidate against it), builds
+ * the URL and attaches the auth header(s) — all synchronously before fetch.
+ * A mismatched origin yields no credential header at all (fail closed).
+ */
+export function authorizedFetch(
+  path: string,
+  init: AuthorizedRequestInit = {},
+): Promise<Response> {
+  const {
+    token: candidate,
+    auth = "xavier",
+    baseUrl,
+    headers: rawHeaders,
+    ...rest
+  } = init;
+  const hasExplicitToken = Object.prototype.hasOwnProperty.call(init, "token");
+  const { url, origin } = resolveAuthorizedTarget(path, { baseUrl });
+  const token = resolveAuthorizedTokenForOrigin(
+    origin,
+    hasExplicitToken ? (candidate ?? "") : undefined,
+  );
+  const headers = headersToRecord(rawHeaders);
+  if (token && auth !== "none") {
+    if (auth === "xavier" || auth === "both") {
+      headers["X-Xavier-Token"] = token;
+    }
+    if (auth === "bearer" || auth === "both") {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+  return fetch(url, { ...rest, headers });
+}
+
+function appendTokenQuery(url: string, token: string): string {
+  if (!token) return url;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}token=${encodeURIComponent(token)}`;
+}
+
+function toWebSocketUrl(url: string): string {
+  if (typeof window === "undefined") return url;
+  if (url.startsWith("/")) {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${window.location.host}${url}`;
+  }
+  if (url.startsWith("http://")) {
+    return url.replace(/^http:\/\//i, "ws://");
+  }
+  if (url.startsWith("https://")) {
+    return url.replace(/^https:\/\//i, "wss://");
+  }
+  return url;
+}
+
+/** Build a WebSocket URL whose `token` query param is bound to the resolved origin. */
+export function buildAuthorizedWebSocketUrl(
+  path: string,
+  options: AuthorizedUrlOptions = {},
+): string {
+  const { url, origin } = resolveAuthorizedTarget(path, { baseUrl: options.baseUrl });
+  const token = resolveAuthorizedTokenForOrigin(origin, options.token);
+  return appendTokenQuery(toWebSocketUrl(url), token);
+}
+
+/** Build an EventSource (SSE) URL whose `token` query param is bound to the resolved origin. */
+export function buildAuthorizedEventSourceUrl(
+  path: string,
+  options: AuthorizedUrlOptions = {},
+): string {
+  const { url, origin } = resolveAuthorizedTarget(path, { baseUrl: options.baseUrl });
+  const token = resolveAuthorizedTokenForOrigin(origin, options.token);
+  return appendTokenQuery(url, token);
+}
+
 /**
  * Parse Retry-After header into seconds.
  * Handles integer seconds, float seconds, and HTTP Date strings.
@@ -383,12 +569,11 @@ export class ApiClient {
           "X-Workspace-Id": activeWorkspace,
           ...((options?.headers as Record<string, string> | undefined) ?? {}),
         };
-        if (tokenForRequest) {
-          requestHeaders["X-Xavier-Token"] = tokenForRequest;
-        }
-        const response = await fetch(getApiUrl(path), {
-          ...options,
+        const response = await authorizedFetch(path, {
+          ...(options ?? {}),
           headers: requestHeaders,
+          token: tokenForRequest,
+          auth: "xavier",
         });
 
         if (response.status === 429) {

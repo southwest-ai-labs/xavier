@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getEffectiveApiOrigin } from "../api/client";
 import { useAuthStore } from "./AuthProvider";
 
 const RT_KEY = "xavier.rt";
+const boundRt = (token: string) =>
+	JSON.stringify({ origin: getEffectiveApiOrigin(), token });
 const okBody = {
 	user: { id: "u1", email: "a@b.c" },
 	access_token: "jwt",
@@ -59,7 +62,7 @@ describe("auth store with login codes", () => {
 	});
 
 	it("refreshSession reads the stored token, rotates it, and clears on failure", async () => {
-		sessionStorage.setItem(RT_KEY, "old");
+		sessionStorage.setItem(RT_KEY, boundRt("old"));
 		const f = vi
 			.fn()
 			.mockResolvedValueOnce(
@@ -78,7 +81,7 @@ describe("auth store with login codes", () => {
 	});
 
 	it("logout removes the stored refresh token", async () => {
-		sessionStorage.setItem(RT_KEY, "rt");
+		sessionStorage.setItem(RT_KEY, boundRt("rt"));
 		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("")));
 		await useAuthStore.getState().logout();
 		expect(sessionStorage.getItem(RT_KEY)).toBeNull();
