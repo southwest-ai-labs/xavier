@@ -536,8 +536,10 @@ pub async fn auth_middleware(
         );
     }
 
-    let provided_token_str =
-        match extract_provided_token(req.headers()) { Ok(token) => token, Err(resp) => return resp };
+    let provided_token_str = match extract_provided_token(req.headers()) {
+        Ok(token) => token,
+        Err(resp) => return resp,
+    };
 
     // 1. Check Root Token (constant-time against the startup-cached token)
     if state.xavier_token.verify(provided_token_str) {
@@ -3830,13 +3832,27 @@ name = "demo"
 
         // Non-UTF-8 X-Xavier-Token must not be skipped in favour of a valid Authorization.
         let (st, body) = send_headers(&app, Some(invalid_utf8()), Some(valid_bearer())).await;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "invalid UTF-8 X header: {body}");
-        assert!(body["message"].as_str().unwrap_or("").contains("X-Xavier-Token"));
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "invalid UTF-8 X header: {body}"
+        );
+        assert!(body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("X-Xavier-Token"));
 
         // Non-UTF-8 Authorization must not be skipped in favour of a valid X-Xavier-Token.
         let (st, body) = send_headers(&app, Some(valid_x()), Some(invalid_utf8())).await;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "invalid UTF-8 Authorization: {body}");
-        assert!(body["message"].as_str().unwrap_or("").contains("Authorization"));
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "invalid UTF-8 Authorization: {body}"
+        );
+        assert!(body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Authorization"));
 
         // Authorization without the exact `Bearer ` scheme is rejected explicitly,
         // even when a valid X-Xavier-Token is also present.
@@ -3846,11 +3862,14 @@ name = "demo"
             format!("bearer {FASEB_TOKEN}"),
         ] {
             let bad_auth = HeaderValue::from_str(&raw).unwrap();
-            let (st, body) =
-                send_headers(&app, Some(valid_x()), Some(bad_auth.clone())).await;
+            let (st, body) = send_headers(&app, Some(valid_x()), Some(bad_auth.clone())).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "bad scheme {raw:?}: {body}");
             let (st, body) = send_headers(&app, None, Some(bad_auth)).await;
-            assert_eq!(st, StatusCode::BAD_REQUEST, "bad scheme alone {raw:?}: {body}");
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "bad scheme alone {raw:?}: {body}"
+            );
         }
 
         // Positive controls: valid header forms still authenticate.

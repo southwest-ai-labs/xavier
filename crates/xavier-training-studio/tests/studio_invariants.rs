@@ -250,10 +250,7 @@ fn p3_redacts_embedded_and_quoted_paths_without_leaking_suffixes() {
             "config=/srv/private/customer.json",
             &["/srv/private/customer.json", "private/customer.json"],
         ),
-        (
-            r#""path":"/srv/x""#,
-            &["/srv/x"],
-        ),
+        (r#""path":"/srv/x""#, &["/srv/x"]),
         ("--file=/etc/y", &["/etc/y"]),
         (
             r#""/srv/my data/x.json""#,

@@ -77,13 +77,14 @@ impl SwalNodeRpcAdapter {
     /// the `purchased_at_height <= node_height` invariant.
     fn fetch_node_height(&self) -> Result<u64, PortError> {
         let url = format!("{}/v1/state/summary", self.base_url);
-        let (status, body) = self.http.get_json(&url).map_err(|err| {
-            PortError::ChainVerificationFailed {
-                detail: format!(
-                    "access response omitted node_height and state summary failed: {err}"
-                ),
-            }
-        })?;
+        let (status, body) =
+            self.http
+                .get_json(&url)
+                .map_err(|err| PortError::ChainVerificationFailed {
+                    detail: format!(
+                        "access response omitted node_height and state summary failed: {err}"
+                    ),
+                })?;
         if status != 200 {
             return Err(PortError::ChainVerificationFailed {
                 detail: format!(
@@ -91,13 +92,12 @@ impl SwalNodeRpcAdapter {
                 ),
             });
         }
-        let summary: SwalNodeStateSummaryWire = serde_json::from_slice(&body).map_err(|err| {
-            PortError::ChainVerificationFailed {
+        let summary: SwalNodeStateSummaryWire =
+            serde_json::from_slice(&body).map_err(|err| PortError::ChainVerificationFailed {
                 detail: format!(
                     "access response omitted node_height and state summary was invalid JSON: {err}"
                 ),
-            }
-        })?;
+            })?;
         Ok(summary.height)
     }
 }
