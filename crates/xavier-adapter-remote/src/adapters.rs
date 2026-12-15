@@ -20,6 +20,40 @@ fn valid_chunk(namespace: &str, hash: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+/// Fail-closed scheme gate for `HttpDeadDropStoreAdapter`: a bearer token must
+/// never be attached to a plaintext request to a non-loopback host. Only
+/// `https://` is allowed remotely; `http://` is accepted solely for loopback
+/// dev hosts (`127.0.0.1`, `localhost`, `[::1]`, optional port). The authority
+/// is parsed by hand: a literal `://` is required (rejects `https:/x`), any
+/// `@` in the authority is rejected (rejects `http://127.0.0.1@evil.com`
+/// userinfo tricks), and the host must match exactly (rejects
+/// `http://localhost.evil.com`). Scheme and host compare case-insensitively.
+fn base_url_allows_bearer(base_url: &str) -> bool {
+    let Some((scheme, rest)) = base_url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host: &str = if let Some(after_bracket) = authority.strip_prefix('[') {
+        match after_bracket.split(']').next() {
+            Some(h) => h,
+            None => return false,
+        }
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    scheme.eq_ignore_ascii_case("http")
+        && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1")
+}
+
 /// Generic HTTP dead-drop adapter shared by Cloudflare BYO Worker, cPanel BYO (Node/PHP),
 /// and Neon REST bridge. Only handles opaque encrypted chunks (`SealedVectorPack v2`).
 pub struct HttpDeadDropStoreAdapter {
@@ -51,6 +85,12 @@ impl HttpDeadDropStoreAdapter {
         if !valid_chunk(namespace, content_hash) {
             return Err(PortError::InvalidInput {
                 detail: "invalid namespace or content_hash for remote chunk URL".to_string(),
+            });
+        }
+        if !base_url_allows_bearer(&self.base_url) {
+            return Err(PortError::InvalidInput {
+                detail: "refusing to attach bearer token: base_url must be https:// (http:// only for loopback dev hosts)"
+                    .to_string(),
             });
         }
         Ok(format!(

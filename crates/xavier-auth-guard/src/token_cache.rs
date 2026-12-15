@@ -35,11 +35,20 @@ impl CachedXavierToken {
     }
 }
 
-/// Constant-time byte slice equality (no early exit on first mismatch).
+/// Fixed comparison work bound. Tokens longer than this never match
+/// (fail closed) — see [`constant_time_eq`].
+pub const MAX_TOKEN_LEN: usize = 512;
+
+/// Constant-time byte slice equality with FIXED work: always iterates exactly
+/// [`MAX_TOKEN_LEN`] bytes regardless of either input length, so response
+/// timing cannot leak the stored token's length. Inputs longer than
+/// `MAX_TOKEN_LEN` never compare equal (documented limit, fail closed).
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let max_len = a.len().max(b.len());
     let mut diff: u8 = if a.len() == b.len() { 0 } else { 1 };
-    for i in 0..max_len {
+    if a.len() > MAX_TOKEN_LEN || b.len() > MAX_TOKEN_LEN {
+        diff |= 1;
+    }
+    for i in 0..MAX_TOKEN_LEN {
         let ba = a.get(i).copied().unwrap_or(0);
         let bb = b.get(i).copied().unwrap_or(0);
         diff |= ba ^ bb;
