@@ -26,6 +26,9 @@ commits = [
 regexes = [
   '''wp-ingest-jwt-secret-0123456789abcdef''',
   '''sk-1234abcd5678efgh''',
+  # xavier-training-studio P3 gate: lowercase PEM header *markers* it searches for
+  # (real PEM headers are uppercase, so this never hides an actual key).
+  '''-----begin (rsa |openssh )?private key-----''',
 ]
 
 [[rules]]
