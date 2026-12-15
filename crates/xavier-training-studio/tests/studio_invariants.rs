@@ -342,7 +342,6 @@ fn p3_e2e_absolute_path_does_not_survive_sanitized_output() {
     assert!(res.report.total_redactions >= 3);
 }
 
-
 #[test]
 fn p3_redacts_home_relative_paths_and_unicode_quoted_paths() {
     for path in [
@@ -358,23 +357,38 @@ fn p3_redacts_home_relative_paths_and_unicode_quoted_paths() {
     }
     let (out, _) = redact_pii_and_paths("see ~alice/private/key.pem end");
     assert!(!out.contains("~alice"), "user home leaked: {out}");
-    assert!(!out.contains("private/key"), "home path suffix leaked: {out}");
+    assert!(
+        !out.contains("private/key"),
+        "home path suffix leaked: {out}"
+    );
 
     let (out, count) = redact_pii_and_paths("open \u{201c}/srv/private data/x.json\u{201d} now");
-    assert!(count >= 1, "unicode quoted path must be redacted, got: {out}");
+    assert!(
+        count >= 1,
+        "unicode quoted path must be redacted, got: {out}"
+    );
     assert!(out.contains("<redacted-path>"), "got: {out}");
     assert!(!out.contains("/srv"), "unicode quoted path leaked: {out}");
     assert!(!out.contains("private data"), "spaced path leaked: {out}");
     assert!(!out.contains("x.json"), "path suffix leaked: {out}");
-    assert!(out.contains('\u{201c}') && out.contains('\u{201d}'), "quotes lost: {out}");
+    assert!(
+        out.contains('\u{201c}') && out.contains('\u{201d}'),
+        "quotes lost: {out}"
+    );
 
     let (out, count) = redact_pii_and_paths("read \u{2018}/home/alice/my docs/report.txt\u{2019}.");
-    assert!(count >= 1, "curly single-quoted path must be redacted, got: {out}");
+    assert!(
+        count >= 1,
+        "curly single-quoted path must be redacted, got: {out}"
+    );
     assert!(!out.contains("my docs"), "spaced path leaked: {out}");
     assert!(!out.contains("report.txt"), "path suffix leaked: {out}");
 
     let (out, count) = redact_pii_and_paths("see \u{ab}C:\\Users\\alice\\secret folder\\x\u{bb}");
-    assert!(count >= 1, "guillemet-quoted path must be redacted, got: {out}");
+    assert!(
+        count >= 1,
+        "guillemet-quoted path must be redacted, got: {out}"
+    );
     assert!(!out.contains("secret folder"), "spaced path leaked: {out}");
     assert!(!out.contains("folder"), "path suffix leaked: {out}");
 
