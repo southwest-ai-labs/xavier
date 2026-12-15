@@ -1,8 +1,8 @@
 use xavier_training_studio::{
     audit_and_sanitize_p3, compare_before_after, redact_pii_and_paths, sha256_hex,
     verify_imported_artifact, BenchmarkSnapshot, ColabBundleManifest, GpuTierProfile,
-    ImportedArtifactManifest, PromotionDecision, RawTrainingSample, StudioError,
-    TrainingJobSpec, TrainingTarget, REQUIRED_OAUTH_SCOPE,
+    ImportedArtifactManifest, PromotionDecision, RawTrainingSample, StudioError, TrainingJobSpec,
+    TrainingTarget, REQUIRED_OAUTH_SCOPE,
 };
 
 #[test]
@@ -235,8 +235,9 @@ fn p3_redacts_any_absolute_fs_path_and_preserves_urls() {
     }
 
     // URLs are not filesystem paths and must survive untouched.
-    let (out, count) =
-        redact_pii_and_paths("docs https://example.com/home/guide and http://example.com/a/b?x=1 end");
+    let (out, count) = redact_pii_and_paths(
+        "docs https://example.com/home/guide and http://example.com/a/b?x=1 end",
+    );
     assert_eq!(count, 0, "URLs must not be redacted as paths, got: {out}");
     assert!(out.contains("https://example.com/home/guide"));
     assert!(out.contains("http://example.com/a/b?x=1"));
