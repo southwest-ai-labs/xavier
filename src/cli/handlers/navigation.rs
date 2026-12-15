@@ -372,6 +372,7 @@ mod tests {
                 None,
             ))),
             auth_store: None,
+            xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(None),
             openclaw_indexer: Arc::new(
                 xavier::memory::openclaw_indexer::OpenClawAgentIndexer::new(Arc::new(NoopEmbedder)),
             ),

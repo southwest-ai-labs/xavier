@@ -91,6 +91,7 @@ impl MockNode {
 fn granted_body(dataset: &str, buyer: &str, hash: &str) -> String {
     json!({
         "has_access": true,
+        "node_height": 1000,
         "receipt": {
             "dataset_id": dataset,
             "buyer": buyer,
@@ -301,28 +302,82 @@ async fn post_grant(router: &axum::Router, body: Value) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn gate_off_keeps_the_legacy_unsigned_grant_flow() {
+async fn fasec_unset_rpc_fails_closed_with_503_and_releases_nothing() {
     let _env = MarketEnv::with_flag(Some("beta"));
     set_gate(None);
     let router: axum::Router = mount(Router::new());
-    let listing_id = create_owned_listing(&router).await;
+    let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
 
     let buyer = buyer();
-    let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
-    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
-    let grant_id = created["id"].as_str().expect("grant id").to_string();
+    let (status, body) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
+    assert!(body.get("wrapped_key_hex").is_none());
 
-    let (status, fetched) = send(
+    // No grant was stored behind the failed release.
+    let (status, listed) = send(
         &router,
-        json_request(
+        signed_request(
+            &buyer.signer,
             Method::GET,
-            &format!("/v2/marketplace/grants/{grant_id}"),
+            &format!("/v2/marketplace/grants?buyer_id={}", buyer.wrap_pubkey_hex),
             None,
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!fetched["wrapped_key_hex"].as_str().unwrap_or("").is_empty());
+    assert_eq!(status, StatusCode::OK, "list: {listed}");
+    assert_eq!(listed, json!([]));
+}
+
+fn owner_actor() -> xavier_market::Actor {
+    let headers = owner().sign("GET", "/test", now_ms(), b"");
+    xavier_market::Actor::verify(
+        &xavier_market::SignedRequest {
+            public_key_hex: &headers.public_key_hex,
+            signature_hex: &headers.signature_hex,
+            timestamp_ms: headers.timestamp_ms,
+            method: "GET",
+            path: "/test",
+            body: b"",
+        },
+        now_ms(),
+    )
+    .expect("owner actor")
+}
+
+/// Inserts a grant straight into the store (simulating a pre-gate legacy row)
+/// bypassing the HTTP handler and its chain gate.
+fn insert_grant_direct(listing_id: &str, buyer_wrap_hex: &str, expires_at: i64) -> String {
+    let wrap_bytes = hex_to_arr(buyer_wrap_hex);
+    let (wrapped, ephemeral, nonce) =
+        wrap_key_for_buyer(PACKAGE_KEY, &wrap_bytes, &[77u8; 32], &[88u8; 12]).expect("wrap");
+    let signing_bytes = grant_signing_bytes(
+        listing_id,
+        buyer_wrap_hex,
+        &ephemeral,
+        &wrapped,
+        &nonce,
+        expires_at,
+    );
+    let signature = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]).sign(&signing_bytes);
+    let db_path = std::env::var(crate::market_v2::DB_PATH_ENV).expect("db path");
+    let store = xavier_market::MarketStore::open(
+        std::path::Path::new(&db_path),
+        xavier_market::MarketConfig::default(),
+    )
+    .expect("open store");
+    store
+        .create_access_grant(
+            &owner_actor(),
+            listing_id,
+            buyer_wrap_hex,
+            &ephemeral,
+            &wrapped,
+            &nonce,
+            expires_at,
+            &hex_of(&signature.to_bytes()),
+        )
+        .expect("direct grant")
+        .id
 }
 
 #[tokio::test]
@@ -478,13 +533,18 @@ async fn node_timeout_fails_closed_with_503() {
 async fn node_down_is_503_on_grant_read_and_buyer_listing() {
     let _env = MarketEnv::with_flag(Some("beta"));
     let buyer = buyer();
-    // Create listing and grant with the gate off, then query a dead node.
-    set_gate(None);
+    // Create listing and grant with a live node, then query a dead node.
+    let node = MockNode::spawn(vec![(
+        200,
+        granted_body(DATASET_HEX, &buyer.account_hex, CONTENT_HEX),
+    )]);
+    set_gate(Some(&node.url));
     let router: axum::Router = mount(Router::new());
     let listing_id = create_bound_listing(&router, DATASET_HEX, CONTENT_HEX).await;
     let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
     assert_eq!(status, StatusCode::CREATED, "grant: {created}");
     let grant_id = created["id"].as_str().expect("grant id").to_string();
+    let _ = node.requests.join();
 
     set_gate(Some(&closed_port_url()));
     let gated: axum::Router = mount(Router::new());
@@ -570,7 +630,7 @@ async fn another_account_cannot_fetch_a_grant_wrapped_for_someone_else() {
 #[tokio::test]
 async fn pre_existing_grant_with_unlinked_wrap_key_is_never_released() {
     let _env = MarketEnv::with_flag(Some("beta"));
-    set_gate(None);
+    set_gate(Some(&closed_port_url()));
     let router: axum::Router = mount(Router::new());
     let listing_id = create_owned_listing(&router).await;
 
@@ -579,39 +639,9 @@ async fn pre_existing_grant_with_unlinked_wrap_key_is_never_released() {
     let legacy_public = x25519_dalek::PublicKey::from(&legacy_secret);
     let legacy_hex = hex_of(legacy_public.as_bytes());
     let expires_at = now_ms() + 3_600_000;
-    let (wrapped, ephemeral, nonce) = wrap_key_for_buyer(
-        PACKAGE_KEY,
-        legacy_public.as_bytes(),
-        &[77u8; 32],
-        &[88u8; 12],
-    )
-    .expect("wrap");
-    let signing_bytes = grant_signing_bytes(
-        &listing_id,
-        &legacy_hex,
-        &ephemeral,
-        &wrapped,
-        &nonce,
-        expires_at,
-    );
-    let signature = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]).sign(&signing_bytes);
-    let (status, created) = post_grant(
-        &router,
-        json!({
-            "listing_id": listing_id,
-            "buyer_x25519_pubkey_hex": legacy_hex,
-            "ephemeral_pubkey_hex": ephemeral,
-            "wrapped_key_hex": wrapped,
-            "nonce_hex": nonce,
-            "expires_at_ms": expires_at,
-            "signature_hex": hex_of(&signature.to_bytes()),
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
-    let grant_id = created["id"].as_str().expect("grant id").to_string();
+    let grant_id = insert_grant_direct(&listing_id, &legacy_hex, expires_at);
 
-    // Turn the gate on and rebuild the routes over the same store.
+    // Rebuild the routes over the same store with the gate enabled.
     let url = closed_port_url();
     set_gate(Some(&url));
     let gated: axum::Router = mount(Router::new());
@@ -1214,13 +1244,11 @@ async fn unbound_listing_releases_nothing_under_the_gate() {
 async fn unbound_listing_read_is_409_and_releases_nothing() {
     let _env = MarketEnv::with_flag(Some("beta"));
     let buyer = buyer();
-    // A grant created before the gate, on a listing that never had a binding.
+    // A pre-gate grant on a listing that never had a binding (inserted directly).
     set_gate(None);
     let router: axum::Router = mount(Router::new());
     let listing_id = create_unbound_listing(&router).await;
-    let (status, created) = post_grant(&router, grant_body(&listing_id, &buyer)).await;
-    assert_eq!(status, StatusCode::CREATED, "grant: {created}");
-    let grant_id = created["id"].as_str().expect("grant id").to_string();
+    let grant_id = insert_grant_direct(&listing_id, &buyer.wrap_pubkey_hex, now_ms() + 3_600_000);
 
     // A live node would say yes; the missing binding must be refused before it.
     let node = MockNode::spawn_with_grace(

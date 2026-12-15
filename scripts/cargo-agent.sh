@@ -10,6 +10,7 @@
 #   scripts/cargo-agent.sh check
 #   scripts/cargo-agent.sh clippy
 #   scripts/cargo-agent.sh test [filter] [-- extra_test_args...]
+#   scripts/cargo-agent.sh test-package|clippy-package [-p OTHER_PACKAGE]
 #   scripts/cargo-agent.sh all [test_filter]
 #
 # Env (disk preflight gates check/clippy/test/all; fmt, fmt-diff and --help are not blocked):
@@ -311,6 +312,14 @@ fmt_diff() {
 }
 
 case "$CMD" in
+    test-package|clippy-package)
+        disk_preflight || exit $?
+        if [[ "$CMD" == test-package ]]; then
+            with_build_slot cargo test --offline --package "$PKG" "$@"
+        else
+            with_build_slot cargo clippy --offline --package "$PKG" "$@" --all-targets -- -D warnings
+        fi
+        ;;
     fmt)
         run_step fmt cargo fmt --all -- --check
         ;;

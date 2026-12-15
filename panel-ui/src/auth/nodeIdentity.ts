@@ -12,6 +12,12 @@
 export { isWebAuthnPrfSupported, deriveHardwareSeedWithPrf, DEFAULT_XAVIER_PRF_SALT } from "./webauthnPrf";
 export type { HardwareSeedResult } from "./webauthnPrf";
 
+import {
+  authorizedFetch,
+  bindTokenOrigin,
+  resolveAuthorizedTokenForOrigin,
+} from "../api/client";
+
 const STORAGE_KEY_KEYPAIR = "swal_node_keypair_v1";
 const STORAGE_KEY_SESSION = "swal_node_session_v1";
 
@@ -24,6 +30,8 @@ export interface NodeIdentity {
 export interface NodeSession {
   nodeId: string;
   token: string;
+  /** Origin that issued the session token; heartbeats are sent only to it. */
+  issuingOrigin: string;
   karma: number;
   genesisNode: string;
   genesisStatus: string;
@@ -155,6 +163,7 @@ export async function performNodeLogin(): Promise<NodeSession> {
   const challengeRes = await fetch(`${endpoint}/v1/auth/challenge`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    redirect: "error",
   });
 
   if (!challengeRes.ok) {
@@ -182,6 +191,7 @@ export async function performNodeLogin(): Promise<NodeSession> {
   const verifyRes = await fetch(`${endpoint}/v1/auth/verify`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    redirect: "error",
     body: JSON.stringify({
       challenge_id: challenge.challenge_id,
       node_id: identity.nodeId,
@@ -204,18 +214,27 @@ export async function performNodeLogin(): Promise<NodeSession> {
     genesis_status: string;
   };
 
+  const sessionOrigin = endpoint
+    ? new URL(endpoint).origin
+    : typeof window !== "undefined"
+      ? window.location.origin
+      : "";
   const session: NodeSession = {
     nodeId: result.node_id,
     token: result.token,
+    issuingOrigin: sessionOrigin,
     karma: result.karma,
     genesisNode: result.genesis_node || "xavier-cloud.swal.network",
     genesisStatus: result.genesis_status || "connected",
     connectedAt: Date.now(),
   };
 
+  if (sessionOrigin) {
+    bindTokenOrigin(session.token, sessionOrigin);
+  }
+
   if (typeof localStorage !== "undefined") {
     localStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(session));
-    localStorage.setItem("xavier_token", session.token);
   }
 
   return session;
@@ -230,20 +249,51 @@ export async function sendNodeHeartbeat(): Promise<{ karma: number; ok: boolean 
   if (!sessionRaw) return { karma: 0, ok: false };
 
   try {
-    const session = JSON.parse(sessionRaw) as NodeSession;
-    const endpoint = getGenesisEndpoint();
-    const res = await fetch(`${endpoint}/v1/mesh/heartbeat`, {
+    const session = JSON.parse(sessionRaw) as Partial<NodeSession>;
+    const storedOrigin =
+      typeof session.issuingOrigin === "string"
+        ? session.issuingOrigin.trim()
+        : "";
+    if (!session.token || !storedOrigin) {
+      // Legacy session without recorded provenance: fail closed instead of
+      // reconstructing an issuer from the current endpoint.
+      return { karma: 0, ok: false };
+    }
+    let issuingOrigin = "";
+    try {
+      const parsed = new URL(storedOrigin);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        issuingOrigin = parsed.origin;
+      }
+    } catch {
+      issuingOrigin = "";
+    }
+    if (!issuingOrigin) return { karma: 0, ok: false };
+    bindTokenOrigin(session.token, issuingOrigin);
+    const safeToken = resolveAuthorizedTokenForOrigin(
+      issuingOrigin,
+      session.token,
+    );
+    if (!safeToken) return { karma: 0, ok: false };
+    const res = await authorizedFetch("/v1/mesh/heartbeat", {
+      baseUrl: issuingOrigin,
       method: "POST",
       headers: {
-        Authorization: `Bearer ${session.token}`,
         "Content-Type": "application/json",
       },
+      token: safeToken,
+      auth: "bearer",
     });
 
     if (res.ok) {
       const data = (await res.json()) as { karma: number };
-      session.karma = data.karma;
-      localStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(session));
+      const updated: NodeSession = {
+        ...(session as NodeSession),
+        token: session.token,
+        issuingOrigin,
+        karma: data.karma,
+      };
+      localStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(updated));
       return { karma: data.karma, ok: true };
     }
   } catch {}
@@ -252,14 +302,16 @@ export async function sendNodeHeartbeat(): Promise<{ karma: number; ok: boolean 
 }
 
 /**
- * Obtiene la sesión de nodo guardada en el cliente.
+ * Obtiene la sesión de nodo guardada en el cliente sin exponer el token crudo.
  */
-export function getSavedNodeSession(): NodeSession | null {
+export function getSavedNodeSession(): Omit<NodeSession, "token"> | null {
   if (typeof localStorage === "undefined") return null;
   const raw = localStorage.getItem(STORAGE_KEY_SESSION);
   if (!raw) return null;
   try {
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw) as NodeSession;
+    const { token: _token, ...safeSession } = parsed;
+    return safeSession;
   } catch {
     return null;
   }

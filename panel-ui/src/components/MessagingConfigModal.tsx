@@ -20,6 +20,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
+import { useAuthStore } from "../auth/AuthProvider";
 
 interface MessagingConfigModalProps {
   onClose: () => void;
@@ -318,13 +319,8 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
     "credentials" | "permissions" | "advanced"
   >("credentials");
 
-  const client = useMemo(() => {
-    const token =
-      typeof localStorage !== "undefined"
-        ? localStorage.getItem("xavier_token") || ""
-        : "";
-    return new ApiClient(token);
-  }, []);
+  const token = useAuthStore((state) => state.token);
+  const client = useMemo(() => new ApiClient(token ?? ""), [token]);
 
   const isSupported = platform.id === "telegram" || platform.id === "discord";
 

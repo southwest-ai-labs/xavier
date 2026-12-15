@@ -116,6 +116,15 @@
 |----------|------|---------|-------------|--------|
 | `XAVIER_DESKTOP_NOTIFY` | `bool` | `false` | Enable native desktop notifications via notify-send on Linux | ❌ |
 
+## Panel / UI
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `VITE_TURNSTILE_SITE_KEY` | `string` |  | Public Cloudflare Turnstile site key used by the panel login form. Leave unset to use Cloudflare's always-pass test key. Never put the Turnstile secret in a Vite variable. | ❌ |
+| `VITE_XAVIER_API_URL` | `url` |  | Build-time default base URL of the Xavier server for panel-ui desktop and mobile bundles (for example https://xavier.example.com). Must be an absolute http(s) URL without credentials, query or fragment; remote URLs require https:// and plaintext http:// is accepted only for loopback (127.0.0.1, localhost, [::1]) local desktop sidecars. An operator setting stored in localStorage (xavier_remote_url) overrides it at runtime. Never put an API token in a Vite variable. | ❌ |
+| `VITE_XAVIER_CLOUD_URL` | `string` | `https://xaviercloud.swal.network` | Public base URL of the Xavier Cloud relay used by the panel. Must be an https:// origin. | ❌ |
+| `XAVIER_WEB_PROXY_TARGET` | `string` | `http://127.0.0.1:8006` | Development/preview proxy target used by panel-ui/vite.config.ts. Local tooling only; production builds are static assets. | ❌ |
+
 ## Retrieval
 
 | Variable | Type | Default | Description | Secret |
@@ -222,6 +231,12 @@
 | `XAVIER_CONFIG_SOURCE_CHILD` | `bool` | (unset) | Test-only marker for the config-source child-process test; not read in production | ❌ |
 | `XAVIER_CONTRACT_LITERAL` | `string` | (unset) | Test-only value used to verify env-contract values are loaded literally; not read in production | ❌ |
 | `XAVIER_TEST_MODE` | `bool` | (unset) | Alias of XAVIER_TEST: when set, `xavier doctor` treats a data dir under the system temp dir as an expected test setup instead of reporting test pollution | ❌ |
+
+## Training
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `VITE_GOOGLE_OAUTH_CLIENT_ID` | `string` |  | Public OAuth client ID for Training Studio. Leave unset to disable Google sign-in. Never put a client secret in a Vite variable. | ❌ |
 
 ## Training Jobs API
 
@@ -443,7 +458,8 @@
 | `XAVIER_SUPABASE_URL` | `string` |  | Internal | ❌ |
 | `XAVIER_SUPABASE_URL_2` | `string` |  | Internal | ❌ |
 | `XAVIER_SWAL_CHAIN_ALLOW_PLAINTEXT_REMOTE` | `bool` | `false` | Allow a plaintext http:// swal-node that is not on loopback. Only for a trusted private network; unset by default. | ❌ |
-| `XAVIER_SWAL_CHAIN_RPC` | `string` |  | Base URL of the swal-node HTTP API for the sovereign DEK gate, e.g. http://127.0.0.1:8545. Unset disables the gate; set but empty or non-UTF-8 fails closed with 503. https:// is always rejected and remote plaintext needs the explicit opt-in. | ❌ |
+| `XAVIER_SWAL_CHAIN_RPC` | `string` |  | Base URL of the swal-node HTTP API for the sovereign DEK gate, e.g. http://127.0.0.1:8545. Unset, empty or non-UTF-8 fails closed with 503 (never allows a key release). https:// is always rejected and remote plaintext needs the explicit opt-in. | ❌ |
+| `XAVIER_SWAL_CHAIN_STANDBY_RPCS` | `string` |  | Optional comma-separated standby swal-node base URLs tried in order after XAVIER_SWAL_CHAIN_RPC through the FailClosedNoDowngrade FallbackChain. Empty/unset means primary only; every entry follows the same URL policy (loopback http:// or explicit plaintext opt-in). | ❌ |
 | `XAVIER_SWAL_CHAIN_TIMEOUT_MS` | `integer` | `5000` | Per-operation timeout in milliseconds for the swal-node access check (100-30000). The gate deadline is 3x this plus 500 ms. | ❌ |
 | `XAVIER_SWAL_DIR` | `string` |  | Internal | ❌ |
 | `XAVIER_SWAL_WORKSPACE` | `string` |  | Internal | ❌ |

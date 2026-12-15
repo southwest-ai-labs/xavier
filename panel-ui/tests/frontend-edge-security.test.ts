@@ -354,7 +354,11 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
 
       const verified = await useAuthStore
         .getState()
-        .verifySessionToken("unverified_attacker_token", "attacker@evil.com");
+        .verifySessionToken(
+          "unverified_attacker_token",
+          "attacker@evil.com",
+          { issuingOrigin: window.location.origin },
+        );
 
       expect(verified).toBe(false);
       const state = useAuthStore.getState();
@@ -386,7 +390,9 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
 
       const verified = await useAuthStore
         .getState()
-        .verifySessionToken("valid_signed_jwt", "verified@swal.network");
+        .verifySessionToken("valid_signed_jwt", "verified@swal.network", {
+          issuingOrigin: window.location.origin,
+        });
 
       expect(verified).toBe(true);
       const state = useAuthStore.getState();
@@ -410,7 +416,14 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
         isAuthenticated: false,
       });
 
-      useAuthStore.getState().setSession("attacker_forged_token", "attacker@evil.com", "evil");
+      useAuthStore
+        .getState()
+        .setSession(
+          "attacker_forged_token",
+          "attacker@evil.com",
+          "evil",
+          window.location.origin,
+        );
 
       // Immediately after synchronous call: MUST still be unauthenticated
       expect(useAuthStore.getState().isAuthenticated).toBe(false);
@@ -444,7 +457,11 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
         const state = useAuthStore.getState();
         expect(state.isAuthenticated).toBe(false);
         expect(state.user).toBeNull();
-        expect(localStorage.getItem("xavier_desktop_token")).toBeNull();
+        // No native sidecar base was captured in this environment, so the
+        // desktop token must never be trusted or sent.
+        expect(JSON.stringify(mockFetch.mock.calls)).not.toContain(
+          "forged-desktop-token",
+        );
       } finally {
         delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
         localStorage.removeItem("xavier_desktop_token");

@@ -1,38 +1,38 @@
-//! Sovereign DEK release gate backed by a `swal-chain` access receipt.
+//! Sovereign DEK release gate backed by `SwalChainMarketGate` (xavier-adapter-chain).
 //!
 //! `market-v2` releases wrapped dataset keys through three routes: grant
 //! creation, a single grant read, and a grant listing. Those are the only
 //! places where key material leaves the daemon, so they are the only places
 //! gated here.
 //!
-//! The gate is on when [`RPC_ENV`] (`XAVIER_SWAL_CHAIN_RPC`) holds the base URL
-//! of a `swal-node` HTTP endpoint. With the variable unset or empty, behaviour
-//! is exactly the pre-gate one (compatibility with explicit opt-out).
-//!
-//! When the gate is on it fails closed (the batch list keeps `200` and sanitizes
-//! the grants it cannot verify):
+//! Authorization is fail-closed by construction:
+//! - the gate is keyed by [`Ed25519AccountId`] (`swal-chain` identity), never
+//!   by an X25519 encryption key; the wrap key must be the Montgomery form of
+//!   that account key ([`montgomery_pubkey_hex`]);
+//! - an unreachable/slow node, a malformed response, a misconfigured gate **or
+//!   an unset/empty** `XAVIER_SWAL_CHAIN_RPC` is `503`;
 //! - a missing, denied or mismatching receipt is `403`;
-//! - an unreachable/slow node, a malformed response, or an invalid gate
-//!   configuration is `503`;
 //! - nothing is released in either case.
-//!
-//! Identity contract: `swal-chain` authorizes an `AccountId`, the buyer's
-//! ed25519 public key (64 lowercase hex). A wrapped key, however, is encrypted
-//! to an X25519 public key. The two are linked cryptographically: the X25519
-//! key must be the Montgomery form of the account's ed25519 verifying key
-//! ([`montgomery_pubkey_hex`]). No persisted mapping and no unsigned client
-//! assertion is accepted.
 //!
 //! The verifier's transport is a blocking `std::net::TcpStream` client, so the
 //! call runs on `spawn_blocking` under a deadline and never on a Tokio worker.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ed25519_dalek::VerifyingKey;
-use xavier_market::{StdHttpTransport, SwalChainVerifier, SwalChainVerifyError};
+use xavier_adapter_chain::{
+    AuthorizedDekRelease, ChainHttpGetPort, MarketGrantRequest, SwalChainMarketGate,
+    SwalNodeRpcAdapter,
+};
+use xavier_market::{StdHttpTransport, SwalChainHttpTransport};
+use xavier_ports::{CapabilityHealth, CircuitBreakerConfig, PortError, SubsystemHealthState};
 
-/// Base URL of the `swal-node` HTTP API. Empty or unset leaves the gate off.
+/// Base URL of the `swal-node` HTTP API. Unset or empty fails closed (503).
 pub const RPC_ENV: &str = "XAVIER_SWAL_CHAIN_RPC";
+/// Comma-separated standby `swal-node` base URLs tried in order after the
+/// primary through the gate's `FallbackChain`. Empty/unset means primary only.
+pub const STANDBY_ENV: &str = "XAVIER_SWAL_CHAIN_STANDBY_RPCS";
 /// Per-operation timeout for the node query, in milliseconds.
 pub const TIMEOUT_ENV: &str = "XAVIER_SWAL_CHAIN_TIMEOUT_MS";
 /// Opt-in for a plaintext `http://` node that is not on loopback. Only for a
@@ -48,6 +48,9 @@ const MAX_TIMEOUT_MS: u64 = 30_000;
 /// How many distinct listing bindings one list request may verify. Grants over
 /// the cap keep their metadata but are returned without key material.
 pub const MAX_VERIFICATIONS_PER_REQUEST: usize = 32;
+
+/// Port name emitted by the chain `FallbackChain` health snapshot.
+const CHAIN_PORT_NAME: &str = "swal_chain_verifier";
 
 /// Why a release was refused. Both variants must withhold the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,18 +70,38 @@ impl GateError {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Minimal blocking HTTP adapter from `xavier_market::StdHttpTransport` to
+/// `xavier-adapter-chain::ChainHttpGetPort`. Transport errors are flattened so
+/// a URL never leaks into `/health` or an error body.
+struct StdChainHttpGet {
+    transport: StdHttpTransport,
+}
+
+impl ChainHttpGetPort for StdChainHttpGet {
+    fn get_json(&self, url: &str) -> Result<(u16, Vec<u8>), PortError> {
+        match self.transport.get(url) {
+            Ok(response) => Ok((response.status, response.body)),
+            Err(_) => Err(PortError::AdapterUnavailable {
+                adapter: "swal-node-http".to_string(),
+                reason: "swal-node request failed or timed out".to_string(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone)]
 enum Mode {
-    Disabled,
+    /// Gate is configured but unusable (unset/empty RPC, invalid URL/timeout).
+    /// Every authorization is refused with `Unavailable` (503).
     Invalid(String),
     Ready {
-        verifier: SwalChainVerifier<StdHttpTransport>,
+        gate: Arc<SwalChainMarketGate>,
         deadline: Duration,
     },
 }
 
 /// Resolved gate configuration, built once when the routes are mounted.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SwalChainGate {
     mode: Mode,
 }
@@ -86,35 +109,44 @@ pub struct SwalChainGate {
 impl SwalChainGate {
     /// Reads the gate configuration from the process environment.
     pub fn from_env() -> Self {
-        // `var_os` + `into_string().unwrap_or_default()` distingue "no está" de
-        // "está pero no es UTF-8 válido": lo primero desactiva la puerta, lo
-        // segundo la deja en `Invalid` y responde 503. Con `var(..).ok()` ambos
-        // casos se confundían y un valor corrupto apagaba la puerta en silencio.
-        Self::from_values(
+        Self::from_values_with_standby(
             std::env::var_os(RPC_ENV).map(|value| value.into_string().unwrap_or_default()),
+            std::env::var(STANDBY_ENV).ok(),
             std::env::var(TIMEOUT_ENV).ok(),
             std::env::var(ALLOW_PLAINTEXT_REMOTE_ENV).is_ok_and(|value| truthy(&value)),
         )
     }
 
-    /// Testable constructor over already-read values.
+    /// Testable constructor over already-read values (primary endpoint only).
     pub fn from_values(
         rpc: Option<String>,
         timeout_ms: Option<String>,
         allow_plaintext_remote: bool,
     ) -> Self {
+        Self::from_values_with_standby(rpc, None, timeout_ms, allow_plaintext_remote)
+    }
+
+    /// Testable constructor over already-read values, including standby replicas.
+    pub fn from_values_with_standby(
+        rpc: Option<String>,
+        standby_rpcs: Option<String>,
+        timeout_ms: Option<String>,
+        allow_plaintext_remote: bool,
+    ) -> Self {
         let Some(raw) = rpc.map(|value| value.trim().to_string()) else {
             return Self {
-                mode: Mode::Disabled,
+                mode: Mode::Invalid(format!(
+                    "{RPC_ENV} is unset; the swal-chain gate fails closed (503)"
+                )),
             };
         };
         if raw.is_empty() {
             // Presente pero vacío no es lo mismo que ausente. Un drop-in de
             // systemd con `${VAR}` sin expandir dejaba la puerta apagada sin
-            // avisar; ahora falla cerrado. Para desactivarla, quitar la variable.
+            // avisar; ahora falla cerrado. Para desactivarla, no existe opt-out.
             return Self {
                 mode: Mode::Invalid(format!(
-                    "{RPC_ENV} is set but empty; unset it to disable the swal-chain gate"
+                    "{RPC_ENV} is set but empty; the swal-chain gate fails closed (503)"
                 )),
             };
         }
@@ -133,7 +165,7 @@ impl SwalChainGate {
                         mode: Mode::Invalid(format!(
                             "{TIMEOUT_ENV} must be an integer between {MIN_TIMEOUT_MS} and {MAX_TIMEOUT_MS}"
                         )),
-                    }
+                    };
                 }
             },
         };
@@ -142,57 +174,93 @@ impl SwalChainGate {
                 mode: Mode::Invalid(reason),
             };
         }
-        match SwalChainVerifier::with_timeout(&raw, timeout) {
-            Ok(verifier) => Self {
-                mode: Mode::Ready {
-                    // The std transport applies `timeout` per connect/write/read.
-                    deadline: timeout.saturating_mul(3) + Duration::from_millis(500),
-                    verifier,
-                },
-            },
-            Err(err) => Self {
-                mode: Mode::Invalid(err.to_string()),
+
+        let mut endpoints: Vec<(String, String)> = vec![("swal-node-primary".to_string(), raw)];
+        if let Some(standby) = standby_rpcs {
+            for entry in standby.split(',') {
+                let entry = entry.trim();
+                if entry.is_empty() {
+                    continue;
+                }
+                if let Err(reason) = validate_rpc_url(entry, allow_plaintext_remote) {
+                    return Self {
+                        mode: Mode::Invalid(format!("{STANDBY_ENV}: {reason}")),
+                    };
+                }
+                let id = format!("swal-node-standby-{}", endpoints.len());
+                endpoints.push((id, entry.to_string()));
+            }
+        }
+
+        let mut adapters: Vec<Arc<dyn xavier_ports::ChainVerifierPort>> = Vec::new();
+        for (label, url) in endpoints {
+            let http = Arc::new(StdChainHttpGet {
+                transport: StdHttpTransport::new(timeout),
+            });
+            adapters.push(Arc::new(SwalNodeRpcAdapter::new(label, url, http)));
+        }
+
+        let gate = SwalChainMarketGate::new(CircuitBreakerConfig::default(), adapters);
+        Self {
+            mode: Mode::Ready {
+                gate: Arc::new(gate),
+                // The std transport applies `timeout` per connect/write/read.
+                deadline: timeout.saturating_mul(3) + Duration::from_millis(500),
             },
         }
     }
 
-    /// True when the gate is explicitly off (no `swal-node` configured).
+    /// True when the gate is explicitly off. With the fail-closed wiring it is
+    /// never off; kept for callers that only need to know whether authorization
+    /// will be attempted.
     pub fn is_disabled(&self) -> bool {
-        matches!(self.mode, Mode::Disabled)
+        false
     }
 
-    /// The configuration problem when the gate is on but unusable.
+    /// The configuration problem when the gate is unusable.
     pub fn invalid_reason(&self) -> Option<&str> {
         match &self.mode {
             Mode::Invalid(reason) => Some(reason),
-            _ => None,
+            Mode::Ready { .. } => None,
         }
     }
 
-    /// Verifies an on-chain access receipt for `dataset_id`/`buyer_account_id`
-    /// and asserts the receipt's content hash equals `content_hash`.
+    /// `/health` snapshot of the chain `FallbackChain`. Misconfiguration is
+    /// exposed as `FailClosed` without echoing endpoint URLs or credentials.
+    pub fn health_snapshot(&self) -> CapabilityHealth {
+        match &self.mode {
+            Mode::Ready { gate, .. } => gate.health_snapshot(),
+            Mode::Invalid(_) => CapabilityHealth {
+                port_name: CHAIN_PORT_NAME.to_string(),
+                state: SubsystemHealthState::FailClosed,
+                active_adapter: None,
+                degraded_reason: Some(
+                    "swal-chain RPC unavailable or misconfigured; gate fails closed".to_string(),
+                ),
+                adapters: Vec::new(),
+            },
+        }
+    }
+
+    /// Verifies an on-chain access receipt for the grant request and asserts
+    /// the receipt matches dataset, buyer `Ed25519AccountId`, content hash and
+    /// listing price.
     ///
     /// The blocking HTTP client runs on `spawn_blocking` under the total
     /// deadline, so a slow node cannot stall the async runtime.
+    #[allow(clippy::result_large_err)]
     pub async fn authorize(
         &self,
-        dataset_id: &str,
-        buyer_account_id: &str,
-        content_hash: &str,
-    ) -> Result<(), GateError> {
+        request: &MarketGrantRequest,
+    ) -> Result<AuthorizedDekRelease, GateError> {
         match &self.mode {
-            Mode::Disabled => Ok(()),
             Mode::Invalid(reason) => Err(GateError::Unavailable(format!(
-                "swal-chain gate is misconfigured: {reason}"
+                "swal-chain gate is unavailable: {reason}"
             ))),
-            Mode::Ready { verifier, deadline } => {
-                let verifier = verifier.clone();
-                let dataset = dataset_id.to_string();
-                let buyer = buyer_account_id.to_string();
-                let hash = content_hash.to_string();
-                let call = tokio::task::spawn_blocking(move || {
-                    verifier.verify_access_for_dek(&dataset, &buyer, Some(&hash))
-                });
+            Mode::Ready { gate, deadline } => {
+                let gate = Arc::clone(gate);
+                let request = request.clone();
+                let call = tokio::task::spawn_blocking(move || gate.authorize_release(&request));
                 match tokio::time::timeout(*deadline, call).await {
                     Err(_) => Err(GateError::Unavailable(
                         "swal-node access check timed out".to_string(),
@@ -200,26 +268,19 @@ impl SwalChainGate {
                     Ok(Err(err)) => Err(GateError::Unavailable(format!(
                         "swal-node access check task failed: {err}"
                     ))),
-                    Ok(Ok(Ok(_receipt))) => Ok(()),
-                    Ok(Ok(Err(err))) => Err(map_verify_error(err)),
+                    Ok(Ok(Ok(release))) => Ok(release),
+                    Ok(Ok(Err(err))) => Err(map_port_error(err)),
                 }
             }
         }
     }
 }
 
-fn map_verify_error(err: SwalChainVerifyError) -> GateError {
+fn map_port_error(err: PortError) -> GateError {
     match err {
-        SwalChainVerifyError::AccessDenied {
-            dataset_id,
-            buyer,
-            reason,
-        } => GateError::Denied(format!(
-            "no on-chain access for dataset {dataset_id} and buyer {buyer}: {reason}"
-        )),
-        mismatched @ SwalChainVerifyError::ContentHashMismatch { .. } => {
-            GateError::Denied(mismatched.to_string())
-        }
+        PortError::ChainVerificationFailed { detail } => GateError::Denied(detail),
+        PortError::InvalidInput { detail } => GateError::Denied(detail),
+        PortError::CryptoVerificationFailed { detail } => GateError::Denied(detail),
         other => GateError::Unavailable(other.to_string()),
     }
 }
@@ -322,6 +383,21 @@ pub fn wrap_key_matches_account(account_hex: &str, wrap_key_hex: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xavier_ports::{Ed25519AccountId, HybridKemPublicKey};
+
+    fn sample_request() -> MarketGrantRequest {
+        MarketGrantRequest {
+            on_chain_dataset_id: "a".repeat(64),
+            pinned_content_hash: "c".repeat(64),
+            listing_price_micro_swal: 25,
+            buyer_ed25519: Ed25519AccountId::parse_hex("b".repeat(64)).unwrap(),
+            recipient_kem_key: HybridKemPublicKey {
+                x25519_pubkey_hex: "d".repeat(64),
+                ml_kem_pubkey_b64: String::new(),
+                kem_level: "x25519".to_string(),
+            },
+        }
+    }
 
     #[test]
     fn default_timeout_tracks_the_verifier_default() {
@@ -332,24 +408,38 @@ mod tests {
     }
 
     #[test]
-    fn unset_rpc_disables_the_gate_but_empty_rpc_fails_closed() {
-        // Ausente = la puerta está apagada a propósito.
-        assert!(SwalChainGate::from_values(None, None, false).is_disabled());
+    fn fasec_unset_and_empty_rpc_fail_closed_instead_of_disabling() {
+        let unset = SwalChainGate::from_values(None, None, false);
+        assert!(!unset.is_disabled());
+        assert!(unset
+            .invalid_reason()
+            .expect("unset is invalid")
+            .contains("unset"));
 
-        // Presente pero vacía o sólo espacios = configuración rota. Antes se
-        // trataba como "apagada", así que un drop-in de systemd con `${VAR}` sin
-        // expandir desactivaba la puerta en silencio. Ahora falla cerrado.
         for raw in ["", "   "] {
             let gate = SwalChainGate::from_values(Some(raw.into()), None, false);
-            assert!(
-                !gate.is_disabled(),
-                "empty {raw:?} must not disable the gate"
-            );
+            assert!(!gate.is_disabled());
             assert!(
                 gate.invalid_reason().unwrap().contains("empty"),
                 "empty {raw:?} must report a configuration error"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fasec_unset_rpc_denies_authorization_with_unavailable() {
+        let gate = SwalChainGate::from_values(None, None, false);
+        let err = gate
+            .authorize(&sample_request())
+            .await
+            .expect_err("unset RPC must deny");
+        assert!(
+            matches!(err, GateError::Unavailable(_)),
+            "unset RPC must map to 503/Unavailable, got {err:?}"
+        );
+        let health = gate.health_snapshot();
+        assert_eq!(health.state, SubsystemHealthState::FailClosed);
+        assert_eq!(health.port_name, CHAIN_PORT_NAME);
     }
 
     #[test]
@@ -364,6 +454,11 @@ mod tests {
         let creds =
             SwalChainGate::from_values(Some("http://user:pw@127.0.0.1:8545".into()), None, false);
         assert!(creds.invalid_reason().unwrap().contains("credentials"));
+        // `/health` must never echo URL credentials or endpoints.
+        let health = serde_json::to_string(&creds.health_snapshot()).unwrap();
+        assert!(!health.contains("user"));
+        assert!(!health.contains("pw"));
+        assert!(!health.contains("8545"));
 
         let bad_timeout = SwalChainGate::from_values(
             Some("http://127.0.0.1:8545".into()),
@@ -371,6 +466,17 @@ mod tests {
             false,
         );
         assert!(bad_timeout.invalid_reason().unwrap().contains("TIMEOUT"));
+
+        let bad_standby = SwalChainGate::from_values_with_standby(
+            Some("http://127.0.0.1:8545".into()),
+            Some("http://10.0.0.5:8545".into()),
+            None,
+            false,
+        );
+        assert!(bad_standby
+            .invalid_reason()
+            .unwrap()
+            .contains("non-loopback"));
     }
 
     #[test]

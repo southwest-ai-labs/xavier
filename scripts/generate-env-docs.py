@@ -59,7 +59,8 @@ def generate():
 
     new_md = md[:start_idx + len(start_marker)] + "\n\n" + "\n".join(out) + "\n" + md[end_idx:]
 
-    with open("docs/reference/ENV_VARS.md", "w", encoding="utf-8") as f:
+    # Always write LF line endings (deterministic across Windows/Linux checkouts).
+    with open("docs/reference/ENV_VARS.md", "w", encoding="utf-8", newline="\n") as f:
         f.write(new_md)
 
 if __name__ == "__main__":

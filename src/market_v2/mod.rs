@@ -30,17 +30,17 @@
 //!
 //! ## Sovereign DEK gate
 //!
-//! With `XAVIER_SWAL_CHAIN_RPC` pointing at a `swal-node`, every route that can
-//! return a wrapped dataset key (`POST /v2/marketplace/grants`,
-//! `GET /v2/marketplace/grants/{id}`, `GET /v2/marketplace/grants?buyer_id=`)
-//! first verifies an on-chain access receipt (see [`swal_chain_gate`]).
-//! The buyer is the ed25519 `AccountId` of the signed request, and the wrap key
-//! must be that account's Montgomery form; dataset id and content hash come from
-//! the listing, never from the request body. Missing/denied receipts are 403
-//! (the per-buyer list answers 200 with each grant sanitized instead of failing
-//! the whole call) and an unreachable or misconfigured node is 503 — no path
-//! releases a key without a positive receipt. With the variable unset the gate is off and behaviour is
-//! unchanged.
+//! Every route that can return a wrapped dataset key
+//! (`POST /v2/marketplace/grants`, `GET /v2/marketplace/grants/{id}`,
+//! `GET /v2/marketplace/grants?buyer_id=`) first authorizes the release through
+//! `SwalChainMarketGate` (xavier-adapter-chain, `FailClosedNoDowngrade`) keyed
+//! by [`Ed25519AccountId`]. The buyer is the ed25519 `AccountId` of the signed
+//! request, and the wrap key must be that account's Montgomery form; dataset
+//! id, content hash and price come from the listing, never from the request
+//! body. Missing/denied receipts are 403 (the per-buyer list answers 200 with
+//! each grant sanitized instead of failing the whole call) and an unreachable,
+//! misconfigured **or unset** node RPC is 503 — no path releases a key without
+//! a positive receipt and the gate never fails open.
 //!
 //! Grant reads re-read the record after the node round trip, so a revoke or an
 //! expiry that lands while the receipt is being checked returns the grant
@@ -60,6 +60,8 @@ use crate::polygon_anchor::{
     AnchorReceipt, AnchorTransport, MockAnchorTransport, DEFAULT_CHAIN_ID_AMOY,
 };
 use swal_chain_gate::{GateError, SwalChainGate};
+use xavier_adapter_chain::MarketGrantRequest;
+use xavier_ports::{Ed25519AccountId, HybridKemPublicKey};
 
 use axum::{
     body::Bytes,
@@ -179,6 +181,7 @@ pub fn routes<S>(store: Arc<MarketStore>, issuer: SigningKey) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
+    let gate = gate_extension();
     Router::new()
         .route(
             "/v2/marketplace/listings",
@@ -231,7 +234,17 @@ where
         .merge(ivn::routes())
         .layer(Extension(store))
         .layer(Extension(Arc::new(issuer)))
-        .layer(Extension(Arc::new(SwalChainGate::from_env())))
+        .layer(Extension(gate))
+}
+
+/// Builds the env-configured chain gate and registers its `FallbackChain`
+/// health snapshot with the process `/health` monitor.
+fn gate_extension() -> Arc<SwalChainGate> {
+    let gate = Arc::new(SwalChainGate::from_env());
+    let health_gate = Arc::clone(&gate);
+    crate::observability::health::HEALTH
+        .register_capability_source(move || health_gate.health_snapshot());
+    gate
 }
 
 type StoreExt = Extension<Arc<MarketStore>>;
@@ -469,6 +482,36 @@ fn wrap_key_bound_to_account(account_hex: &str, wrap_key_hex: &str) -> bool {
     swal_chain_gate::wrap_key_matches_account(account_hex, wrap_key_hex).unwrap_or(false)
 }
 
+/// Builds the chain authorization request from the authoritative listing
+/// binding and price plus the buyer identity/wrap key. Dataset id, content hash
+/// and price never come from the request body.
+#[allow(clippy::result_large_err)]
+fn grant_request_for(
+    listing: &xavier_market::Listing,
+    buyer_account_hex: &str,
+    buyer_wrap_key_hex: &str,
+) -> Result<MarketGrantRequest, Response> {
+    let buyer_ed25519 = Ed25519AccountId::parse_hex(buyer_account_hex.trim().to_ascii_lowercase())
+        .map_err(|err| {
+            error_status(
+                StatusCode::BAD_REQUEST,
+                format!("buyer chain id is not a valid Ed25519 account id: {err}"),
+            )
+        })?;
+    let (dataset_id, content_hash) = listing_chain_binding(listing)?;
+    Ok(MarketGrantRequest {
+        on_chain_dataset_id: dataset_id.to_string(),
+        pinned_content_hash: content_hash.to_string(),
+        listing_price_micro_swal: u128::from(listing.price_credits),
+        buyer_ed25519,
+        recipient_kem_key: HybridKemPublicKey {
+            x25519_pubkey_hex: buyer_wrap_key_hex.trim().to_ascii_lowercase(),
+            ml_kem_pubkey_b64: String::new(),
+            kem_level: "x25519".to_string(),
+        },
+    })
+}
+
 async fn create_grant_handler(
     Extension(store): StoreExt,
     Extension(gate): GateExt,
@@ -486,67 +529,66 @@ async fn create_grant_handler(
         Err(response) => return response,
     };
 
-    if !gate.is_disabled() {
-        let Some(chain_buyer) = payload
-            .buyer_chain_id_hex
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
+    let listing = match store.get_listing(&payload.listing_id) {
+        Ok(Some(listing)) => listing,
+        Ok(None) => {
             return error_status(
-                StatusCode::BAD_REQUEST,
-                "buyer_chain_id_hex is required while the swal-chain gate is enabled",
-            );
-        };
-        // Normalizar y validar aquí. Un id en mayúsculas llegaba hasta el
-        // verificador, que lo rechazaba con `InvalidHexId`, y eso se reportaba
-        // como 503 (nodo caído) en vez de 400.
-        let chain_buyer = chain_buyer.to_ascii_lowercase();
-        if chain_buyer.len() != 64 || !chain_buyer.chars().all(|c| c.is_ascii_hexdigit()) {
-            return error_status(
-                StatusCode::BAD_REQUEST,
-                "buyer_chain_id_hex must be 64 hexadecimal characters",
-            );
+                StatusCode::NOT_FOUND,
+                format!("listing {} not found", payload.listing_id),
+            )
         }
-        if !wrap_key_bound_to_account(&chain_buyer, &payload.buyer_x25519_pubkey_hex) {
-            return error_status(
-                StatusCode::FORBIDDEN,
-                "buyer_x25519_pubkey_hex is not the Montgomery form of buyer_chain_id_hex",
-            );
-        }
-        let listing = match store.get_listing(&payload.listing_id) {
-            Ok(Some(listing)) => listing,
-            Ok(None) => {
-                return error_status(
-                    StatusCode::NOT_FOUND,
-                    format!("listing {} not found", payload.listing_id),
-                )
-            }
-            Err(err) => return error_response(err),
-        };
-        // Reject non-sellers before the node call: otherwise any keypair can
-        // force a chain query and read the 403 body as a "does this account own
-        // a receipt for this dataset" oracle. The store re-checks ownership
-        // inside create_access_grant; this only shortens the path.
-        if !listing.seller_id.eq_ignore_ascii_case(actor.id()) {
-            return error_status(
-                StatusCode::FORBIDDEN,
-                "only the listing seller can issue access grants",
-            );
-        }
-        if listing.revoked_at_ms.is_some() {
-            return error_status(
-                StatusCode::CONFLICT,
-                format!("listing {} is revoked", payload.listing_id),
-            );
-        }
-        let (dataset_id, content_hash) = match listing_chain_binding(&listing) {
-            Ok(binding) => binding,
-            Err(response) => return response,
-        };
-        if let Err(err) = gate.authorize(dataset_id, &chain_buyer, content_hash).await {
-            return gate_error_response(err);
-        }
+        Err(err) => return error_response(err),
+    };
+    // Reject non-sellers before any node call (and before chain-id checks):
+    // otherwise any keypair can force a chain query and read the 403 body as a
+    // "does this account own a receipt for this dataset" oracle. The store
+    // re-checks ownership inside create_access_grant; this only shortens the path.
+    if !listing.seller_id.eq_ignore_ascii_case(actor.id()) {
+        return error_status(
+            StatusCode::FORBIDDEN,
+            "only the listing seller can issue access grants",
+        );
+    }
+    if listing.revoked_at_ms.is_some() {
+        return error_status(
+            StatusCode::CONFLICT,
+            format!("listing {} is revoked", payload.listing_id),
+        );
+    }
+    let Some(chain_buyer) = payload
+        .buyer_chain_id_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return error_status(
+            StatusCode::BAD_REQUEST,
+            "buyer_chain_id_hex is required while the swal-chain gate is enabled",
+        );
+    };
+    // Normalizar y validar aquí. Un id en mayúsculas llegaba hasta el
+    // verificador, que lo rechazaba con `InvalidHexId`, y eso se reportaba
+    // como 503 (nodo caído) en vez de 400.
+    let chain_buyer = chain_buyer.to_ascii_lowercase();
+    if chain_buyer.len() != 64 || !chain_buyer.chars().all(|c| c.is_ascii_hexdigit()) {
+        return error_status(
+            StatusCode::BAD_REQUEST,
+            "buyer_chain_id_hex must be 64 hexadecimal characters",
+        );
+    }
+    if !wrap_key_bound_to_account(&chain_buyer, &payload.buyer_x25519_pubkey_hex) {
+        return error_status(
+            StatusCode::FORBIDDEN,
+            "buyer_x25519_pubkey_hex is not the Montgomery form of buyer_chain_id_hex",
+        );
+    }
+    let request = match grant_request_for(&listing, &chain_buyer, &payload.buyer_x25519_pubkey_hex)
+    {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    if let Err(err) = gate.authorize(&request).await {
+        return gate_error_response(err);
     }
 
     match store.create_access_grant(
@@ -599,10 +641,6 @@ async fn get_grant_handler(
         // Revoked or expired: the sanitized record carries no key material.
         return Json(grant.sanitized_if_inactive(now)).into_response();
     }
-    if gate.is_disabled() {
-        return Json(grant).into_response();
-    }
-
     let actor = match authenticate(&method, &uri, &headers, &body) {
         Ok(actor) => actor,
         Err(response) => return response,
@@ -623,11 +661,11 @@ async fn get_grant_handler(
         }
         Err(err) => return error_response(err),
     };
-    let (dataset_id, content_hash) = match listing_chain_binding(&listing) {
-        Ok(binding) => binding,
+    let request = match grant_request_for(&listing, actor.id(), &grant.buyer_id) {
+        Ok(request) => request,
         Err(response) => return response,
     };
-    if let Err(err) = gate.authorize(dataset_id, actor.id(), content_hash).await {
+    if let Err(err) = gate.authorize(&request).await {
         return gate_error_response(err);
     }
     // The grant was read before the node round trip. A revoke or an expiry can
@@ -646,38 +684,6 @@ struct GrantFilterQuery {
     listing_id: Option<String>,
 }
 
-fn list_grants_unscoped(store: &MarketStore, query: &GrantFilterQuery) -> Response {
-    let now = now_ms();
-    if let Some(buyer_id) = query.buyer_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        match store.list_grants_for_buyer(buyer_id.trim()) {
-            Ok(grants) => {
-                let sanitized: Vec<_> = grants
-                    .into_iter()
-                    .map(|g| g.sanitized_if_inactive(now))
-                    .collect();
-                Json(sanitized).into_response()
-            }
-            Err(err) => error_response(err),
-        }
-    } else if let Some(listing_id) = query.listing_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        match store.list_grants_for_listing(listing_id.trim()) {
-            Ok(grants) => {
-                let sanitized: Vec<_> = grants
-                    .into_iter()
-                    .map(|g| g.sanitized_if_inactive(now))
-                    .collect();
-                Json(sanitized).into_response()
-            }
-            Err(err) => error_response(err),
-        }
-    } else {
-        error_status(
-            StatusCode::BAD_REQUEST,
-            "either buyer_id or listing_id query parameter is required",
-        )
-    }
-}
-
 async fn list_grants_handler(
     Extension(store): StoreExt,
     Extension(gate): GateExt,
@@ -687,10 +693,6 @@ async fn list_grants_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if gate.is_disabled() {
-        return list_grants_unscoped(&store, &query);
-    }
-
     let actor = match authenticate(&method, &uri, &headers, &body) {
         Ok(actor) => actor,
         Err(response) => return response,
@@ -725,21 +727,24 @@ async fn list_grants_handler(
                 }
                 Err(err) => return error_response(err),
             };
-            let (dataset_id, content_hash) = match listing_chain_binding(&listing) {
-                Ok((dataset, hash)) => (dataset.to_string(), hash.to_string()),
+            let request = match grant_request_for(&listing, actor.id(), &grant.buyer_id) {
+                Ok(request) => request,
                 // Unbound listing: withhold the key instead of releasing it.
                 Err(_) => {
                     out.push(grant.sanitized());
                     continue;
                 }
             };
-            let cache_key = (dataset_id.clone(), content_hash.clone());
+            let cache_key = (
+                request.on_chain_dataset_id.clone(),
+                request.pinned_content_hash.clone(),
+            );
             if !checks.contains_key(&cache_key) {
                 if checks.len() >= swal_chain_gate::MAX_VERIFICATIONS_PER_REQUEST {
                     out.push(grant.sanitized());
                     continue;
                 }
-                let result = gate.authorize(&dataset_id, actor.id(), &content_hash).await;
+                let result = gate.authorize(&request).await.map(|_| ());
                 checks.insert(cache_key.clone(), result);
             }
             match checks.get(&cache_key) {
@@ -1585,6 +1590,178 @@ mod tests {
         listing["id"].as_str().unwrap().to_string()
     }
 
+    const FC_DATASET_HEX: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const FC_CONTENT_HEX: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+    fn set_chain_rpc(url: Option<&str>) {
+        match url {
+            Some(url) => std::env::set_var(swal_chain_gate::RPC_ENV, url),
+            None => std::env::remove_var(swal_chain_gate::RPC_ENV),
+        }
+    }
+
+    /// Derives the linked (Ed25519 account id, X25519 wrap key + secret) pair
+    /// from one seed, matching the Montgomery-link contract enforced by the gate.
+    fn linked_buyer_from_seed(seed: &[u8; 32]) -> (String, String, [u8; 32]) {
+        use sha2::{Digest, Sha512};
+        let signing = ed25519_dalek::SigningKey::from_bytes(seed);
+        let account_hex = crate::crypto::hex_encode(signing.verifying_key().as_bytes());
+        let digest = Sha512::digest(seed);
+        let mut scalar = [0u8; 32];
+        scalar.copy_from_slice(&digest[..32]);
+        scalar[0] &= 248;
+        scalar[31] &= 127;
+        scalar[31] |= 64;
+        let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(scalar));
+        (
+            account_hex,
+            crate::crypto::hex_encode(public.as_bytes()),
+            scalar,
+        )
+    }
+
+    async fn create_bound_owned_listing(router: &Router) -> String {
+        let body = json!({
+            "seller_id": owner().public_key_hex(),
+            "title": "Bound listing",
+            "license": "CC-BY-4.0",
+            "price_credits": 25,
+            "consent_ref": "consent-2026-10-19",
+            "on_chain_dataset_id": FC_DATASET_HEX,
+            "on_chain_content_hash": FC_CONTENT_HEX,
+        });
+        let (status, listing) = send(
+            router,
+            signed_request(
+                &owner(),
+                Method::POST,
+                "/v2/marketplace/listings",
+                Some(body),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "listing: {listing}");
+        listing["id"].as_str().unwrap().to_string()
+    }
+
+    /// Loopback `swal-node` stub that grants any access lookup (deriving the
+    /// buyer from the request path) so tests that exercise non-gate behavior
+    /// still pass through the always-on fail-closed gate.
+    struct GrantChainStub {
+        url: String,
+        stop: std::sync::mpsc::Sender<()>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl GrantChainStub {
+        fn spawn() -> Self {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind chain stub");
+            let addr = listener.local_addr().expect("addr");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let (stop, stop_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                loop {
+                    if stop_rx.try_recv().is_ok() {
+                        break;
+                    }
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let mut buf = [0u8; 4096];
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            let request = String::from_utf8_lossy(&buf[..n]);
+                            let path = request
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("");
+                            let buyer = path.rsplit('/').next().unwrap_or("").to_string();
+                            let body = json!({
+                                "has_access": true,
+                                "node_height": 1000,
+                                "receipt": {
+                                    "dataset_id": FC_DATASET_HEX,
+                                    "buyer": buyer,
+                                    "purchased_at_height": 50,
+                                    "price_paid_swal": 500_000_000u64,
+                                    "content_hash": FC_CONTENT_HEX,
+                                }
+                            })
+                            .to_string();
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            if started.elapsed() > std::time::Duration::from_secs(20) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                url: format!("http://{addr}"),
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for GrantChainStub {
+        fn drop(&mut self) {
+            let _ = self.stop.send(());
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn linked_grant_payload(
+        listing_id: &str,
+        account_hex: &str,
+        buyer_pub_hex: &str,
+        expires_at: i64,
+    ) -> (serde_json::Value, String, String, String) {
+        use xavier_market::{grant_signing_bytes, wrap_key_for_buyer};
+        let buyer_bytes: [u8; 32] = crate::crypto::hex_decode(buyer_pub_hex)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let package_key = b"super-secret-content-key-123456";
+        let (wrapped, eph_pub, nonce_hex) =
+            wrap_key_for_buyer(package_key, &buyer_bytes, &[77u8; 32], &[88u8; 12]).unwrap();
+        let owner_signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let signing_bytes = grant_signing_bytes(
+            listing_id,
+            buyer_pub_hex,
+            &eph_pub,
+            &wrapped,
+            &nonce_hex,
+            expires_at,
+        );
+        let signature_hex =
+            crate::crypto::hex_encode(owner_signing_key.sign(&signing_bytes).to_bytes());
+        let payload = json!({
+            "listing_id": listing_id,
+            "buyer_x25519_pubkey_hex": buyer_pub_hex,
+            "buyer_chain_id_hex": account_hex,
+            "ephemeral_pubkey_hex": eph_pub,
+            "wrapped_key_hex": wrapped,
+            "nonce_hex": nonce_hex,
+            "expires_at_ms": expires_at,
+            "signature_hex": signature_hex,
+        });
+        (payload, wrapped, eph_pub, nonce_hex)
+    }
+
     #[tokio::test]
     async fn flag_off_by_default_mounts_no_routes() {
         let _env = MarketEnv::with_flag(None);
@@ -2162,51 +2339,21 @@ mod tests {
 
     #[tokio::test]
     async fn grant_delivery_wrapping_and_revocation_e2e() {
-        use xavier_market::{grant_signing_bytes, unwrap_key_as_buyer, wrap_key_for_buyer};
+        use xavier_market::unwrap_key_as_buyer;
 
         let _env = MarketEnv::with_flag(Some("beta"));
+        let stub = GrantChainStub::spawn();
+        set_chain_rpc(Some(&stub.url));
         let router: Router = mount(Router::new());
-        let listing_id = create_owned_listing(&router).await;
+        let listing_id = create_bound_owned_listing(&router).await;
 
-        let buyer_secret = x25519_dalek::StaticSecret::from([55u8; 32]);
-        let buyer_public = x25519_dalek::PublicKey::from(&buyer_secret);
-        let buyer_pub_hex = crate::crypto::hex_encode(buyer_public.as_bytes());
-
+        let seed = [55u8; 32];
+        let (account_hex, buyer_pub_hex, buyer_wrap_secret) = linked_buyer_from_seed(&seed);
+        let buyer_signer = Signer::from_seed(seed);
         let package_key = b"super-secret-content-key-123456";
-        let ephemeral_seed = [77u8; 32];
-        let nonce = [88u8; 12];
-        let (wrapped, eph_pub, nonce_hex) = wrap_key_for_buyer(
-            package_key,
-            buyer_public.as_bytes(),
-            &ephemeral_seed,
-            &nonce,
-        )
-        .unwrap();
-
         let expires_at = now_ms() + 3_600_000;
-
-        // Sign the grant payload with seller (owner) key
-        let owner_signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let signing_bytes = grant_signing_bytes(
-            &listing_id,
-            &buyer_pub_hex,
-            &eph_pub,
-            &wrapped,
-            &nonce_hex,
-            expires_at,
-        );
-        let sig = owner_signing_key.sign(&signing_bytes);
-        let signature_hex = crate::crypto::hex_encode(sig.to_bytes());
-
-        let grant_payload = json!({
-            "listing_id": listing_id,
-            "buyer_x25519_pubkey_hex": buyer_pub_hex,
-            "ephemeral_pubkey_hex": eph_pub,
-            "wrapped_key_hex": wrapped,
-            "nonce_hex": nonce_hex,
-            "expires_at_ms": expires_at,
-            "signature_hex": signature_hex,
-        });
+        let (grant_payload, wrapped, eph_pub, nonce_hex) =
+            linked_grant_payload(&listing_id, &account_hex, &buyer_pub_hex, expires_at);
 
         // Signed create grant request by seller
         let (status, grant_json) = send(
@@ -2234,14 +2381,15 @@ mod tests {
         // Fetch active grant returns key material intact
         let (status, fetched) = send(
             &router,
-            json_request(
+            signed_request(
+                &buyer_signer,
                 Method::GET,
                 &format!("/v2/marketplace/grants/{grant_id}"),
                 None,
             ),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "fetch: {fetched}");
         assert_eq!(fetched["id"], grant_id);
         assert_eq!(fetched["wrapped_key_hex"], wrapped);
         assert_eq!(fetched["ephemeral_pubkey_hex"], eph_pub);
@@ -2250,7 +2398,8 @@ mod tests {
         // Buyer decrypts fetched active grant
         let grant_obj: xavier_market::AccessGrant = serde_json::from_value(fetched).unwrap();
         let decrypted =
-            unwrap_key_as_buyer(&grant_obj, &[55u8; 32], grant_obj.created_at_ms + 10).unwrap();
+            unwrap_key_as_buyer(&grant_obj, &buyer_wrap_secret, grant_obj.created_at_ms + 10)
+                .unwrap();
         assert_eq!(decrypted, package_key);
 
         // Owner revokes grant
@@ -2359,48 +2508,19 @@ mod tests {
 
     #[tokio::test]
     async fn router_returns_expired_grant_without_key_material() {
-        use xavier_market::{grant_signing_bytes, wrap_key_for_buyer};
-
         let _env = MarketEnv::with_flag(Some("beta"));
+        let stub = GrantChainStub::spawn();
+        set_chain_rpc(Some(&stub.url));
         let router: Router = mount(Router::new());
-        let listing_id = create_owned_listing(&router).await;
+        let listing_id = create_bound_owned_listing(&router).await;
 
-        let buyer_secret = x25519_dalek::StaticSecret::from([55u8; 32]);
-        let buyer_public = x25519_dalek::PublicKey::from(&buyer_secret);
-        let buyer_pub_hex = crate::crypto::hex_encode(buyer_public.as_bytes());
-
-        let (wrapped, eph_pub, nonce_hex) = wrap_key_for_buyer(
-            b"key-data-16bytes",
-            buyer_public.as_bytes(),
-            &[77u8; 32],
-            &[88u8; 12],
-        )
-        .unwrap();
+        let seed = [55u8; 32];
+        let (account_hex, buyer_pub_hex, _secret) = linked_buyer_from_seed(&seed);
 
         // Expires 1.5 seconds from now
         let expires_at = now_ms() + 1500;
-
-        let owner_signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let signing_bytes = grant_signing_bytes(
-            &listing_id,
-            &buyer_pub_hex,
-            &eph_pub,
-            &wrapped,
-            &nonce_hex,
-            expires_at,
-        );
-        let sig = owner_signing_key.sign(&signing_bytes);
-        let signature_hex = crate::crypto::hex_encode(sig.to_bytes());
-
-        let grant_payload = json!({
-            "listing_id": listing_id,
-            "buyer_x25519_pubkey_hex": buyer_pub_hex,
-            "ephemeral_pubkey_hex": eph_pub,
-            "wrapped_key_hex": wrapped,
-            "nonce_hex": nonce_hex,
-            "expires_at_ms": expires_at,
-            "signature_hex": signature_hex,
-        });
+        let (grant_payload, _wrapped, _eph_pub, _nonce_hex) =
+            linked_grant_payload(&listing_id, &account_hex, &buyer_pub_hex, expires_at);
 
         let (status, grant_json) = send(
             &router,
@@ -2412,7 +2532,7 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED, "grant: {grant_json}");
         let grant_id = grant_json["id"].as_str().unwrap().to_string();
 
         // Wait for grant to expire (> 1500 ms)
@@ -2436,44 +2556,16 @@ mod tests {
 
     #[tokio::test]
     async fn router_rejects_past_and_replayed_grants() {
-        use xavier_market::{grant_signing_bytes, wrap_key_for_buyer};
-
         let _env = MarketEnv::with_flag(Some("beta"));
+        let stub = GrantChainStub::spawn();
+        set_chain_rpc(Some(&stub.url));
         let router: Router = mount(Router::new());
-        let listing_id = create_owned_listing(&router).await;
+        let listing_id = create_bound_owned_listing(&router).await;
 
-        let buyer_secret = x25519_dalek::StaticSecret::from([55u8; 32]);
-        let buyer_public = x25519_dalek::PublicKey::from(&buyer_secret);
-        let buyer_pub_hex = crate::crypto::hex_encode(buyer_public.as_bytes());
-        let (wrapped, eph_pub, nonce_hex) = wrap_key_for_buyer(
-            b"key-data-16bytes",
-            buyer_public.as_bytes(),
-            &[77u8; 32],
-            &[88u8; 12],
-        )
-        .unwrap();
-
-        let owner_signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let seed = [55u8; 32];
+        let (account_hex, buyer_pub_hex, _secret) = linked_buyer_from_seed(&seed);
         let grant_payload = |expires_at: i64| {
-            let signing_bytes = grant_signing_bytes(
-                &listing_id,
-                &buyer_pub_hex,
-                &eph_pub,
-                &wrapped,
-                &nonce_hex,
-                expires_at,
-            );
-            let sig = owner_signing_key.sign(&signing_bytes);
-            let signature_hex = crate::crypto::hex_encode(sig.to_bytes());
-            json!({
-                "listing_id": listing_id,
-                "buyer_x25519_pubkey_hex": buyer_pub_hex,
-                "ephemeral_pubkey_hex": eph_pub,
-                "wrapped_key_hex": wrapped,
-                "nonce_hex": nonce_hex,
-                "expires_at_ms": expires_at,
-                "signature_hex": signature_hex,
-            })
+            linked_grant_payload(&listing_id, &account_hex, &buyer_pub_hex, expires_at).0
         };
 
         // Expiry in the past is rejected
@@ -2646,9 +2738,9 @@ mod tests {
 
     #[tokio::test]
     async fn audit_chain_records_grants_and_receipts_and_detects_tampering() {
-        use xavier_market::{grant_signing_bytes, wrap_key_for_buyer};
-
         let env = MarketEnv::with_flag(Some("beta"));
+        let stub = GrantChainStub::spawn();
+        set_chain_rpc(Some(&stub.url));
         let router: Router = mount(Router::new());
 
         // Initial audit chain is empty and verifies (0 records)
@@ -2661,8 +2753,8 @@ mod tests {
         assert_eq!(verify_json["verified"], true);
         assert_eq!(verify_json["records"], 0);
 
-        // 1. Create a listing
-        let listing_id = create_owned_listing(&router).await;
+        // 1. Create a listing bound to an on-chain dataset
+        let listing_id = create_bound_owned_listing(&router).await;
 
         // 2. Create a receipt via POST /v2/marketplace/receipts
         let receipt_payload = json!({
@@ -2694,44 +2786,11 @@ mod tests {
         assert_eq!(first_record_entry["kind"], "receipt");
 
         // 3. Create a grant via POST /v2/marketplace/grants
-        let buyer_secret = x25519_dalek::StaticSecret::from([55u8; 32]);
-        let buyer_public = x25519_dalek::PublicKey::from(&buyer_secret);
-        let buyer_pub_hex = crate::crypto::hex_encode(buyer_public.as_bytes());
-
-        let package_key = b"super-secret-content-key-123456";
-        let ephemeral_seed = [77u8; 32];
-        let nonce = [88u8; 12];
-        let (wrapped, eph_pub, nonce_hex) = wrap_key_for_buyer(
-            package_key,
-            buyer_public.as_bytes(),
-            &ephemeral_seed,
-            &nonce,
-        )
-        .unwrap();
-
+        let seed = [55u8; 32];
+        let (account_hex, buyer_pub_hex, _secret) = linked_buyer_from_seed(&seed);
         let expires_at = now_ms() + 3_600_000;
-
-        let owner_signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let signing_bytes = grant_signing_bytes(
-            &listing_id,
-            &buyer_pub_hex,
-            &eph_pub,
-            &wrapped,
-            &nonce_hex,
-            expires_at,
-        );
-        let sig = owner_signing_key.sign(&signing_bytes);
-        let signature_hex = crate::crypto::hex_encode(sig.to_bytes());
-
-        let grant_payload = json!({
-            "listing_id": listing_id,
-            "buyer_x25519_pubkey_hex": buyer_pub_hex,
-            "ephemeral_pubkey_hex": eph_pub,
-            "wrapped_key_hex": wrapped,
-            "nonce_hex": nonce_hex,
-            "expires_at_ms": expires_at,
-            "signature_hex": signature_hex,
-        });
+        let (grant_payload, _wrapped, _eph_pub, _nonce_hex) =
+            linked_grant_payload(&listing_id, &account_hex, &buyer_pub_hex, expires_at);
 
         let (status, grant_json) = send(
             &router,

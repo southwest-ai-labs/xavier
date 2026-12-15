@@ -19,7 +19,7 @@ use std::thread;
 
 use axum::{routing::get, Router};
 use serde_json::json;
-use xavier_market::{write_pack, License, NewListing, PackEntry, Signer};
+use xavier_market::{write_pack, License, PackEntry, Signer};
 
 use crate::market_v2::client::{
     fetch_access_receipt, pack_content_hash, verify_and_open_pack,
@@ -36,6 +36,7 @@ const META: &str = r#"{"v":1,"app":"xavier-market-pilot"}"#;
 fn granted_body(dataset: &str, buyer: &str, hash: &str) -> String {
     json!({
         "has_access": true,
+        "node_height": 1000,
         "receipt": {
             "dataset_id": dataset,
             "buyer": buyer,
@@ -331,7 +332,7 @@ async fn another_account_cannot_read_the_released_key() {
 }
 
 #[tokio::test]
-async fn gate_off_keeps_the_unbound_listing_and_grant_flow_working() {
+async fn fasec_unset_rpc_fails_closed_for_grant_release() {
     let _env = MarketEnv::with_flag(Some("beta"));
     set_gate(None);
     let base = serve_market().await;
@@ -339,25 +340,23 @@ async fn gate_off_keeps_the_unbound_listing_and_grant_flow_working() {
     let dek = [0x2au8; 32];
     let buyer = BuyerIdentity::from_seed([55u8; 32]).expect("buyer identity");
     let publisher = MarketClient::new(&base, Signer::from_seed([7u8; 32])).expect("publisher");
+    let pack = pack_fixture(b"unreleased payload", &dek);
     let listing = publisher
-        .create_listing(
-            NewListing {
-                seller_id: publisher.account_hex(),
-                title: "Unbound listing".to_string(),
-                license: License::CcBy40,
-                price_credits: 25,
-                on_chain_dataset_id: None,
-                on_chain_content_hash: None,
-            },
-            Some("consent-2026-12-07"),
-        )
+        .publish_pack_listing(PackListing {
+            title: "Bound listing without RPC",
+            license: License::CcBy40,
+            price_credits: 25,
+            consent_ref: Some("consent-2026-12-07"),
+            pack_bytes: &pack,
+            meta_utf8: META,
+            dataset_id_hex: None,
+        })
         .await
         .expect("listing");
-    assert!(listing.on_chain_content_hash.is_none());
 
-    let grant = publisher
+    let error = publisher
         .create_grant(GrantOffer {
-            listing_id: &listing.id,
+            listing_id: &listing.listing.id,
             package_key: &dek,
             buyer: &buyer,
             expires_at_ms: now_ms() + 3_600_000,
@@ -365,20 +364,11 @@ async fn gate_off_keeps_the_unbound_listing_and_grant_flow_working() {
             nonce: [88u8; 12],
         })
         .await
-        .expect("grant");
-
-    // The buyer still signs, and the gate-off server simply does not ask.
-    let buyer_client =
-        MarketClient::new(&base, Signer::from_seed([55u8; 32])).expect("buyer client");
-    let fetched = buyer_client.get_grant(&grant.id).await.expect("grant read");
-    assert_eq!(buyer.unwrap(&fetched, now_ms()).expect("unwrap"), dek);
-
-    let listed = buyer_client
-        .list_grants_for_buyer(buyer.wrap_public_hex())
-        .await
-        .expect("list");
-    assert_eq!(listed.len(), 1);
-    assert!(!listed[0].wrapped_key_hex.is_empty());
+        .expect_err("unset RPC must refuse the grant");
+    assert!(
+        matches!(error, ClientError::Status { status: 503, .. }),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

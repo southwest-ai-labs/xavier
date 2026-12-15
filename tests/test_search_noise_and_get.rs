@@ -59,6 +59,9 @@ async fn create_test_cli_state(temp_dir: &TempDir) -> CliState {
     }));
 
     CliState {
+        xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(Some(
+            xavier::security::auth::resolve_xavier_token(),
+        )),
         memory: memory_port,
         qmd_memory,
         store,
@@ -146,6 +149,211 @@ async fn search(app: &Router, body: serde_json::Value) -> serde_json::Value {
         .await
         .unwrap();
     serde_json::from_slice(&body_bytes).unwrap()
+}
+
+struct FailingStore;
+
+#[async_trait::async_trait]
+impl xavier::memory::store::MemoryStore for FailingStore {
+    fn backend(&self) -> xavier::memory::store::MemoryBackend {
+        xavier::memory::store::MemoryBackend::Memory
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    async fn health(&self) -> anyhow::Result<String> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn put(&self, _record: xavier::memory::store::MemoryRecord) -> anyhow::Result<()> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn get(
+        &self,
+        _workspace_id: &str,
+        _id_or_path: &str,
+    ) -> anyhow::Result<Option<xavier::memory::store::MemoryRecord>> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn update(&self, _record: xavier::memory::store::MemoryRecord) -> anyhow::Result<()> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn delete(
+        &self,
+        _workspace_id: &str,
+        _id_or_path: &str,
+    ) -> anyhow::Result<Option<xavier::memory::store::MemoryRecord>> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn list(
+        &self,
+        _workspace_id: &str,
+    ) -> anyhow::Result<Vec<xavier::memory::store::MemoryRecord>> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn search(
+        &self,
+        _workspace_id: &str,
+        _query: &str,
+        _filters: Option<&xavier::memory::schema::MemoryQueryFilters>,
+    ) -> anyhow::Result<Vec<xavier::memory::store::MemoryRecord>> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn load_workspace_state(
+        &self,
+        _workspace_id: &str,
+    ) -> anyhow::Result<xavier::memory::store::DurableWorkspaceState> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn save_beliefs(
+        &self,
+        _workspace_id: &str,
+        _beliefs: Vec<xavier::domain::memory::belief::BeliefEdge>,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn save_session_token(
+        &self,
+        _workspace_id: &str,
+        _token: xavier::memory::store::SessionTokenRecord,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn is_session_token_valid(
+        &self,
+        _workspace_id: &str,
+        _token: &str,
+    ) -> anyhow::Result<bool> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn save_checkpoint(
+        &self,
+        _workspace_id: &str,
+        _checkpoint: xavier::checkpoint::Checkpoint,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn load_checkpoint(
+        &self,
+        _workspace_id: &str,
+        _task_id: &str,
+        _name: &str,
+    ) -> anyhow::Result<Option<xavier::checkpoint::Checkpoint>> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn list_checkpoints(
+        &self,
+        _workspace_id: &str,
+        _task_id: &str,
+    ) -> anyhow::Result<Vec<xavier::checkpoint::Checkpoint>> {
+        anyhow::bail!("store unavailable")
+    }
+    async fn delete_checkpoint(
+        &self,
+        _workspace_id: &str,
+        _task_id: &str,
+        _name: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("store unavailable")
+    }
+}
+
+#[tokio::test]
+async fn fasec_http_search_reports_pipeline_reranker_and_degradation() {
+    let previous_embedder = std::env::var_os("XAVIER_EMBEDDER");
+    std::env::set_var("XAVIER_EMBEDDER", "disabled");
+    let temp = tempfile::tempdir().unwrap();
+    let state = create_test_cli_state(&temp).await;
+    let app = Router::new()
+        .route("/memory/add", post(add_handler))
+        .route("/memory/search", post(search_handler))
+        .layer(axum::Extension(
+            xavier::security::clearance::ClearanceLevel::TopSecret,
+        ))
+        .with_state(state);
+
+    add_memory(
+        &app,
+        "decisions/fasec-probe",
+        "Fase C capability wiring probe: hybrid retrieval pipeline reranker active",
+        serde_json::json!({"type": "decision"}),
+    )
+    .await;
+
+    let res = search(
+        &app,
+        serde_json::json!({"query": "capability wiring retrieval pipeline reranker", "limit": 5}),
+    )
+    .await;
+    assert_eq!(
+        res["reranker_adapter"], "lexical-window-deterministic",
+        "LexicalWindowReranker must be always active in the HTTP search path: {res}"
+    );
+    assert_eq!(res["search_mode"], "lexical", "{res}");
+    assert_eq!(
+        res["degraded"], false,
+        "no embedder configured is not degraded: {res}"
+    );
+    let results = res["results"].as_array().expect("results array");
+    assert!(!results.is_empty(), "search returned no results: {res}");
+    assert_eq!(results[0]["path"], "decisions/fasec-probe");
+    // Existing response keys stay available (backward compatible shape).
+    for key in [
+        "results",
+        "query",
+        "count",
+        "hidden_by_clearance",
+        "workspace_id",
+        "linked_skipped",
+    ] {
+        assert!(
+            res.get(key).is_some(),
+            "missing backward-compatible key {key}: {res}"
+        );
+    }
+    match previous_embedder {
+        Some(value) => std::env::set_var("XAVIER_EMBEDDER", value),
+        None => std::env::remove_var("XAVIER_EMBEDDER"),
+    }
+}
+
+#[tokio::test]
+async fn fasec_http_search_backend_error_never_returns_200_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut state = create_test_cli_state(&temp).await;
+    let failing = Arc::new(QmdMemory::new_lazy("test-ws"));
+    failing.set_store(Arc::new(FailingStore)).await;
+    state.qmd_memory = failing;
+    let app = Router::new()
+        .route("/memory/search", post(search_handler))
+        .layer(axum::Extension(
+            xavier::security::clearance::ClearanceLevel::TopSecret,
+        ))
+        .with_state(state);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/memory/search")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"query":"anything"}"#))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_ne!(
+        resp.status(),
+        axum::http::StatusCode::OK,
+        "a backend error must never be answered as 200 with empty results"
+    );
+    assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body["results"], serde_json::json!([]));
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("store unavailable")),
+        "body: {body}"
+    );
 }
 
 /// Seeds a small dataset that mirrors the production shape reported in the

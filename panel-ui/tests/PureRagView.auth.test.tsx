@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindApiToken, clearApiTokenBinding, getEffectiveApiOrigin } from "../src/api/client";
 import { PureRagView } from "../src/components/PureRag/PureRagView";
 
 const desktopTokenKey = "xavier_desktop_token";
@@ -18,6 +19,7 @@ describe("PureRagView authentication", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.removeItem(desktopTokenKey);
+    clearApiTokenBinding();
   });
 
   afterEach(() => {
@@ -25,6 +27,7 @@ describe("PureRagView authentication", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     localStorage.removeItem(desktopTokenKey);
+    clearApiTokenBinding();
   });
 
   it("shows the sign-in state without sending a request when there is no token", async () => {
@@ -44,6 +47,7 @@ describe("PureRagView authentication", () => {
     );
     vi.stubGlobal("fetch", fetch);
     localStorage.setItem(desktopTokenKey, "stored-test-value");
+    bindApiToken("session-test-token", getEffectiveApiOrigin());
 
     await search("session-test-token");
 

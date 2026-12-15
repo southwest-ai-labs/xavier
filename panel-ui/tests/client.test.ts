@@ -2,7 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   ApiClient,
   RateLimitError,
+  bindTokenOrigin,
   getApiUrl,
+  getApiBaseUrl,
+  getEffectiveApiOrigin,
+  normalizeApiBaseUrl,
   getRemoteUrl,
   setRemoteUrl,
   parseRateLimitRemaining,
@@ -46,12 +50,71 @@ describe("ApiClient unit tests", () => {
     global.fetch = globalFetch;
     localStorage.clear();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    delete (window as unknown as Record<string, unknown>).__XAVIER_API_BASE__;
+    vi.unstubAllEnvs();
   });
 
   it("resolves getApiUrl correctly in web and Tauri environments", () => {
     expect(getApiUrl("/v1/test")).toBe("/v1/test");
 
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:8006/v1/test");
+
+    (window as unknown as Record<string, unknown>).__XAVIER_API_BASE__ =
+      "http://127.0.0.1:9123/";
+    expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:9123/v1/test");
+  });
+
+  it("supports a build-time VITE_XAVIER_API_URL for remote/Android clients", () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.stubEnv("VITE_XAVIER_API_URL", "https://remote.example:8443/");
+    expect(getApiUrl("/v1/memories")).toBe(
+      "https://remote.example:8443/v1/memories",
+    );
+    expect(getApiUrl("v1/memories")).toBe(
+      "https://remote.example:8443/v1/memories",
+    );
+    expect(getApiBaseUrl()).toBe("https://remote.example:8443");
+
+    // The operator runtime setting overrides the build-time default.
+    setRemoteUrl("https://10.0.0.5:8006");
+    expect(getApiUrl("/health")).toBe("https://10.0.0.5:8006/health");
+    setRemoteUrl(null);
+    expect(getApiUrl("/health")).toBe("https://remote.example:8443/health");
+  });
+
+  it("rejects invalid or unsafe base URLs and falls back fail-closed", () => {
+    expect(normalizeApiBaseUrl("")).toBe("");
+    expect(normalizeApiBaseUrl("javascript:alert(1)")).toBe("");
+    expect(normalizeApiBaseUrl("ftp://host:8006")).toBe("");
+    expect(normalizeApiBaseUrl("https://user:pass@host:8006")).toBe("");
+    expect(normalizeApiBaseUrl("https://host:8006/?x=1")).toBe("");
+    expect(normalizeApiBaseUrl(" https://host:8006/base/ ")).toBe(
+      "https://host:8006/base",
+    );
+    // Plaintext http:// is only allowed on loopback; remote servers must use https.
+    expect(normalizeApiBaseUrl("http://10.0.0.5:8006")).toBe("");
+    expect(normalizeApiBaseUrl("http://example.com:8006")).toBe("");
+    expect(normalizeApiBaseUrl("http://user:pass@127.0.0.1:8006")).toBe("");
+    expect(normalizeApiBaseUrl("http://127.0.0.1:8006")).toBe(
+      "http://127.0.0.1:8006",
+    );
+    expect(normalizeApiBaseUrl("http://localhost:8006")).toBe(
+      "http://localhost:8006",
+    );
+    expect(normalizeApiBaseUrl("http://[::1]:8006")).toBe("http://[::1]:8006");
+    expect(normalizeApiBaseUrl("https://xavier.example.com:8443")).toBe(
+      "https://xavier.example.com:8443",
+    );
+
+    vi.stubEnv("VITE_XAVIER_API_URL", "javascript:alert(1)");
+    expect(getApiBaseUrl()).toBe("");
+    expect(getApiUrl("/v1/test")).toBe("/v1/test");
+
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:8006/v1/test");
+
+    localStorage.setItem("xavier_remote_url", "not-a-url");
     expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:8006/v1/test");
   });
 
@@ -66,6 +129,38 @@ describe("ApiClient unit tests", () => {
     setRemoteUrl(null);
     expect(getRemoteUrl()).toBe("");
     expect(getApiUrl("/v1/memories")).toBe("/v1/memories");
+  });
+
+  it("never sends a token issued for a previous server origin to the new server", async () => {
+    setRemoteUrl("https://server-a.example");
+    let calls = 0;
+    global.fetch = vi.fn().mockImplementation(async () => {
+      calls += 1;
+      return {
+        ok: true,
+        json: vi.fn().mockResolvedValue({ status: "ok", providers: [] }),
+      };
+    });
+
+    bindTokenOrigin("token-issued-for-server-a", "https://server-a.example");
+    const client = new ApiClient("token-issued-for-server-a");
+    await client.getProvidersConfig();
+    let sent = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].headers as Record<string, string>;
+    expect(sent["X-Xavier-Token"]).toBe("token-issued-for-server-a");
+
+    // Switching servers must clear the old token: the next request carries no
+    // X-Xavier-Token header at all (it requires re-authentication).
+    setRemoteUrl("https://server-b.example");
+    await client.getProvidersConfig();
+    sent = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[1][1].headers as Record<string, string>;
+    expect(sent["X-Xavier-Token"]).toBeUndefined();
+    expect(calls).toBe(2);
+
+    // Subsequent requests stay unauthenticated until a new token is bound.
+    await client.getProvidersConfig();
+    sent = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[2][1].headers as Record<string, string>;
+    expect(sent["X-Xavier-Token"]).toBeUndefined();
+    setRemoteUrl(null);
   });
 
   it("throws an error when HTTP fetch response is not ok", async () => {
@@ -355,6 +450,7 @@ describe("ApiClient unit tests", () => {
         json: vi.fn().mockResolvedValue(mockInstallRes),
       });
 
+    bindTokenOrigin("test-token", getEffectiveApiOrigin());
     const client = new ApiClient("test-token");
 
     const statusRes = await client.getCodeSidecarStatus();

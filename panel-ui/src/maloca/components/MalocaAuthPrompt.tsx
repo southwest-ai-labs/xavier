@@ -1,30 +1,52 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import {
   cancelMalocaToken,
-  isMalocaAuthPending,
+  getPendingMalocaOrigin,
   submitMalocaToken,
   subscribeMalocaAuth,
 } from "../authPrompt";
 
 /** Asks for the Xavier token after a 401. Rendered once by MalocaView. */
+interface PromptDraft {
+  origin: string | null;
+  value: string;
+}
+
 export function MalocaAuthPrompt() {
-  const [open, setOpen] = useState(isMalocaAuthPending());
-  const [value, setValue] = useState("");
+  // Origin and typed value live in one state object so the value is never
+  // paired with a different origin for even a single render.
+  const [draft, setDraft] = useState<PromptDraft>(() => ({
+    origin: getPendingMalocaOrigin(),
+    value: "",
+  }));
   const inputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const descId = useId();
+  const { origin, value } = draft;
 
-  useEffect(() => subscribeMalocaAuth(setOpen), []);
+  useEffect(
+    () =>
+      subscribeMalocaAuth((nextOrigin) => {
+        setDraft((prev) =>
+          prev.origin === nextOrigin
+            ? prev
+            : { origin: nextOrigin, value: "" },
+        );
+      }),
+    [],
+  );
   useEffect(() => {
-    if (open) inputRef.current?.focus();
-    else setValue("");
-  }, [open]);
+    if (origin) inputRef.current?.focus();
+  }, [origin]);
 
-  if (!open) return null;
+  if (!origin) return null;
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    submitMalocaToken(value);
+    // Reject synchronously if the pending/displayed origin no longer matches
+    // the origin this draft belongs to.
+    if (getPendingMalocaOrigin() !== origin) return;
+    submitMalocaToken(value, origin);
   };
 
   return (
@@ -36,7 +58,7 @@ export function MalocaAuthPrompt() {
         aria-describedby={descId}
         onSubmit={onSubmit}
         onKeyDown={(e) => {
-          if (e.key === "Escape") cancelMalocaToken();
+          if (e.key === "Escape") cancelMalocaToken(origin);
         }}
         className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-6 flex flex-col gap-4"
       >
@@ -44,8 +66,11 @@ export function MalocaAuthPrompt() {
           Token required
         </h2>
         <p id={descId} className="text-sm text-[var(--foreground)]">
-          This data is private. Enter your Xavier access token. It is stored only on this device and sent only to
-          this server.
+          This data is private. Enter your Xavier access token for{" "}
+          <span data-testid="maloca-auth-origin" className="font-mono">
+            {origin}
+          </span>
+          . It is stored only on this device and sent only to that server.
         </p>
         <label htmlFor={`${titleId}-token`} className="text-xs text-[var(--foreground)] uppercase tracking-widest">
           Access token
@@ -56,13 +81,15 @@ export function MalocaAuthPrompt() {
           type="password"
           autoComplete="off"
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) =>
+            setDraft((prev) => ({ ...prev, value: e.target.value }))
+          }
           className="w-full bg-white/5 border border-[var(--border-subtle)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none font-mono"
         />
         <div className="flex justify-end gap-2">
           <button
             type="button"
-            onClick={cancelMalocaToken}
+            onClick={() => cancelMalocaToken(origin)}
             className="px-4 py-2 text-xs font-mono rounded-lg text-[var(--foreground)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           >
             Cancel

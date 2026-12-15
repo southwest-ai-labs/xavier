@@ -4,13 +4,12 @@
 //! CLI's HTTP API. It ensures secure access via token validation and prevents
 //! resource exhaustion through global rate limits.
 
-use crate::cli::config::resolve_http_token;
 use crate::cli::handlers::json_response;
 use crate::cli::state::CliState;
 use axum::{
     body::Body,
     extract::{ConnectInfo, OriginalUri, State},
-    http::{Method, Request, StatusCode},
+    http::{HeaderMap, Method, Request, StatusCode},
     middleware::Next,
     response::Response,
 };
@@ -461,6 +460,75 @@ pub async fn maloca_mutation_auth_middleware(
     auth_middleware(state, req, next).await
 }
 
+fn malformed_credential_response(message: &str) -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        serde_json::json!({"status":"error","message": message}),
+    )
+}
+
+/// Extracts the presented credential from `X-Xavier-Token` or
+/// `Authorization: Bearer <token>`. Fail-closed: a header that is present but
+/// not valid UTF-8, an `Authorization` value without the `Bearer ` scheme or
+/// with an empty/whitespace-only token, duplicate credential headers, or both
+/// headers carrying different values is an explicit 400 — never silently
+/// treated as an absent header or resolved ambiguously.
+#[allow(clippy::result_large_err)]
+fn extract_provided_token(headers: &HeaderMap) -> Result<&str, Response> {
+    let mut x_values = headers.get_all("X-Xavier-Token").iter();
+    let x_value = x_values.next();
+    if x_values.next().is_some() {
+        return Err(malformed_credential_response(
+            "Malformed credential header: duplicate X-Xavier-Token header",
+        ));
+    }
+    let mut auth_values = headers.get_all("Authorization").iter();
+    let auth_value = auth_values.next();
+    if auth_values.next().is_some() {
+        return Err(malformed_credential_response(
+            "Malformed credential header: duplicate Authorization header",
+        ));
+    }
+
+    let x_token = match x_value {
+        Some(value) => Some(value.to_str().map_err(|_| {
+            malformed_credential_response(
+                "Malformed credential header: X-Xavier-Token is not valid UTF-8",
+            )
+        })?),
+        None => None,
+    };
+    let auth_token = match auth_value {
+        Some(value) => {
+            let raw = value.to_str().map_err(|_| {
+                malformed_credential_response(
+                    "Malformed credential header: Authorization is not valid UTF-8",
+                )
+            })?;
+            let bearer = raw.strip_prefix("Bearer ").ok_or_else(|| {
+                malformed_credential_response(
+                    "Malformed credential header: Authorization must use the Bearer scheme",
+                )
+            })?;
+            if bearer.trim().is_empty() {
+                return Err(malformed_credential_response(
+                    "Malformed credential header: Authorization Bearer token is empty",
+                ));
+            }
+            Some(bearer)
+        }
+        None => None,
+    };
+    match (x_token, auth_token) {
+        (Some(x), Some(a)) if x != a => Err(malformed_credential_response(
+            "Ambiguous credential headers: X-Xavier-Token and Authorization disagree",
+        )),
+        (Some(x), _) => Ok(x),
+        (None, Some(a)) => Ok(a),
+        (None, None) => Ok(""),
+    }
+}
+
 /// Auth middleware.
 pub async fn auth_middleware(
     State(state): State<CliState>,
@@ -468,59 +536,38 @@ pub async fn auth_middleware(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    if path == "/health"
-        || path == "/headless/health"
-        || path == "/v1/mesh/workspaces/query"
-        || path == "/mesh/public/nodes"
-        || path == "/v1/mesh/public/nodes"
-        || path == "/node/founder/status"
-        || path == "/v1/node/founder/status"
-    {
-        return next.run(with_memory_write_caller(req)).await;
-    }
-
-    let expected_token = match resolve_http_token() {
-        Ok(token) => token,
-        Err(e) => {
+    // #4152: exact (method, raw path) allowlist, evaluated before routing.
+    // Malformed/traversal paths are rejected with 400; everything else not
+    // explicitly public falls through to authentication (fail-closed).
+    match xavier_auth_guard::PublicRoutePolicy::default().evaluate(req.method().as_str(), path) {
+        xavier_auth_guard::RouteAccessDecision::AllowPublic => {
+            return next.run(with_memory_write_caller(req)).await;
+        }
+        xavier_auth_guard::RouteAccessDecision::RejectMalformedPath => {
             return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({"status":"error","message": format!("Token resolution failed: {e}")}),
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"status":"error","message":"Malformed path"}),
             );
         }
-    };
+        xavier_auth_guard::RouteAccessDecision::RequireAuth => {}
+    }
 
-    if expected_token.trim().is_empty() {
+    // #4147: the root token is resolved once at startup into `state`; never
+    // re-read the environment per request. An unconfigured cache fails closed.
+    if !state.xavier_token.is_configured() {
         return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             serde_json::json!({"status":"error","message":"Security token not configured"}),
         );
     }
 
-    let provided_token = req
-        .headers()
-        .get("X-Xavier-Token")
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| {
-            req.headers()
-                .get("Authorization")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("Bearer "))
-        });
-
-    let provided_token_str = provided_token.unwrap_or("");
-
-    // 1. Check Root Token
-    use subtle::ConstantTimeEq;
-    let provided_bytes = provided_token_str.as_bytes();
-    let expected_bytes = expected_token.as_bytes();
-    let is_match: bool = if provided_bytes.len() != expected_bytes.len() {
-        let _ = expected_bytes.ct_eq(expected_bytes);
-        false
-    } else {
-        provided_bytes.ct_eq(expected_bytes).into()
+    let provided_token_str = match extract_provided_token(req.headers()) {
+        Ok(token) => token,
+        Err(resp) => return resp,
     };
 
-    if is_match {
+    // 1. Check Root Token (constant-time against the startup-cached token)
+    if state.xavier_token.verify(provided_token_str) {
         // Root token bypasses RBAC for now as "Super Admin"
         let mut req = req;
         // Marker only this branch inserts: root-only surfaces (espacio admin)
@@ -1476,6 +1523,9 @@ mod space_token_tests {
                 None,
             ))),
             auth_store: None,
+            xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(Some(
+                xavier::security::auth::resolve_xavier_token(),
+            )),
             openclaw_indexer: Arc::new(OpenClawAgentIndexer::new(Arc::new(NoopEmbedder))),
             multi_db: xavier::storage::multi_db::MultiDbManager::new(),
             system_scan_cache: Arc::new(AsyncRwLock::new(None)),
@@ -1760,9 +1810,10 @@ mod space_token_tests {
     #[serial_test::serial]
     async fn http_auth_requires_configured_token() {
         xavier::isolate_test_process!();
-        let (state, _tmp) = test_state().await;
         let _guard = TokenGuard::set("");
-        assert!(resolve_http_token().unwrap().is_empty());
+        let (state, _tmp) = test_state().await;
+        assert!(crate::cli::config::resolve_http_token().unwrap().is_empty());
+        assert!(!state.xavier_token.is_configured());
         let app = Router::new()
             .fallback(any(echo))
             .layer(from_fn_with_state(state, auth_middleware));
@@ -1776,9 +1827,20 @@ mod space_token_tests {
             assert_eq!(body["message"], "Security token not configured");
         }
         assert_eq!(call(&app, "GET", "/health", "").await, StatusCode::OK);
+
+        // Caching (#4147): mutating the env after startup does NOT turn this
+        // unconfigured state into an accepting one; it stays 500/fail-closed.
         std::env::set_var("XAVIER_TOKEN", ROOT);
+        let (status, _) = send(&app, "POST", "/memory/add", ROOT, Hdr::XToken, None).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+
+        // A fresh state that captured ROOT at startup accepts ROOT.
+        let (state_root, _tmp_root) = test_state().await;
+        let app_root = Router::new()
+            .fallback(any(echo))
+            .layer(from_fn_with_state(state_root, auth_middleware));
         assert_eq!(
-            call(&app, "POST", "/memory/add", ROOT).await,
+            call(&app_root, "POST", "/memory/add", ROOT).await,
             StatusCode::OK
         );
     }
@@ -1787,8 +1849,8 @@ mod space_token_tests {
     #[serial_test::serial]
     async fn skill_audit_requires_auth_and_configured_manifest() {
         xavier::isolate_test_process!();
-        let (state, _tmp) = test_state().await;
         let _token = TokenGuard::set(ROOT);
+        let (state, _tmp) = test_state().await;
         let _manifest = EnvRestore {
             key: "XAVIER_SKILL_MANIFEST",
             prev: std::env::var_os("XAVIER_SKILL_MANIFEST"),
@@ -1812,6 +1874,7 @@ mod space_token_tests {
     #[serial_test::serial]
     async fn skill_audit_authenticated_returns_redacted_report() {
         xavier::isolate_test_process!();
+        let _token = TokenGuard::set(ROOT);
         let (state, _tmp) = test_state().await;
         let fixture = tempfile::tempdir().unwrap();
         let sources = fixture.path().join("sources");
@@ -1845,7 +1908,6 @@ name = "demo"
             ),
         )
         .unwrap();
-        let _token = TokenGuard::set(ROOT);
         let _manifest = EnvRestore::set("XAVIER_SKILL_MANIFEST", manifest.to_str().unwrap());
         let app = crate::cli::server::skill_api_routes()
             .layer(from_fn_with_state(state.clone(), auth_middleware))
@@ -1875,10 +1937,10 @@ name = "demo"
     #[serial_test::serial]
     async fn skill_usage_authenticated_route_is_read_only() {
         xavier::isolate_test_process!();
-        let (state, _tmp) = test_state().await;
         let fixture = tempfile::tempdir().unwrap();
         let _data = EnvRestore::set("XAVIER_DATA_DIR", fixture.path().to_str().unwrap());
         let _token = TokenGuard::set(ROOT);
+        let (state, _tmp) = test_state().await;
         let app = crate::cli::server::skill_api_routes()
             .layer(from_fn_with_state(state.clone(), auth_middleware))
             .with_state(state);
@@ -3041,6 +3103,18 @@ name = "demo"
     #[serial_test::serial]
     async fn token_of_a_is_403_on_b_and_unknown_sub_paths_are_403() {
         let f = fixture().await;
+        // #4152: traversal is rejected by PublicRoutePolicy (400) before the
+        // space-token check can even run; still a denial, never a pass.
+        for p in [
+            "/api/v1/espacio/spaces/esp_a/../esp_b",
+            "/api/v1/espacio/spaces/esp_a/%2e%2e/esp_b",
+        ] {
+            assert_eq!(
+                call(&f.app, "GET", p, &f.admin_a).await,
+                StatusCode::BAD_REQUEST,
+                "GET {p}"
+            );
+        }
         for (m, p) in [
             ("GET", "/api/v1/espacio/spaces/esp_b"),
             ("DELETE", "/api/v1/espacio/spaces/esp_b"),
@@ -3049,8 +3123,6 @@ name = "demo"
             ("POST", "/api/v1/espacio/spaces"),
             ("GET", "/api/v1/espacio/spaces/"),
             ("GET", "/api/v1/espacio/admin/spaces"),
-            ("GET", "/api/v1/espacio/spaces/esp_a/../esp_b"),
-            ("GET", "/api/v1/espacio/spaces/esp_a/%2e%2e/esp_b"),
             ("GET", "/api/v1/espacio/spaces/esp_ab"),
             // Unknown sub-paths under the OWN space are denied too.
             ("GET", "/api/v1/espacio/spaces/esp_a/"),
@@ -3562,5 +3634,458 @@ name = "demo"
             SpaceRole::Admin,
             &Method::GET
         ));
+    }
+
+    // ── Fase B (#4147/#4152): real auth_middleware wiring tests ───────────────
+
+    /// Build a state whose startup-cached token is exactly `token` (None models
+    /// an unconfigured `XAVIER_TOKEN`), independent of the ambient env.
+    async fn faseb_state_with_token(token: Option<&str>) -> (CliState, tempfile::TempDir) {
+        let (mut state, tmp) = test_state().await;
+        state.xavier_token =
+            xavier_auth_guard::CachedXavierToken::from_startup_value(token.map(|t| t.to_string()));
+        (state, tmp)
+    }
+
+    /// Same shape as the production router for the auth layer: dummy echo
+    /// handler behind the real `auth_middleware`, so status codes are decided
+    /// by the middleware and never by a missing route.
+    fn faseb_app(state: &CliState) -> Router {
+        Router::new()
+            .fallback(any(echo))
+            .layer(from_fn_with_state(state.clone(), auth_middleware))
+    }
+
+    const FASEB_TOKEN: &str = "faseb-cached-root-token-7f3a";
+
+    /// (a) protected route without token -> 401; (b) wrong token -> 401;
+    /// (c) correct token (both header forms) -> reaches the handler (200).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_protected_route_requires_token_and_rejects_wrong_token() {
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+
+        // (a) No credential at all -> 401, never reaches the fallback echo.
+        for (method, path) in [
+            ("POST", "/memory/add"),
+            ("GET", "/v1/memories"),
+            ("GET", "/v1/studio/anything"),
+        ] {
+            let (st, _) = send(&app, method, path, "", Hdr::XToken, None).await;
+            assert_eq!(
+                st,
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} without token"
+            );
+        }
+
+        // (b) Wrong token, in either supported header -> 401.
+        for hdr in [Hdr::XToken, Hdr::Bearer] {
+            let (st, _) = send(&app, "POST", "/memory/add", "wrong-token", hdr, None).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "wrong token must be denied");
+        }
+
+        // (c) The startup-cached token is accepted -> dummy handler runs (200).
+        for hdr in [Hdr::XToken, Hdr::Bearer] {
+            let (st, _) = send(&app, "POST", "/memory/add", FASEB_TOKEN, hdr, None).await;
+            assert_eq!(st, StatusCode::OK, "cached root token must pass");
+        }
+    }
+
+    /// (d) Malformed / traversal / encoded-dot paths -> 400 from the allowlist
+    /// gate, regardless of whether a valid token is attached.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_malformed_paths_are_rejected_with_400() {
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+
+        for path in [
+            "/health/../v1/memories",
+            "/v1//memories",
+            "/v1/%2e%2e/secrets",
+            "/v1/memories/..%2fsecrets",
+        ] {
+            for token in ["", FASEB_TOKEN] {
+                let (st, body) = send(&app, "GET", path, token, Hdr::XToken, None).await;
+                assert_eq!(st, StatusCode::BAD_REQUEST, "{path} token={token:?}");
+                assert_eq!(body["message"], "Malformed path", "{path}");
+            }
+        }
+    }
+
+    /// (e) `/v1/studio/*` is never on the public allowlist: every credential
+    /// state without a valid token is 401 (a valid root token still passes).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_studio_routes_are_never_public() {
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+
+        for method in ["GET", "POST", "PUT", "DELETE"] {
+            for token in ["", "not-a-valid-token"] {
+                let (st, _) = send(
+                    &app,
+                    method,
+                    "/v1/studio/anything",
+                    token,
+                    Hdr::XToken,
+                    None,
+                )
+                .await;
+                assert_eq!(
+                    st,
+                    StatusCode::UNAUTHORIZED,
+                    "{method} /v1/studio/anything token={token:?}"
+                );
+            }
+        }
+        let (st, _) = send(
+            &app,
+            "GET",
+            "/v1/studio/anything",
+            FASEB_TOKEN,
+            Hdr::XToken,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    /// (f) Unconfigured cached token (`from_startup_value(None)`) fails closed
+    /// with 500 "Security token not configured" for any presented credential,
+    /// and never lets a request reach the handler (no 2xx).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_unconfigured_token_always_denies() {
+        let (state, _tmp) = faseb_state_with_token(None).await;
+        assert!(!state.xavier_token.is_configured());
+        let app = faseb_app(&state);
+
+        for token in ["", "anything", "xav_anything", "xsp_esp_a_anything"] {
+            for hdr in [Hdr::XToken, Hdr::Bearer] {
+                let (st, body) = send(&app, "POST", "/memory/add", token, hdr, None).await;
+                assert_eq!(
+                    st,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "unconfigured token must deny, token={token:?}"
+                );
+                assert_ne!(st, StatusCode::OK);
+                assert_eq!(body["message"], "Security token not configured");
+            }
+        }
+        for method in ["GET", "POST"] {
+            let (st, _) = send(
+                &app,
+                method,
+                "/v1/studio/anything",
+                FASEB_TOKEN,
+                Hdr::XToken,
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /// (g) Caching (#4147): the token captured at state construction is the
+    /// only accepted root token. Changing `XAVIER_TOKEN` in the environment
+    /// afterwards neither grants the rotated value nor revokes the cached one.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_cached_token_ignores_env_changes_after_startup() {
+        const STARTUP: &str = "faseb-startup-token-1111";
+        const ROTATED: &str = "faseb-rotated-env-token-2222";
+        let _guard = TokenGuard::set(STARTUP);
+        let (state, _tmp) = test_state().await;
+        assert!(state.xavier_token.verify(STARTUP));
+
+        std::env::set_var("XAVIER_TOKEN", ROTATED);
+        let app = faseb_app(&state);
+
+        let (st, _) = send(&app, "GET", "/v1/memories", ROTATED, Hdr::XToken, None).await;
+        assert_eq!(
+            st,
+            StatusCode::UNAUTHORIZED,
+            "post-startup env token must not be accepted"
+        );
+        let (st, _) = send(&app, "GET", "/v1/memories", STARTUP, Hdr::XToken, None).await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "startup-cached token must keep working after env change"
+        );
+    }
+
+    /// Malformed credential headers must be rejected explicitly (400), never
+    /// treated as absent and never bypassed by a valid second header.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_malformed_credential_headers_are_rejected_explicitly() {
+        use axum::http::HeaderValue;
+
+        async fn send_headers(
+            app: &Router,
+            x_token: Option<HeaderValue>,
+            auth: Option<HeaderValue>,
+        ) -> (StatusCode, serde_json::Value) {
+            let mut builder = Request::builder().method("GET").uri("/v1/memories");
+            if let Some(value) = x_token {
+                builder = builder.header("X-Xavier-Token", value);
+            }
+            if let Some(value) = auth {
+                builder = builder.header("Authorization", value);
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+        let invalid_utf8 = || HeaderValue::from_bytes(b"\xc3\x28").expect("obs-text header");
+        let valid_x = || HeaderValue::from_static(FASEB_TOKEN);
+        let valid_bearer = || HeaderValue::from_str(&format!("Bearer {FASEB_TOKEN}")).unwrap();
+
+        // Non-UTF-8 X-Xavier-Token must not be skipped in favour of a valid Authorization.
+        let (st, body) = send_headers(&app, Some(invalid_utf8()), Some(valid_bearer())).await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "invalid UTF-8 X header: {body}"
+        );
+        assert!(body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("X-Xavier-Token"));
+
+        // Non-UTF-8 Authorization must not be skipped in favour of a valid X-Xavier-Token.
+        let (st, body) = send_headers(&app, Some(valid_x()), Some(invalid_utf8())).await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "invalid UTF-8 Authorization: {body}"
+        );
+        assert!(body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Authorization"));
+
+        // Authorization without the exact `Bearer ` scheme is rejected explicitly,
+        // even when a valid X-Xavier-Token is also present.
+        for raw in [
+            FASEB_TOKEN.to_string(),
+            format!("Token {FASEB_TOKEN}"),
+            format!("bearer {FASEB_TOKEN}"),
+        ] {
+            let bad_auth = HeaderValue::from_str(&raw).unwrap();
+            let (st, body) = send_headers(&app, Some(valid_x()), Some(bad_auth.clone())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "bad scheme {raw:?}: {body}");
+            let (st, body) = send_headers(&app, None, Some(bad_auth)).await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "bad scheme alone {raw:?}: {body}"
+            );
+        }
+
+        // Positive controls: valid header forms still authenticate.
+        let (st, _) = send_headers(&app, Some(valid_x()), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = send_headers(&app, None, Some(valid_bearer())).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = send_headers(&app, Some(valid_x()), Some(valid_bearer())).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    /// Empty/whitespace Bearer tokens, duplicate credential headers, and
+    /// conflicting `X-Xavier-Token` / `Authorization` values are explicit 400s.
+    /// Public routes stay unaffected because policy evaluation runs first.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_credential_header_ambiguity_and_empty_bearer_are_rejected() {
+        use axum::http::HeaderValue;
+
+        async fn send_raw(
+            app: &Router,
+            method: &str,
+            path: &str,
+            headers: &[(&str, HeaderValue)],
+        ) -> (StatusCode, serde_json::Value) {
+            let mut builder = Request::builder().method(method).uri(path);
+            for (name, value) in headers {
+                builder = builder.header(*name, value.clone());
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+        let valid_x = || HeaderValue::from_static(FASEB_TOKEN);
+        let valid_bearer = || HeaderValue::from_str(&format!("Bearer {FASEB_TOKEN}")).unwrap();
+        let other_x = HeaderValue::from_static("other-token");
+
+        // Authorization: Bearer with an empty or whitespace-only token -> 400.
+        for raw in ["Bearer ", "Bearer    ", "Bearer \t"] {
+            let auth = HeaderValue::from_str(raw).unwrap();
+            let (st, body) =
+                send_raw(&app, "GET", "/v1/memories", &[("Authorization", auth)]).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "raw {raw:?}: {body}");
+            assert!(body["message"].as_str().unwrap_or("").contains("Bearer"));
+            // Still rejected even alongside a valid X-Xavier-Token.
+            let (st, _) = send_raw(
+                &app,
+                "GET",
+                "/v1/memories",
+                &[
+                    ("X-Xavier-Token", valid_x()),
+                    ("Authorization", HeaderValue::from_str(raw).unwrap()),
+                ],
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "valid x + raw {raw:?}");
+        }
+
+        // Duplicate X-Xavier-Token headers -> 400 (same or different values).
+        for second in [valid_x(), other_x.clone()] {
+            let (st, body) = send_raw(
+                &app,
+                "GET",
+                "/v1/memories",
+                &[("X-Xavier-Token", valid_x()), ("X-Xavier-Token", second)],
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "dup X: {body}");
+            assert!(body["message"].as_str().unwrap_or("").contains("duplicate"));
+        }
+        // Duplicate Authorization headers -> 400.
+        let (st, body) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("Authorization", valid_bearer()),
+                ("Authorization", valid_bearer()),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "dup Authorization: {body}");
+        assert!(body["message"].as_str().unwrap_or("").contains("duplicate"));
+        let (st, _) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("Authorization", HeaderValue::from_str("Bearer ").unwrap()),
+                ("Authorization", HeaderValue::from_static("Bearer x")),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Supplying both headers with different values is ambiguous -> 400.
+        let (st, body) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("X-Xavier-Token", valid_x()),
+                (
+                    "Authorization",
+                    HeaderValue::from_str("Bearer other-token").unwrap(),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "conflicting headers: {body}");
+        assert!(body["message"].as_str().unwrap_or("").contains("Ambiguous"));
+
+        // Positive control: matching values in both headers still authenticate.
+        let (st, _) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("X-Xavier-Token", valid_x()),
+                ("Authorization", valid_bearer()),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Public routes are unaffected: policy evaluation precedes parsing.
+        let public_header_sets = [
+            vec![
+                ("X-Xavier-Token", valid_x()),
+                ("X-Xavier-Token", other_x.clone()),
+            ],
+            vec![
+                ("X-Xavier-Token", valid_x()),
+                (
+                    "Authorization",
+                    HeaderValue::from_str("Bearer other-token").unwrap(),
+                ),
+            ],
+            vec![("Authorization", HeaderValue::from_str("Bearer ").unwrap())],
+        ];
+        for headers in public_header_sets {
+            let (st, _) = send_raw(&app, "GET", "/health", &headers).await;
+            assert_eq!(st, StatusCode::OK, "public /health must stay reachable");
+        }
+    }
+
+    /// (h) The public allowlist is method-exact: POST/PUT /health are not
+    /// public, while GET/HEAD /health and GET /headless/health stay public.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_public_allowlist_is_method_exact() {
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+
+        for (method, path) in [
+            ("POST", "/health"),
+            ("PUT", "/health"),
+            ("POST", "/headless/health"),
+            ("GET", "/v1/mesh/workspaces/query"),
+            ("POST", "/mesh/public/nodes"),
+        ] {
+            let (st, _) = send(&app, method, path, "", Hdr::XToken, None).await;
+            assert_eq!(
+                st,
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} must NOT be public"
+            );
+        }
+        for (method, path) in [
+            ("GET", "/health"),
+            ("HEAD", "/health"),
+            ("GET", "/headless/health"),
+            ("HEAD", "/headless/health"),
+            ("POST", "/v1/mesh/workspaces/query"),
+            ("GET", "/mesh/public/nodes"),
+            ("GET", "/v1/mesh/public/nodes"),
+            ("GET", "/node/founder/status"),
+            ("GET", "/v1/node/founder/status"),
+        ] {
+            let (st, _) = send(&app, method, path, "", Hdr::XToken, None).await;
+            assert_eq!(st, StatusCode::OK, "{method} {path} must stay public");
+        }
     }
 }

@@ -1,6 +1,12 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getApiUrl } from "../src/api/client";
+import {
+  bindApiToken,
+  clearApiTokenBinding,
+  getApiUrl,
+  getEffectiveApiOrigin,
+  setRemoteUrl,
+} from "../src/api/client";
 import { useAuthStore } from "../src/auth/AuthProvider";
 import { getApiTokenSync, useApiToken } from "../src/hooks/useApiToken";
 
@@ -9,15 +15,20 @@ describe("useApiToken hook and getApiTokenSync helper", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    setRemoteUrl(null);
+    clearApiTokenBinding();
     useAuthStore.setState({ token: null });
   });
 
   afterEach(() => {
     useAuthStore.setState(originalState);
+    clearApiTokenBinding();
+    setRemoteUrl(null);
     vi.unstubAllEnvs();
   });
 
-  it("(a) returns useAuthStore token when store token is present", () => {
+  it("(a) returns useAuthStore token when store token is present and origin-bound", () => {
+    bindApiToken("custom-store-token-123", getEffectiveApiOrigin());
     useAuthStore.setState({ token: "custom-store-token-123" });
     const { result } = renderHook(() => useApiToken());
     expect(result.current).toBe("custom-store-token-123");
@@ -39,11 +50,13 @@ describe("useApiToken hook and getApiTokenSync helper", () => {
   });
 
   it("(c) getApiTokenSync returns token synchronously outside React component lifecycle", () => {
+    bindApiToken("sync-token-456", getEffectiveApiOrigin());
     useAuthStore.setState({ token: "sync-token-456" });
     expect(getApiTokenSync()).toBe("sync-token-456");
   });
 
   it("(d) fetch attaching token header using getApiUrl resolves 200 without 401 loop or Tauri dependency", async () => {
+    bindApiToken("valid-test-token", getEffectiveApiOrigin());
     useAuthStore.setState({ token: "valid-test-token" });
 
     const fetchMock = vi.fn().mockResolvedValue({

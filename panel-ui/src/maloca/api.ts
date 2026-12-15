@@ -1,5 +1,9 @@
-import { getApiUrl } from "../api/client";
-import { AUTH_TOKEN_KEY, requestMalocaToken } from "./authPrompt";
+import {
+  authorizedFetch,
+  getEffectiveApiOrigin,
+  resolveAuthorizedTarget,
+} from "../api/client";
+import { requestMalocaToken } from "./authPrompt";
 
 // --- Maloca Domain Types ---
 
@@ -368,28 +372,22 @@ export const MALOCA_V1_PREFIX = "/v1/maloca";
 // The explain route is mounted at `/v1/explain`, outside the maloca tree.
 export const API_V1_PREFIX = "/v1";
 
-async function fetchMalocaOnce(url: string, options?: RequestInit): Promise<Response> {
+async function fetchMalocaOnce(path: string, options?: RequestInit): Promise<Response> {
   const activeWorkspace = typeof localStorage !== "undefined"
     ? localStorage.getItem("xavier_active_workspace") || "default"
     : "default";
 
-  const token = typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : null;
-
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-Workspace-Id": activeWorkspace,
+    ...((options?.headers as Record<string, string> | undefined) ?? {}),
   };
 
-  if (token) {
-    headers["X-Xavier-Token"] = token;
-  }
-
-  return fetch(url, {
+  // The credential is the origin-bound in-memory token read synchronously at
+  // send time by the primitive; no separate localStorage credential store.
+  return authorizedFetch(path, {
     ...options,
-    headers: {
-      ...headers,
-      ...(options?.headers || {})
-    }
+    headers,
   });
 }
 
@@ -409,15 +407,17 @@ async function fetchMaloca<T>(
   options?: RequestInit,
   prefix: string = MALOCA_OPS_PREFIX,
 ): Promise<T> {
-  const url = getApiUrl(`${prefix}${endpoint}`);
+  const path = `${prefix}${endpoint}`;
+  const requestOrigin = resolveAuthorizedTarget(path).origin;
 
-  let response = await fetchMalocaOnce(url, options);
+  let response = await fetchMalocaOnce(path, options);
 
-  // 401: ask the user for a token (stored on this device only) and retry once.
+  // 401: ask for a token bound to the origin that answered and retry once only
+  // if that origin is still the effective one.
   if (response.status === 401 && typeof localStorage !== "undefined") {
-    const token = await requestMalocaToken();
-    if (token) {
-      response = await fetchMalocaOnce(url, options);
+    const token = await requestMalocaToken(requestOrigin);
+    if (token && requestOrigin && getEffectiveApiOrigin() === requestOrigin) {
+      response = await fetchMalocaOnce(path, options);
     }
   }
 
@@ -457,7 +457,7 @@ async function fetchMaloca<T>(
  */
 export async function probeMarketplaceAvailable(): Promise<boolean> {
   try {
-    const response = await fetchMalocaOnce(getApiUrl("/v2/marketplace/listings"));
+    const response = await fetchMalocaOnce("/v2/marketplace/listings");
     if (!response.ok) return false;
     const contentType = response.headers.get("content-type") ?? "";
     return contentType.toLowerCase().includes("application/json");

@@ -1,4 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+const CLOUD_API_ORIGIN = "https://xavier-cloud.swal.network";
+
+async function useCloudApiOrigin(page: Page) {
+  await page.addInitScript((origin) => {
+    localStorage.setItem("xavier_remote_url", origin);
+  }, CLOUD_API_ORIGIN);
+}
 
 test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
   test.beforeEach(async ({ page }) => {
@@ -46,6 +54,8 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
   test("handles backend 500 error gracefully without crashing", async ({
     page,
   }) => {
+    // Magic-link login is only offered when the panel targets the cloud issuer.
+    await useCloudApiOrigin(page);
     await page.route("**/auth/magic-link", async (route) => {
       await route.fulfill({
         status: 500,
@@ -70,6 +80,8 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
   test("toggles to password/2FA mode and rejects invalid 2FA code", async ({
     page,
   }) => {
+    // Magic-link login is only offered when the panel targets the cloud issuer.
+    await useCloudApiOrigin(page);
     // Mock login returning requires_2fa: true
     await page.route("**/auth/login", async (route) => {
       const body = route.request().postDataJSON();
@@ -149,7 +161,7 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
     // Inject corrupt JSON into auth-storage and invalid token into sessionStorage
     await page.addInitScript(() => {
       window.localStorage.setItem("auth-storage", "{ malformed json... }}}");
-      window.sessionStorage.setItem("xavier.rt", "CORRUPTED_TOKEN_###");
+      window.sessionStorage.setItem("xavier.rt", JSON.stringify({ origin: window.location.origin, token: "CORRUPTED_TOKEN_###" }));
     });
 
     // Mock refresh failure on corrupted token
@@ -173,6 +185,8 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
   test("blocks request when CAPTCHA Turnstile verification is rejected by edge gate", async ({
     page,
   }) => {
+    // Magic-link login is only offered when the panel targets the cloud issuer.
+    await useCloudApiOrigin(page);
     await page.route("**/auth/magic-link", async (route) => {
       const body = route.request().postDataJSON();
       if (body.turnstile_token === "2x00000000000000000000AB" || !body.turnstile_token) {

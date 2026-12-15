@@ -2,7 +2,12 @@
 //!
 //! Provides the implementation and data structures for this module's
 //! responsibilities within the Xavier cognitive memory system.
-use axum::{extract::Extension, response::IntoResponse, Json};
+use axum::{
+    extract::Extension,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -56,7 +61,7 @@ pub struct SearchResponse {
 pub async fn hybrid_search(
     Extension(workspace): Extension<WorkspaceContext>,
     Json(request): Json<HybridSearchRequest>,
-) -> impl IntoResponse {
+) -> Response {
     let engine = MemoryQueryEngine::new();
     let query = SearchQuery {
         query: request.query,
@@ -69,15 +74,22 @@ pub async fn hybrid_search(
         ..Default::default()
     };
 
-    let search_results = engine
-        .search(&workspace.workspace.memory, query)
-        .await
-        .unwrap_or_else(|_| crate::memory::query_engine::SearchResults {
-            results: Vec::new(),
-            query_vector: None,
-            total_available: 0,
-            search_type: "hybrid".to_string(),
-        });
+    let search_results = match engine.search(&workspace.workspace.memory, query).await {
+        Ok(results) => results,
+        Err(err) => {
+            // Never answer 200 with silently empty results when the backend
+            // errored: surface the failure with 503 like /memory/search.
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error": err.to_string(),
+                    "degraded": true,
+                    "results": [],
+                })),
+            )
+                .into_response();
+        }
+    };
 
     let response = SearchResponse {
         results: search_results.results,
@@ -86,5 +98,5 @@ pub async fn hybrid_search(
         search_type: search_results.search_type,
     };
 
-    Json(response)
+    Json(response).into_response()
 }

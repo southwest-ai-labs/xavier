@@ -138,11 +138,11 @@ export interface User {
 
 export interface AuthState {
   user: User | null;
-  /** X-Xavier-Token for panel/* calls — always the operator's JWT (accessToken), sourced
+  /** Session credential for panel/* calls — always the operator's JWT (accessToken), sourced
    *  purely from the /auth session. Never a build-time env var baked into the JS bundle. */
   token: string | null;
   /** Operator JWT (`/auth/*` access_token), always populated after login. Required for
-   *  `Authorization: Bearer` calls such as `/auth/2fa/setup` and `/auth/2fa/verify`. */
+   *  bearer-header calls such as `/auth/2fa/setup` and `/auth/2fa/verify`. */
   accessToken: string | null;
   refreshToken: string | null;
   isAuthenticated: boolean;

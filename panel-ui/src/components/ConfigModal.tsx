@@ -28,7 +28,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { ApiClient } from "../api/client";
+import { ApiClient, authorizedFetch } from "../api/client";
 import {
   canvasToForceData,
   codeViewToCanvas,
@@ -172,19 +172,16 @@ export default function ConfigModal({
     setMemoryLoading(true);
     setMemoryError(null);
     try {
-      const isTauri =
-        typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-      const baseUrl = isTauri ? "http://127.0.0.1:8006" : "";
       const activeWorkspace =
         typeof localStorage !== "undefined"
           ? localStorage.getItem("xavier_active_workspace") || "default"
           : "default";
-      const res = await fetch(`${baseUrl}/memory/graph/view`, {
+      const res = await authorizedFetch("/memory/graph/view", {
         headers: {
           "Content-Type": "application/json",
-          "X-Xavier-Token": token || "",
           "X-Workspace-Id": activeWorkspace,
         },
+        token: token ?? "",
       });
       if (!res.ok) throw new Error(await res.text());
       const body = await res.json();
@@ -206,21 +203,18 @@ export default function ConfigModal({
   const fetchMemoryNodeDetail = useCallback(
     async (node: GraphNode) => {
       try {
-        const isTauri =
-          typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-        const baseUrl = isTauri ? "http://127.0.0.1:8006" : "";
         const activeWorkspace =
           typeof localStorage !== "undefined"
             ? localStorage.getItem("xavier_active_workspace") || "default"
             : "default";
-        const res = await fetch(
-          `${baseUrl}/memory/graph/entities/${encodeURIComponent(node.id)}`,
+        const res = await authorizedFetch(
+          `/memory/graph/entities/${encodeURIComponent(node.id)}`,
           {
             headers: {
               "Content-Type": "application/json",
-              "X-Xavier-Token": token || "",
               "X-Workspace-Id": activeWorkspace,
             },
+            token: token ?? "",
           },
         );
         if (res.ok) {
@@ -250,21 +244,17 @@ export default function ConfigModal({
       setCodeLoading(true);
       setCodeError(null);
       try {
-        const isTauri =
-          typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-        const baseUrl = isTauri ? "http://127.0.0.1:8006" : "";
-
         // 1. Fetch Stats
         const activeWorkspace =
           typeof localStorage !== "undefined"
             ? localStorage.getItem("xavier_active_workspace") || "default"
             : "default";
-        const statsRes = await fetch(`${baseUrl}/code/stats`, {
+        const statsRes = await authorizedFetch("/code/stats", {
           headers: {
             "Content-Type": "application/json",
-            "X-Xavier-Token": token || "",
             "X-Workspace-Id": activeWorkspace,
           },
+          token: token ?? "",
         });
         if (!statsRes.ok) throw new Error("Failed to load code statistics");
         const stats = await statsRes.json();
@@ -273,16 +263,16 @@ export default function ConfigModal({
         // 2. Fetch graph if symbols exist
         if (stats.total_symbols > 0 || stats.total_files > 0) {
           const mode = query ? "ego" : "overview";
-          let url = `${baseUrl}/code/graph/view?mode=${mode}`;
+          let path = `/code/graph/view?mode=${mode}`;
           if (query) {
-            url += `&query=${encodeURIComponent(query)}`;
+            path += `&query=${encodeURIComponent(query)}`;
           }
-          const graphRes = await fetch(url, {
+          const graphRes = await authorizedFetch(path, {
             headers: {
               "Content-Type": "application/json",
-              "X-Xavier-Token": token || "",
               "X-Workspace-Id": activeWorkspace,
             },
+            token: token ?? "",
           });
           if (!graphRes.ok) throw new Error("Failed to load code graph view");
           const graphBody = await graphRes.json();
@@ -304,20 +294,17 @@ export default function ConfigModal({
     setCodeLoading(true);
     setCodeError(null);
     try {
-      const isTauri =
-        typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-      const baseUrl = isTauri ? "http://127.0.0.1:8006" : "";
       const activeWorkspace =
         typeof localStorage !== "undefined"
           ? localStorage.getItem("xavier_active_workspace") || "default"
           : "default";
-      const res = await fetch(`${baseUrl}/code/scan`, {
+      const res = await authorizedFetch("/code/scan", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Xavier-Token": token || "",
           "X-Workspace-Id": activeWorkspace,
         },
+        token: token ?? "",
         body: JSON.stringify({ path: "src" }),
       });
       if (!res.ok) throw new Error(await res.text());

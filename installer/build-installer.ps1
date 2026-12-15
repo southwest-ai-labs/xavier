@@ -4,7 +4,7 @@
 # build instead of shipping a placeholder into the artifact (issue #4242).
 
 param(
-    [string]$Version = "0.2.20",
+    [string]$Version = "",
     [string]$TargetTriple = "x86_64-pc-windows-msvc"
 )
 
@@ -15,6 +15,15 @@ Set-Location $PSScriptRoot
 function Fail-Build([string]$Message) {
     Write-Host "FATAL: $Message" -ForegroundColor Red
     exit 1
+}
+
+if (-not $Version) {
+    $CargoToml = Join-Path (Split-Path -Parent $PSScriptRoot) "Cargo.toml"
+    if (Test-Path -LiteralPath $CargoToml) {
+        $VersionLine = Select-String -Path $CargoToml -Pattern '^version = "(.+)"$' | Select-Object -First 1
+        if ($VersionLine) { $Version = $VersionLine.Matches[0].Groups[1].Value }
+    }
+    if (-not $Version) { Fail-Build "Could not determine version from Cargo.toml; pass -Version explicitly." }
 }
 
 Write-Host "--- Xavier Installer Build ($Version) ---" -ForegroundColor Cyan
@@ -40,9 +49,9 @@ if (-not (Test-Path "$DefaultReleaseDir\xavier.exe")) {
     Write-Warning "xavier.exe not found in $DefaultReleaseDir or $TargetReleaseDir. Building now..."
     Push-Location ..
     try {
-        cargo build --release --target $TargetTriple --features ci-safe
+        cargo build --locked --release --target $TargetTriple --features "release-safe,pageindex-pdfium,cli-interactive" --bin xavier --bin xavier-tui
         if ($LASTEXITCODE -ne 0) {
-            Fail-Build "cargo build --release --target $TargetTriple --features ci-safe failed with exit code $LASTEXITCODE."
+            Fail-Build "cargo build --release --target $TargetTriple --features release-safe,pageindex-pdfium,cli-interactive failed with exit code $LASTEXITCODE."
         }
     } finally {
         Pop-Location
@@ -117,7 +126,8 @@ if ($WiXFound) {
         if (-not $HeatFound) { throw "heat.exe not found; cannot build the MSI without the Panel UI component group" }
         Write-Host "Harvesting Panel UI files with heat.exe..." -ForegroundColor Gray
         # -var makes heat emit $(var.PanelUISrc) paths; candle binds them to the source dir below.
-        & heat.exe dir "..\panel-ui\build" -dr PANELUIFOLDER -cg PanelUIComponents -gg -sreg -sfrag -srd -var var.PanelUISrc -out panel-ui-files.wxs
+        # PANELBUILDFOLDER is the nested panel-ui\build directory declared in xavier.wxs.
+        & heat.exe dir "..\panel-ui\build" -dr PANELBUILDFOLDER -cg PanelUIComponents -gg -sreg -sfrag -srd -var var.PanelUISrc -out panel-ui-files.wxs
         if ($LASTEXITCODE -ne 0) { throw "heat.exe failed with exit code $LASTEXITCODE" }
         # -arch x64: components default to 32-bit otherwise, and ICE80 rejects them in the 64-bit ProgramFiles dir.
         & candle.exe -arch x64 "-dProductVersion=$Version" "-dPanelUISrc=..\panel-ui\build" xavier.wxs panel-ui-files.wxs
@@ -133,21 +143,30 @@ if ($WiXFound) {
 }
 
 # Build Inno Setup EXE if iscc.exe is available
+$InnoFailed = $false
 if ($InnoFound) {
     Write-Host "Building Inno Setup Installer (EXE)..." -ForegroundColor Green
     try {
         & iscc.exe "/DMyAppVersion=$Version" setup.iss
+        if ($LASTEXITCODE -ne 0) { throw "iscc.exe failed with exit code $LASTEXITCODE" }
         if (Test-Path "Output\XavierSetup.exe") {
             Copy-Item "Output\XavierSetup.exe" "$DistDir\XavierSetup.exe" -Force
-            Write-Host "Done! Created $DistDir\XavierSetup.exe" -ForegroundColor Cyan
         } elseif (Test-Path "XavierSetup.exe") {
             Copy-Item "XavierSetup.exe" "$DistDir\XavierSetup.exe" -Force
-            Write-Host "Done! Created $DistDir\XavierSetup.exe" -ForegroundColor Cyan
+        } else {
+            throw "iscc.exe succeeded but did not produce XavierSetup.exe"
         }
+        if (-not (Test-Path -LiteralPath "$DistDir\XavierSetup.exe") -or (Get-Item -LiteralPath "$DistDir\XavierSetup.exe").Length -eq 0) {
+            throw "XavierSetup.exe is missing or empty in $DistDir"
+        }
+        Write-Host "Done! Created $DistDir\XavierSetup.exe" -ForegroundColor Cyan
     } catch {
-        Write-Error "Failed to build Inno Setup installer: $_"
+        Write-Host "Failed to build Inno Setup installer: $_" -ForegroundColor Red
+        $InnoFailed = $true
     }
 }
 
-# Surface a failed MSI build as a non-zero exit after the EXE had its chance to build.
-if ($WixFailed) { Write-Host "MSI was not produced (see above)." -ForegroundColor Red; exit 1 }
+# Surface failed installer builds as a non-zero exit after both had their chance.
+if ($WixFailed) { Write-Host "MSI was not produced (see above)." -ForegroundColor Red }
+if ($InnoFailed) { Write-Host "EXE was not produced (see above)." -ForegroundColor Red }
+if ($WixFailed -or $InnoFailed) { exit 1 }

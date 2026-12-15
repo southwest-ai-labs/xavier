@@ -16,7 +16,7 @@ const SENSITIVE_PATTERNS = [
   /bearer\s+[a-zA-Z0-9_\-\.\~]+/gi,
   /sk-[a-zA-Z0-9]{20,}/g,
   /eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/g,
-  /("?(?:token|api_key|key|password|secret|authorization)"?\s*:\s*")([^"]+)(")/gi,
+  /("?(?:token|api_key|key|password|secret|auth[a-z]*)"?\s*:\s*")([^"]+)(")/gi,
   /((?:token|key|password|secret|auth)=)([^\s&"']+)/gi,
 ];
 

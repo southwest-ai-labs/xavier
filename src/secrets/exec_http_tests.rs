@@ -124,6 +124,9 @@ async fn test_state(engine: Arc<KeyLendingEngine>) -> CliState {
     }));
 
     CliState {
+        xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(Some(
+            crate::security::auth::resolve_xavier_token(),
+        )),
         memory: memory_port,
         qmd_memory,
         store,
