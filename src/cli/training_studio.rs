@@ -27,7 +27,10 @@ pub(super) fn routes() -> Router<CliState> {
         .route("/v1/studio/prepare-bundle", post(prepare))
         .route("/v1/studio/import-verify", post(verify))
         .route_layer(axum::middleware::from_fn(
-            xavier::middleware::require_permission(|r| r.can_edit_config()),
+            xavier::middleware::require_permission(|r| {
+                use xavier::security::auth::Permission;
+                r.can_edit_config()
+            }),
         ))
 }
 
