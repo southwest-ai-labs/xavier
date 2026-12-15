@@ -1,7 +1,7 @@
 import { Brain, FlaskConical, MessageSquare, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getApiUrl, sanitizeTokenForCurrentOrigin } from "./api/client";
+import { authorizedFetch, getApiUrl } from "./api/client";
 import { isXavierCloudHostname } from "./config/cloud";
 import { useAuthStore } from "./auth/AuthProvider";
 import { BackupCodesPage } from "./auth/BackupCodesPage";
@@ -172,14 +172,14 @@ function AppContent() {
 					? localStorage.getItem("xavier_active_workspace") || "default"
 					: "default";
 
-			const response = await fetch(getApiUrl(path), {
+			const response = await authorizedFetch(path, {
 				...options,
 				headers: {
 					"Content-Type": "application/json",
-					"X-Xavier-Token": sanitizeTokenForCurrentOrigin(token),
 					"X-Workspace-Id": activeWorkspace,
 					...(options?.headers ?? {}),
 				},
+				token: token ?? "",
 			});
 
 			if (!response.ok) {
@@ -207,15 +207,11 @@ function AppContent() {
 			try {
 				const [bookmarksData, _widgetsData, graphDataResult] =
 					await Promise.all([
-						api<Bookmark[]>("/panel/api/bookmarks", {
-							headers: { "X-Xavier-Token": sanitizeTokenForCurrentOrigin(currentToken) },
-						}),
-						api<Widget[]>("/panel/api/widgets", {
-							headers: { "X-Xavier-Token": sanitizeTokenForCurrentOrigin(currentToken) },
-						}).catch(() => []),
-						api<BackendGraphData>("/panel/api/graph", {
-							headers: { "X-Xavier-Token": sanitizeTokenForCurrentOrigin(currentToken) },
-						}).catch(() => null as unknown as BackendGraphData),
+						api<Bookmark[]>("/panel/api/bookmarks"),
+						api<Widget[]>("/panel/api/widgets").catch(() => []),
+						api<BackendGraphData>("/panel/api/graph").catch(
+							() => null as unknown as BackendGraphData,
+						),
 					]);
 				setBookmarks(bookmarksData);
 				if (graphDataResult) {
@@ -279,8 +275,8 @@ function AppContent() {
 			} else {
 				try {
 					const currentToken = token ?? "";
-					const res = await fetch(getApiUrl("/v1/config/providers"), {
-						headers: { "X-Xavier-Token": sanitizeTokenForCurrentOrigin(currentToken) },
+					const res = await authorizedFetch("/v1/config/providers", {
+						token: currentToken,
 					});
 					if (res.ok) {
 						const _cfg = await res.json();
@@ -308,10 +304,10 @@ function AppContent() {
 			if (!currentToken) return;
 			try {
 				setError(null);
-				const response = await fetch(
-					getApiUrl(`/panel/api/threads/${threadId}`),
+				const response = await authorizedFetch(
+					`/panel/api/threads/${threadId}`,
 					{
-						headers: { "X-Xavier-Token": sanitizeTokenForCurrentOrigin(currentToken) },
+						token: currentToken,
 					},
 				);
 				if (!response.ok) throw new Error("Failed to load thread");
@@ -331,8 +327,8 @@ function AppContent() {
 		async (currentToken: string) => {
 			try {
 				setError(null);
-				const response = await fetch(getApiUrl("/panel/api/threads"), {
-					headers: { "X-Xavier-Token": sanitizeTokenForCurrentOrigin(currentToken) },
+				const response = await authorizedFetch("/panel/api/threads", {
+					token: currentToken,
 				});
 				if (!response.ok) throw new Error("Token rejected by Xavier");
 				const data = (await response.json()) as ThreadSummary[];

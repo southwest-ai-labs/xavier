@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import React, { useEffect, useRef, useState } from "react";
-import { ApiClient, getApiUrl, getRemoteUrl, sanitizeTokenForCurrentOrigin, setRemoteUrl } from "../api/client";
+import { ApiClient, authorizedFetch, getApiUrl, getRemoteUrl, setRemoteUrl } from "../api/client";
 import { getApiTokenSync } from "../hooks/useApiToken";
 import { useNotificationStream } from "../hooks/useNotificationStream";
 import { probeMarketplaceAvailable } from "../maloca/api";
@@ -132,11 +132,8 @@ export default React.memo(function TopStatusBar({
         }
       } else {
         try {
-          const token = sanitizeTokenForCurrentOrigin(getToken());
-          const headers: Record<string, string> = {};
-          if (token) headers["X-Xavier-Token"] = token;
-          const res = await fetch(getApiUrl("/v1/config/providers"), {
-            headers,
+          const res = await authorizedFetch("/v1/config/providers", {
+            token: getToken(),
           });
           if (res.ok) {
             const data = await res.json();
@@ -196,11 +193,8 @@ export default React.memo(function TopStatusBar({
       }
 
       try {
-        const token = sanitizeTokenForCurrentOrigin(getToken());
-        const headers: Record<string, string> = {};
-        if (token) headers["X-Xavier-Token"] = token;
-        const res = await fetch(getApiUrl("/v1/memories?limit=1"), {
-          headers,
+        const res = await authorizedFetch("/v1/memories?limit=1", {
+          token: getToken(),
         });
         if (res.ok) {
           const data = await res.json();

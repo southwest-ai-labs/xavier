@@ -1,9 +1,10 @@
 // Auth-required state for the Maloca panel. When a call returns 401 the API layer
 // asks for a token here; the AuthPrompt component renders the form and resolves it.
-// The token is only ever written to localStorage["auth_token"] and later sent as the
-// X-Xavier-Token header to the same origin. It is never logged.
+// The token is bound to the current server origin in the shared in-memory credential
+// store (via the authorizedFetch primitive); there is no separate localStorage
+// credential store. It is never logged.
 
-export const AUTH_TOKEN_KEY = "auth_token";
+import { bindApiToken, getEffectiveApiOrigin } from "../api/client";
 
 type Listener = (open: boolean) => void;
 
@@ -37,7 +38,9 @@ function close(token: string | null) {
 export function submitMalocaToken(raw: string): boolean {
   const token = raw.trim();
   if (!token) return false;
-  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  const origin = getEffectiveApiOrigin();
+  if (!origin) return false;
+  bindApiToken(token, origin);
   close(token);
   return true;
 }

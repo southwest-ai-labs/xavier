@@ -1,6 +1,6 @@
 import { motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { getApiUrl, sanitizeTokenForCurrentOrigin } from "../api/client";
+import { authorizedFetch } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 
 export default function OperationModeBadge() {
@@ -19,16 +19,13 @@ export default function OperationModeBadge() {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
-        const safeToken = sanitizeTokenForCurrentOrigin(token);
-        if (safeToken) {
-          headers["X-Xavier-Token"] = safeToken;
-          headers["Authorization"] = `Bearer ${safeToken}`;
-        }
 
         // Fetch from /health first as it has most details
-        const healthRes = await fetch(getApiUrl("/health"), { headers }).catch(
-          () => null,
-        );
+        const healthRes = await authorizedFetch("/health", {
+          headers,
+          token: token ?? "",
+          auth: "both",
+        }).catch(() => null);
         let healthData: any = null;
         if (healthRes && healthRes.ok) {
           healthData = await healthRes.json().catch(() => null);
@@ -37,14 +34,18 @@ export default function OperationModeBadge() {
         // Also try `/provider/status` or `/v1/providers/status` if healthData doesn't have mode
         let providerData: any = null;
         if (!healthData || !healthData.mode) {
-          const providerRes = await fetch(getApiUrl("/provider/status"), {
+          const providerRes = await authorizedFetch("/provider/status", {
             headers,
+            token: token ?? "",
+            auth: "both",
           }).catch(() => null);
           if (providerRes && providerRes.ok) {
             providerData = await providerRes.json().catch(() => null);
           } else {
-            const v1Res = await fetch(getApiUrl("/v1/providers/status"), {
+            const v1Res = await authorizedFetch("/v1/providers/status", {
               headers,
+              token: token ?? "",
+              auth: "both",
             }).catch(() => null);
             if (v1Res && v1Res.ok) {
               providerData = await v1Res.json().catch(() => null);

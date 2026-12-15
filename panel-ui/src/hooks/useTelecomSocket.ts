@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getApiUrl } from "../api/client";
+import { buildAuthorizedWebSocketUrl } from "../api/client";
 import { getApiTokenSync } from "./useApiToken";
 
 /**
@@ -81,27 +81,10 @@ const DEFAULT_PING_PAYLOAD: Record<string, unknown> = { event_type: "ping" };
  * Converts an HTTP(S) API URL or path into a WebSocket WS(S) URL for telecom streaming.
  */
 function buildTelecomWsUrl(clientId: string): string {
-  const relativeOrAbsolute = getApiUrl(`/telecom/ws/${encodeURIComponent(clientId)}`);
-  const token = getApiTokenSync();
-
-  let wsUrl = relativeOrAbsolute;
-  if (typeof window !== "undefined") {
-    if (relativeOrAbsolute.startsWith("/")) {
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      wsUrl = `${protocol}//${window.location.host}${relativeOrAbsolute}`;
-    } else if (relativeOrAbsolute.startsWith("http://")) {
-      wsUrl = relativeOrAbsolute.replace(/^http:\/\//i, "ws://");
-    } else if (relativeOrAbsolute.startsWith("https://")) {
-      wsUrl = relativeOrAbsolute.replace(/^https:\/\//i, "wss://");
-    }
-  }
-
-  if (token) {
-    const separator = wsUrl.includes("?") ? "&" : "?";
-    wsUrl = `${wsUrl}${separator}token=${encodeURIComponent(token)}`;
-  }
-
-  return wsUrl;
+  return buildAuthorizedWebSocketUrl(
+    `/telecom/ws/${encodeURIComponent(clientId)}`,
+    { token: getApiTokenSync() },
+  );
 }
 
 /**
