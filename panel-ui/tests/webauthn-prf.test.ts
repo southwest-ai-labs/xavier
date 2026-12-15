@@ -10,6 +10,7 @@ import {
 	performNodeLogin,
 	sendNodeHeartbeat,
 } from "../src/auth/nodeIdentity";
+import { resolveAuthorizedTokenForOrigin } from "../src/api/client";
 import {
 	deriveHardwareSeedWithPrf as deriveFromBridge,
 	isWebAuthnPrfSupported as isSupportedFromBridge,
@@ -537,6 +538,7 @@ describe("WebAuthn PRF Hardware Bridge & Node Identity", () => {
 			const saved = getSavedNodeSession();
 			expect(saved).toEqual({
 				nodeId: session.nodeId,
+				issuingOrigin: "https://xavier-cloud.swal.network",
 				karma: session.karma,
 				genesisNode: session.genesisNode,
 				genesisStatus: session.genesisStatus,
@@ -613,6 +615,7 @@ describe("WebAuthn PRF Hardware Bridge & Node Identity", () => {
 				JSON.stringify({
 					nodeId: "node_0123456789abcdef",
 					token: "swal_sess_hb",
+					issuingOrigin: "https://xavier-cloud.swal.network",
 					karma: 10,
 					genesisNode: "xavier-cloud.swal.network",
 					genesisStatus: "connected",
@@ -632,6 +635,75 @@ describe("WebAuthn PRF Hardware Bridge & Node Identity", () => {
 				ok: true,
 			});
 			expect(getSavedNodeSession()?.karma).toBe(15);
+		});
+
+		it("M4: heartbeats use the stored issuing origin, never the current endpoint", async () => {
+			localStorage.setItem(
+				"swal_node_session_v1",
+				JSON.stringify({
+					nodeId: "node_m4_origin",
+					token: "swal_sess_m4_origin_token",
+					issuingOrigin: "https://issuer-a.example",
+					karma: 4,
+					genesisNode: "issuer-a.example",
+					genesisStatus: "connected",
+					connectedAt: 1700000000000,
+				}),
+			);
+			const calls: Array<{ url: string; init?: RequestInit }> = [];
+			global.fetch = vi.fn(async (input, init) => {
+				calls.push({ url: String(input), init });
+				return new Response(JSON.stringify({ karma: 9 }), { status: 200 });
+			}) as typeof fetch;
+
+			await expect(sendNodeHeartbeat()).resolves.toEqual({
+				karma: 9,
+				ok: true,
+			});
+			expect(calls).toHaveLength(1);
+			expect(calls[0]?.url).toBe(
+				"https://issuer-a.example/v1/mesh/heartbeat",
+			);
+			const headers = new Headers(calls[0]?.init?.headers as HeadersInit);
+			expect(headers.get("Authorization")).toBe(
+				"Bearer swal_sess_m4_origin_token",
+			);
+			expect(
+				resolveAuthorizedTokenForOrigin(
+					"https://issuer-a.example",
+					"swal_sess_m4_origin_token",
+				),
+			).toBe("swal_sess_m4_origin_token");
+			expect(
+				resolveAuthorizedTokenForOrigin(
+					"https://xavier-cloud.swal.network",
+					"swal_sess_m4_origin_token",
+				),
+			).toBe("");
+		});
+
+		it("M4: legacy node session without an issuing origin is not sent", async () => {
+			localStorage.setItem(
+				"swal_node_session_v1",
+				JSON.stringify({
+					nodeId: "node_m4_legacy",
+					token: "swal_sess_m4_legacy_token",
+					karma: 4,
+					genesisNode: "xavier-cloud.swal.network",
+					genesisStatus: "connected",
+					connectedAt: 1700000000000,
+				}),
+			);
+			const fetchMock = vi.fn(async () =>
+				new Response(JSON.stringify({ karma: 9 }), { status: 200 }),
+			);
+			global.fetch = fetchMock as unknown as typeof fetch;
+
+			await expect(sendNodeHeartbeat()).resolves.toEqual({
+				karma: 0,
+				ok: false,
+			});
+			expect(fetchMock).not.toHaveBeenCalled();
 		});
 	});
 });

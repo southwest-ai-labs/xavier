@@ -56,6 +56,10 @@ export class AuthClient {
         ...(options?.headers ?? {}),
       },
       credentials: "include",
+      // Every auth request carries credentials in a header or body; redirects
+      // are forbidden so a 307/308 can never forward them to another origin.
+      // Placed after spreading caller options so it cannot be overridden.
+      redirect: "error",
     });
 
     if (!response.ok) {

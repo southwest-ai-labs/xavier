@@ -1,12 +1,13 @@
 import { motion } from "motion/react";
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ParticleBackground from "../components/ParticleBackground";
 import { PasswordInput } from "../components/PasswordInput";
 import { TwoFactorInput } from "../components/TwoFactorInput";
 import { useAuth } from "../hooks/useAuth";
 import {
   getApiUrl,
+  getEffectiveApiOrigin,
   getRemoteUrl,
   normalizeApiBaseUrl,
   setRemoteUrl,
@@ -43,6 +44,16 @@ export const LoginPage: React.FC = () => {
   const { login, requires2FA } = useAuth();
   const sessionError = useAuthStore((state) => state.sessionError);
   const displayedError = error ?? sessionError;
+  const [, setOriginTick] = useState(0);
+  const magicLinkAvailable = getEffectiveApiOrigin() === MAGIC_LINK_ORIGIN;
+  const activeMode: "magic" | "password" = magicLinkAvailable ? mode : "password";
+
+  useEffect(() => {
+    const onOriginChanged = () => setOriginTick((tick) => tick + 1);
+    window.addEventListener("xavier-api-origin-changed", onOriginChanged);
+    return () =>
+      window.removeEventListener("xavier-api-origin-changed", onOriginChanged);
+  }, []);
 
   const handleSaveServerUrl = () => {
     const trimmed = serverUrl.trim();
@@ -68,6 +79,12 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setError(null);
     setStatus(null);
+    if (getEffectiveApiOrigin() !== MAGIC_LINK_ORIGIN) {
+      setError(
+        `Magic link sign-in is only available on ${MAGIC_LINK_ORIGIN}.`,
+      );
+      return;
+    }
     setIsLoading(true);
     try {
       const res = await fetch(
@@ -211,7 +228,17 @@ export const LoginPage: React.FC = () => {
           className="my-1 flex justify-center min-h-[65px]"
         />
 
-        {mode === "magic" ? (
+        {!magicLinkAvailable && (
+          <div
+            data-testid="magic-link-unavailable"
+            className="mb-4 p-3 rounded-lg border border-white/10 bg-white/5 text-[10px] text-white/60 uppercase tracking-widest leading-relaxed"
+          >
+            Magic link sign-in is only available on {MAGIC_LINK_ORIGIN}. Use
+            password and 2FA for this server.
+          </div>
+        )}
+
+        {activeMode === "magic" ? (
           <form onSubmit={handleMagicSubmit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1 w-full">
               <label
@@ -333,17 +360,19 @@ export const LoginPage: React.FC = () => {
             </button>
 
             <div className="mt-4 flex flex-col gap-3 items-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setStatus(null);
-                  setMode("magic");
-                }}
-                className="text-[11px] text-white/60 hover:text-white transition-colors underline uppercase tracking-wider"
-              >
-                ← Volver a acceso por Magic Link
-              </button>
+              {magicLinkAvailable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setStatus(null);
+                    setMode("magic");
+                  }}
+                  className="text-[11px] text-white/60 hover:text-white transition-colors underline uppercase tracking-wider"
+                >
+                  ← Volver a acceso por Magic Link
+                </button>
+              )}
               <div className="flex gap-4 mt-2">
                 <button
                   type="button"
@@ -365,7 +394,7 @@ export const LoginPage: React.FC = () => {
         )}
 
         <p className="mt-8 text-[10px] text-white/40 text-center uppercase tracking-widest leading-relaxed">
-          {mode === "magic"
+          {activeMode === "magic"
             ? "No passwords. No accounts to recover. A one-time link is sent to your inbox."
             : "Protected by Argon2id cryptographic password hashing and RFC 6238 TOTP 2FA."}
         </p>

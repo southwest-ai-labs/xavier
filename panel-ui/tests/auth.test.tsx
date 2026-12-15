@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { LoginPage } from "../src/auth/LoginPage";
+import { setRemoteUrl } from "../src/api/client";
 import React from "react";
 
 // Mock ParticleBackground
@@ -13,10 +14,14 @@ describe("LoginPage (Passwordless Magic Link)", () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    localStorage.clear();
+    setRemoteUrl("https://xavier-cloud.swal.network");
   });
 
   afterEach(() => {
     global.fetch = originalFetch;
+    setRemoteUrl(null);
+    localStorage.clear();
   });
 
   it("renders email-only passwordless form correctly", () => {

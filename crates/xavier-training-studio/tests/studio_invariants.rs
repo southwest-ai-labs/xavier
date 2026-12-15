@@ -747,3 +747,57 @@ fn p3_e2e_file_url_unclosed_quote_and_bare_tilde_do_not_survive_audit() {
     assert!(s.input_context.contains("<redacted-path>"));
     assert!(s.output.contains("<redacted-path>"));
 }
+
+#[test]
+fn p3_prefixed_and_whitespace_prefixed_quoted_paths_fail_closed() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            r#""file=C:\Users\alice\" "Private Folder\confidential.txt""#,
+            &[
+                r"C:\Users\alice",
+                "alice",
+                "Users",
+                "Private Folder",
+                "Folder",
+                "confidential.txt",
+            ],
+        ),
+        (
+            r#"" file=C:\Users\alice\" "Private Folder\confidential.txt""#,
+            &[
+                r"C:\Users\alice",
+                "alice",
+                "Private Folder",
+                "Folder",
+                "confidential.txt",
+            ],
+        ),
+        (
+            r#""file= C:\Users\alice\" "Private Folder\confidential.txt""#,
+            &[
+                r"C:\Users\alice",
+                "alice",
+                "Private Folder",
+                "confidential.txt",
+            ],
+        ),
+        (
+            r#"" label=/srv/secret\" "Private Folder\confidential.txt""#,
+            &[
+                "/srv/secret",
+                "secret",
+                "Private Folder",
+                "confidential.txt",
+            ],
+        ),
+    ];
+
+    for (input, leaked) in cases {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "{input} got: {out}");
+        for needle in *leaked {
+            assert!(!out.contains(needle), "{input} leaked {needle:?} in: {out}");
+        }
+    }
+}
