@@ -116,6 +116,15 @@
 |----------|------|---------|-------------|--------|
 | `XAVIER_DESKTOP_NOTIFY` | `bool` | `false` | Enable native desktop notifications via notify-send on Linux | ❌ |
 
+## Panel / UI
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `VITE_TURNSTILE_SITE_KEY` | `string` |  | Public Cloudflare Turnstile site key used by the panel login form. Leave unset to use Cloudflare's always-pass test key. Never put the Turnstile secret in a Vite variable. | ❌ |
+| `VITE_XAVIER_API_URL` | `url` |  | Build-time default base URL of the Xavier server for panel-ui desktop and mobile bundles (for example https://xavier.example.com). Must be an absolute http(s) URL without credentials, query or fragment; remote URLs require https:// and plaintext http:// is accepted only for loopback (127.0.0.1, localhost, [::1]) local desktop sidecars. An operator setting stored in localStorage (xavier_remote_url) overrides it at runtime. Never put an API token in a Vite variable. | ❌ |
+| `VITE_XAVIER_CLOUD_URL` | `string` | `https://xaviercloud.swal.network` | Public base URL of the Xavier Cloud relay used by the panel. Must be an https:// origin. | ❌ |
+| `XAVIER_WEB_PROXY_TARGET` | `string` | `http://127.0.0.1:8006` | Development/preview proxy target used by panel-ui/vite.config.ts. Local tooling only; production builds are static assets. | ❌ |
+
 ## Retrieval
 
 | Variable | Type | Default | Description | Secret |

@@ -9,7 +9,7 @@ use crate::cli::state::CliState;
 use axum::{
     body::Body,
     extract::{ConnectInfo, OriginalUri, State},
-    http::{Method, Request, StatusCode},
+    http::{HeaderMap, Method, Request, StatusCode},
     middleware::Next,
     response::Response,
 };
@@ -460,6 +460,50 @@ pub async fn maloca_mutation_auth_middleware(
     auth_middleware(state, req, next).await
 }
 
+fn malformed_credential_response(message: &str) -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        serde_json::json!({"status":"error","message": message}),
+    )
+}
+
+/// Extracts the presented credential from `X-Xavier-Token` or
+/// `Authorization: Bearer <token>`. Fail-closed: a header that is present but
+/// not valid UTF-8, or an `Authorization` value without the `Bearer ` scheme,
+/// is an explicit 400 — never silently treated as an absent header.
+fn extract_provided_token(headers: &HeaderMap) -> Result<&str, Response> {
+    let x_token = match headers.get("X-Xavier-Token") {
+        Some(value) => Some(value.to_str().map_err(|_| {
+            malformed_credential_response(
+                "Malformed credential header: X-Xavier-Token is not valid UTF-8",
+            )
+        })?),
+        None => None,
+    };
+    let auth_token = match headers.get("Authorization") {
+        Some(value) => {
+            let raw = value.to_str().map_err(|_| {
+                malformed_credential_response(
+                    "Malformed credential header: Authorization is not valid UTF-8",
+                )
+            })?;
+            let bearer = raw.strip_prefix("Bearer ").ok_or_else(|| {
+                malformed_credential_response(
+                    "Malformed credential header: Authorization must use the Bearer scheme",
+                )
+            })?;
+            Some(bearer)
+        }
+        None => None,
+    };
+    if let Some(token) = x_token {
+        if !token.is_empty() {
+            return Ok(token);
+        }
+    }
+    Ok(auth_token.unwrap_or(""))
+}
+
 /// Auth middleware.
 pub async fn auth_middleware(
     State(state): State<CliState>,
@@ -492,18 +536,8 @@ pub async fn auth_middleware(
         );
     }
 
-    let provided_token = req
-        .headers()
-        .get("X-Xavier-Token")
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| {
-            req.headers()
-                .get("Authorization")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("Bearer "))
-        });
-
-    let provided_token_str = provided_token.unwrap_or("");
+    let provided_token_str =
+        match extract_provided_token(req.headers()) { Ok(token) => token, Err(resp) => return resp };
 
     // 1. Check Root Token (constant-time against the startup-cached token)
     if state.xavier_token.verify(provided_token_str) {
@@ -3755,6 +3789,77 @@ name = "demo"
             StatusCode::OK,
             "startup-cached token must keep working after env change"
         );
+    }
+
+    /// Malformed credential headers must be rejected explicitly (400), never
+    /// treated as absent and never bypassed by a valid second header.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_malformed_credential_headers_are_rejected_explicitly() {
+        use axum::http::HeaderValue;
+
+        async fn send_headers(
+            app: &Router,
+            x_token: Option<HeaderValue>,
+            auth: Option<HeaderValue>,
+        ) -> (StatusCode, serde_json::Value) {
+            let mut builder = Request::builder().method("GET").uri("/v1/memories");
+            if let Some(value) = x_token {
+                builder = builder.header("X-Xavier-Token", value);
+            }
+            if let Some(value) = auth {
+                builder = builder.header("Authorization", value);
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+        let invalid_utf8 = || HeaderValue::from_bytes(b"\xc3\x28").expect("obs-text header");
+        let valid_x = || HeaderValue::from_static(FASEB_TOKEN);
+        let valid_bearer = || HeaderValue::from_str(&format!("Bearer {FASEB_TOKEN}")).unwrap();
+
+        // Non-UTF-8 X-Xavier-Token must not be skipped in favour of a valid Authorization.
+        let (st, body) = send_headers(&app, Some(invalid_utf8()), Some(valid_bearer())).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "invalid UTF-8 X header: {body}");
+        assert!(body["message"].as_str().unwrap_or("").contains("X-Xavier-Token"));
+
+        // Non-UTF-8 Authorization must not be skipped in favour of a valid X-Xavier-Token.
+        let (st, body) = send_headers(&app, Some(valid_x()), Some(invalid_utf8())).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "invalid UTF-8 Authorization: {body}");
+        assert!(body["message"].as_str().unwrap_or("").contains("Authorization"));
+
+        // Authorization without the exact `Bearer ` scheme is rejected explicitly,
+        // even when a valid X-Xavier-Token is also present.
+        for raw in [
+            FASEB_TOKEN.to_string(),
+            format!("Token {FASEB_TOKEN}"),
+            format!("bearer {FASEB_TOKEN}"),
+        ] {
+            let bad_auth = HeaderValue::from_str(&raw).unwrap();
+            let (st, body) =
+                send_headers(&app, Some(valid_x()), Some(bad_auth.clone())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "bad scheme {raw:?}: {body}");
+            let (st, body) = send_headers(&app, None, Some(bad_auth)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "bad scheme alone {raw:?}: {body}");
+        }
+
+        // Positive controls: valid header forms still authenticate.
+        let (st, _) = send_headers(&app, Some(valid_x()), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = send_headers(&app, None, Some(valid_bearer())).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = send_headers(&app, Some(valid_x()), Some(valid_bearer())).await;
+        assert_eq!(st, StatusCode::OK);
     }
 
     /// (h) The public allowlist is method-exact: POST/PUT /health are not

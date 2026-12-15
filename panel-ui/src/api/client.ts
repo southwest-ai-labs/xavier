@@ -13,11 +13,22 @@ export const REMOTE_URL_KEY = "xavier_remote_url";
 export const BUILD_TIME_API_URL_KEY = "VITE_XAVIER_API_URL";
 export const DEFAULT_LOCAL_TAURI_URL = "http://127.0.0.1:8006";
 
+/** Hostnames for which plaintext `http://` is allowed (local desktop sidecar / loopback). */
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+export function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
+}
+
 /**
  * Normalizes a configurable Xavier base URL. Accepts only absolute http(s)
  * URLs without embedded credentials, query strings or fragments; returns ""
  * for anything else so callers fail closed instead of fetching a malformed or
  * unsafe target.
+ *
+ * Remote servers MUST use https://: plaintext http:// is accepted only for
+ * loopback (127.0.0.1, localhost, [::1]) so a bearer token can never cross the
+ * network in clear text.
  */
 export function normalizeApiBaseUrl(raw: string | null | undefined): string {
   const trimmed = raw?.trim() ?? "";
@@ -25,6 +36,9 @@ export function normalizeApiBaseUrl(raw: string | null | undefined): string {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname)) {
+      return "";
+    }
     if (!parsed.hostname) return "";
     if (parsed.username || parsed.password) return "";
     if (parsed.search || parsed.hash) return "";
@@ -46,12 +60,110 @@ export const getRemoteUrl = (): string => {
 
 export const setRemoteUrl = (url: string | null): void => {
   if (typeof window === "undefined") return;
+  const previousOrigin = getEffectiveApiOrigin();
   if (url && url.trim().length > 0) {
     localStorage.setItem(REMOTE_URL_KEY, url.trim());
   } else {
     localStorage.removeItem(REMOTE_URL_KEY);
   }
+  const nextOrigin = getEffectiveApiOrigin();
+  if (previousOrigin !== nextOrigin) {
+    invalidateApiTokenForOriginChange();
+  }
 };
+
+/**
+ * Origin a saved API token (or refresh token) was issued for. During local
+ * development/statically served bundles the effective origin is the page
+ * origin; with a configured base URL it is that URL's origin.
+ */
+export function getEffectiveApiOrigin(): string {
+  const base = getApiBaseUrl();
+  if (base) {
+    try {
+      return new URL(base).origin;
+    } catch {
+      return "";
+    }
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return "";
+}
+
+export interface BoundApiToken {
+  origin: string;
+  token: string;
+}
+
+// In-memory binding for the active session access token. The token itself is
+// never persisted here; only the `{origin, token}` pair lives in memory (and
+// the refresh token in sessionStorage under the same shape).
+let boundApiToken: BoundApiToken | null = null;
+// Tokens known to have belonged to a specific origin. Once a token is bound,
+// it can never be sent to another origin even if a component still holds it.
+const tokenOrigins = new Map<string, string>();
+
+/** Bind the current session token to the effective server origin. */
+export function bindApiToken(token: string): void {
+  const clean = token.trim();
+  if (!clean) {
+    clearApiTokenBinding();
+    return;
+  }
+  const origin = getEffectiveApiOrigin();
+  boundApiToken = { origin, token: clean };
+  tokenOrigins.set(clean, origin);
+}
+
+export function clearApiTokenBinding(): void {
+  boundApiToken = null;
+}
+
+export function getBoundApiToken(): string {
+  if (!boundApiToken) return "";
+  const currentOrigin = getEffectiveApiOrigin();
+  if (boundApiToken.origin !== currentOrigin) {
+    tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
+    boundApiToken = null;
+    return "";
+  }
+  return boundApiToken.token;
+}
+
+/** True only when the token was never bound to a different origin. */
+export function isApiTokenValidForCurrentOrigin(token: string): boolean {
+  if (!token) return false;
+  const currentOrigin = getEffectiveApiOrigin();
+  if (
+    boundApiToken &&
+    boundApiToken.token === token &&
+    boundApiToken.origin !== currentOrigin
+  ) {
+    tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
+    boundApiToken = null;
+  }
+  const boundOrigin = tokenOrigins.get(token);
+  if (boundOrigin !== undefined) {
+    return boundOrigin === currentOrigin;
+  }
+  return true;
+}
+
+function invalidateApiTokenForOriginChange(): void {
+  if (boundApiToken) {
+    tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
+    boundApiToken = null;
+  }
+  if (typeof window !== "undefined" && window.dispatchEvent) {
+    window.dispatchEvent(
+      new CustomEvent("xavier-api-origin-changed", {
+        detail: { origin: getEffectiveApiOrigin() },
+      }),
+    );
+  }
+}
 
 /** Build-time default remote URL for static/desktop/mobile bundles (VITE_XAVIER_API_URL). */
 export const getBuildTimeApiUrl = (): string => {
@@ -157,11 +269,40 @@ export interface ApiRequestOptions extends RequestInit {
 
 export class ApiClient {
   private token: string;
+  private tokenOrigin: string;
   private rateLimitUntil = 0;
   private backoffAttempts = 0;
 
   constructor(token: string) {
-    this.token = token;
+    const origin = getEffectiveApiOrigin();
+    // A token that was already issued for another origin is discarded, never
+    // rebound to the current server. Direct callers/tests that construct an
+    // ApiClient with a token never bound globally get the origin captured here.
+    this.token = token && isApiTokenValidForCurrentOrigin(token) ? token : "";
+    this.tokenOrigin = origin;
+  }
+
+  private tokenForCurrentOrigin(): string {
+    const currentOrigin = getEffectiveApiOrigin();
+    if (this.token && this.tokenOrigin !== currentOrigin) {
+      // Effective API origin changed: clear the stored token and require
+      // re-authentication. Never send the old credential to the new server.
+      this.token = "";
+      this.tokenOrigin = currentOrigin;
+    }
+    if (!this.token) return "";
+    if (!isApiTokenValidForCurrentOrigin(this.token)) {
+      this.token = "";
+      this.tokenOrigin = currentOrigin;
+      return "";
+    }
+    const boundOrigin = tokenOrigins.get(this.token);
+    if (boundOrigin !== undefined && boundOrigin !== currentOrigin) {
+      this.token = "";
+      this.tokenOrigin = currentOrigin;
+      return "";
+    }
+    return this.token;
   }
 
   public getRateLimitCooldown(): number {
@@ -192,14 +333,18 @@ export class ApiClient {
       }
 
       try {
+        const tokenForRequest = this.tokenForCurrentOrigin();
+        const requestHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          "X-Workspace-Id": activeWorkspace,
+          ...((options?.headers as Record<string, string> | undefined) ?? {}),
+        };
+        if (tokenForRequest) {
+          requestHeaders["X-Xavier-Token"] = tokenForRequest;
+        }
         const response = await fetch(getApiUrl(path), {
           ...options,
-          headers: {
-            "Content-Type": "application/json",
-            "X-Xavier-Token": this.token,
-            "X-Workspace-Id": activeWorkspace,
-            ...(options?.headers ?? {}),
-          },
+          headers: requestHeaders,
         });
 
         if (response.status === 429) {

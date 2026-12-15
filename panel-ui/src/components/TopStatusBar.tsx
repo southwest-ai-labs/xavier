@@ -133,8 +133,10 @@ export default React.memo(function TopStatusBar({
       } else {
         try {
           const token = getToken();
+          const headers: Record<string, string> = {};
+          if (token) headers["X-Xavier-Token"] = token;
           const res = await fetch(getApiUrl("/v1/config/providers"), {
-            headers: { "X-Xavier-Token": token },
+            headers,
           });
           if (res.ok) {
             const data = await res.json();
@@ -195,8 +197,10 @@ export default React.memo(function TopStatusBar({
 
       try {
         const token = getToken();
+        const headers: Record<string, string> = {};
+        if (token) headers["X-Xavier-Token"] = token;
         const res = await fetch(getApiUrl("/v1/memories?limit=1"), {
-          headers: { "X-Xavier-Token": token },
+          headers,
         });
         if (res.ok) {
           const data = await res.json();
@@ -291,6 +295,9 @@ export default React.memo(function TopStatusBar({
   };
 
   const handleSaveRemoteUrl = (url: string | null) => {
+    // setRemoteUrl invalidates any token bound to the previous origin and
+    // emits `xavier-api-origin-changed`, which clears the auth session and
+    // forces re-authentication against the new server.
     setRemoteUrl(url);
     const active = getRemoteUrl();
     setRemoteUrlState(active);

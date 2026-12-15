@@ -180,7 +180,7 @@ pub async fn memory_search(
 pub async fn memory_hybrid_search(
     Extension(workspace): Extension<WorkspaceContext>,
     Json(payload): Json<HybridSearchRequest>,
-) -> impl IntoResponse {
+) -> Response {
     let mode = payload.search_type.unwrap_or_default();
     match workspace
         .workspace
@@ -214,6 +214,176 @@ pub async fn memory_hybrid_search(
             mode,
         })
         .into_response(),
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("memory hybrid search failed: {error}"),
+                "degraded": true,
+                "results": [],
+            })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::qmd_memory::QmdMemory;
+    use crate::memory::schema::MemoryQueryFilters;
+    use crate::memory::store::{
+        DurableWorkspaceState, MemoryBackend, MemoryRecord, MemoryStore,
+    };
+    use crate::workspace::WorkspaceState;
+    use axum::{body::Body, http::Request, routing::post, Router};
+    use std::any::Any as StdAny;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    struct FailingStore;
+
+    #[async_trait::async_trait]
+    impl MemoryStore for FailingStore {
+        fn backend(&self) -> MemoryBackend {
+            MemoryBackend::Memory
+        }
+        fn as_any(&self) -> &dyn StdAny {
+            self
+        }
+        async fn health(&self) -> anyhow::Result<String> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn put(&self, _record: MemoryRecord) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn get(
+            &self,
+            _workspace_id: &str,
+            _id_or_path: &str,
+        ) -> anyhow::Result<Option<MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn update(&self, _record: MemoryRecord) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn delete(
+            &self,
+            _workspace_id: &str,
+            _id_or_path: &str,
+        ) -> anyhow::Result<Option<MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn list(&self, _workspace_id: &str) -> anyhow::Result<Vec<MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn search(
+            &self,
+            _workspace_id: &str,
+            _query: &str,
+            _filters: Option<&MemoryQueryFilters>,
+        ) -> anyhow::Result<Vec<MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn load_workspace_state(
+            &self,
+            _workspace_id: &str,
+        ) -> anyhow::Result<DurableWorkspaceState> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn save_beliefs(
+            &self,
+            _workspace_id: &str,
+            _beliefs: Vec<crate::domain::memory::belief::BeliefEdge>,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn save_session_token(
+            &self,
+            _workspace_id: &str,
+            _token: crate::memory::store::SessionTokenRecord,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn is_session_token_valid(
+            &self,
+            _workspace_id: &str,
+            _token: &str,
+        ) -> anyhow::Result<bool> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn save_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _checkpoint: crate::checkpoint::Checkpoint,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn load_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<Option<crate::checkpoint::Checkpoint>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn list_checkpoints(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+        ) -> anyhow::Result<Vec<crate::checkpoint::Checkpoint>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn delete_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+    }
+
+    #[tokio::test]
+    async fn hybrid_search_backend_error_returns_503_with_error_shape_and_empty_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let docs = Arc::new(tokio::sync::RwLock::new(Vec::new()));
+        let memory = Arc::new(QmdMemory::new_with_workspace(docs, "test-ws"));
+        let workspace = WorkspaceState::new_minimal(
+            "test-ws".to_string(),
+            temp.path().to_path_buf(),
+            memory,
+            Arc::new(FailingStore),
+        )
+        .await;
+        let ctx = WorkspaceContext {
+            workspace_id: "test-ws".to_string(),
+            workspace: Arc::new(workspace),
+        };
+        let app = Router::new()
+            .route("/memory/hybrid", post(memory_hybrid_search))
+            .layer(Extension(ctx));
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/memory/hybrid")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"query":"anything","limit":5}"#))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["status"], "error");
+        assert_eq!(body["degraded"], true);
+        assert_eq!(body["results"], serde_json::json!([]));
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("hybrid search")),
+            "body: {body}"
+        );
     }
 }

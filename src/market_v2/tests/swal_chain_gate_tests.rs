@@ -91,6 +91,7 @@ impl MockNode {
 fn granted_body(dataset: &str, buyer: &str, hash: &str) -> String {
     json!({
         "has_access": true,
+        "node_height": 1000,
         "receipt": {
             "dataset_id": dataset,
             "buyer": buyer,

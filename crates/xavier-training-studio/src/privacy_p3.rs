@@ -83,12 +83,64 @@ fn contains_secret_pattern(text: &str) -> bool {
 
 /// Redacts ANY absolute host filesystem path (unix `/a/b/...`, windows drive
 /// `C:\...` / `C:/...`, UNC `\\host\share\...`) and email addresses without
-/// external regex dependencies. URLs (`scheme://...`) are never redacted as
-/// paths. Over-redaction is the safe direction for a pre-upload gate.
+/// external regex dependencies. Absolute paths are detected even when embedded
+/// inside a larger token (`config=/srv/x`, `--file=/etc/y`, `"path":"/srv/x"`)
+/// and quoted paths containing spaces (`"/srv/my data/x.json"`) are replaced
+/// as a whole. URLs (`scheme://...`) are never redacted as paths.
+/// Over-redaction is the safe direction for a pre-upload gate.
 pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
+    let mut out = String::with_capacity(input.len());
+    let mut redactions = 0u32;
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if starts_quote_span(&chars, i) {
+            if let Some(close) = find_closing_quote(&chars, i, c) {
+                let inner: String = chars[i + 1..close].iter().collect();
+                let (inner_redacted, _) = redact_paths_in_chunk(&inner);
+                let (inner_out, inner_count) = if inner_redacted.contains("<redacted-path>") {
+                    ("$HOME/<redacted-path>".to_string(), 1)
+                } else {
+                    (inner, 0)
+                };
+                redactions += inner_count;
+                out.push(c);
+                out.push_str(&inner_out);
+                out.push(c);
+                i = close + 1;
+                continue;
+            }
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() && !starts_quote_span(&chars, i) {
+            i += 1;
+        }
+        if i == start {
+            // Degenerate quote at the end of a token: copy it as a plain char.
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let chunk: String = chars[start..i].iter().collect();
+        let (redacted_chunk, chunk_count) = redact_paths_in_chunk(&chunk);
+        redactions += chunk_count;
+        out.push_str(&redacted_chunk);
+    }
+
+    let (out, email_count) = redact_emails(&out);
+    (out, redactions + email_count)
+}
+
+fn redact_emails(input: &str) -> (String, u32) {
     let mut redactions = 0u32;
     let mut tokens: Vec<String> = Vec::new();
-
     for raw_tok in input.split_whitespace() {
         let trimmed = raw_tok.trim_matches(|c: char| {
             matches!(
@@ -96,51 +148,159 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
                 '.' | '!' | '?' | ':' | '>' | '<' | ',' | ';' | ')' | '(' | '"' | '\''
             )
         });
-        if !looks_like_url(trimmed) && is_absolute_fs_path(trimmed) {
-            redactions += 1;
-            tokens.push(raw_tok.replace(trimmed, "$HOME/<redacted-path>"));
-        } else if looks_like_email(trimmed) {
+        if looks_like_email(trimmed) {
             redactions += 1;
             tokens.push(raw_tok.replace(trimmed, "<redacted-email>"));
         } else {
             tokens.push(raw_tok.to_string());
         }
     }
-
     (tokens.join(" "), redactions)
 }
 
-fn looks_like_url(tok: &str) -> bool {
-    tok.contains("://")
+fn is_quote_boundary(chars: &[char], i: usize) -> bool {
+    i == 0 || {
+        let prev = chars[i - 1];
+        prev.is_whitespace() || matches!(prev, '=' | ':' | ';' | ',' | '(' | '[' | '{' | '<' | '>')
+    }
 }
 
-/// Any absolute filesystem path: unix path with at least two segments
-/// (`/srv/app/secret.txt`, `/var/lib/x`, `/etc/...`, `/mnt/...`, `/tmp/...`),
-/// a windows drive path (`D:\data\x`, `D:/data/x`), a UNC path
-/// (`\\server\share\x`), or the legacy home/user substrings kept as a
-/// belt-and-braces catch for tokens that embed a path mid-token.
-fn is_absolute_fs_path(tok: &str) -> bool {
-    if tok.starts_with('/') && tok[1..].contains('/') {
+fn starts_quote_span(chars: &[char], i: usize) -> bool {
+    let c = chars[i];
+    (c == '"' || c == '\'') && is_quote_boundary(chars, i) && find_closing_quote(chars, i, c).is_some()
+}
+
+fn find_closing_quote(chars: &[char], open: usize, quote: char) -> Option<usize> {
+    let mut j = open + 1;
+    while j < chars.len() {
+        if chars[j] == quote {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+fn redact_paths_in_chunk(chunk: &str) -> (String, u32) {
+    let chars: Vec<char> = chunk.chars().collect();
+    let mut out = String::with_capacity(chunk.len());
+    let mut redactions = 0u32;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if url_starts_at(&chars, i) {
+            let end = url_end(&chars, i);
+            out.extend(&chars[i..end]);
+            i = end;
+            continue;
+        }
+        if path_starts_at(&chars, i) {
+            let end = path_end(&chars, i);
+            out.push_str("$HOME/<redacted-path>");
+            redactions += 1;
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    (out, redactions)
+}
+
+fn url_starts_at(chars: &[char], i: usize) -> bool {
+    if !chars[i].is_ascii_alphabetic() {
+        return false;
+    }
+    if i > 0 && chars[i - 1].is_ascii_alphanumeric() {
+        return false;
+    }
+    let mut j = i + 1;
+    while j < chars.len()
+        && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '+' | '-' | '.'))
+    {
+        j += 1;
+    }
+    j + 2 < chars.len()
+        && chars[j] == ':'
+        && chars[j + 1] == '/'
+        && chars[j + 2] == '/'
+}
+
+fn url_end(chars: &[char], start: usize) -> usize {
+    let mut j = start;
+    while j < chars.len() {
+        let c = chars[j];
+        if c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | ';') {
+            break;
+        }
+        j += 1;
+    }
+    j
+}
+
+fn is_path_boundary(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '=' | ':' | ';' | ',' | '(' | '[' | '{' | '<' | '>' | '"' | '\''
+        )
+}
+
+/// Detects an absolute filesystem path starting at `i`, including paths
+/// embedded inside a larger token after a delimiter (`=`, `:`, quotes) or a
+/// drive / UNC prefix. Returns false for URL path segments because URLs are
+/// skipped by [`url_starts_at`] before this check.
+fn path_starts_at(chars: &[char], i: usize) -> bool {
+    let len = chars.len();
+    let c = chars[i];
+    let boundary = i == 0 || is_path_boundary(chars[i - 1]);
+
+    if c == '\\' && i + 1 < len && chars[i + 1] == '\\' {
         return true;
     }
-    let b = tok.as_bytes();
-    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    if c.is_ascii_alphabetic()
+        && i + 2 < len
+        && chars[i + 1] == ':'
+        && (chars[i + 2] == '\\' || chars[i + 2] == '/')
     {
         return true;
     }
-    if tok.starts_with("\\\\") {
-        return true;
+    if c == '/' {
+        if i + 1 >= len {
+            return false;
+        }
+        let next = chars[i + 1];
+        if next.is_whitespace() || next == '/' {
+            return false;
+        }
+        if boundary {
+            return true;
+        }
+        let rest: String = chars[i + 1..].iter().take(6).collect();
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with("home/") || lower.starts_with("users/") || lower.starts_with("root/")
+        {
+            return true;
+        }
     }
-    is_unix_home_path(tok) || is_windows_user_path(tok)
+    if c == '\\' {
+        let rest: String = chars[i..].iter().take(8).collect();
+        if rest.to_ascii_lowercase().starts_with("\\users\\") {
+            return true;
+        }
+    }
+    false
 }
 
-fn is_unix_home_path(tok: &str) -> bool {
-    tok.contains("/home/") || tok.contains("/Users/") || tok.contains("/root/")
-}
-
-fn is_windows_user_path(tok: &str) -> bool {
-    let lower = tok.to_ascii_lowercase();
-    lower.contains("\\users\\") || lower.contains("/users/") || lower.contains(":\\")
+fn path_end(chars: &[char], start: usize) -> usize {
+    let mut j = start;
+    while j < chars.len() {
+        let c = chars[j];
+        if c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '}' | ',' | ';' | '<' | '>') {
+            break;
+        }
+        j += 1;
+    }
+    j.max(start + 1)
 }
 
 fn looks_like_email(tok: &str) -> bool {
