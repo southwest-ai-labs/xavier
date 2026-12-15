@@ -222,6 +222,46 @@ impl SidecarState {
 
 // ── Server discovery ───────────────────────────────────────────
 
+/// JS expression that is true only for documents served by the bundled panel
+/// (`tauri://localhost` on macOS/Linux, `http(s)://tauri.localhost` on
+/// Windows, plus the Vite dev server in debug builds). The initialization
+/// script runs on EVERY document the main WebView loads, including external
+/// pages reached by navigation (OAuth, magic links), so secrets must be gated
+/// on the document origin.
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn app_origin_guard_js() -> String {
+    let mut guard = String::from(
+        "(location.protocol==='tauri:'\
+||location.origin==='http://tauri.localhost'\
+||location.origin==='https://tauri.localhost'",
+    );
+    if cfg!(debug_assertions) {
+        guard.push_str("||location.origin==='http://127.0.0.1:4174'");
+    }
+    guard.push(')');
+    guard
+}
+
+/// Desktop initialization script: exposes the local sidecar base and the
+/// desktop session token ONLY to app documents (fail closed for any other
+/// origin, including external pages navigated to inside the WebView).
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn desktop_init_script(base_json: &str, token_json: &str) -> String {
+    let guard = app_origin_guard_js();
+    format!(
+        "try{{if({guard}){{\
+var k='xavier_remote_url',v=localStorage.getItem(k);\
+if(v&&v.indexOf('http://127.0.0.1:')===0)localStorage.removeItem(k);\
+window.__XAVIER_API_BASE__={base_json};\
+localStorage.setItem('xavier_desktop_token',{token_json});\
+localStorage.setItem('xavier_onboarding_completed','true');\
+if(!localStorage.getItem('xavier_active_top_tab')){{\
+localStorage.setItem('xavier_active_top_tab','purerag');\
+}}\
+}}}}catch(e){{}}"
+    )
+}
+
 fn configured_port() -> u16 {
     std::env::var("XAVIER_PORT")
         .ok()
@@ -527,18 +567,7 @@ pub fn run() {
             // bundled, so the panel resolves its server from VITE_XAVIER_API_URL or
             // the runtime node setting.
             #[cfg(desktop)]
-            let init = format!(
-                "try{{\
-var k='xavier_remote_url',v=localStorage.getItem(k);\
-if(v&&v.indexOf('http://127.0.0.1:')===0)localStorage.removeItem(k);\
-window.__XAVIER_API_BASE__={base_json};\
-localStorage.setItem('xavier_desktop_token',{token_json});\
-localStorage.setItem('xavier_onboarding_completed','true');\
-if(!localStorage.getItem('xavier_active_top_tab')){{\
-localStorage.setItem('xavier_active_top_tab','purerag');\
-}}\
-}}catch(e){{}}"
-            );
+            let init = desktop_init_script(&base_json, &token_json);
             #[cfg(not(desktop))]
             let init = "try{\
 localStorage.setItem('xavier_onboarding_completed','true');\
@@ -712,6 +741,31 @@ fn register_window(_window: tauri::Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_init_script_writes_secrets_only_inside_app_origin_guard() {
+        let token_json = "\"secret-desktop-token\"";
+        let script = desktop_init_script("\"http://127.0.0.1:9006\"", token_json);
+        let guard = app_origin_guard_js();
+        let prefix = format!("try{{if({guard}){{");
+        assert!(
+            script.starts_with(&prefix),
+            "init script must open with the app-origin guard: {script}"
+        );
+        assert!(
+            script.ends_with("}}catch(e){}"),
+            "guard block must close: {script}"
+        );
+        let token_at = script.find(token_json).expect("token present");
+        let base_at = script.find("__XAVIER_API_BASE__").expect("base present");
+        assert!(token_at > prefix.len() && base_at > prefix.len());
+        assert_eq!(script.matches(token_json).count(), 1);
+        // The guard accepts only app origins, never a web origin.
+        assert!(guard.contains("location.protocol==='tauri:'"));
+        assert!(guard.contains("'http://tauri.localhost'"));
+        assert!(!guard.contains("https://xavier-cloud"));
+        assert!(!guard.contains("||true"));
+    }
 
     #[test]
     fn test_xavier_health_response_accept() {
