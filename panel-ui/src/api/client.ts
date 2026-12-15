@@ -10,10 +10,38 @@ import type {
 } from "../types";
 
 export const REMOTE_URL_KEY = "xavier_remote_url";
+export const BUILD_TIME_API_URL_KEY = "VITE_XAVIER_API_URL";
+export const DEFAULT_LOCAL_TAURI_URL = "http://127.0.0.1:8006";
+
+/**
+ * Normalizes a configurable Xavier base URL. Accepts only absolute http(s)
+ * URLs without embedded credentials, query strings or fragments; returns ""
+ * for anything else so callers fail closed instead of fetching a malformed or
+ * unsafe target.
+ */
+export function normalizeApiBaseUrl(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (!parsed.hostname) return "";
+    if (parsed.username || parsed.password) return "";
+    if (parsed.search || parsed.hash) return "";
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${path}`;
+  } catch {
+    return "";
+  }
+}
 
 export const getRemoteUrl = (): string => {
   if (typeof window === "undefined") return "";
-  return localStorage.getItem(REMOTE_URL_KEY) || "";
+  try {
+    return localStorage.getItem(REMOTE_URL_KEY) || "";
+  } catch {
+    return "";
+  }
 };
 
 export const setRemoteUrl = (url: string | null): void => {
@@ -25,18 +53,50 @@ export const setRemoteUrl = (url: string | null): void => {
   }
 };
 
-export const getApiUrl = (path: string) => {
-  if (typeof window !== "undefined") {
-    const remoteUrl = localStorage.getItem(REMOTE_URL_KEY);
-    if (remoteUrl && remoteUrl.trim().length > 0) {
-      const cleanRemote = remoteUrl.trim().replace(/\/+$/, "");
-      const cleanPath = path.startsWith("/") ? path : `/${path}`;
-      return `${cleanRemote}${cleanPath}`;
-    }
+/** Build-time default remote URL for static/desktop/mobile bundles (VITE_XAVIER_API_URL). */
+export const getBuildTimeApiUrl = (): string => {
+  try {
+    return normalizeApiBaseUrl(import.meta.env.VITE_XAVIER_API_URL);
+  } catch {
+    return "";
   }
-  const isTauri =
-    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  return isTauri ? `http://127.0.0.1:8006${path}` : path;
+};
+
+/**
+ * Resolves the API base URL with fail-closed precedence:
+ * 1. operator runtime setting in localStorage (`xavier_remote_url`)
+ * 2. build-time `VITE_XAVIER_API_URL`
+ * 3. Tauri-injected local sidecar base (`window.__XAVIER_API_BASE__`)
+ * 4. desktop Tauri local sidecar default; web builds stay same-origin ("")
+ */
+export const getApiBaseUrl = (): string => {
+  if (typeof window === "undefined") return "";
+  let stored = "";
+  try {
+    stored = normalizeApiBaseUrl(localStorage.getItem(REMOTE_URL_KEY));
+  } catch {
+    stored = "";
+  }
+  if (stored) return stored;
+
+  const buildUrl = getBuildTimeApiUrl();
+  if (buildUrl) return buildUrl;
+
+  const isTauri = "__TAURI_INTERNALS__" in window;
+  if (!isTauri) return "";
+
+  const injected = normalizeApiBaseUrl(
+    (window as unknown as { __XAVIER_API_BASE__?: string }).__XAVIER_API_BASE__,
+  );
+  return injected || DEFAULT_LOCAL_TAURI_URL;
+};
+
+export const getApiUrl = (path: string) => {
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  if (!path) return base;
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  return `${base}${cleanPath}`;
 };
 
 /**

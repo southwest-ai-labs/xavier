@@ -3,6 +3,8 @@ import {
   ApiClient,
   RateLimitError,
   getApiUrl,
+  getApiBaseUrl,
+  normalizeApiBaseUrl,
   getRemoteUrl,
   setRemoteUrl,
   parseRateLimitRemaining,
@@ -46,12 +48,57 @@ describe("ApiClient unit tests", () => {
     global.fetch = globalFetch;
     localStorage.clear();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    delete (window as unknown as Record<string, unknown>).__XAVIER_API_BASE__;
+    vi.unstubAllEnvs();
   });
 
   it("resolves getApiUrl correctly in web and Tauri environments", () => {
     expect(getApiUrl("/v1/test")).toBe("/v1/test");
 
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:8006/v1/test");
+
+    (window as unknown as Record<string, unknown>).__XAVIER_API_BASE__ =
+      "http://127.0.0.1:9123/";
+    expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:9123/v1/test");
+  });
+
+  it("supports a build-time VITE_XAVIER_API_URL for remote/Android clients", () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.stubEnv("VITE_XAVIER_API_URL", "https://remote.example:8443/");
+    expect(getApiUrl("/v1/memories")).toBe(
+      "https://remote.example:8443/v1/memories",
+    );
+    expect(getApiUrl("v1/memories")).toBe(
+      "https://remote.example:8443/v1/memories",
+    );
+    expect(getApiBaseUrl()).toBe("https://remote.example:8443");
+
+    // The operator runtime setting overrides the build-time default.
+    setRemoteUrl("http://10.0.0.5:8006");
+    expect(getApiUrl("/health")).toBe("http://10.0.0.5:8006/health");
+    setRemoteUrl(null);
+    expect(getApiUrl("/health")).toBe("https://remote.example:8443/health");
+  });
+
+  it("rejects invalid or unsafe base URLs and falls back fail-closed", () => {
+    expect(normalizeApiBaseUrl("")).toBe("");
+    expect(normalizeApiBaseUrl("javascript:alert(1)")).toBe("");
+    expect(normalizeApiBaseUrl("ftp://host:8006")).toBe("");
+    expect(normalizeApiBaseUrl("https://user:pass@host:8006")).toBe("");
+    expect(normalizeApiBaseUrl("https://host:8006/?x=1")).toBe("");
+    expect(normalizeApiBaseUrl(" https://host:8006/base/ ")).toBe(
+      "https://host:8006/base",
+    );
+
+    vi.stubEnv("VITE_XAVIER_API_URL", "javascript:alert(1)");
+    expect(getApiBaseUrl()).toBe("");
+    expect(getApiUrl("/v1/test")).toBe("/v1/test");
+
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:8006/v1/test");
+
+    localStorage.setItem("xavier_remote_url", "not-a-url");
     expect(getApiUrl("/v1/test")).toBe("http://127.0.0.1:8006/v1/test");
   });
 

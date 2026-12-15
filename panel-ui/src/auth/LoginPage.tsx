@@ -5,6 +5,12 @@ import ParticleBackground from "../components/ParticleBackground";
 import { PasswordInput } from "../components/PasswordInput";
 import { TwoFactorInput } from "../components/TwoFactorInput";
 import { useAuth } from "../hooks/useAuth";
+import {
+  getApiUrl,
+  getRemoteUrl,
+  normalizeApiBaseUrl,
+  setRemoteUrl,
+} from "../api/client";
 import { useAuthStore } from "./AuthProvider";
 import { useTurnstile } from "./useTurnstile";
 
@@ -22,6 +28,8 @@ export const LoginPage: React.FC = () => {
   const [totpCode, setTotpCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [serverUrl, setServerUrl] = useState(() => getRemoteUrl());
+  const [serverMessage, setServerMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const {
     containerRef: turnstileRef,
@@ -30,6 +38,26 @@ export const LoginPage: React.FC = () => {
   } = useTurnstile();
 
   const { login, requires2FA } = useAuth();
+
+  const handleSaveServerUrl = () => {
+    const trimmed = serverUrl.trim();
+    if (!trimmed) {
+      setRemoteUrl(null);
+      setServerUrl("");
+      setServerMessage("Using default server resolution.");
+      return;
+    }
+    const normalized = normalizeApiBaseUrl(trimmed);
+    if (!normalized) {
+      setServerMessage(
+        "Enter a valid http(s) URL without credentials, query or fragment.",
+      );
+      return;
+    }
+    setRemoteUrl(normalized);
+    setServerUrl(normalized);
+    setServerMessage(`Server set to ${normalized}`);
+  };
 
   const handleMagicSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,9 +147,43 @@ export const LoginPage: React.FC = () => {
         <h1 className="text-xl mb-2 font-bold tracking-widest text-[#39ff14]">
           XAVIER LOGIN
         </h1>
-        <p className="text-xs opacity-60 mb-8 leading-relaxed uppercase tracking-tighter">
+        <p className="text-xs opacity-60 mb-6 leading-relaxed uppercase tracking-tighter">
           Connect to the secure cognitive core
         </p>
+
+        <div className="mb-6 p-3 rounded-lg border border-white/10 bg-white/5 space-y-2">
+          <label
+            htmlFor="xavier-server-url"
+            className="block text-[10px] text-white/60 uppercase tracking-widest"
+          >
+            Xavier Server URL
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="xavier-server-url"
+              type="url"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="https://xavier.example.com"
+              disabled={isLoading}
+              className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg p-2 text-xs focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
+            />
+            <button
+              type="button"
+              onClick={handleSaveServerUrl}
+              disabled={isLoading}
+              className="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] uppercase tracking-widest disabled:opacity-50"
+            >
+              Save URL
+            </button>
+          </div>
+          <p className="text-[9px] text-white/40 uppercase tracking-widest break-all">
+            Active base: {getApiUrl("") || "same origin"}
+          </p>
+          {serverMessage && (
+            <p className="text-[10px] text-[#39ff14]/80 break-all">{serverMessage}</p>
+          )}
+        </div>
 
         <div
           id="turnstile-container"
