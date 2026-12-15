@@ -667,7 +667,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo nextest run --archive-file suites.tar.zst --workspace-remap . -E 'binary(=${{ matrix.suite }})' --test-threads=1 2>&1 | tee test-output.log
+          # Tests use env!("CARGO_BIN_EXE_xavier"), a path baked in at build time
+          # ($GITHUB_WORKSPACE/target/debug/xavier, CARGO_TARGET_DIR=target). Extract
+          # into the workspace so that path exists; a temp dir breaks 50 test files.
+          cargo nextest run --archive-file suites.tar.zst --workspace-remap . --extract-to . --extract-overwrite -E 'binary(=${{ matrix.suite }})' --test-threads=1 2>&1 | tee test-output.log
 
       - name: Upload Logs
         if: always()
