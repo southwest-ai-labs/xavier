@@ -866,7 +866,12 @@ async fn test_e2e_private_sync_two_nodes() {
     // both to listen before serving HTTP so node A can dial node B and node B's
     // receiver-info route does not legitimately answer 503 while still starting.
     for (label, state) in [("A", &state_a), ("B", &state_b)] {
-        let status = state.private_sync_receiver().await;
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            state.private_sync_receiver(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("node {label} receiver still starting after 30s"));
         assert!(
             matches!(status, f12_routes::ReceiverStatus::Listening { .. }),
             "node {label} receiver did not start: {status:?}"
