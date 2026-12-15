@@ -341,3 +341,80 @@ fn p3_e2e_absolute_path_does_not_survive_sanitized_output() {
     assert!(s.redactions_applied >= 3, "got {}", s.redactions_applied);
     assert!(res.report.total_redactions >= 3);
 }
+
+
+#[test]
+fn p3_redacts_home_relative_paths_and_unicode_quoted_paths() {
+    for path in [
+        "~/secret.txt",
+        "~alice/private/key.pem",
+        "path=~/config.toml",
+        "path=~bob/projects/x",
+    ] {
+        let (out, count) = redact_pii_and_paths(&format!("see {path} end"));
+        assert!(count >= 1, "{path} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "got: {out}");
+        assert!(!out.contains(path), "{path} leaked in: {out}");
+    }
+    let (out, _) = redact_pii_and_paths("see ~alice/private/key.pem end");
+    assert!(!out.contains("~alice"), "user home leaked: {out}");
+    assert!(!out.contains("private/key"), "home path suffix leaked: {out}");
+
+    let (out, count) = redact_pii_and_paths("open \u{201c}/srv/private data/x.json\u{201d} now");
+    assert!(count >= 1, "unicode quoted path must be redacted, got: {out}");
+    assert!(out.contains("<redacted-path>"), "got: {out}");
+    assert!(!out.contains("/srv"), "unicode quoted path leaked: {out}");
+    assert!(!out.contains("private data"), "spaced path leaked: {out}");
+    assert!(!out.contains("x.json"), "path suffix leaked: {out}");
+    assert!(out.contains('\u{201c}') && out.contains('\u{201d}'), "quotes lost: {out}");
+
+    let (out, count) = redact_pii_and_paths("read \u{2018}/home/alice/my docs/report.txt\u{2019}.");
+    assert!(count >= 1, "curly single-quoted path must be redacted, got: {out}");
+    assert!(!out.contains("my docs"), "spaced path leaked: {out}");
+    assert!(!out.contains("report.txt"), "path suffix leaked: {out}");
+
+    let (out, count) = redact_pii_and_paths("see \u{ab}C:\\Users\\alice\\secret folder\\x\u{bb}");
+    assert!(count >= 1, "guillemet-quoted path must be redacted, got: {out}");
+    assert!(!out.contains("secret folder"), "spaced path leaked: {out}");
+    assert!(!out.contains("folder"), "path suffix leaked: {out}");
+
+    let (out, count) = redact_pii_and_paths("approx a~/x value");
+    assert_eq!(count, 0, "non-boundary tilde must not be redacted: {out}");
+}
+
+#[test]
+fn p3_redaction_is_linear_on_adversarial_input_and_panic_free_on_utf8() {
+    let adversarial = "a-".repeat(100_000);
+    assert_eq!(adversarial.chars().count(), 200_000);
+    let started = std::time::Instant::now();
+    let (out, count) = redact_pii_and_paths(&adversarial);
+    let elapsed = started.elapsed();
+    assert_eq!(count, 0, "no path/email/url in adversarial input");
+    assert_eq!(out, adversarial);
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "quadratic scan suspected: 200k chars took {elapsed:?}"
+    );
+
+    let alphabet: Vec<char> =
+        "abcXYZ09 \t/\\~.:'\"\u{201c}\u{201d}\u{2018}\u{2019}\u{ab}\u{bb}=:@-_()[]{},;<>%$#!\n\r\u{f1}\u{e9}\u{4e2d}\u{1f600}"
+            .chars()
+            .collect();
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..2000 {
+        let len = (next() % 96) as usize;
+        let mut input = String::with_capacity(len * 2);
+        for _ in 0..len {
+            let idx = (next() as usize) % alphabet.len();
+            input.push(alphabet[idx]);
+        }
+        let (out, _) = redact_pii_and_paths(&input);
+        let _ = out.chars().count();
+    }
+}
