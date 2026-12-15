@@ -78,7 +78,8 @@ jobs:
           TARGET_DIR="${CARGO_TARGET_DIR:-target}"
           BIN_PATH="$TARGET_DIR/${{ matrix.target }}/release/${{ matrix.binary_name }}"
           if [ ! -f "$BIN_PATH" ]; then echo "Binary not found at $BIN_PATH (TARGET_DIR=$TARGET_DIR)"; ls -R "$TARGET_DIR" | head -50; exit 1; fi
-          ARCHIVE_NAME="xavier-${{ github.ref_name }}-${{ matrix.target }}.tar.gz"
+          REF_SAFE="${GITHUB_REF_NAME//\//-}"  # a branch dispatch (fix/x) must not create subdirectories
+          ARCHIVE_NAME="xavier-${REF_SAFE}-${{ matrix.target }}.tar.gz"
           tar -czf "dist/${ARCHIVE_NAME}" -C "$(dirname "$BIN_PATH")" "${{ matrix.binary_name }}"
           cd dist && (sha256sum "${ARCHIVE_NAME}" 2>/dev/null || shasum -a 256 "${ARCHIVE_NAME}") > "${ARCHIVE_NAME}.sha256"
         shell: bash
@@ -127,7 +128,8 @@ jobs:
           & ./installer/build-installer.ps1 -Version $Version -TargetTriple ${{ matrix.target }}
           if ($LASTEXITCODE -ne 0) { Write-Error "build-installer.ps1 failed with exit code $LASTEXITCODE"; exit $LASTEXITCODE }
           foreach ($name in @("XavierInstaller.msi", "XavierSetup.exe")) {
-            $p = Join-Path "dist" $name
+            # build-installer.ps1 leaves the session in installer/: resolve from the workspace root.
+            $p = Join-Path $env:GITHUB_WORKSPACE (Join-Path "dist" $name)
             if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
               Write-Error "Expected installer $p was not produced or is empty"
               exit 1
@@ -142,7 +144,8 @@ jobs:
           $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
           $BinPath = "$TargetDir/${{ matrix.target }}/release/${{ matrix.binary_name }}"
           if (-not (Test-Path $BinPath)) { Write-Error "Binary not found at $BinPath (TargetDir=$TargetDir)"; Get-ChildItem -Recurse $TargetDir | Select-Object -First 20 | Out-String | Write-Host; exit 1 }
-          $ArchiveName = "xavier-${{ github.ref_name }}-${{ matrix.target }}.zip"
+          $RefSafe = $env:GITHUB_REF_NAME -replace "/", "-"  # a branch dispatch (fix/x) must not create subdirectories
+          $ArchiveName = "xavier-$RefSafe-${{ matrix.target }}.zip"
           Compress-Archive -Path $BinPath -DestinationPath "dist/$ArchiveName"
           $Hash = (Get-FileHash "dist/$ArchiveName" -Algorithm SHA256).Hash.ToLower()
           "$Hash *$ArchiveName" | Out-File -FilePath "dist/$ArchiveName.sha256" -Encoding ASCII
