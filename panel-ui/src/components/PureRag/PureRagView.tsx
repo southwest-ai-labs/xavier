@@ -110,8 +110,8 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
               if (!isBadToken(desktopCandidate)) {
                 if (getEffectiveApiOrigin() !== originAtStart) return "";
                 // The Tauri token is a local desktop credential: bind it ONLY
-                // to the exact default sidecar origin and never send it to a
-                // remote server or a different loopback port.
+                // to the exact native sidecar origin captured at module load
+                // and never send it to a remote server or another loopback port.
                 if (bindLocalDesktopToken(desktopCandidate, originAtStart)) {
                   return desktopCandidate;
                 }

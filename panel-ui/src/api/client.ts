@@ -13,23 +13,6 @@ export const REMOTE_URL_KEY = "xavier_remote_url";
 export const BUILD_TIME_API_URL_KEY = "VITE_XAVIER_API_URL";
 export const DEFAULT_LOCAL_TAURI_URL = "http://127.0.0.1:8006";
 
-/**
- * Trusted origin for local desktop credentials (Tauri `get_auth_token` and the
- * legacy `xavier_desktop_token` storage key).
- *
- * No Tauri command exposes the sidecar/API URL (the backend only registers
- * `scan_system`, `save_initial_config`, `register_window` and `get_auth_token`),
- * so a desktop credential cannot be matched against a backend-reported issuer.
- * It is therefore restricted to this single documented default sidecar origin,
- * matched exactly including the port. A reload with another loopback port
- * configured must never receive a credential minted for the default sidecar.
- */
-export const DEFAULT_LOCAL_TAURI_ORIGIN = "http://127.0.0.1:8006";
-
-export function isTrustedDesktopOrigin(origin: string): boolean {
-  return origin === DEFAULT_LOCAL_TAURI_ORIGIN;
-}
-
 /** Hostnames for which plaintext `http://` is allowed (local desktop sidecar / loopback). */
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
@@ -47,6 +30,35 @@ export function isLoopbackOrigin(origin: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Trusted origin for local desktop credentials (Tauri `get_auth_token` and the
+ * legacy `xavier_desktop_token` storage key).
+ *
+ * Captured ONCE at module load from the Tauri-injected
+ * `window.__XAVIER_API_BASE__` when it is a string that normalizes to a
+ * loopback http(s) URL. The value is a module-private constant: it is never
+ * re-read and has no setter, so a later reassignment of the window property
+ * cannot widen trust. When no native base was captured, desktop tokens are
+ * never sent (fail closed).
+ */
+const TRUSTED_DESKTOP_ORIGIN: string = (() => {
+  if (typeof window === "undefined") return "";
+  const raw = (window as unknown as { __XAVIER_API_BASE__?: unknown })
+    .__XAVIER_API_BASE__;
+  if (typeof raw !== "string") return "";
+  const normalized = normalizeApiBaseUrl(raw);
+  if (!normalized || !isLoopbackOrigin(normalized)) return "";
+  try {
+    return new URL(normalized).origin;
+  } catch {
+    return "";
+  }
+})();
+
+export function isTrustedDesktopOrigin(origin: string): boolean {
+  return TRUSTED_DESKTOP_ORIGIN !== "" && origin === TRUSTED_DESKTOP_ORIGIN;
 }
 
 /**
@@ -181,9 +193,10 @@ export function bindApiToken(token: string, origin: string): boolean {
 
 /**
  * Bind a local desktop credential (Tauri sidecar token or legacy desktop
- * token) ONLY to the exact default sidecar origin (127.0.0.1:8006). Other
- * loopback ports/hostnames, non-loopback origins and tokens already bound to
- * another origin are rejected (returns false).
+ * token) ONLY to the exact native sidecar origin captured at module load from
+ * `window.__XAVIER_API_BASE__`. Other loopback ports/hostnames, non-loopback
+ * origins, a missing native base and tokens already bound to another origin
+ * are rejected (returns false).
  */
 export function bindLocalDesktopToken(token: string, origin: string): boolean {
   const clean = token.trim();

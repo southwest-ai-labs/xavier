@@ -801,3 +801,51 @@ fn p3_prefixed_and_whitespace_prefixed_quoted_paths_fail_closed() {
         }
     }
 }
+
+#[test]
+fn p3_later_ambiguous_close_after_escaped_quotes_fails_closed() {
+    // An earlier escaped-quote ambiguous close before the path must not mask a
+    // later ambiguous close after the path. The lookup starts at the first path
+    // position inside the span and fails closed on the rest of the line.
+    let cases: &[(&str, &[&str])] = &[
+        (
+            r#""note=\" file=C:\Users\alice\" "Private Folder\confidential.txt""#,
+            &[
+                "Private Folder",
+                "Folder",
+                "confidential.txt",
+                r"C:\Users\alice",
+                "alice",
+            ],
+        ),
+        (
+            r#""note=\"a=\" file=C:\Users\alice\" "Private Folder\confidential.txt""#,
+            &[
+                "Private Folder",
+                "Folder",
+                "confidential.txt",
+                r"C:\Users\alice",
+                "alice",
+            ],
+        ),
+        (
+            r#""note=\"a=\"b=\" file=C:\Users\alice\" "Private Folder\confidential.txt""#,
+            &[
+                "Private Folder",
+                "Folder",
+                "confidential.txt",
+                r"C:\Users\alice",
+                "alice",
+            ],
+        ),
+    ];
+
+    for (input, leaked) in cases {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "{input} got: {out}");
+        for needle in *leaked {
+            assert!(!out.contains(needle), "{input} leaked {needle:?} in: {out}");
+        }
+    }
+}

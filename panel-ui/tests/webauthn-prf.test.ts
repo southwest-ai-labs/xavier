@@ -500,9 +500,11 @@ describe("WebAuthn PRF Hardware Bridge & Node Identity", () => {
 				public_key_hex: string;
 				signature_hex: string;
 			} | null = null;
+			const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
 
 			global.fetch = vi.fn(async (input, init) => {
 				const url = String(input);
+				fetchCalls.push({ url, init });
 				if (url.endsWith("/v1/auth/challenge")) {
 					return new Response(JSON.stringify(challengePayload), {
 						status: 200,
@@ -531,6 +533,10 @@ describe("WebAuthn PRF Hardware Bridge & Node Identity", () => {
 
 			const session = await performNodeLogin();
 
+			expect(fetchCalls).toHaveLength(2);
+			for (const call of fetchCalls) {
+				expect(call.init?.redirect).toBe("error");
+			}
 			expect(session.nodeId).toBe(identity.nodeId);
 			expect(session.token).toBe("stub-session");
 			expect(session.karma).toBe(10);

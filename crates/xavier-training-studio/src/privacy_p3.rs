@@ -310,14 +310,16 @@ fn quote_span_end(
         return None;
     }
     let close = next_close[i][kind];
-    let ambiguous = next_ambiguous[i][kind];
+    let path_start = next_path_start[i + 1];
     // A quoted span whose content contains a path (possibly prefixed, e.g.
-    // `"file=C:\Users\alice\"` or after whitespace): if an escaped quote at a
-    // token boundary precedes the normal close (or there is no normal close),
-    // treat it as a Windows path ending in a backslash and close the span there.
-    if ambiguous != NO_CLOSE && (close == NO_CLOSE || ambiguous < close) {
-        let path_start = next_path_start[i + 1];
-        if path_start != NO_INDEX && path_start < ambiguous {
+    // `"file=C:\Users\alice\"` or after whitespace): look up the next escaped
+    // quote at a token boundary at or after the first path position inside the
+    // span (bounded by the normal close). Treat it as a Windows path ending in
+    // a backslash and close the span there. Starting at the path position
+    // ignores earlier escaped-quote candidates before the path.
+    if path_start != NO_INDEX && (close == NO_CLOSE || path_start < close) {
+        let ambiguous = next_ambiguous[path_start][kind];
+        if ambiguous != NO_CLOSE && (close == NO_CLOSE || ambiguous < close) {
             return Some((quote_close_char(kind), ambiguous, true));
         }
     }

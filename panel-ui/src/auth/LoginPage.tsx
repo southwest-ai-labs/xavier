@@ -12,11 +12,9 @@ import {
   normalizeApiBaseUrl,
   setRemoteUrl,
 } from "../api/client";
+import { MAGIC_LINK_ORIGIN } from "../config/magicLink";
 import { useAuthStore } from "./AuthProvider";
 import { useTurnstile } from "./useTurnstile";
-
-/** Fixed origin of the magic-link issuing service. */
-const MAGIC_LINK_ORIGIN = "https://xavier-cloud.swal.network";
 
 /** Response shape returned by the passwordless magic-link endpoint. */
 interface MagicLinkResponse {
@@ -96,6 +94,7 @@ export const LoginPage: React.FC = () => {
             email,
             turnstile_token: turnstileToken || undefined,
           }),
+          redirect: "error",
         },
       );
       // A backend (or proxy) that omits the header must not crash the login

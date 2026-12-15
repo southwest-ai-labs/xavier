@@ -83,6 +83,7 @@ describe("LoginPage (Passwordless Magic Link)", () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: "operator@xavier.local" }),
+          redirect: "error",
         }),
       );
     });

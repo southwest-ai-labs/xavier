@@ -163,6 +163,7 @@ export async function performNodeLogin(): Promise<NodeSession> {
   const challengeRes = await fetch(`${endpoint}/v1/auth/challenge`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    redirect: "error",
   });
 
   if (!challengeRes.ok) {
@@ -190,6 +191,7 @@ export async function performNodeLogin(): Promise<NodeSession> {
   const verifyRes = await fetch(`${endpoint}/v1/auth/verify`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    redirect: "error",
     body: JSON.stringify({
       challenge_id: challenge.challenge_id,
       node_id: identity.nodeId,

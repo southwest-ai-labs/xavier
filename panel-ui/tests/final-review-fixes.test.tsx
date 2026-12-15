@@ -233,7 +233,7 @@ describe("final review fixes", () => {
     ).toBe(false);
   });
 
-  it("R3: desktop token is restricted to the exact default sidecar origin", async () => {
+  it("R3: desktop token is rejected when no native sidecar base was captured", async () => {
     expect(
       bindLocalDesktopToken("r3-direct-token", "http://127.0.0.1:9999"),
     ).toBe(false);
@@ -242,7 +242,7 @@ describe("final review fixes", () => {
     ).toBe(false);
     expect(
       bindLocalDesktopToken("r3-default-token", "http://127.0.0.1:8006"),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("R3: Tauri desktop token is not sent to a loopback server on another port", async () => {
