@@ -3191,6 +3191,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fasec_mcp_search_and_context_use_pipeline_and_report_reranker() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let (state, workspace) = crate::server::mcp::tests::test_state().await;
+        workspace
+            .workspace
+            .ingest_typed(
+                "notes/fasec_pipeline".to_string(),
+                "alpha beta gamma retrieval pipeline probe exact phrase".to_string(),
+                json!({}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let out = handle_memory_tool(
+            state.clone(),
+            workspace.clone(),
+            "mem_search",
+            json!({ "query": "alpha beta gamma retrieval pipeline" }),
+        )
+        .await
+        .unwrap();
+        let payload = &out["structuredContent"];
+        assert_eq!(payload["reranker_adapter"], "lexical-window-deterministic");
+        assert_eq!(payload["mode"], "lexical");
+        assert_eq!(payload["degraded"], false);
+        assert!(payload["count"].as_u64().unwrap_or(0) > 0, "payload: {payload}");
+
+        let out = handle_memory_tool(
+            state.clone(),
+            workspace.clone(),
+            "mem_context",
+            json!({ "query": "alpha beta gamma retrieval pipeline" }),
+        )
+        .await
+        .unwrap();
+        let payload = &out["structuredContent"];
+        assert_eq!(payload["reranker_adapter"], "lexical-window-deterministic");
+        assert_eq!(payload["mode"], "lexical");
+        assert_eq!(payload["degraded"], false);
+        assert!(payload["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("notes/fasec_pipeline")));
+    }
+
+    #[tokio::test]
     async fn mem_context_live_route_never_exceeds_budget() {
         let _env = crate::settings::tests::TempEnv::new();
         std::env::set_var("XAVIER_EMBEDDER", "disabled");

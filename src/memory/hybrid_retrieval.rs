@@ -242,6 +242,113 @@ pub async fn search_lexical_fallback(
 mod tests {
     use super::*;
     use crate::memory::qmd_memory::QmdMemory;
+    use std::any::Any as StdAny;
+
+    struct FailingStore;
+
+    #[async_trait::async_trait]
+    impl crate::memory::store::MemoryStore for FailingStore {
+        fn backend(&self) -> crate::memory::store::MemoryBackend {
+            crate::memory::store::MemoryBackend::Memory
+        }
+        fn as_any(&self) -> &dyn StdAny {
+            self
+        }
+        async fn health(&self) -> anyhow::Result<String> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn put(&self, _record: crate::memory::store::MemoryRecord) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn get(
+            &self,
+            _workspace_id: &str,
+            _id_or_path: &str,
+        ) -> anyhow::Result<Option<crate::memory::store::MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn update(&self, _record: crate::memory::store::MemoryRecord) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn delete(
+            &self,
+            _workspace_id: &str,
+            _id_or_path: &str,
+        ) -> anyhow::Result<Option<crate::memory::store::MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn list(
+            &self,
+            _workspace_id: &str,
+        ) -> anyhow::Result<Vec<crate::memory::store::MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn search(
+            &self,
+            _workspace_id: &str,
+            _query: &str,
+            _filters: Option<&MemoryQueryFilters>,
+        ) -> anyhow::Result<Vec<crate::memory::store::MemoryRecord>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn load_workspace_state(
+            &self,
+            _workspace_id: &str,
+        ) -> anyhow::Result<crate::memory::store::DurableWorkspaceState> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn save_beliefs(
+            &self,
+            _workspace_id: &str,
+            _beliefs: Vec<crate::domain::memory::belief::BeliefEdge>,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn save_session_token(
+            &self,
+            _workspace_id: &str,
+            _token: crate::memory::store::SessionTokenRecord,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn is_session_token_valid(
+            &self,
+            _workspace_id: &str,
+            _token: &str,
+        ) -> anyhow::Result<bool> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn save_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _checkpoint: crate::checkpoint::Checkpoint,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn load_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<Option<crate::checkpoint::Checkpoint>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn list_checkpoints(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+        ) -> anyhow::Result<Vec<crate::checkpoint::Checkpoint>> {
+            anyhow::bail!("store unavailable")
+        }
+        async fn delete_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("store unavailable")
+        }
+    }
 
     fn doc(id: &str, path: &str, content: &str) -> MemoryDocument {
         MemoryDocument {
@@ -374,5 +481,29 @@ mod tests {
             .is_some_and(|reason| reason.contains("lexical/BM25")));
         assert_eq!(result.docs.len(), 1);
         assert_eq!(result.reranker_adapter, LEXICAL_RERANKER_ID);
+    }
+
+    #[tokio::test]
+    async fn fasec_backend_error_propagates_instead_of_silent_empty_results() {
+        let memory = QmdMemory::new_lazy("ws");
+        memory.set_store(Arc::new(FailingStore)).await;
+        let err = search_pipelined(&memory, "alpha", 5, None)
+            .await
+            .expect_err("a backend load failure must propagate as an error");
+        assert!(
+            err.to_string().contains("store unavailable"),
+            "unexpected error: {err}"
+        );
+
+        let engine = crate::memory::query_engine::MemoryQueryEngine::new();
+        let query = crate::memory::query_engine::SearchQuery {
+            query: "alpha".to_string(),
+            limit: 5,
+            ..Default::default()
+        };
+        assert!(
+            engine.search(&memory, query).await.is_err(),
+            "the query engine must not mask a backend error as Ok(empty)"
+        );
     }
 }
