@@ -62,7 +62,7 @@ export function MalocaAuthPrompt() {
         <div className="flex justify-end gap-2">
           <button
             type="button"
-            onClick={cancelMalocaToken}
+            onClick={() => cancelMalocaToken()}
             className="px-4 py-2 text-xs font-mono rounded-lg text-[var(--foreground)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           >
             Cancel

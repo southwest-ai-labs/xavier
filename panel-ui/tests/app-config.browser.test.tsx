@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "../src/App";
+import { bindTokenOrigin, getEffectiveApiOrigin } from "../src/api/client";
 import { useAuthStore } from "../src/auth/AuthProvider";
 
 // Mock child components that might make real fetch calls or render heavy canvas/animations
@@ -25,6 +26,7 @@ describe("App Native & HTTP Config Check", () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		bindTokenOrigin("mock-token", getEffectiveApiOrigin());
 		(useAuthStore as any).mockReturnValue({
 			token: "mock-token",
 			user: { id: "1", name: "Test User" },

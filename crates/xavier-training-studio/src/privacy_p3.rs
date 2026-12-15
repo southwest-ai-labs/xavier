@@ -237,12 +237,28 @@ fn quote_close_char(kind: usize) -> char {
 /// Precomputes, for every position and quote kind, the next closing quote
 /// strictly to the right in one right-to-left linear pass.
 fn compute_next_closes(chars: &[char]) -> Vec<[usize; QUOTE_KINDS]> {
+    // A quote preceded by an odd number of backslashes is escaped, not a
+    // closing delimiter. Precompute this in one linear pass; ambiguous Windows
+    // trailing backslashes then fall through to the fail-closed unclosed-quote
+    // path (redact to end of line).
+    let mut escaped = vec![false; chars.len()];
+    let mut backslashes = 0usize;
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        if backslashes % 2 == 1 && quote_kind(c).is_some() {
+            escaped[i] = true;
+        }
+        backslashes = 0;
+    }
     let mut next_close = vec![[NO_CLOSE; QUOTE_KINDS]; chars.len()];
     let mut nearest = [NO_CLOSE; QUOTE_KINDS];
     for i in (0..chars.len()).rev() {
         next_close[i] = nearest;
         if let Some(kind) = quote_kind(chars[i]) {
-            if chars[i] == quote_close_char(kind) {
+            if chars[i] == quote_close_char(kind) && !escaped[i] {
                 nearest[kind] = i;
             }
         }

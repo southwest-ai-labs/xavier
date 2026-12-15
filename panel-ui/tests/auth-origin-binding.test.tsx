@@ -6,9 +6,9 @@ import {
   ApiClient,
   bindApiToken,
   bindTokenOrigin,
-  getBoundApiToken,
   getEffectiveApiOrigin,
   isApiTokenValidForCurrentOrigin,
+  resolveAuthorizedTokenForOrigin,
   setRemoteUrl,
 } from "../src/api/client";
 import { AuthProvider, useAuthStore } from "../src/auth/AuthProvider";
@@ -118,7 +118,7 @@ describe("auth token origin binding", () => {
       expect(state.refreshToken).toBeNull();
     });
     expect(sessionStorage.getItem("xavier.rt")).toBeNull();
-    expect(getBoundApiToken()).toBe("");
+    expect(resolveAuthorizedTokenForOrigin(getEffectiveApiOrigin())).toBe("");
     unmount();
 
     const calls: Array<{ url: string; init?: RequestInit }> = [];
@@ -214,7 +214,7 @@ describe("auth token origin binding", () => {
     expect(state.accessToken).toBeNull();
     expect(state.refreshToken).toBeNull();
     expect(sessionStorage.getItem("xavier.rt")).toBeNull();
-    expect(getBoundApiToken()).toBe("");
+    expect(resolveAuthorizedTokenForOrigin(getEffectiveApiOrigin())).toBe("");
     expect(isApiTokenValidForCurrentOrigin("in-flight-access")).toBe(false);
     expect(isApiTokenValidForCurrentOrigin("in-flight-refresh")).toBe(false);
 
@@ -290,7 +290,7 @@ describe("auth token origin binding", () => {
     expect(state.accessToken).toBeNull();
     expect(state.refreshToken).toBeNull();
     expect(sessionStorage.getItem("xavier.rt")).toBeNull();
-    expect(getBoundApiToken()).toBe("");
+    expect(resolveAuthorizedTokenForOrigin(getEffectiveApiOrigin())).toBe("");
     expect(isApiTokenValidForCurrentOrigin("race-access-new")).toBe(false);
     expect(isApiTokenValidForCurrentOrigin("race-refresh-new")).toBe(false);
 
