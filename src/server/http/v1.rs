@@ -5,7 +5,12 @@
 use crate::embedding;
 use crate::server::http::types::*;
 use crate::workspace::WorkspaceContext;
-use axum::{extract::Json, response::IntoResponse, Extension};
+use axum::{
+    extract::Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Extension,
+};
 use tracing::info;
 
 /// Memory add.
@@ -133,16 +138,19 @@ pub async fn memory_add(
 pub async fn memory_search(
     Extension(workspace): Extension<WorkspaceContext>,
     Json(payload): Json<SearchRequest>,
-) -> impl IntoResponse {
-    match workspace
-        .workspace
-        .memory
-        .search_filtered_with_mode(&payload.query, payload.limit, payload.filters.as_ref())
-        .await
+) -> Response {
+    match crate::memory::hybrid_retrieval::search_pipelined(
+        &workspace.workspace.memory,
+        &payload.query,
+        payload.limit,
+        payload.filters.as_ref(),
+    )
+    .await
     {
-        Ok((docs, mode)) => Json(SearchResponse {
+        Ok(pipelined) => Json(SearchResponse {
             status: "ok".to_string(),
-            results: docs
+            results: pipelined
+                .docs
                 .into_iter()
                 .map(|doc| SearchHit {
                     id: doc.id,
@@ -152,11 +160,19 @@ pub async fn memory_search(
                 })
                 .collect(),
             query: payload.query,
-            mode: mode.as_str().to_string(),
+            mode: pipelined.mode.as_str().to_string(),
         })
         .into_response(),
-        Err(error) => crate::error::ApiError::internal(format!("memory search failed: {}", error))
-            .into_ok_response(),
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("memory search failed: {error}"),
+                "degraded": true,
+                "results": [],
+            })),
+        )
+            .into_response(),
     }
 }
 
