@@ -17,7 +17,13 @@ import type React from "react";
 import { createContext, useEffect } from "react";
 import { create } from "zustand";
 import { AuthApiError, authClient, type RefreshResponse } from "../api/authClient";
-import { getApiUrl } from "../api/client";
+import {
+	bindApiToken,
+	clearApiTokenBinding,
+	getApiUrl,
+	getEffectiveApiOrigin,
+	getRemoteUrl,
+} from "../api/client";
 import type { AuthState, User } from "../types";
 
 // SECURITY: the panel authenticates purely via the /auth/* session (cookie/token flow) —
@@ -34,15 +40,46 @@ import type { AuthState, User } from "../types";
 const RT_KEY = "xavier.rt";
 const readRt = (): string | null => {
 	try {
-		return sessionStorage.getItem(RT_KEY);
+		const raw = sessionStorage.getItem(RT_KEY);
+		if (!raw) return null;
+		try {
+			const parsed = JSON.parse(raw) as { origin?: unknown; token?: unknown };
+			if (
+				parsed &&
+				typeof parsed === "object" &&
+				typeof parsed.origin === "string" &&
+				typeof parsed.token === "string"
+			) {
+				if (parsed.origin !== getEffectiveApiOrigin()) {
+					// The stored refresh token belongs to another server origin.
+					sessionStorage.removeItem(RT_KEY);
+					return null;
+				}
+				return parsed.token;
+			}
+		} catch {
+			// Legacy raw refresh token without origin binding: only accept it
+			// when no remote server has been configured.
+		}
+		if (getRemoteUrl()) {
+			sessionStorage.removeItem(RT_KEY);
+			return null;
+		}
+		return raw;
 	} catch {
 		return null;
 	}
 };
 const writeRt = (rt: string | null | undefined) => {
 	try {
-		if (rt) sessionStorage.setItem(RT_KEY, rt);
-		else sessionStorage.removeItem(RT_KEY);
+		if (rt) {
+			sessionStorage.setItem(
+				RT_KEY,
+				JSON.stringify({ origin: getEffectiveApiOrigin(), token: rt }),
+			);
+		} else {
+			sessionStorage.removeItem(RT_KEY);
+		}
 	} catch {
 		// storage unavailable: session simply won't survive reloads
 	}
@@ -91,6 +128,8 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 
 	loginWithCode: async (email, code) => {
 		const response = await authClient.exchange(email, code);
+		if (response.access_token) bindApiToken(response.access_token);
+		else clearApiTokenBinding();
 		writeRt(response.refresh_token);
 		set({
 			user: response.user,
@@ -133,6 +172,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 						created_at: now,
 						updated_at: now,
 					};
+					bindApiToken(sessionToken);
 					writeRt(sessionToken);
 					try {
 						localStorage.setItem("xavier_onboarding_completed", "true");
@@ -155,6 +195,8 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			if (email && sessionToken.length <= 32) {
 				try {
 					const loginRes = await authClient.exchange(email, sessionToken);
+					if (loginRes.access_token) bindApiToken(loginRes.access_token);
+					else clearApiTokenBinding();
 					writeRt(loginRes.refresh_token);
 					set({
 						user: loginRes.user,
@@ -169,6 +211,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				} catch {}
 			}
 		} catch {}
+		clearApiTokenBinding();
 		writeRt(null);
 		set({
 			user: null,
@@ -189,6 +232,8 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 	login: async (email, password, totpCode, turnstileToken) => {
 		try {
 			const response = await authClient.login(email, password, totpCode, turnstileToken);
+			if (response.access_token) bindApiToken(response.access_token);
+			else clearApiTokenBinding();
 			writeRt(response.refresh_token);
 			set({
 				user: response.user,
@@ -215,6 +260,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 	logout: async () => {
 		// logout_handler needs the refresh token in the body to revoke it server-side.
 		const rt = get().refreshToken ?? readRt();
+		clearApiTokenBinding();
 		writeRt(null);
 		try {
 			localStorage.removeItem("xavier_desktop_token");
@@ -256,6 +302,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			if (!nextToken) {
 				throw new Error("missing access token from /auth/refresh");
 			}
+			bindApiToken(nextToken);
 			if (nextRt) writeRt(nextRt);
 			set({
 				token: nextToken,
@@ -283,6 +330,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					} catch {}
 				}
 			}
+			clearApiTokenBinding();
 			writeRt(null);
 			set({
 				user: null,
@@ -309,6 +357,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
 	const refreshSession = useAuthStore((state) => state.refreshSession);
 	const verifySessionToken = useAuthStore((state) => state.verifySessionToken);
+
+	useEffect(() => {
+		// The effective API origin changed (operator switched servers): never
+		// reuse the previous server's session — drop it and require re-login.
+		const onOriginChanged = () => {
+			clearApiTokenBinding();
+			writeRt(null);
+			useAuthStore.setState({
+				user: null,
+				token: null,
+				accessToken: null,
+				refreshToken: null,
+				isAuthenticated: false,
+				isVerifyingSession: false,
+				requires2FA: false,
+				pendingBackupCodes: null,
+			});
+		};
+		window.addEventListener("xavier-api-origin-changed", onOriginChanged);
+		return () =>
+			window.removeEventListener("xavier-api-origin-changed", onOriginChanged);
+	}, []);
 
 	useEffect(() => {
 		const parseAndVerifyHash = async (): Promise<boolean> => {

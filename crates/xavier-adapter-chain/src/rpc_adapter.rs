@@ -16,11 +16,19 @@ pub trait ChainHttpGetPort: Send + Sync {
 struct SwalNodeAccessResponse {
     pub has_access: bool,
     /// Optional: real `swal-node` v0.5 `/v1/marketplace/access/...` responses
-    /// only carry `has_access` + `receipt`; when absent we fall back to the
-    /// receipt's own height (never downgrading a present, higher check).
+    /// only carry `has_access` + `receipt`. When absent the adapter fetches the
+    /// authoritative current height from `GET /v1/state/summary` on the same
+    /// node; it NEVER falls back to the receipt's own `purchased_at_height`
+    /// (which would make `purchased_at_height <= node_height` vacuous).
     #[serde(default)]
     pub node_height: Option<u64>,
     pub receipt: Option<SwalNodeReceiptWire>,
+}
+
+/// Wire JSON returned by `swal-node` `GET /v1/state/summary`.
+#[derive(Debug, Deserialize)]
+struct SwalNodeStateSummaryWire {
+    pub height: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +69,36 @@ impl SwalNodeRpcAdapter {
             security_tier: 3, // Equal security tier across verified swal-node replicas
             http,
         }
+    }
+
+    /// Fetches the authoritative current chain height from the same
+    /// `swal-node` (`GET /v1/state/summary`). Any transport/HTTP/parse failure
+    /// is a verification failure: a missing node height must never satisfy
+    /// the `purchased_at_height <= node_height` invariant.
+    fn fetch_node_height(&self) -> Result<u64, PortError> {
+        let url = format!("{}/v1/state/summary", self.base_url);
+        let (status, body) = self.http.get_json(&url).map_err(|err| {
+            PortError::ChainVerificationFailed {
+                detail: format!(
+                    "access response omitted node_height and state summary failed: {err}"
+                ),
+            }
+        })?;
+        if status != 200 {
+            return Err(PortError::ChainVerificationFailed {
+                detail: format!(
+                    "access response omitted node_height and state summary returned HTTP {status}"
+                ),
+            });
+        }
+        let summary: SwalNodeStateSummaryWire = serde_json::from_slice(&body).map_err(|err| {
+            PortError::ChainVerificationFailed {
+                detail: format!(
+                    "access response omitted node_height and state summary was invalid JSON: {err}"
+                ),
+            }
+        })?;
+        Ok(summary.height)
     }
 }
 
@@ -116,7 +154,10 @@ impl ChainVerifierPort for SwalNodeRpcAdapter {
                         detail: "has_access=true without receipt object (fail-closed)".to_string(),
                     })?;
                 let buyer_id = Ed25519AccountId::parse_hex(raw.buyer)?;
-                let node_height = parsed.node_height.unwrap_or(raw.purchased_at_height);
+                let node_height = match parsed.node_height {
+                    Some(height) => height,
+                    None => self.fetch_node_height()?,
+                };
                 Ok(Some(DatasetAccessReceipt {
                     dataset_id: raw.dataset_id,
                     buyer: buyer_id,

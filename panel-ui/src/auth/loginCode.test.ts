@@ -35,7 +35,10 @@ describe("auth store with login codes", () => {
 			code: "123456",
 		});
 		expect(useAuthStore.getState().isAuthenticated).toBe(true);
-		expect(sessionStorage.getItem(RT_KEY)).toBe("rt1");
+		const stored = JSON.parse(sessionStorage.getItem(RT_KEY) ?? "{}");
+		expect(stored.token).toBe("rt1");
+		expect(typeof stored.origin).toBe("string");
+		expect(stored.origin.length).toBeGreaterThan(0);
 		expect(JSON.stringify({ ...sessionStorage })).not.toContain("jwt");
 	});
 
@@ -68,7 +71,7 @@ describe("auth store with login codes", () => {
 		vi.stubGlobal("fetch", f);
 		await useAuthStore.getState().refreshSession();
 		expect(JSON.parse(f.mock.calls[0][1].body).refresh_token).toBe("old");
-		expect(sessionStorage.getItem(RT_KEY)).toBe("new");
+		expect(JSON.parse(sessionStorage.getItem(RT_KEY) ?? "{}").token).toBe("new");
 		await useAuthStore.getState().refreshSession();
 		expect(sessionStorage.getItem(RT_KEY)).toBeNull();
 		expect(useAuthStore.getState().isAuthenticated).toBe(false);

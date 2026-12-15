@@ -212,7 +212,7 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
 
     const input = screen.getByLabelText(/Remote Node Endpoint/) as HTMLInputElement;
     expect(input).toBeInTheDocument();
-    fireEvent.change(input, { target: { value: "http://10.0.0.5:8006" } });
+    fireEvent.change(input, { target: { value: "https://10.0.0.5:8006" } });
 
     const saveButton = screen.getByRole("button", { name: "Save Remote Node" });
     await act(async () => {
@@ -223,7 +223,7 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     await waitFor(() => {
       expect(saveButton).not.toBeInTheDocument();
     });
-    expect(getRemoteUrl()).toBe("http://10.0.0.5:8006");
+    expect(getRemoteUrl()).toBe("https://10.0.0.5:8006");
     localStorage.clear();
   });
 

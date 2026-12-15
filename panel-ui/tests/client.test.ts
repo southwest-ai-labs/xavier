@@ -75,8 +75,8 @@ describe("ApiClient unit tests", () => {
     expect(getApiBaseUrl()).toBe("https://remote.example:8443");
 
     // The operator runtime setting overrides the build-time default.
-    setRemoteUrl("http://10.0.0.5:8006");
-    expect(getApiUrl("/health")).toBe("http://10.0.0.5:8006/health");
+    setRemoteUrl("https://10.0.0.5:8006");
+    expect(getApiUrl("/health")).toBe("https://10.0.0.5:8006/health");
     setRemoteUrl(null);
     expect(getApiUrl("/health")).toBe("https://remote.example:8443/health");
   });
@@ -89,6 +89,20 @@ describe("ApiClient unit tests", () => {
     expect(normalizeApiBaseUrl("https://host:8006/?x=1")).toBe("");
     expect(normalizeApiBaseUrl(" https://host:8006/base/ ")).toBe(
       "https://host:8006/base",
+    );
+    // Plaintext http:// is only allowed on loopback; remote servers must use https.
+    expect(normalizeApiBaseUrl("http://10.0.0.5:8006")).toBe("");
+    expect(normalizeApiBaseUrl("http://example.com:8006")).toBe("");
+    expect(normalizeApiBaseUrl("http://user:pass@127.0.0.1:8006")).toBe("");
+    expect(normalizeApiBaseUrl("http://127.0.0.1:8006")).toBe(
+      "http://127.0.0.1:8006",
+    );
+    expect(normalizeApiBaseUrl("http://localhost:8006")).toBe(
+      "http://localhost:8006",
+    );
+    expect(normalizeApiBaseUrl("http://[::1]:8006")).toBe("http://[::1]:8006");
+    expect(normalizeApiBaseUrl("https://xavier.example.com:8443")).toBe(
+      "https://xavier.example.com:8443",
     );
 
     vi.stubEnv("VITE_XAVIER_API_URL", "javascript:alert(1)");
@@ -113,6 +127,37 @@ describe("ApiClient unit tests", () => {
     setRemoteUrl(null);
     expect(getRemoteUrl()).toBe("");
     expect(getApiUrl("/v1/memories")).toBe("/v1/memories");
+  });
+
+  it("never sends a token issued for a previous server origin to the new server", async () => {
+    setRemoteUrl("https://server-a.example");
+    let calls = 0;
+    global.fetch = vi.fn().mockImplementation(async () => {
+      calls += 1;
+      return {
+        ok: true,
+        json: vi.fn().mockResolvedValue({ status: "ok", providers: [] }),
+      };
+    });
+
+    const client = new ApiClient("token-issued-for-server-a");
+    await client.getProvidersConfig();
+    let sent = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].headers as Record<string, string>;
+    expect(sent["X-Xavier-Token"]).toBe("token-issued-for-server-a");
+
+    // Switching servers must clear the old token: the next request carries no
+    // X-Xavier-Token header at all (it requires re-authentication).
+    setRemoteUrl("https://server-b.example");
+    await client.getProvidersConfig();
+    sent = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[1][1].headers as Record<string, string>;
+    expect(sent["X-Xavier-Token"]).toBeUndefined();
+    expect(calls).toBe(2);
+
+    // Subsequent requests stay unauthenticated until a new token is bound.
+    await client.getProvidersConfig();
+    sent = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[2][1].headers as Record<string, string>;
+    expect(sent["X-Xavier-Token"]).toBeUndefined();
+    setRemoteUrl(null);
   });
 
   it("throws an error when HTTP fetch response is not ok", async () => {

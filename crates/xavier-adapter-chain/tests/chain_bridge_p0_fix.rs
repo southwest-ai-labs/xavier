@@ -165,12 +165,82 @@ fn karma_source_directory_excludes_slashed_and_low_karma_peers() {
 
 /// Real `swal-node` v0.5 `/v1/marketplace/access/{dataset}/{buyer}` responses
 /// carry only `has_access` + `receipt` (no top-level `node_height`). The
-/// adapter must still verify the receipt (falling back to the receipt height)
-/// while keeping every other check fail-closed.
+/// adapter fetches the authoritative height from `/v1/state/summary` on the
+/// same node; it never substitutes the receipt's own height.
 struct RealWireHttp;
 
 impl ChainHttpGetPort for RealWireHttp {
-    fn get_json(&self, _url: &str) -> Result<(u16, Vec<u8>), PortError> {
+    fn get_json(&self, url: &str) -> Result<(u16, Vec<u8>), PortError> {
+        if url.ends_with("/v1/state/summary") {
+            let body = r#"{"height": 120, "state_root": "00", "circulating_swal": 0}"#;
+            return Ok((200, body.as_bytes().to_vec()));
+        }
+        let body = format!(
+            r#"{{
+                "has_access": true,
+                "receipt": {{
+                    "dataset_id": "{}",
+                    "buyer": "{}",
+                    "content_hash": "{}",
+                    "price_paid_swal": 500000000,
+                    "purchased_at_height": 42
+                }}
+            }}"#,
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+        );
+        Ok((200, body.into_bytes()))
+    }
+}
+
+fn real_wire_request() -> MarketGrantRequest {
+    MarketGrantRequest {
+        on_chain_dataset_id: "a".repeat(64),
+        pinned_content_hash: "c".repeat(64),
+        listing_price_micro_swal: 100,
+        buyer_ed25519: Ed25519AccountId::parse_hex("b".repeat(64)).unwrap(),
+        recipient_kem_key: HybridKemPublicKey {
+            x25519_pubkey_hex: "d".repeat(64),
+            ml_kem_pubkey_b64: "bWxrZW0xMDI0".to_string(),
+            kem_level: "ML-KEM-1024".to_string(),
+        },
+    }
+}
+
+#[test]
+fn fasec_market_gate_verifies_real_swal_node_wire_without_node_height() {
+    let node = Arc::new(SwalNodeRpcAdapter::new(
+        "swal-node-primary",
+        "http://127.0.0.1:8545",
+        Arc::new(RealWireHttp),
+    ));
+    let gate = SwalChainMarketGate::new(CircuitBreakerConfig::default(), vec![node]);
+    let req = real_wire_request();
+    let granted = gate
+        .authorize_release(&req)
+        .expect("real swal-node wire must verify with state summary height");
+    assert_eq!(granted.verified_by_node, "swal-node-primary");
+    assert!(!granted.degraded_replica);
+    assert_eq!(granted.receipt.node_height, 120);
+
+    let mut wrong_buyer = req.clone();
+    wrong_buyer.listing_price_micro_swal = 500_000_001;
+    assert!(matches!(
+        gate.authorize_release(&wrong_buyer),
+        Err(PortError::ChainVerificationFailed { .. })
+    ));
+}
+
+/// If the access response omits `node_height` and `/v1/state/summary` is not
+/// usable, verification MUST fail closed (never fall back to purchased_at_height).
+struct MissingHeightStatusFails(u16, &'static str);
+
+impl ChainHttpGetPort for MissingHeightStatusFails {
+    fn get_json(&self, url: &str) -> Result<(u16, Vec<u8>), PortError> {
+        if url.ends_with("/v1/state/summary") {
+            return Ok((self.0, self.1.as_bytes().to_vec()));
+        }
         let body = format!(
             r#"{{
                 "has_access": true,
@@ -191,34 +261,26 @@ impl ChainHttpGetPort for RealWireHttp {
 }
 
 #[test]
-fn fasec_market_gate_verifies_real_swal_node_wire_without_node_height() {
-    let node = Arc::new(SwalNodeRpcAdapter::new(
-        "swal-node-primary",
-        "http://127.0.0.1:8545",
-        Arc::new(RealWireHttp),
-    ));
-    let gate = SwalChainMarketGate::new(CircuitBreakerConfig::default(), vec![node]);
-    let req = MarketGrantRequest {
-        on_chain_dataset_id: "a".repeat(64),
-        pinned_content_hash: "c".repeat(64),
-        listing_price_micro_swal: 100,
-        buyer_ed25519: Ed25519AccountId::parse_hex("b".repeat(64)).unwrap(),
-        recipient_kem_key: HybridKemPublicKey {
-            x25519_pubkey_hex: "d".repeat(64),
-            ml_kem_pubkey_b64: "bWxrZW0xMDI0".to_string(),
-            kem_level: "ML-KEM-1024".to_string(),
-        },
-    };
-    let granted = gate
-        .authorize_release(&req)
-        .expect("real swal-node wire must verify");
-    assert_eq!(granted.verified_by_node, "swal-node-primary");
-    assert!(!granted.degraded_replica);
-
-    let mut wrong_buyer = req.clone();
-    wrong_buyer.listing_price_micro_swal = 500_000_001;
-    assert!(matches!(
-        gate.authorize_release(&wrong_buyer),
-        Err(PortError::ChainVerificationFailed { .. })
-    ));
+fn fasec_missing_node_height_is_denied_when_state_summary_fails_or_is_invalid() {
+    let req = real_wire_request();
+    for (status, body) in [
+        (503, "{}"),
+        (404, "{}"),
+        (200, "not-json"),
+        (200, r#"{"state_root":"00"}"#),
+    ] {
+        let node = Arc::new(SwalNodeRpcAdapter::new(
+            "swal-node-primary",
+            "http://127.0.0.1:8545",
+            Arc::new(MissingHeightStatusFails(status, body)),
+        ));
+        let gate = SwalChainMarketGate::new(CircuitBreakerConfig::default(), vec![node]);
+        let err = gate
+            .authorize_release(&req)
+            .expect_err("missing node height must never verify via purchased_at_height");
+        assert!(
+            matches!(err, PortError::ChainVerificationFailed { .. }),
+            "status={status} body={body} must deny with ChainVerificationFailed, got {err:?}"
+        );
+    }
 }

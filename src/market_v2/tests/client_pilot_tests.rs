@@ -36,6 +36,7 @@ const META: &str = r#"{"v":1,"app":"xavier-market-pilot"}"#;
 fn granted_body(dataset: &str, buyer: &str, hash: &str) -> String {
     json!({
         "has_access": true,
+        "node_height": 1000,
         "receipt": {
             "dataset_id": dataset,
             "buyer": buyer,

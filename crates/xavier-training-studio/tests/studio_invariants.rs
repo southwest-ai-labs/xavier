@@ -244,6 +244,83 @@ fn p3_redacts_any_absolute_fs_path_and_preserves_urls() {
 }
 
 #[test]
+fn p3_redacts_embedded_and_quoted_paths_without_leaking_suffixes() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "config=/srv/private/customer.json",
+            &["/srv/private/customer.json", "private/customer.json"],
+        ),
+        (
+            r#""path":"/srv/x""#,
+            &["/srv/x"],
+        ),
+        ("--file=/etc/y", &["/etc/y"]),
+        (
+            r#""/srv/my data/x.json""#,
+            &["/srv/my data", "my data", "data/x.json"],
+        ),
+        (
+            r#"path=C:\Users\alice\secret.txt"#,
+            &["C:\\Users\\alice\\secret.txt", r"Users\alice"],
+        ),
+        (
+            r"share=\\nas\backups\db.dump",
+            &[r"\\nas\backups\db.dump", "backups"],
+        ),
+    ];
+
+    for (input, leaked) in cases {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "got: {out}");
+        for needle in *leaked {
+            assert!(
+                !out.contains(needle),
+                "{input} leaked suffix {needle:?} in output: {out}"
+            );
+        }
+        assert!(
+            !out.contains("=/$") && !out.contains("=/srv") && !out.contains("=/etc"),
+            "path suffix survived after delimiter in: {out}"
+        );
+    }
+
+    // The quoted spaced path must be gone as a whole (no trailing "x.json").
+    let (out, count) = redact_pii_and_paths(r#"open "/srv/my data/x.json" now"#);
+    assert!(count >= 1, "got: {out}");
+    assert!(!out.contains("my data"), "spaced path leaked: {out}");
+    assert!(!out.contains("x.json"), "path suffix leaked: {out}");
+    assert!(out.contains("<redacted-path>"), "got: {out}");
+}
+
+#[test]
+fn p3_e2e_embedded_and_quoted_paths_do_not_survive_audit() {
+    let raw = vec![RawTrainingSample {
+        id: "embedded-path-leak-1".to_string(),
+        sync_scope: "project".to_string(),
+        consent_granted: true,
+        consent_revoked: false,
+        instruction: "run with config=/srv/private/customer.json now".to_string(),
+        input_context: r#"{"path":"/srv/x"}"#.to_string(),
+        output: r#"wrote "/srv/my data/x.json" ok"#.to_string(),
+    }];
+
+    let res = audit_and_sanitize_p3(&raw).expect("consented project record is included");
+    assert!(res.report.passed);
+    let s = &res.samples[0];
+    for field in [&s.instruction, &s.input_context, &s.output] {
+        assert!(!field.contains("/srv/private"), "leaked: {field}");
+        assert!(!field.contains("/srv/x"), "leaked: {field}");
+        assert!(!field.contains("/etc/y"), "leaked: {field}");
+        assert!(!field.contains("my data"), "leaked: {field}");
+        assert!(!field.contains("x.json"), "leaked: {field}");
+        assert!(!field.contains("customer.json"), "leaked: {field}");
+    }
+    assert!(s.redactions_applied >= 3, "got {}", s.redactions_applied);
+    assert!(res.report.total_redactions >= 3);
+}
+
+#[test]
 fn p3_e2e_absolute_path_does_not_survive_sanitized_output() {
     let raw = vec![RawTrainingSample {
         id: "path-leak-1".to_string(),
