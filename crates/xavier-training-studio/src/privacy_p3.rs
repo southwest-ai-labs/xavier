@@ -167,7 +167,9 @@ fn is_quote_boundary(chars: &[char], i: usize) -> bool {
 
 fn starts_quote_span(chars: &[char], i: usize) -> bool {
     let c = chars[i];
-    (c == '"' || c == '\'') && is_quote_boundary(chars, i) && find_closing_quote(chars, i, c).is_some()
+    (c == '"' || c == '\'')
+        && is_quote_boundary(chars, i)
+        && find_closing_quote(chars, i, c).is_some()
 }
 
 fn find_closing_quote(chars: &[char], open: usize, quote: char) -> Option<usize> {
@@ -219,10 +221,7 @@ fn url_starts_at(chars: &[char], i: usize) -> bool {
     {
         j += 1;
     }
-    j + 2 < chars.len()
-        && chars[j] == ':'
-        && chars[j + 1] == '/'
-        && chars[j + 2] == '/'
+    j + 2 < chars.len() && chars[j] == ':' && chars[j + 1] == '/' && chars[j + 2] == '/'
 }
 
 fn url_end(chars: &[char], start: usize) -> usize {
@@ -277,8 +276,7 @@ fn path_starts_at(chars: &[char], i: usize) -> bool {
         }
         let rest: String = chars[i + 1..].iter().take(6).collect();
         let lower = rest.to_ascii_lowercase();
-        if lower.starts_with("home/") || lower.starts_with("users/") || lower.starts_with("root/")
-        {
+        if lower.starts_with("home/") || lower.starts_with("users/") || lower.starts_with("root/") {
             return true;
         }
     }

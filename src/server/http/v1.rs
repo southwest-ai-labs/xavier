@@ -232,9 +232,7 @@ mod tests {
     use super::*;
     use crate::memory::qmd_memory::QmdMemory;
     use crate::memory::schema::MemoryQueryFilters;
-    use crate::memory::store::{
-        DurableWorkspaceState, MemoryBackend, MemoryRecord, MemoryStore,
-    };
+    use crate::memory::store::{DurableWorkspaceState, MemoryBackend, MemoryRecord, MemoryStore};
     use crate::workspace::WorkspaceState;
     use axum::{body::Body, http::Request, routing::post, Router};
     use std::any::Any as StdAny;
