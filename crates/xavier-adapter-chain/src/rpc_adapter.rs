@@ -15,7 +15,11 @@ pub trait ChainHttpGetPort: Send + Sync {
 #[derive(Debug, Deserialize)]
 struct SwalNodeAccessResponse {
     pub has_access: bool,
-    pub node_height: u64,
+    /// Optional: real `swal-node` v0.5 `/v1/marketplace/access/...` responses
+    /// only carry `has_access` + `receipt`; when absent we fall back to the
+    /// receipt's own height (never downgrading a present, higher check).
+    #[serde(default)]
+    pub node_height: Option<u64>,
     pub receipt: Option<SwalNodeReceiptWire>,
 }
 
@@ -112,13 +116,14 @@ impl ChainVerifierPort for SwalNodeRpcAdapter {
                         detail: "has_access=true without receipt object (fail-closed)".to_string(),
                     })?;
                 let buyer_id = Ed25519AccountId::parse_hex(raw.buyer)?;
+                let node_height = parsed.node_height.unwrap_or(raw.purchased_at_height);
                 Ok(Some(DatasetAccessReceipt {
                     dataset_id: raw.dataset_id,
                     buyer: buyer_id,
                     content_hash: raw.content_hash,
                     price_paid_micro_swal: raw.price_paid_swal,
                     purchased_at_height: raw.purchased_at_height,
-                    node_height: parsed.node_height,
+                    node_height,
                 }))
             }
             code => Err(PortError::AdapterUnavailable {
