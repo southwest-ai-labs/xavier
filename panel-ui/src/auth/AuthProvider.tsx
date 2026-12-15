@@ -453,6 +453,22 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 
 export { useAuthStore };
 
+const dropSessionForOriginChange = () => {
+	clearApiTokenBinding();
+	writeRt(null);
+	useAuthStore.setState(clearedSessionState);
+};
+
+// Register at module scope so the session is dropped on a cross-tab remote-URL
+// change even before (or without) AuthProvider mounting its effects.
+if (typeof window !== "undefined") {
+	window.addEventListener("storage", (event: StorageEvent) => {
+		// key === null covers storage.clear().
+		if (event.key !== null && event.key !== REMOTE_URL_KEY) return;
+		dropSessionForOriginChange();
+	});
+}
+
 const AuthContext = createContext<ReturnType<typeof useAuthStore> | null>(null);
 
 let inFlightHashVerify: Promise<boolean> | null = null;
@@ -464,28 +480,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 	const verifySessionToken = useAuthStore((state) => state.verifySessionToken);
 
 	useEffect(() => {
-		// The effective API origin changed (operator switched servers in this tab
-		// or another tab wrote `xavier_remote_url`): never reuse the previous
-		// server's session — drop it and require re-login.
-		const dropCurrentSession = () => {
-			clearApiTokenBinding();
-			writeRt(null);
-			useAuthStore.setState(clearedSessionState);
-		};
+		// The effective API origin changed in this tab (operator switched servers):
+		// never reuse the previous server's session — drop it and require re-login.
+		// Cross-tab changes are handled by the module-scope `storage` listener.
 		const onOriginChanged = () => {
-			dropCurrentSession();
-		};
-		const onStorage = (event: StorageEvent) => {
-			// key === null covers storage.clear().
-			if (event.key !== null && event.key !== REMOTE_URL_KEY) return;
-			dropCurrentSession();
+			dropSessionForOriginChange();
 		};
 		window.addEventListener("xavier-api-origin-changed", onOriginChanged);
-		window.addEventListener("storage", onStorage);
-		return () => {
+		return () =>
 			window.removeEventListener("xavier-api-origin-changed", onOriginChanged);
-			window.removeEventListener("storage", onStorage);
-		};
 	}, []);
 
 	useEffect(() => {
