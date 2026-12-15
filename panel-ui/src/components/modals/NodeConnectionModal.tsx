@@ -1,7 +1,7 @@
 import { Globe, RefreshCw, Server, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { getApiUrl } from "../../api/client";
+import { getApiUrl, normalizeApiBaseUrl } from "../../api/client";
 
 export interface NodeConnectionModalProps {
   isOpen: boolean;
@@ -31,11 +31,30 @@ export function NodeConnectionModal({
     }
   }, [isOpen, remoteUrl]);
 
+  const validateInput = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const normalized = normalizeApiBaseUrl(trimmed);
+    if (!normalized) {
+      setTestResult({
+        ok: false,
+        msg: "Enter a valid http(s) URL without credentials, query or fragment.",
+      });
+      return null;
+    }
+    return normalized;
+  };
+
   const handleTestConnection = async () => {
     setTestingConnection(true);
     setTestResult(null);
     try {
-      const target = inputRemoteUrl.trim().replace(/\/+$/, "");
+      const trimmed = inputRemoteUrl.trim();
+      const target = trimmed ? validateInput(trimmed) : "";
+      if (trimmed && !target) {
+        setTestingConnection(false);
+        return;
+      }
       const healthUrl = target ? `${target}/health` : getApiUrl("/health");
       const res = await fetch(healthUrl);
       if (res.ok) {
@@ -54,6 +73,17 @@ export function NodeConnectionModal({
     } finally {
       setTestingConnection(false);
     }
+  };
+
+  const handleSave = () => {
+    const trimmed = inputRemoteUrl.trim();
+    if (!trimmed) {
+      onSaveRemoteUrl(null);
+      return;
+    }
+    const normalized = validateInput(trimmed);
+    if (!normalized) return;
+    onSaveRemoteUrl(normalized);
   };
 
   return (
@@ -181,7 +211,7 @@ export function NodeConnectionModal({
                   )}
                   <button
                     type="button"
-                    onClick={() => onSaveRemoteUrl(inputRemoteUrl)}
+                    onClick={handleSave}
                     className="px-4 py-1.5 bg-emerald-500 text-black hover:bg-emerald-400 rounded-xl text-xs font-mono font-bold transition-colors"
                   >
                     Save Remote Node

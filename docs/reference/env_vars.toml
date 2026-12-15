@@ -3110,3 +3110,11 @@ type = "string"
 default = ""
 description = "Public OAuth client ID for Training Studio. Leave unset to disable Google sign-in. Never put a client secret in a Vite variable."
 category = "Training"
+
+[[variables]]
+name = "VITE_XAVIER_API_URL"
+type = "url"
+default = ""
+description = "Build-time default base URL of the Xavier server for panel-ui desktop and mobile bundles (for example https://xavier.example.com). Must be an absolute http(s) URL without credentials, query or fragment; loopback http is allowed for local desktop sidecars. An operator setting stored in localStorage (xavier_remote_url) overrides it at runtime. Never put an API token in a Vite variable."
+category = "Panel / UI"
+secret = false

@@ -512,17 +512,26 @@ pub fn run() {
             let desktop_data = desktop_data_dir();
             let desktop_token = resolve_desktop_token(&desktop_data);
             let backend = start_backend(app, port, &sidecar_state, &desktop_token);
-            let base = format!("http://127.0.0.1:{port}");
-            let base_json =
-                serde_json::to_string(&base).unwrap_or_else(|_| "\"http://127.0.0.1:8006\"".into());
-            let token_json =
-                serde_json::to_string(&desktop_token).unwrap_or_else(|_| "\"\"".into());
+            #[cfg(desktop)]
+            let (base_json, token_json) = {
+                let base = format!("http://127.0.0.1:{port}");
+                let base_json = serde_json::to_string(&base)
+                    .unwrap_or_else(|_| "\"http://127.0.0.1:8006\"".into());
+                let token_json =
+                    serde_json::to_string(&desktop_token).unwrap_or_else(|_| "\"\"".into());
+                (base_json, token_json)
+            };
 
-            // Point the panel at the resolved server and inject local desktop session.
+            // Desktop: expose the local sidecar base without persisting it as a
+            // remote setting, and inject the local session. Mobile: no sidecar is
+            // bundled, so the panel resolves its server from VITE_XAVIER_API_URL or
+            // the runtime node setting.
+            #[cfg(desktop)]
             let init = format!(
                 "try{{\
 var k='xavier_remote_url',v=localStorage.getItem(k);\
-if(!v||v.indexOf('http://127.0.0.1:')===0)localStorage.setItem(k,{base_json});\
+if(v&&v.indexOf('http://127.0.0.1:')===0)localStorage.removeItem(k);\
+window.__XAVIER_API_BASE__={base_json};\
 localStorage.setItem('xavier_desktop_token',{token_json});\
 localStorage.setItem('xavier_onboarding_completed','true');\
 if(!localStorage.getItem('xavier_active_top_tab')){{\
@@ -530,6 +539,13 @@ localStorage.setItem('xavier_active_top_tab','purerag');\
 }}\
 }}catch(e){{}}"
             );
+            #[cfg(not(desktop))]
+            let init = "try{\
+localStorage.setItem('xavier_onboarding_completed','true');\
+if(!localStorage.getItem('xavier_active_top_tab')){\
+localStorage.setItem('xavier_active_top_tab','purerag');\
+}}catch(e){}"
+                .to_string();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Xavier")
                 .inner_size(1280.0, 800.0)
