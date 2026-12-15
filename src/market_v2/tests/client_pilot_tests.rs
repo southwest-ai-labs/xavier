@@ -342,7 +342,7 @@ async fn fasec_unset_rpc_fails_closed_for_grant_release() {
     let pack = pack_fixture(b"unreleased payload", &dek);
     let listing = publisher
         .publish_pack_listing(PackListing {
-            title: "Bound listing without RPC".to_string(),
+            title: "Bound listing without RPC",
             license: License::CcBy40,
             price_credits: 25,
             consent_ref: Some("consent-2026-12-07"),
