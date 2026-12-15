@@ -20,7 +20,7 @@ import { sanitizeTokenForCurrentOrigin } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 
 /**
- * Custom React hook to get the active API token for X-Xavier-Token requests.
+ * Custom React hook to get the active session token for panel credential headers.
  *
  * @returns {string} The operator's session token (JWT) or empty string when unauthenticated.
  */

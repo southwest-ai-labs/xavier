@@ -6,7 +6,9 @@ import { Filter } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   authorizedFetch,
+  bindLocalDesktopToken,
   getEffectiveApiOrigin,
+  isLoopbackOrigin,
   resolveAuthorizedTokenForPath,
 } from "../../api/client";
 import { useDebounce } from "../../hooks/useDebounce";
@@ -105,7 +107,19 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
           if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
             try {
               const { invoke } = await import("@tauri-apps/api/core");
-              candidate = await invoke<string>("get_auth_token");
+              const desktopCandidate = await invoke<string>("get_auth_token");
+              if (!isBadToken(desktopCandidate)) {
+                if (getEffectiveApiOrigin() !== originAtStart) return "";
+                // The Tauri token is a local desktop credential: bind it ONLY
+                // to a loopback origin and never send it to a remote server.
+                if (
+                  isLoopbackOrigin(originAtStart) &&
+                  bindLocalDesktopToken(desktopCandidate, originAtStart)
+                ) {
+                  return desktopCandidate;
+                }
+                candidate = "";
+              }
             } catch {
               // Fall back to the current session token.
             }

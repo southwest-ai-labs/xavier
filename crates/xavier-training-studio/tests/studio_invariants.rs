@@ -291,6 +291,44 @@ fn p3_redacts_embedded_and_quoted_paths_without_leaking_suffixes() {
 }
 
 #[test]
+fn p3_redacts_quoted_paths_with_escaped_quotes_without_leaking_suffix() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            r#""/home/alice/a\"b/secret.txt""#,
+            &["/home/alice", "alice", "secret.txt", "b/secret"],
+        ),
+        (
+            r"'C:\Users\bob\it\'s\x'",
+            &["C:\\Users", "bob", r"it\'s", r"s\x", r"Users\bob"],
+        ),
+    ];
+    for (input, leaked) in cases {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "{input} got: {out}");
+        for needle in *leaked {
+            assert!(
+                !out.contains(needle),
+                "{input} leaked suffix {needle:?} in output: {out}"
+            );
+        }
+    }
+
+    // Ambiguous trailing escaped quote / Windows trailing backslash: fail
+    // closed to end of line instead of leaking the rest of the line.
+    for input in [
+        r#"'C:\Users\bob\it\'s\x and tail"#,
+        r#""/home/alice/dir\" and tail"#,
+    ] {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "{input} got: {out}");
+        assert!(!out.contains("tail"), "{input} leaked tail: {out}");
+        assert!(!out.contains("s\\x"), "{input} leaked suffix: {out}");
+    }
+}
+
+#[test]
 fn p3_e2e_embedded_and_quoted_paths_do_not_survive_audit() {
     let raw = vec![RawTrainingSample {
         id: "embedded-path-leak-1".to_string(),

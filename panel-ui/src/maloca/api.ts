@@ -1,4 +1,8 @@
-import { authorizedFetch } from "../api/client";
+import {
+  authorizedFetch,
+  getEffectiveApiOrigin,
+  resolveAuthorizedTarget,
+} from "../api/client";
 import { requestMalocaToken } from "./authPrompt";
 
 // --- Maloca Domain Types ---
@@ -404,13 +408,15 @@ async function fetchMaloca<T>(
   prefix: string = MALOCA_OPS_PREFIX,
 ): Promise<T> {
   const path = `${prefix}${endpoint}`;
+  const requestOrigin = resolveAuthorizedTarget(path).origin;
 
   let response = await fetchMalocaOnce(path, options);
 
-  // 401: ask the user for a token (bound to the current origin in memory) and retry once.
+  // 401: ask for a token bound to the origin that answered and retry once only
+  // if that origin is still the effective one.
   if (response.status === 401 && typeof localStorage !== "undefined") {
-    const token = await requestMalocaToken();
-    if (token) {
+    const token = await requestMalocaToken(requestOrigin);
+    if (token && requestOrigin && getEffectiveApiOrigin() === requestOrigin) {
       response = await fetchMalocaOnce(path, options);
     }
   }

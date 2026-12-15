@@ -242,6 +242,15 @@ export async function sendNodeHeartbeat(): Promise<{ karma: number; ok: boolean 
   try {
     const session = JSON.parse(sessionRaw) as NodeSession;
     const endpoint = getGenesisEndpoint();
+    const endpointOrigin = endpoint
+      ? new URL(endpoint).origin
+      : typeof window !== "undefined"
+        ? window.location.origin
+        : "";
+    if (endpointOrigin) {
+      // The saved node session was issued by the genesis node for this fixed endpoint.
+      bindTokenOrigin(session.token, endpointOrigin);
+    }
     const res = await authorizedFetch(`${endpoint}/v1/mesh/heartbeat`, {
       method: "POST",
       headers: {
@@ -263,14 +272,16 @@ export async function sendNodeHeartbeat(): Promise<{ karma: number; ok: boolean 
 }
 
 /**
- * Obtiene la sesión de nodo guardada en el cliente.
+ * Obtiene la sesión de nodo guardada en el cliente sin exponer el token crudo.
  */
-export function getSavedNodeSession(): NodeSession | null {
+export function getSavedNodeSession(): Omit<NodeSession, "token"> | null {
   if (typeof localStorage === "undefined") return null;
   const raw = localStorage.getItem(STORAGE_KEY_SESSION);
   if (!raw) return null;
   try {
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw) as NodeSession;
+    const { token: _token, ...safeSession } = parsed;
+    return safeSession;
   } catch {
     return null;
   }

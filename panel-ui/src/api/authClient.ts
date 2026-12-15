@@ -140,9 +140,9 @@ export class AuthClient {
   }
 
   // `/auth/2fa/setup` and `/auth/2fa/verify` are behind `auth_middleware`
-  // (src/auth2/middleware.rs), which requires a strict `Authorization: Bearer
-  // <jwt>` header — there is no cookie fallback, so the operator's access
-  // token must be attached explicitly.
+  // (src/auth2/middleware.rs), which requires a strict `Bearer <jwt>` header
+  // — there is no cookie fallback, so the operator's access token must be
+  // attached explicitly.
   async setup2FA(accessToken: string | null): Promise<TwoFactorSetupResponse> {
     return this.fetch<TwoFactorSetupResponse>("/auth/2fa/setup", {
       method: "POST",

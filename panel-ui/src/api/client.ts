@@ -20,6 +20,18 @@ export function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
 }
 
+/** True only for http(s) origins whose hostname is loopback (any port). */
+export function isLoopbackOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return isLoopbackHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Normalizes a configurable Xavier base URL. Accepts only absolute http(s)
  * URLs without embedded credentials, query strings or fragments; returns ""
@@ -137,19 +149,23 @@ export function bindApiToken(token: string, origin?: string): void {
   boundApiToken = { origin: boundOrigin, token: clean };
 }
 
-export function clearApiTokenBinding(): void {
-  boundApiToken = null;
+/**
+ * Bind a local desktop credential (Tauri sidecar token or legacy desktop
+ * token) ONLY to a loopback origin. Non-loopback origins and tokens already
+ * bound to another origin are rejected (returns false).
+ */
+export function bindLocalDesktopToken(token: string, origin?: string): boolean {
+  const clean = token.trim();
+  const target = origin ?? getEffectiveApiOrigin();
+  if (!clean || !target || !isLoopbackOrigin(target)) return false;
+  const existing = tokenOrigins.get(clean);
+  if (existing !== undefined && existing !== target) return false;
+  bindApiToken(clean, target);
+  return tokenOrigins.get(clean) === target;
 }
 
-export function getBoundApiToken(): string {
-  if (!boundApiToken) return "";
-  const currentOrigin = getEffectiveApiOrigin();
-  if (boundApiToken.origin !== currentOrigin) {
-    tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
-    boundApiToken = null;
-    return "";
-  }
-  return boundApiToken.token;
+export function clearApiTokenBinding(): void {
+  boundApiToken = null;
 }
 
 /** True only when the token was never bound to a different origin. */
@@ -257,6 +273,14 @@ export const getApiUrl = (path: string) => {
 
 export type AuthHeaderMode = "xavier" | "bearer" | "both" | "none";
 
+export interface TokenResolutionOptions {
+  /**
+   * Explicit provenance for a candidate token. Only honored when it equals the
+   * request target origin; it binds the token to that origin before the send.
+   */
+  provenanceOrigin?: string;
+}
+
 export interface AuthorizedRequestInit extends RequestInit {
   /** Credential candidate. Omit to use the in-memory token bound to the resolved origin. */
   token?: string | null;
@@ -264,11 +288,14 @@ export interface AuthorizedRequestInit extends RequestInit {
   auth?: AuthHeaderMode;
   /** Override the base URL (used by callers with a dedicated endpoint such as node identity). */
   baseUrl?: string;
+  /** Explicit provenance for a candidate token (must equal the resolved origin). */
+  provenanceOrigin?: string;
 }
 
 export interface AuthorizedUrlOptions {
   token?: string | null;
   baseUrl?: string;
+  provenanceOrigin?: string;
 }
 
 /**
@@ -305,12 +332,13 @@ export function resolveAuthorizedTarget(
 /**
  * The single send-time credential resolver. Returns a token only when the
  * candidate (or the active in-memory bound token) belongs to `origin`.
- * Unknown tokens are pinned to the origin they are first sent to so a later
- * origin switch fails closed; never rebinds a token already bound elsewhere.
+ * An unknown-origin candidate is rejected unless the caller supplies explicit
+ * provenance for this exact origin; tokens are never pinned on first send.
  */
 export function resolveAuthorizedTokenForOrigin(
   origin: string,
   candidate?: string | null,
+  options: TokenResolutionOptions = {},
 ): string {
   if (!origin) return "";
   let token = "";
@@ -324,12 +352,17 @@ export function resolveAuthorizedTokenForOrigin(
   }
   if (!token) return "";
   const boundOrigin = tokenOrigins.get(token);
-  if (boundOrigin !== undefined && boundOrigin !== origin) {
+  if (boundOrigin === undefined) {
+    const provenance = options.provenanceOrigin?.trim() ?? "";
+    if (!provenance || provenance !== origin) {
+      return "";
+    }
+    tokenOrigins.set(token, origin);
+    return token;
+  }
+  if (boundOrigin !== origin) {
     if (boundApiToken?.token === token) boundApiToken = null;
     return "";
-  }
-  if (boundOrigin === undefined) {
-    tokenOrigins.set(token, origin);
   }
   return token;
 }
@@ -339,9 +372,15 @@ export function resolveAuthorizedTokenForPath(
   path: string,
   candidate?: string | null,
   baseUrl?: string,
+  options: TokenResolutionOptions = {},
 ): string {
   const { origin } = resolveAuthorizedTarget(path, { baseUrl });
-  return resolveAuthorizedTokenForOrigin(origin, candidate);
+  return resolveAuthorizedTokenForOrigin(origin, candidate, options);
+}
+
+function isExclusiveAuthHeaderName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === "x-xavier-token" || lower === "authorization";
 }
 
 function headersToRecord(headers?: HeadersInit): Record<string, string> {
@@ -349,18 +388,22 @@ function headersToRecord(headers?: HeadersInit): Record<string, string> {
   if (!headers) return out;
   if (typeof Headers !== "undefined" && headers instanceof Headers) {
     headers.forEach((value, key) => {
+      if (isExclusiveAuthHeaderName(key)) return;
       out[key] = value;
     });
     return out;
   }
   if (Array.isArray(headers)) {
     for (const [key, value] of headers) {
+      if (isExclusiveAuthHeaderName(key)) continue;
       out[key] = value;
     }
     return out;
   }
   for (const [key, value] of Object.entries(headers)) {
-    if (value !== undefined) out[key] = String(value);
+    if (value === undefined) continue;
+    if (isExclusiveAuthHeaderName(key)) continue;
+    out[key] = String(value);
   }
   return out;
 }
@@ -369,7 +412,9 @@ function headersToRecord(headers?: HeadersInit): Record<string, string> {
  * Send-time authorized fetch. Resolves the effective API origin, reads the
  * token bound to THAT origin (or validates the candidate against it), builds
  * the URL and attaches the auth header(s) — all synchronously before fetch.
- * A mismatched origin yields no credential header at all (fail closed).
+ * Caller-supplied auth headers are always stripped: this primitive owns auth
+ * headers exclusively. A mismatched origin yields no credential header at all
+ * (fail closed).
  */
 export function authorizedFetch(
   path: string,
@@ -379,6 +424,7 @@ export function authorizedFetch(
     token: candidate,
     auth = "xavier",
     baseUrl,
+    provenanceOrigin,
     headers: rawHeaders,
     ...rest
   } = init;
@@ -387,6 +433,7 @@ export function authorizedFetch(
   const token = resolveAuthorizedTokenForOrigin(
     origin,
     hasExplicitToken ? (candidate ?? "") : undefined,
+    hasExplicitToken ? { provenanceOrigin } : undefined,
   );
   const headers = headersToRecord(rawHeaders);
   if (token && auth !== "none") {
@@ -404,6 +451,30 @@ function appendTokenQuery(url: string, token: string): string {
   if (!token) return url;
   const separator = url.includes("?") ? "&" : "?";
   return `${url}${separator}token=${encodeURIComponent(token)}`;
+}
+
+/** Remove any caller-supplied `token` query parameter (case-insensitive). */
+function stripTokenQueryParam(url: string): string {
+  const hashIndex = url.indexOf("#");
+  const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  const queryIndex = beforeHash.indexOf("?");
+  if (queryIndex < 0) return url;
+  const base = beforeHash.slice(0, queryIndex);
+  const query = beforeHash.slice(queryIndex + 1);
+  const kept = query.split("&").filter((part) => {
+    if (!part) return false;
+    const rawKey = part.split("=")[0];
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+      // keep the raw key on malformed encoding
+    }
+    return key.toLowerCase() !== "token";
+  });
+  const rebuiltQuery = kept.length > 0 ? `?${kept.join("&")}` : "";
+  return `${base}${rebuiltQuery}${hash}`;
 }
 
 function toWebSocketUrl(url: string): string {
@@ -427,8 +498,10 @@ export function buildAuthorizedWebSocketUrl(
   options: AuthorizedUrlOptions = {},
 ): string {
   const { url, origin } = resolveAuthorizedTarget(path, { baseUrl: options.baseUrl });
-  const token = resolveAuthorizedTokenForOrigin(origin, options.token);
-  return appendTokenQuery(toWebSocketUrl(url), token);
+  const token = resolveAuthorizedTokenForOrigin(origin, options.token, {
+    provenanceOrigin: options.provenanceOrigin,
+  });
+  return appendTokenQuery(toWebSocketUrl(stripTokenQueryParam(url)), token);
 }
 
 /** Build an EventSource (SSE) URL whose `token` query param is bound to the resolved origin. */
@@ -437,8 +510,10 @@ export function buildAuthorizedEventSourceUrl(
   options: AuthorizedUrlOptions = {},
 ): string {
   const { url, origin } = resolveAuthorizedTarget(path, { baseUrl: options.baseUrl });
-  const token = resolveAuthorizedTokenForOrigin(origin, options.token);
-  return appendTokenQuery(url, token);
+  const token = resolveAuthorizedTokenForOrigin(origin, options.token, {
+    provenanceOrigin: options.provenanceOrigin,
+  });
+  return appendTokenQuery(stripTokenQueryParam(url), token);
 }
 
 /**
@@ -505,10 +580,17 @@ export class ApiClient {
 
   constructor(token: string) {
     const origin = getEffectiveApiOrigin();
+    const clean = token ? token.trim() : "";
     // A token that was already issued for another origin is discarded, never
-    // rebound to the current server. Direct callers/tests that construct an
-    // ApiClient with a token never bound globally get the origin captured here.
-    this.token = token && isApiTokenValidForCurrentOrigin(token) ? token : "";
+    // rebound to the current server. The constructor is an explicit
+    // provenance declaration: an unbound token passed to this client is bound
+    // to the origin captured here, never implicitly on first send.
+    if (clean && origin && isApiTokenValidForCurrentOrigin(clean)) {
+      bindTokenOrigin(clean, origin);
+      this.token = tokenOrigins.get(clean) === origin ? clean : "";
+    } else {
+      this.token = "";
+    }
     this.tokenOrigin = origin;
   }
 

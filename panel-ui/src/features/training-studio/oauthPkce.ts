@@ -1,5 +1,5 @@
 /**
- * oauthPkce.ts — Google OAuth 2.0 Authorization Code + PKCE for a PUBLIC web client.
+ * oauthPkce.ts — Google OAuth 2.0 PKCE code flow for a PUBLIC web client.
  *
  * Guarantees:
  *   - Requests exactly the minimal scope `https://www.googleapis.com/auth/drive.file`

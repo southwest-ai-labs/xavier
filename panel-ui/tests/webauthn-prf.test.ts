@@ -534,7 +534,15 @@ describe("WebAuthn PRF Hardware Bridge & Node Identity", () => {
 			expect(session.token).toBe("stub-session");
 			expect(session.karma).toBe(10);
 			expect(session.genesisStatus).toBe("connected");
-			expect(getSavedNodeSession()).toEqual(session);
+			const saved = getSavedNodeSession();
+			expect(saved).toEqual({
+				nodeId: session.nodeId,
+				karma: session.karma,
+				genesisNode: session.genesisNode,
+				genesisStatus: session.genesisStatus,
+				connectedAt: session.connectedAt,
+			});
+			expect(saved as Record<string, unknown>).not.toHaveProperty("token");
 
 			expect(capturedVerifyBody).not.toBeNull();
 			expect(capturedVerifyBody?.challenge_id).toBe(
