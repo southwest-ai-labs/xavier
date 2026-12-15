@@ -27,6 +27,10 @@ async fn start_test_server(state_dir_path: &std::path::Path) -> (u16, ChildGuard
             .env("XAVIER_TOKEN", "test-token")
             .env("XAVIER_HEADLESS", "true")
             .env("XAVIER_STATE_DIR", state_dir_path.to_str().unwrap())
+            // Tests in this file register more than one account on their own
+            // isolated server; opt into open registration explicitly (the
+            // default stays fail-closed for real deployments).
+            .env("XAVIER_AUTH_ALLOW_REGISTRATION", "true")
             .env(
                 "XAVIER_JWT_SECRET",
                 "super-secret-jwt-key-2026-very-secure-indeed",
