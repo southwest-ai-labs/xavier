@@ -89,6 +89,7 @@ members = [
     "crates/xavier-pageindex",
     "crates/xavier-wasm",
     "crates/xavier-ports",
+    "crates/xavier-vpack",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
