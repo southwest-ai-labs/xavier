@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.2.31] — 2026-12-15
+
+### Added
+- **Fases 1–6 and B–D integrated** (#4316, #4320). Hexagonal ports with fallback, vpack PQ2, RAG gap ledger, BYO storage with the chain bridge, and the Training Studio (Colab/Drive with `drive.file` OAuth and P3 redaction of local paths before export). `HybridRetrievalPipeline` with `LexicalWindowReranker` now backs `/memory/search`, `/v1/memories/search` and MCP `mem_search`/`mem_context`; a backend error answers 503 with a `degraded` flag instead of an empty 200. `/health` reports `capabilities` with secrets redacted. `SwalChainMarketGate` (Ed25519 account ids) is always on in market-v2 and fails closed (503) without a chain RPC; new `XAVIER_SWAL_CHAIN_STANDBY_RPCS`.
+- **Multiplatform builds** (#4320): Android APK (Tauri 2 mobile, remote API URL configurable via `VITE_XAVIER_API_URL` or login), Linux desktop (AppImage/deb/rpm), Windows installers (msi/exe) and server packages (x86_64/aarch64). macOS ships the CLI; no `.dmg` yet.
+
+### Security
+- **Panel credentials are bound to the origin that issued them** (#4320). Every credentialed request goes through one primitive (`authorizedFetch`) that refuses to send a token to any origin other than its recorded issuer, strips caller-supplied auth headers and `token` query parameters, and sets `redirect: "error"`. Provenance is immutable; legacy plain `xavier.rt` values are rejected. A checker-based guard test fails the build if any other module attaches a token. Magic-link login is only offered when the panel targets `xavier-cloud.swal.network`.
+- **The desktop token only reaches the app's own documents** (#4320). The Tauri init script writes `xavier_desktop_token` only when the page origin is the app itself (`tauri:`/`tauri.localhost`, plus the dev URL in debug builds), and the panel only sends it to the loopback base the native shell reports.
+- **Server-side auth hardening** (#4316, #4320): remote BYO bearer only over https (http allowed for loopback only), constant-time comparison without a length leak, malformed, empty, duplicate or conflicting credential headers answer 400, and the Training Studio permission has a denial test.
+- **P3 redaction covers absolute, embedded, quoted, `file://`, `~` and Windows paths** with a linear-time scanner that fails closed to end of line on an ambiguous quote.
+
+### Changed
+- **CI builds once and tests many** (#4318): one nextest archive feeds the 14 suites; wall-clock 35 min → 15 min 40 s. Cross-platform jobs run on `main` and with the `full-ci` label.
+- Pre-existing failing tests in suites 01 and 12 fixed (#4317).
+
 ## [0.2.30] — 2026-12-09
 
 ### Fixed
