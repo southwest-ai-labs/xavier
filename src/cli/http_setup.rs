@@ -469,11 +469,28 @@ fn malformed_credential_response(message: &str) -> Response {
 
 /// Extracts the presented credential from `X-Xavier-Token` or
 /// `Authorization: Bearer <token>`. Fail-closed: a header that is present but
-/// not valid UTF-8, or an `Authorization` value without the `Bearer ` scheme,
-/// is an explicit 400 — never silently treated as an absent header.
+/// not valid UTF-8, an `Authorization` value without the `Bearer ` scheme or
+/// with an empty/whitespace-only token, duplicate credential headers, or both
+/// headers carrying different values is an explicit 400 — never silently
+/// treated as an absent header or resolved ambiguously.
 #[allow(clippy::result_large_err)]
 fn extract_provided_token(headers: &HeaderMap) -> Result<&str, Response> {
-    let x_token = match headers.get("X-Xavier-Token") {
+    let mut x_values = headers.get_all("X-Xavier-Token").iter();
+    let x_value = x_values.next();
+    if x_values.next().is_some() {
+        return Err(malformed_credential_response(
+            "Malformed credential header: duplicate X-Xavier-Token header",
+        ));
+    }
+    let mut auth_values = headers.get_all("Authorization").iter();
+    let auth_value = auth_values.next();
+    if auth_values.next().is_some() {
+        return Err(malformed_credential_response(
+            "Malformed credential header: duplicate Authorization header",
+        ));
+    }
+
+    let x_token = match x_value {
         Some(value) => Some(value.to_str().map_err(|_| {
             malformed_credential_response(
                 "Malformed credential header: X-Xavier-Token is not valid UTF-8",
@@ -481,7 +498,7 @@ fn extract_provided_token(headers: &HeaderMap) -> Result<&str, Response> {
         })?),
         None => None,
     };
-    let auth_token = match headers.get("Authorization") {
+    let auth_token = match auth_value {
         Some(value) => {
             let raw = value.to_str().map_err(|_| {
                 malformed_credential_response(
@@ -493,16 +510,23 @@ fn extract_provided_token(headers: &HeaderMap) -> Result<&str, Response> {
                     "Malformed credential header: Authorization must use the Bearer scheme",
                 )
             })?;
+            if bearer.trim().is_empty() {
+                return Err(malformed_credential_response(
+                    "Malformed credential header: Authorization Bearer token is empty",
+                ));
+            }
             Some(bearer)
         }
         None => None,
     };
-    if let Some(token) = x_token {
-        if !token.is_empty() {
-            return Ok(token);
-        }
+    match (x_token, auth_token) {
+        (Some(x), Some(a)) if x != a => Err(malformed_credential_response(
+            "Ambiguous credential headers: X-Xavier-Token and Authorization disagree",
+        )),
+        (Some(x), _) => Ok(x),
+        (None, Some(a)) => Ok(a),
+        (None, None) => Ok(""),
     }
-    Ok(auth_token.unwrap_or(""))
 }
 
 /// Auth middleware.
@@ -3880,6 +3904,163 @@ name = "demo"
         assert_eq!(st, StatusCode::OK);
         let (st, _) = send_headers(&app, Some(valid_x()), Some(valid_bearer())).await;
         assert_eq!(st, StatusCode::OK);
+    }
+
+    /// Empty/whitespace Bearer tokens, duplicate credential headers, and
+    /// conflicting `X-Xavier-Token` / `Authorization` values are explicit 400s.
+    /// Public routes stay unaffected because policy evaluation runs first.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn faseb_credential_header_ambiguity_and_empty_bearer_are_rejected() {
+        use axum::http::HeaderValue;
+
+        async fn send_raw(
+            app: &Router,
+            method: &str,
+            path: &str,
+            headers: &[(&str, HeaderValue)],
+        ) -> (StatusCode, serde_json::Value) {
+            let mut builder = Request::builder().method(method).uri(path);
+            for (name, value) in headers {
+                builder = builder.header(*name, value.clone());
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+
+        let (state, _tmp) = faseb_state_with_token(Some(FASEB_TOKEN)).await;
+        let app = faseb_app(&state);
+        let valid_x = || HeaderValue::from_static(FASEB_TOKEN);
+        let valid_bearer = || HeaderValue::from_str(&format!("Bearer {FASEB_TOKEN}")).unwrap();
+        let other_x = HeaderValue::from_static("other-token");
+
+        // Authorization: Bearer with an empty or whitespace-only token -> 400.
+        for raw in ["Bearer ", "Bearer    ", "Bearer \t"] {
+            let auth = HeaderValue::from_str(raw).unwrap();
+            let (st, body) =
+                send_raw(&app, "GET", "/v1/memories", &[("Authorization", auth)]).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "raw {raw:?}: {body}");
+            assert!(body["message"].as_str().unwrap_or("").contains("Bearer"));
+            // Still rejected even alongside a valid X-Xavier-Token.
+            let (st, _) = send_raw(
+                &app,
+                "GET",
+                "/v1/memories",
+                &[
+                    ("X-Xavier-Token", valid_x()),
+                    ("Authorization", HeaderValue::from_str(raw).unwrap()),
+                ],
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "valid x + raw {raw:?}");
+        }
+
+        // Duplicate X-Xavier-Token headers -> 400 (same or different values).
+        for second in [valid_x(), other_x.clone()] {
+            let (st, body) = send_raw(
+                &app,
+                "GET",
+                "/v1/memories",
+                &[("X-Xavier-Token", valid_x()), ("X-Xavier-Token", second)],
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "dup X: {body}");
+            assert!(body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("duplicate"));
+        }
+        // Duplicate Authorization headers -> 400.
+        let (st, body) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("Authorization", valid_bearer()),
+                ("Authorization", valid_bearer()),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "dup Authorization: {body}");
+        assert!(body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("duplicate"));
+        let (st, _) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("Authorization", HeaderValue::from_str("Bearer ").unwrap()),
+                ("Authorization", HeaderValue::from_static("Bearer x")),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Supplying both headers with different values is ambiguous -> 400.
+        let (st, body) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("X-Xavier-Token", valid_x()),
+                (
+                    "Authorization",
+                    HeaderValue::from_str("Bearer other-token").unwrap(),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "conflicting headers: {body}");
+        assert!(body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Ambiguous"));
+
+        // Positive control: matching values in both headers still authenticate.
+        let (st, _) = send_raw(
+            &app,
+            "GET",
+            "/v1/memories",
+            &[
+                ("X-Xavier-Token", valid_x()),
+                ("Authorization", valid_bearer()),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Public routes are unaffected: policy evaluation precedes parsing.
+        let public_header_sets = [
+            vec![
+                ("X-Xavier-Token", valid_x()),
+                ("X-Xavier-Token", other_x.clone()),
+            ],
+            vec![
+                ("X-Xavier-Token", valid_x()),
+                (
+                    "Authorization",
+                    HeaderValue::from_str("Bearer other-token").unwrap(),
+                ),
+            ],
+            vec![(
+                "Authorization",
+                HeaderValue::from_str("Bearer ").unwrap(),
+            )],
+        ];
+        for headers in public_header_sets {
+            let (st, _) = send_raw(&app, "GET", "/health", &headers).await;
+            assert_eq!(st, StatusCode::OK, "public /health must stay reachable");
+        }
     }
 
     /// (h) The public allowlist is method-exact: POST/PUT /health are not
