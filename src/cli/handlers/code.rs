@@ -3518,6 +3518,7 @@ mod tests {
                 None,
             ))),
             auth_store: Some(auth_store),
+            xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(None),
             openclaw_indexer: Arc::new(crate::memory::openclaw_indexer::OpenClawAgentIndexer::new(
                 Arc::new(NoopEmbedder),
             )),
