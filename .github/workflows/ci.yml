@@ -571,14 +571,19 @@ jobs:
         run: |
           echo "matrix=$(python3 scripts/generate-test-matrix.py)" >> $GITHUB_OUTPUT
 
-  integration-suites:
-    name: Integration Suite (${{ matrix.suite }})
+  # Build-once/test-many: compile every integration-suite test binary a single
+  # time and share it as a nextest archive. Previously each of the ~14 matrix
+  # jobs recompiled xavier from scratch (9-13 min each) to run 20-55 s of tests.
+  integration-suites-build:
+    name: Build Integration Suites Archive
     needs: integration-suites-setup
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.integration-suites-setup.outputs.matrix) }}
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -596,14 +601,76 @@ jobs:
       - name: Cache Cargo Dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-integration-${{ matrix.suite }}
+          shared-key: ci-integration-build
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-nextest
+
+      - name: Build nextest archive for every integration suite
+        shell: bash
+        env:
+          SUITES_MATRIX: ${{ needs.integration-suites-setup.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          mapfile -t suites < <(python3 -c 'import json,os; print("\n".join(json.loads(os.environ["SUITES_MATRIX"])["suite"]))')
+          if [ "${#suites[@]}" -eq 0 ]; then
+            echo "::error::Integration suite matrix is empty"
+            exit 1
+          fi
+          args=()
+          for suite in "${suites[@]}"; do
+            args+=("--test" "$suite")
+          done
+          cargo nextest archive --package xavier --locked --features ci-safe "${args[@]}" --archive-file suites.tar.zst
+          ls -lh suites.tar.zst
+
+      - name: Upload Suite Archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: suites-archive
+          path: suites.tar.zst
+          if-no-files-found: error
+
+  integration-suites:
+    name: Integration Suite (${{ matrix.suite }})
+    needs: [integration-suites-setup, integration-suites-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.integration-suites-setup.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.95
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-nextest
+
+      - name: Download Suite Archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: suites-archive
 
       - name: Run Integration Suite
         shell: bash
         run: |
           set -o pipefail
-          cargo test --package xavier --locked --features ci-safe --test ${{ matrix.suite }} -- --test-threads=1 2>&1 | tee test-output.log
+          # Tests use env!("CARGO_BIN_EXE_xavier"), a path baked in at build time
+          # ($GITHUB_WORKSPACE/target/debug/xavier, CARGO_TARGET_DIR=target). Extract
+          # into the workspace so that path exists; a temp dir breaks 50 test files.
+          cargo nextest run --archive-file suites.tar.zst --workspace-remap . --extract-to . --extract-overwrite -E 'binary(=${{ matrix.suite }})' --test-threads=1 2>&1 | tee test-output.log
 
       - name: Upload Logs
         if: always()
@@ -738,6 +805,8 @@ jobs:
   cross-platform-matrix:
     name: Cross-Platform (${{ matrix.os }})
     needs: changes
+    # Runs on every Rust change, PRs included: main has no merge queue, so the
+    # PR run is the only pre-merge Windows/macOS check (review of #4318).
     if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -1089,6 +1158,7 @@ jobs:
       - rust-test
       - rust-integration
       - integration-suites-setup
+      - integration-suites-build
       - integration-suites
       - cross-platform-matrix
       - market-v2-tests
@@ -1106,6 +1176,8 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUST_EXPECTED: ${{ needs.changes.outputs.rust }}
+          CROSS_PLATFORM_EXPECTED: ${{ needs.changes.outputs.rust == 'true' }}
+          SUITES_EXPECTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
         run: |
           if echo "$NEEDS_JSON" | jq -e '. | to_entries | any(.value.result == "failure" or .value.result == "cancelled")' >/dev/null; then
             echo "::error::One or more required jobs failed or were cancelled."
@@ -1119,6 +1191,32 @@ jobs:
                 exit 1
               fi
             done
+          fi
+
+          # Integration suites: wherever they are expected (same condition as
+          # the jobs' `if:`), setup, archive build and every suite must succeed.
+          # A skip there must not read as green.
+          if [ "$SUITES_EXPECTED" = "true" ]; then
+            for job in integration-suites-setup integration-suites-build integration-suites; do
+              if ! jq -e --arg job "$job" '.[$job].result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+                echo "::error::$job must succeed when integration suites are expected."
+                exit 1
+              fi
+            done
+          fi
+
+          # Cross-platform must succeed whenever Rust changed; a skip is only
+          # legitimate when no Rust changes were detected.
+          if [ "$CROSS_PLATFORM_EXPECTED" = "true" ]; then
+            if ! jq -e '."cross-platform-matrix".result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+              echo "::error::cross-platform-matrix must succeed when Rust changes are detected."
+              exit 1
+            fi
+          else
+            if jq -e '."cross-platform-matrix".result == "failure" or ."cross-platform-matrix".result == "cancelled"' <<< "$NEEDS_JSON" >/dev/null; then
+              echo "::error::cross-platform-matrix failed or was cancelled."
+              exit 1
+            fi
           fi
 
           echo "✅ All required jobs passed or were legitimately skipped."
