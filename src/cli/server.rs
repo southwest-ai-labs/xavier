@@ -2017,6 +2017,34 @@ async fn start_http_server_inner(
     xavier::observability::health::HEALTH
         .set_embedder(embedder.clone())
         .await;
+    // BYO remote-store capability chain: local durable outbox is always the
+    // final degraded tier; registering it makes its FallbackChain state visible
+    // under `/health` `capabilities` when the `byo-remote` feature is built.
+    #[cfg(feature = "byo-remote")]
+    {
+        use xavier_adapter_remote::{LocalOfflineQueueStore, MultiBackendByoStore};
+        use xavier_ports::{CircuitBreakerConfig, RemoteStorePort};
+        let queue_dir = std::env::var_os("XAVIER_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .map(|home| home.join(".xavier/data"))
+                    .unwrap_or_else(|| PathBuf::from("."))
+            })
+            .join("byo-offline-queue");
+        match LocalOfflineQueueStore::new("local-offline-queue", queue_dir) {
+            Ok(queue) => {
+                let store = Arc::new(MultiBackendByoStore::new(
+                    CircuitBreakerConfig::default(),
+                    vec![Arc::new(queue) as Arc<dyn RemoteStorePort>],
+                ));
+                let _ = xavier::observability::health::HEALTH.byo_store.set(store);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "BYO offline queue unavailable for /health capabilities");
+            }
+        }
+    }
     if let Ok(peers) = xavier::mesh::PeerRegistry::load() {
         xavier::observability::health::HEALTH
             .set_peer_registry(Arc::new(peers))

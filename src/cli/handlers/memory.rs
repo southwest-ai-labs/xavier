@@ -507,38 +507,51 @@ pub async fn search_handler(
     };
     let own_space = space.as_ref().map(|e| e.0.space_id.clone());
 
-    let mut search_results: Vec<serde_json::Value> =
-        match engine.search(&scoped.qmd, query_req).await {
-            Ok(res) => res
-                .results
-                .into_iter()
-                .map(|item| {
-                    build_search_result_row(
-                        &item.id,
-                        &item.path,
-                        &item.content,
-                        &item.metadata,
-                        item.score,
-                        item.vector_score,
-                        item.lexical_score,
-                        item.embedding.as_deref(),
-                        own_space.as_deref(),
-                        include_embeddings,
-                    )
-                })
-                .collect(),
-            Err(e) => {
-                info!("Search error: {}", e);
-                return axum::Json(serde_json::json!({
+    let search_response = match engine.search(&scoped.qmd, query_req).await {
+        Ok(res) => res,
+        Err(e) => {
+            info!("Search error: {}", e);
+            // A backend error must never masquerade as a successful empty
+            // search (200 + results: []): answer 503 with the error preserved.
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({
                     "results": [],
                     "query": payload.query,
                     "count": 0,
                     "error": e.to_string(),
+                    "degraded": true,
+                    "degraded_reason": "search backend error",
+                    "search_mode": "lexical",
                     "workspace_id": scoped.workspace_id,
-                }))
+                })),
+            )
                 .into_response();
-            }
-        };
+        }
+    };
+    let search_degraded = search_response.degraded;
+    let search_degraded_reason = search_response.degraded_reason.clone();
+    let search_mode = search_response.search_mode.clone();
+    let search_reranker_adapter = search_response.reranker_adapter.clone();
+    let search_intent = search_response.intent;
+    let mut search_results: Vec<serde_json::Value> = search_response
+        .results
+        .into_iter()
+        .map(|item| {
+            build_search_result_row(
+                &item.id,
+                &item.path,
+                &item.content,
+                &item.metadata,
+                item.score,
+                item.vector_score,
+                item.lexical_score,
+                item.embedding.as_deref(),
+                own_space.as_deref(),
+                include_embeddings,
+            )
+        })
+        .collect();
 
     // WP-13n: opt-in, read-only merge of the spaces that linked THEIR memory to
     // this space token's space. Never writes; encrypted spaces are skipped.
@@ -617,6 +630,11 @@ pub async fn search_handler(
         "hidden_by_clearance": hidden_by_clearance,
         "workspace_id": scoped.workspace_id,
         "linked_skipped": linked_skipped,
+        "degraded": search_degraded,
+        "degraded_reason": search_degraded_reason,
+        "search_mode": search_mode,
+        "reranker_adapter": search_reranker_adapter,
+        "intent": search_intent,
     }))
     .into_response()
 }

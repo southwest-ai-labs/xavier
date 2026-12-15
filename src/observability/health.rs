@@ -316,6 +316,72 @@ impl Default for HealthStatus {
     }
 }
 
+type CapabilitySource = Arc<dyn Fn() -> xavier_ports::CapabilityHealth + Send + Sync>;
+
+/// Replaces credential-bearing fragments in a health string before it is
+/// serialized. Capability snapshots are operational telemetry; they must never
+/// echo bearer tokens, URL userinfo or `token=...`/`secret=...` values.
+fn redact_health_text(input: &str) -> String {
+    static BEARER_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+").expect("valid bearer regex")
+    });
+    static ASSIGN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)\b((?:token|secret|password|passwd|api[_-]?key|authorization)\s*[=:]\s*)[^\s,&;"']+"#,
+        )
+        .expect("valid credential regex")
+    });
+    static USERINFO_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(://)[^/@\s]+@").expect("valid userinfo regex")
+    });
+    let step1 = BEARER_RE.replace_all(input, "${1}[redacted]");
+    let step2 = USERINFO_RE.replace_all(&step1, "${1}[redacted]@");
+    ASSIGN_RE
+        .replace_all(&step2, "${1}[redacted]")
+        .into_owned()
+}
+
+/// Sanitizes a `CapabilityHealth` snapshot so `/health` never leaks secrets.
+pub fn sanitize_capability_health(cap: xavier_ports::CapabilityHealth) -> xavier_ports::CapabilityHealth {
+    xavier_ports::CapabilityHealth {
+        port_name: redact_health_text(&cap.port_name),
+        state: cap.state,
+        active_adapter: cap
+            .active_adapter
+            .map(|adapter| redact_health_text(&adapter)),
+        degraded_reason: cap
+            .degraded_reason
+            .map(|reason| redact_health_text(&reason)),
+        adapters: cap
+            .adapters
+            .into_iter()
+            .map(|adapter| xavier_ports::AdapterHealthSnapshot {
+                adapter_id: redact_health_text(&adapter.adapter_id),
+                circuit_state: adapter.circuit_state,
+                consecutive_failures: adapter.consecutive_failures,
+                total_successes: adapter.total_successes,
+                total_failures: adapter.total_failures,
+                last_error: adapter.last_error.map(|e| redact_health_text(&e)),
+            })
+            .collect(),
+    }
+}
+
+fn push_capability(
+    capabilities: &mut Vec<xavier_ports::CapabilityHealth>,
+    capability: xavier_ports::CapabilityHealth,
+) {
+    let capability = sanitize_capability_health(capability);
+    if let Some(existing) = capabilities
+        .iter_mut()
+        .find(|existing| existing.port_name == capability.port_name)
+    {
+        *existing = capability;
+    } else {
+        capabilities.push(capability);
+    }
+}
+
 pub struct HealthMonitor {
     /// Set once by the composition root when a BYO store is configured.
     #[cfg(feature = "byo-remote")]
@@ -323,6 +389,9 @@ pub struct HealthMonitor {
     /// Use the actual verifier instance so circuit state is shared.
     #[cfg(feature = "chain-bridge")]
     pub market_gate: std::sync::OnceLock<Arc<xavier_adapter_chain::SwalChainMarketGate>>,
+    /// Additional `FallbackChain` health sources registered by the composition
+    /// root (for example the market-v2 chain gate).
+    capability_sources: std::sync::Mutex<Vec<CapabilitySource>>,
     current_status: Arc<RwLock<HealthStatus>>,
     cm: &'static ConnectionManager,
     peer_registry: Arc<RwLock<Option<Arc<PeerRegistry>>>>,
@@ -376,6 +445,7 @@ impl HealthMonitor {
             byo_store: std::sync::OnceLock::new(),
             #[cfg(feature = "chain-bridge")]
             market_gate: std::sync::OnceLock::new(),
+            capability_sources: std::sync::Mutex::new(Vec::new()),
             current_status: Arc::new(RwLock::new(HealthStatus::default())),
             cm,
             peer_registry: Arc::new(RwLock::new(None)),
@@ -409,6 +479,45 @@ impl HealthMonitor {
     pub async fn set_embedder(&self, embedder: Arc<dyn Embedder>) {
         let mut emb = self.embedder.write().await;
         *emb = Some(embedder);
+    }
+
+    /// Registers an additional `FallbackChain` health source (composition root).
+    pub fn register_capability_source<F>(&self, source: F)
+    where
+        F: Fn() -> xavier_ports::CapabilityHealth + Send + Sync + 'static,
+    {
+        let mut sources = self
+            .capability_sources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sources.push(Arc::new(source));
+    }
+
+    /// Every live `FallbackChain` snapshot (retrieval, remote store, chain and
+    /// any registered source), deduplicated by `port_name` and redacted.
+    pub fn capability_snapshots(&self) -> Vec<xavier_ports::CapabilityHealth> {
+        let mut capabilities = Vec::new();
+        push_capability(
+            &mut capabilities,
+            crate::memory::hybrid_retrieval::retrieval_health_snapshot(),
+        );
+        #[cfg(feature = "byo-remote")]
+        if let Some(store) = self.byo_store.get() {
+            push_capability(&mut capabilities, store.health_snapshot());
+        }
+        #[cfg(feature = "chain-bridge")]
+        if let Some(gate) = self.market_gate.get() {
+            push_capability(&mut capabilities, gate.health_snapshot());
+        }
+        let sources = self
+            .capability_sources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        for source in sources {
+            push_capability(&mut capabilities, source());
+        }
+        capabilities
     }
 
     /// Get status.
@@ -469,16 +578,8 @@ impl HealthMonitor {
             vector_db,
             mesh,
             tgd_consolidation,
-            capabilities: Vec::new(),
+            capabilities: self.capability_snapshots(),
         };
-        #[cfg(feature = "byo-remote")]
-        if let Some(store) = self.byo_store.get() {
-            new_status.capabilities.push(store.health_snapshot());
-        }
-        #[cfg(feature = "chain-bridge")]
-        if let Some(gate) = self.market_gate.get() {
-            new_status.capabilities.push(gate.health_snapshot());
-        }
         new_status.degraded_reasons = new_status.compute_degraded_reasons();
 
         // Notify if status changed
@@ -1424,5 +1525,79 @@ mod tests {
 
         let back: HealthStatus = serde_json::from_value(json).expect("roundtrip");
         assert_eq!(back.capabilities, status.capabilities);
+    }
+
+    #[test]
+    fn fasec_health_capabilities_always_include_the_retrieval_chain() {
+        let monitor = HealthMonitor::new(ConnectionManager::global());
+        let capabilities = monitor.capability_snapshots();
+        let retrieval = capabilities
+            .iter()
+            .find(|cap| cap.port_name == "retrieval_reranker")
+            .expect("retrieval capability must be exposed");
+        assert_eq!(
+            retrieval.active_adapter.as_deref(),
+            Some("lexical-window-deterministic")
+        );
+        assert_eq!(
+            retrieval.state,
+            xavier_ports::SubsystemHealthState::Healthy
+        );
+    }
+
+    #[test]
+    fn fasec_health_capabilities_expose_registered_chains_without_secrets() {
+        let monitor = HealthMonitor::new(ConnectionManager::global());
+        monitor.register_capability_source(|| xavier_ports::CapabilityHealth {
+            port_name: "swal_chain_verifier".to_string(),
+            state: xavier_ports::SubsystemHealthState::FailClosed,
+            active_adapter: None,
+            degraded_reason: Some(
+                "node http://user:super-secret-pass@127.0.0.1:8545 Authorization: Bearer tok_live_12345 failed token=abc123"
+                    .to_string(),
+            ),
+            adapters: vec![xavier_ports::AdapterHealthSnapshot {
+                adapter_id: "swal-node-primary".to_string(),
+                circuit_state: "open".to_string(),
+                consecutive_failures: 3,
+                total_successes: 0,
+                total_failures: 3,
+                last_error: Some("Bearer tok_live_12345 api_key=sk-test-secret".to_string()),
+            }],
+        });
+        let capabilities = monitor.capability_snapshots();
+        let chain = capabilities
+            .iter()
+            .find(|cap| cap.port_name == "swal_chain_verifier")
+            .expect("registered chain capability must be exposed");
+        let json = serde_json::to_string(chain).expect("serialize");
+        for secret in [
+            "super-secret-pass",
+            "tok_live_12345",
+            "abc123",
+            "sk-test-secret",
+        ] {
+            assert!(
+                !json.contains(secret),
+                "secret {secret:?} leaked into /health capabilities: {json}"
+            );
+        }
+        assert!(json.contains("[redacted]"));
+        assert!(json.contains("token=[redacted]"));
+        // The same capabilities are exported under the `capabilities` key.
+        let status = HealthStatus {
+            capabilities,
+            ..Default::default()
+        };
+        let status_json = serde_json::to_value(&status).expect("serialize status");
+        assert_eq!(
+            status_json["capabilities"][0]["port_name"],
+            "retrieval_reranker"
+        );
+        assert!(status_json["capabilities"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|cap| cap["port_name"] == "swal_chain_verifier"));
     }
 }

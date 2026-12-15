@@ -1716,7 +1716,15 @@ secret = false
 name = "XAVIER_SWAL_CHAIN_RPC"
 type = "string"
 default = ""
-description = "Base URL of the swal-node HTTP API for the sovereign DEK gate, e.g. http://127.0.0.1:8545. Unset disables the gate; set but empty or non-UTF-8 fails closed with 503. https:// is always rejected and remote plaintext needs the explicit opt-in."
+description = "Base URL of the swal-node HTTP API for the sovereign DEK gate, e.g. http://127.0.0.1:8545. Unset, empty or non-UTF-8 fails closed with 503 (never allows a key release). https:// is always rejected and remote plaintext needs the explicit opt-in."
+category = "Uncategorized"
+secret = false
+
+[[variables]]
+name = "XAVIER_SWAL_CHAIN_STANDBY_RPCS"
+type = "string"
+default = ""
+description = "Optional comma-separated standby swal-node base URLs tried in order after XAVIER_SWAL_CHAIN_RPC through the FailClosedNoDowngrade FallbackChain. Empty/unset means primary only; every entry follows the same URL policy (loopback http:// or explicit plaintext opt-in)."
 category = "Uncategorized"
 secret = false
 
