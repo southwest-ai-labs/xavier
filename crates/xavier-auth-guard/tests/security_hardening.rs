@@ -53,12 +53,10 @@ fn constant_time_eq_fixed_work_length_and_limit_edges() {
 
     // A cached token at the limit verifies; one over the limit never does,
     // even when the candidate is byte-identical.
-    let cached_at_limit =
-        CachedXavierToken::from_startup_value(Some("a".repeat(512)));
+    let cached_at_limit = CachedXavierToken::from_startup_value(Some("a".repeat(512)));
     assert!(cached_at_limit.verify(&"a".repeat(512)));
     assert!(!cached_at_limit.verify(&"a".repeat(513)));
-    let cached_over_limit =
-        CachedXavierToken::from_startup_value(Some("a".repeat(513)));
+    let cached_over_limit = CachedXavierToken::from_startup_value(Some("a".repeat(513)));
     assert!(!cached_over_limit.verify(&"a".repeat(513)));
 }
 
