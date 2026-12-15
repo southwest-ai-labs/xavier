@@ -674,6 +674,10 @@ fn deferred_mesh_federation_routes() -> Router<CliState> {
     Router::new()
 }
 
+#[cfg(feature = "experimental-training")]
+#[path = "training_studio.rs"]
+mod training_studio;
+
 pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
     use axum::Extension;
 
@@ -693,6 +697,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
 
     #[cfg(feature = "experimental-training")]
     let protected_routes = protected_routes
+        .merge(
+            training_studio::routes().route_layer(middleware::from_fn(require_permission(|r| {
+                r.can_edit_config()
+            }))),
+        )
         .merge(
             xavier::server::training_routes::router(
                 xavier::server::training_routes::TrainingState {

@@ -1,0 +1,211 @@
+use xavier_training_studio::{
+    audit_and_sanitize_p3, compare_before_after, sha256_hex, verify_imported_artifact,
+    BenchmarkSnapshot, ColabBundleManifest, GpuTierProfile, ImportedArtifactManifest,
+    PromotionDecision, RawTrainingSample, StudioError, TrainingJobSpec, TrainingTarget,
+    REQUIRED_OAUTH_SCOPE,
+};
+
+#[test]
+fn p3_audit_blocks_secrets_revoked_consent_and_redacts_paths_and_emails() {
+    let raw = vec![
+        RawTrainingSample {
+            id: "ok-1".to_string(),
+            sync_scope: "project".to_string(),
+            consent_granted: true,
+            consent_revoked: false,
+            instruction: "Explain /home/alice/proyectosSWAL/apps/xavier auth".to_string(),
+            input_context: "Owner email alice@example.com in C:\\Users\\alice\\wt\\xav".to_string(),
+            output: "Uses CachedXavierToken in constant time.".to_string(),
+        },
+        RawTrainingSample {
+            id: "secret-scope".to_string(),
+            sync_scope: "secret".to_string(),
+            consent_granted: true,
+            consent_revoked: false,
+            instruction: "Internal vault secret".to_string(),
+            input_context: String::new(),
+            output: "never export".to_string(),
+        },
+        RawTrainingSample {
+            id: "secret-leak".to_string(),
+            sync_scope: "project".to_string(),
+            consent_granted: true,
+            consent_revoked: false,
+            instruction: "Config token ghp_1234567890abcdef".to_string(),
+            input_context: String::new(),
+            output: "leaked".to_string(),
+        },
+        RawTrainingSample {
+            id: "revoked-1".to_string(),
+            sync_scope: "public".to_string(),
+            consent_granted: true,
+            consent_revoked: true,
+            instruction: "Revoked user data".to_string(),
+            input_context: String::new(),
+            output: "excluded".to_string(),
+        },
+    ];
+
+    let res = audit_and_sanitize_p3(&raw).expect("one clean record survives");
+    assert!(res.report.passed);
+    assert_eq!(res.report.included_records, 1);
+    assert_eq!(res.report.excluded_records_secret_scope, 1);
+    assert_eq!(res.report.excluded_records_secret_leak, 1);
+    assert_eq!(res.report.excluded_records_revoked, 1);
+    assert_eq!(res.report.secrets_remaining, 0);
+
+    let s = &res.samples[0];
+    assert!(!s.instruction.contains("/home/alice"));
+    assert!(!s.input_context.contains("alice@example.com"));
+    assert!(!s.input_context.contains("C:\\Users\\alice"));
+    assert!(s.redactions_applied >= 3);
+}
+
+#[test]
+fn manifest_enforces_tos_interactive_and_minimal_oauth_scope() {
+    let valid_samples = vec![RawTrainingSample {
+        id: "r1".to_string(),
+        sync_scope: "project".to_string(),
+        consent_granted: true,
+        consent_revoked: false,
+        instruction: "How does FallbackChain work?".to_string(),
+        input_context: String::new(),
+        output: "Tries ordered adapters with circuit breaker.".to_string(),
+    }];
+    let p3 = audit_and_sanitize_p3(&valid_samples).unwrap();
+
+    let mut bad_tos = TrainingJobSpec {
+        run_id: "run-2026-12-14-01".to_string(),
+        namespace: "app/xavier/default".to_string(),
+        target: TrainingTarget::CustomEmbeddingOnnx,
+        base_model: "google/embeddinggemma".to_string(),
+        expert_name: "swal-embed-768".to_string(),
+        gpu_profile: GpuTierProfile::AutoDetect,
+        epochs: 3,
+        learning_rate: 2e-5,
+        lora_rank: 16,
+        embedding_dim: Some(768),
+        interactive_user_initiated: false, // Forbidden!
+        oauth_scope: REQUIRED_OAUTH_SCOPE.to_string(),
+    };
+    assert!(matches!(
+        ColabBundleManifest::build(bad_tos.clone(), p3.report.clone(), b"{}"),
+        Err(StudioError::TosViolation { .. })
+    ));
+
+    // Broad drive scope must also be rejected
+    bad_tos.interactive_user_initiated = true;
+    bad_tos.oauth_scope = "https://www.googleapis.com/auth/drive".to_string();
+    assert!(matches!(
+        ColabBundleManifest::build(bad_tos.clone(), p3.report.clone(), b"{}"),
+        Err(StudioError::TosViolation { .. })
+    ));
+
+    bad_tos.oauth_scope = REQUIRED_OAUTH_SCOPE.to_string();
+    let ok = ColabBundleManifest::build(bad_tos, p3.report, b"{\"ok\":true}")
+        .expect("compliant spec succeeds");
+    assert_eq!(ok.drive_folder_path, "Xavier-Studio/run-2026-12-14-01");
+}
+
+#[test]
+fn imported_artifact_verifier_rejects_tampering_and_wrong_dimensions() {
+    let bytes = b"fake-onnx-model-binary-payload";
+    let manifest = ImportedArtifactManifest {
+        run_id: "run-1".to_string(),
+        target: TrainingTarget::CustomEmbeddingOnnx,
+        filename: "swal_embed_768.onnx".to_string(),
+        sha256_hex: sha256_hex(bytes),
+        byte_size: bytes.len() as u64,
+        embedding_dim: Some(768),
+        gpu_detected: "NVIDIA L4".to_string(),
+        final_train_loss: 0.142,
+    };
+
+    assert!(verify_imported_artifact(
+        &manifest,
+        "run-1",
+        TrainingTarget::CustomEmbeddingOnnx,
+        bytes
+    )
+    .is_ok());
+
+    // Tampered byte fails closed
+    let mut tampered = bytes.to_vec();
+    tampered[0] ^= 0xFF;
+    assert!(matches!(
+        verify_imported_artifact(
+            &manifest,
+            "run-1",
+            TrainingTarget::CustomEmbeddingOnnx,
+            &tampered
+        ),
+        Err(StudioError::ArtifactVerificationFailed { .. })
+    ));
+
+    // Wrong embedding dim (512 != 768) rejected
+    let mut bad_dim = manifest.clone();
+    bad_dim.embedding_dim = Some(512);
+    assert!(matches!(
+        verify_imported_artifact(
+            &bad_dim,
+            "run-1",
+            TrainingTarget::CustomEmbeddingOnnx,
+            bytes
+        ),
+        Err(StudioError::ArtifactVerificationFailed { .. })
+    ));
+}
+
+#[test]
+fn benchmark_delta_promotes_gains_and_blocks_regressions() {
+    let base = BenchmarkSnapshot {
+        recall_at_5: 0.86,
+        mrr: 0.79,
+        ndcg_at_10: 0.82,
+        latency_p95_ms: 90.0,
+    };
+    let better = BenchmarkSnapshot {
+        recall_at_5: 0.94,
+        mrr: 0.88,
+        ndcg_at_10: 0.91,
+        latency_p95_ms: 110.0,
+    };
+    let worse = BenchmarkSnapshot {
+        recall_at_5: 0.81,
+        mrr: 0.74,
+        ndcg_at_10: 0.78,
+        latency_p95_ms: 85.0,
+    };
+
+    assert_eq!(
+        compare_before_after(base, better, 200.0).decision,
+        PromotionDecision::PromoteCandidate
+    );
+    assert_eq!(
+        compare_before_after(base, worse, 200.0).decision,
+        PromotionDecision::RejectRegression
+    );
+}
+
+#[test]
+fn p3_requires_explicit_scope_and_consent_and_drops_source_ids() {
+    let (text, count) = xavier_training_studio::redact_pii_and_paths("Mail: persona@example.org.");
+    assert_eq!(count, 1);
+    assert!(!text.contains("example.org"));
+    let mut row = RawTrainingSample {
+        id: "owner@example.org".into(),
+        sync_scope: "unknown".into(),
+        consent_granted: true,
+        consent_revoked: false,
+        instruction: "instruction".into(),
+        input_context: String::new(),
+        output: "answer".into(),
+    };
+    assert!(audit_and_sanitize_p3(std::slice::from_ref(&row)).is_err());
+    row.sync_scope = "project".into();
+    row.consent_granted = false;
+    assert!(audit_and_sanitize_p3(std::slice::from_ref(&row)).is_err());
+    row.consent_granted = true;
+    let clean = audit_and_sanitize_p3(&[row]).unwrap();
+    assert_eq!(clean.samples[0].id, "sample-1");
+}

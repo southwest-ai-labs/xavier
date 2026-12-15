@@ -16093,6 +16093,7 @@ dependencies = [
  "xavier-crypto",
  "xavier-embed-ort",
  "xavier-market",
+ "xavier-training-studio",
  "xavier-pageindex",
  "xavier-ports",
  "xxhash-rust",
@@ -16158,6 +16159,17 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "x25519-dalek",
+]
+
+[[package]]
+name = "xavier-training-studio"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

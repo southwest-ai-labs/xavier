@@ -3103,3 +3103,10 @@ default = "false"
 description = "Allow loopback peer endpoints in the mesh transport, for tests and local development. Link-local, metadata, multicast and unspecified addresses stay rejected regardless."
 category = "Security / Sync"
 secret = false
+
+[[variables]]
+name = "VITE_GOOGLE_OAUTH_CLIENT_ID"
+type = "string"
+default = ""
+description = "Public OAuth client ID for Training Studio. Leave unset to disable Google sign-in. Never put a client secret in a Vite variable."
+category = "Training"
