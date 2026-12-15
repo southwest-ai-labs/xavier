@@ -127,7 +127,8 @@ jobs:
           & ./installer/build-installer.ps1 -Version $Version -TargetTriple ${{ matrix.target }}
           if ($LASTEXITCODE -ne 0) { Write-Error "build-installer.ps1 failed with exit code $LASTEXITCODE"; exit $LASTEXITCODE }
           foreach ($name in @("XavierInstaller.msi", "XavierSetup.exe")) {
-            $p = Join-Path "dist" $name
+            # build-installer.ps1 leaves the session in installer/: resolve from the workspace root.
+            $p = Join-Path $env:GITHUB_WORKSPACE (Join-Path "dist" $name)
             if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
               Write-Error "Expected installer $p was not produced or is empty"
               exit 1
