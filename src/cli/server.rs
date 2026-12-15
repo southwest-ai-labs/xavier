@@ -698,9 +698,8 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
     #[cfg(feature = "experimental-training")]
     let protected_routes = protected_routes
         .merge(
-            training_studio::routes().route_layer(middleware::from_fn(require_permission(|r| {
-                r.can_edit_config()
-            }))),
+            // Permission layer (`can_edit_config`) is attached inside `routes()`.
+            training_studio::routes(),
         )
         .merge(
             xavier::server::training_routes::router(
