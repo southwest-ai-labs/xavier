@@ -327,7 +327,7 @@ fn redact_health_text(input: &str) -> String {
     });
     static ASSIGN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)\b((?:token|secret|password|passwd|api[_-]?key|authorization)\s*[=:]\s*)[^\s,&;\"']+",
+            r#"(?i)\b((?:token|secret|password|passwd|api[_-]?key|authorization)\s*[=:]\s*)[^\s,&;"']+"#,
         )
         .expect("valid credential regex")
     });
