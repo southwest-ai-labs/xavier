@@ -18,11 +18,17 @@ const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 const OFFLINE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const GENERATOR: &str = include_str!("../../scripts/training/studio_notebook_gen.py");
 
+/// Studio routes with their authorization layer attached. The layer lives here,
+/// not at the call site, so the route-level denial test exercises the exact
+/// production wiring: only roles with `can_edit_config` may reach a handler.
 pub(super) fn routes() -> Router<CliState> {
     Router::new()
         .route("/v1/studio/audit-p3", post(audit))
         .route("/v1/studio/prepare-bundle", post(prepare))
         .route("/v1/studio/import-verify", post(verify))
+        .route_layer(axum::middleware::from_fn(
+            xavier::middleware::require_permission(|r| r.can_edit_config()),
+        ))
 }
 
 #[derive(Deserialize)]
@@ -227,5 +233,181 @@ mod tests {
             assert!(!slug(value));
         }
         assert!(slug("train-01"));
+    }
+
+    /// Minimal `CliState` for router tests, copied from the
+    /// `handlers::recovery` test helper (same field-for-field construction).
+    async fn studio_test_state() -> CliState {
+        use parking_lot::Mutex;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use tokio::sync::RwLock as AsyncRwLock;
+
+        use crate::cli::state::CodeGraphState;
+        use crate::codebase::conversations_db::ConversationsDb;
+        use crate::coordination::{KeyLendingEngine, SimpleAgentRegistry, XavierEventBus};
+        use crate::embedding::NoopEmbedder;
+        use crate::memory::agent_indexer::AgentIndexer;
+        use crate::memory::file_indexer::{FileIndexer, FileIndexerConfig};
+        use crate::memory::openclaw_indexer::OpenClawAgentIndexer;
+        use crate::memory::qmd_memory::QmdMemory;
+        use crate::memory::sqlite_vec_store::{
+            VecSqliteMemoryStore, VecSqliteStoreConfig, DEFAULT_EMBEDDING_DIMENSIONS,
+        };
+        use crate::security::sessions::SessionManager;
+        use crate::tasks::store::{InMemoryTaskStore, TaskService};
+        use xavier::agents::provider::router::{ProviderKind, ProviderRouter};
+        use xavier::agents::rate_limit::RateLimitManager;
+        use xavier::app::proxy_use_case::ProxyUseCase;
+        use xavier::app::qmd_memory_adapter::QmdMemoryAdapter;
+        use xavier::app::security_service::SecurityService;
+        use xavier::observability::UsageCounters;
+        use xavier::secrets::audit::QmdAuditLogger;
+
+        let docs = Arc::new(AsyncRwLock::new(Vec::new()));
+        let qmd_memory = Arc::new(QmdMemory::new_with_workspace(docs, "test-ws"));
+        let memory_port = Arc::new(QmdMemoryAdapter::new(Arc::clone(&qmd_memory)));
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let db_path = temp_dir.path().join("vec_store.db");
+        let config = VecSqliteStoreConfig {
+            path: db_path,
+            embedding_dimensions: DEFAULT_EMBEDDING_DIMENSIONS,
+        };
+        let store = Arc::new(VecSqliteMemoryStore::new(config).await.expect("store"));
+        // The sqlite handle stays open for the state's lifetime; forgetting
+        // the TempDir guard avoids delete-while-open failures (Windows).
+        std::mem::forget(temp_dir);
+
+        let cg_db = Arc::new(::code_graph::db::CodeGraphDB::in_memory().expect("cg_db"));
+        let cg_state = Arc::new(tokio::sync::RwLock::new(CodeGraphState {
+            db: cg_db.clone(),
+            indexer: Arc::new(::code_graph::indexer::Indexer::new(cg_db.clone())),
+            query: Arc::new(::code_graph::query::QueryEngine::new(cg_db)),
+        }));
+        CliState {
+            memory: memory_port,
+            qmd_memory,
+            store: store.clone(),
+            workspace_id: "test-ws".to_string(),
+            workspace_dir: PathBuf::from("."),
+            state_dir: PathBuf::from("."),
+            auth_db: None,
+            code_graph: cg_state,
+            security: Arc::new(SecurityService::new()),
+            security_scan: Arc::new(SecurityService::new()),
+            _time_store: None,
+            agent_registry: SimpleAgentRegistry::new(None),
+            panel_store: Arc::new(
+                ConversationsDb::open_in_memory("test-project")
+                    .await
+                    .expect("panel_store"),
+            ),
+            secrets_engine: Arc::new(KeyLendingEngine::new(Box::new(QmdAuditLogger::new()), None)),
+            event_bus: XavierEventBus::new(10),
+            tasks: Arc::new(TaskService::new(Arc::new(InMemoryTaskStore::new()))),
+            rate_manager: Arc::new(RateLimitManager::new()),
+            prompt_cache: Arc::new(Mutex::new(HashMap::new())),
+            http_client: reqwest::Client::new(),
+            proxy_use_case: Arc::new(ProxyUseCase::new(
+                Arc::new(RateLimitManager::new()),
+                Arc::new(Mutex::new(HashMap::new())),
+            )),
+            usage_counters: Arc::new(UsageCounters::new()),
+            session_manager: Arc::new(SessionManager::new(60)),
+            provider_router: Arc::new(tokio::sync::RwLock::new(ProviderRouter::new(
+                ProviderKind::OpenAI,
+            ))),
+            embedder: Arc::new(NoopEmbedder),
+            agent_indexer: Arc::new(AgentIndexer::new(FileIndexer::new(
+                FileIndexerConfig::default(),
+                None,
+            ))),
+            auth_store: None,
+            openclaw_indexer: Arc::new(OpenClawAgentIndexer::new(Arc::new(NoopEmbedder))),
+            multi_db: xavier::storage::multi_db::MultiDbManager::new(),
+            system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            maloca: xavier::maloca::MalocaStore::open(
+                &std::env::temp_dir().join("xavier-maloca-test-studio"),
+            ),
+        }
+    }
+
+    /// POST `/v1/studio/audit-p3` through the exact production wiring from
+    /// `routes()` (which carries `route_layer(require_permission(can_edit_config))`),
+    /// with `Claims` inserted as an extension the way the code-index route
+    /// tests do it. Returns status + body text.
+    async fn studio_audit_status(
+        state: CliState,
+        role: Option<xavier::security::auth::UserRole>,
+    ) -> (StatusCode, String) {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use tower::ServiceExt;
+        use xavier::security::auth::{Claims, Permission};
+
+        // Production router as-is: the permission layer is part of `routes()`.
+        let app = routes().with_state(state);
+
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/v1/studio/audit-p3")
+            .header("content-type", "application/json");
+        if let Some(role) = role {
+            let claims = Claims::new(
+                "tester".to_string(),
+                "tester@example.com".to_string(),
+                role,
+                std::time::Duration::from_secs(60),
+            );
+            builder = builder.extension(claims);
+        }
+        let body = serde_json::json!({ "namespace": "app_xavier" }).to_string();
+        let request = builder.body(Body::from(body)).unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Route-level denial proof for the Studio gate (this whole module only
+    /// exists under `--features experimental-training`, see the `#[cfg]` on
+    /// `mod training_studio` in `src/cli/server.rs`):
+    /// run with `cargo test --features experimental-training studio_routes_deny`.
+    #[tokio::test]
+    async fn studio_routes_deny_roles_without_can_edit_config() {
+        use xavier::security::auth::UserRole;
+
+        let state = studio_test_state().await;
+
+        // Authenticated but lacking can_edit_config (Admin-only): 403 from
+        // the gate, before the handler reads any staged samples.
+        for role in [UserRole::Readonly, UserRole::User] {
+            let (status, body) = studio_audit_status(state.clone(), Some(role)).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{role:?} must be denied by the Studio route gate, got {status} {body}"
+            );
+            assert!(
+                body.contains("Forbidden: Insufficient permissions"),
+                "{role:?} must be stopped by require_permission, got {body}"
+            );
+        }
+
+        // No claims at all: also 403 (fail closed).
+        let (status, body) = studio_audit_status(state.clone(), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "got {status} {body}");
+        assert!(body.contains("Forbidden: Missing authentication claims"));
+
+        // Positive control: Admin has can_edit_config and passes the gate
+        // (the handler then answers on its own — 404/503 for the missing
+        // staged samples under ".", anything but the gate's 403).
+        let (status, body) = studio_audit_status(state, Some(UserRole::Admin)).await;
+        assert_ne!(
+            status,
+            StatusCode::FORBIDDEN,
+            "Admin must pass the Studio route gate, got {status} {body}"
+        );
     }
 }

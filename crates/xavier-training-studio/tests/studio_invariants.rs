@@ -1,8 +1,8 @@
 use xavier_training_studio::{
-    audit_and_sanitize_p3, compare_before_after, sha256_hex, verify_imported_artifact,
-    BenchmarkSnapshot, ColabBundleManifest, GpuTierProfile, ImportedArtifactManifest,
-    PromotionDecision, RawTrainingSample, StudioError, TrainingJobSpec, TrainingTarget,
-    REQUIRED_OAUTH_SCOPE,
+    audit_and_sanitize_p3, compare_before_after, redact_pii_and_paths, sha256_hex,
+    verify_imported_artifact, BenchmarkSnapshot, ColabBundleManifest, GpuTierProfile,
+    ImportedArtifactManifest, PromotionDecision, RawTrainingSample, StudioError,
+    TrainingJobSpec, TrainingTarget, REQUIRED_OAUTH_SCOPE,
 };
 
 #[test]
@@ -208,4 +208,61 @@ fn p3_requires_explicit_scope_and_consent_and_drops_source_ids() {
     row.consent_granted = true;
     let clean = audit_and_sanitize_p3(&[row]).unwrap();
     assert_eq!(clean.samples[0].id, "sample-1");
+}
+
+#[test]
+fn p3_redacts_any_absolute_fs_path_and_preserves_urls() {
+    for path in [
+        "/srv/app/secret.txt",
+        "/var/lib/x",
+        "/opt/tool/bin/run",
+        "/etc/ssl/private.key",
+        "/mnt/data/file.bin",
+        "/tmp/cache/blob",
+        "/home/alice/proyectosSWAL/apps/xavier/src/main.rs",
+        "D:\\data\\x",
+        "D:/data/x",
+        "C:\\Users\\alice\\wt\\xav",
+        r"\\server\share\x",
+    ] {
+        let (out, count) = redact_pii_and_paths(&format!("see {path} end"));
+        assert_eq!(count, 1, "{path} must be redacted exactly once, got: {out}");
+        assert!(
+            !out.contains(path),
+            "absolute path {path} leaked through redaction: {out}"
+        );
+        assert!(out.contains("<redacted-path>"), "got: {out}");
+    }
+
+    // URLs are not filesystem paths and must survive untouched.
+    let (out, count) =
+        redact_pii_and_paths("docs https://example.com/home/guide and http://example.com/a/b?x=1 end");
+    assert_eq!(count, 0, "URLs must not be redacted as paths, got: {out}");
+    assert!(out.contains("https://example.com/home/guide"));
+    assert!(out.contains("http://example.com/a/b?x=1"));
+}
+
+#[test]
+fn p3_e2e_absolute_path_does_not_survive_sanitized_output() {
+    let raw = vec![RawTrainingSample {
+        id: "path-leak-1".to_string(),
+        sync_scope: "project".to_string(),
+        consent_granted: true,
+        consent_revoked: false,
+        instruction: "Debug config at /srv/app/secret.txt please".to_string(),
+        input_context: "Also D:\\ops\\prod.env and \\\\nas\\backups\\db.dump".to_string(),
+        output: "Done.".to_string(),
+    }];
+
+    let res = audit_and_sanitize_p3(&raw).expect("consented project record is included");
+    let s = &res.samples[0];
+    assert!(
+        !s.instruction.contains("/srv/app/secret.txt"),
+        "sanitized instruction leaked the absolute path: {}",
+        s.instruction
+    );
+    assert!(!s.input_context.contains("D:\\ops\\prod.env"));
+    assert!(!s.input_context.contains("backups"));
+    assert!(s.redactions_applied >= 3, "got {}", s.redactions_applied);
+    assert!(res.report.total_redactions >= 3);
 }

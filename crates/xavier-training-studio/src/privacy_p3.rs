@@ -81,8 +81,10 @@ fn contains_secret_pattern(text: &str) -> bool {
     false
 }
 
-/// Redacts absolute host filesystem paths (`/home/<user>/...`, `C:\Users\<user>\...`)
-/// and email addresses without external regex dependencies.
+/// Redacts ANY absolute host filesystem path (unix `/a/b/...`, windows drive
+/// `C:\...` / `C:/...`, UNC `\\host\share\...`) and email addresses without
+/// external regex dependencies. URLs (`scheme://...`) are never redacted as
+/// paths. Over-redaction is the safe direction for a pre-upload gate.
 pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
     let mut redactions = 0u32;
     let mut tokens: Vec<String> = Vec::new();
@@ -94,7 +96,7 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
                 '.' | '!' | '?' | ':' | '>' | '<' | ',' | ';' | ')' | '(' | '"' | '\''
             )
         });
-        if is_unix_home_path(trimmed) || is_windows_user_path(trimmed) {
+        if !looks_like_url(trimmed) && is_absolute_fs_path(trimmed) {
             redactions += 1;
             tokens.push(raw_tok.replace(trimmed, "$HOME/<redacted-path>"));
         } else if looks_like_email(trimmed) {
@@ -106,6 +108,30 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
     }
 
     (tokens.join(" "), redactions)
+}
+
+fn looks_like_url(tok: &str) -> bool {
+    tok.contains("://")
+}
+
+/// Any absolute filesystem path: unix path with at least two segments
+/// (`/srv/app/secret.txt`, `/var/lib/x`, `/etc/...`, `/mnt/...`, `/tmp/...`),
+/// a windows drive path (`D:\data\x`, `D:/data/x`), a UNC path
+/// (`\\server\share\x`), or the legacy home/user substrings kept as a
+/// belt-and-braces catch for tokens that embed a path mid-token.
+fn is_absolute_fs_path(tok: &str) -> bool {
+    if tok.starts_with('/') && tok[1..].contains('/') {
+        return true;
+    }
+    let b = tok.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    {
+        return true;
+    }
+    if tok.starts_with("\\\\") {
+        return true;
+    }
+    is_unix_home_path(tok) || is_windows_user_path(tok)
 }
 
 fn is_unix_home_path(tok: &str) -> bool {
