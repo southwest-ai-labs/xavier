@@ -3042,6 +3042,18 @@ name = "demo"
     #[serial_test::serial]
     async fn token_of_a_is_403_on_b_and_unknown_sub_paths_are_403() {
         let f = fixture().await;
+        // #4152: traversal is rejected by PublicRoutePolicy (400) before the
+        // space-token check can even run; still a denial, never a pass.
+        for p in [
+            "/api/v1/espacio/spaces/esp_a/../esp_b",
+            "/api/v1/espacio/spaces/esp_a/%2e%2e/esp_b",
+        ] {
+            assert_eq!(
+                call(&f.app, "GET", p, &f.admin_a).await,
+                StatusCode::BAD_REQUEST,
+                "GET {p}"
+            );
+        }
         for (m, p) in [
             ("GET", "/api/v1/espacio/spaces/esp_b"),
             ("DELETE", "/api/v1/espacio/spaces/esp_b"),
@@ -3050,8 +3062,6 @@ name = "demo"
             ("POST", "/api/v1/espacio/spaces"),
             ("GET", "/api/v1/espacio/spaces/"),
             ("GET", "/api/v1/espacio/admin/spaces"),
-            ("GET", "/api/v1/espacio/spaces/esp_a/../esp_b"),
-            ("GET", "/api/v1/espacio/spaces/esp_a/%2e%2e/esp_b"),
             ("GET", "/api/v1/espacio/spaces/esp_ab"),
             // Unknown sub-paths under the OWN space are denied too.
             ("GET", "/api/v1/espacio/spaces/esp_a/"),
