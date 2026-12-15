@@ -118,12 +118,42 @@ fn repo_scope(repo: &Path) -> Value {
     json!({ "root": repo.to_string_lossy() })
 }
 
+/// Initialise `repo` as a git checkout (with an initial commit), mirroring
+/// `situ_route_uses_git_diff_in_repo_root_when_files_omitted`. The situ
+/// handler validates any supplied repo scope as a real git root even when an
+/// explicit `files` list is given, so a scoped fixture must carry `.git`;
+/// user.name/user.email are set locally so the commit works on a clean CI
+/// runner with no global git identity.
+fn init_git_repo(repo: &Path) {
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "initial"]);
+}
+
 /// Production router with the fixture repo scanned through `POST /code/scan`.
 /// Returns the app guard, the repo root and an admin token.
 async fn scanned_app() -> (TestApp, PathBuf, String) {
     let t = test_app().await;
     let repo = t.workspace_dir.join("repo");
     write_fixture(&repo);
+    // Git-initialise BEFORE scanning so the per-repo graph is anchored at
+    // this repo's own git root (and situ's repo-scope validation passes).
+    init_git_repo(&repo);
     let admin = jwt(UserRole::Admin);
     let (status, body) = send(
         &t.app,
