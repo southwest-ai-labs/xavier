@@ -749,7 +749,7 @@ async fn list_grants_handler(
                     out.push(grant.sanitized());
                     continue;
                 }
-                let result = gate.authorize(&request).await;
+                let result = gate.authorize(&request).await.map(|_| ());
                 checks.insert(cache_key.clone(), result);
             }
             match checks.get(&cache_key) {

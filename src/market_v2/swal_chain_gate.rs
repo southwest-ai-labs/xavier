@@ -89,7 +89,7 @@ impl ChainHttpGetPort for StdChainHttpGet {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Mode {
     /// Gate is configured but unusable (unset/empty RPC, invalid URL/timeout).
     /// Every authorization is refused with `Unavailable` (503).
@@ -101,7 +101,7 @@ enum Mode {
 }
 
 /// Resolved gate configuration, built once when the routes are mounted.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SwalChainGate {
     mode: Mode,
 }
