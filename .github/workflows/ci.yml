@@ -805,14 +805,9 @@ jobs:
   cross-platform-matrix:
     name: Cross-Platform (${{ matrix.os }})
     needs: changes
-    # Cross-platform compilation is expensive and slow (critical path on PRs);
-    # run it only on main pushes, merge queues, or PRs opted in with `full-ci`.
-    if: >-
-      needs.changes.outputs.rust == 'true' && (
-        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        github.event_name == 'merge_group' ||
-        (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
-      )
+    # Runs on every Rust change, PRs included: main has no merge queue, so the
+    # PR run is the only pre-merge Windows/macOS check (review of #4318).
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -1181,7 +1176,8 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUST_EXPECTED: ${{ needs.changes.outputs.rust }}
-          CROSS_PLATFORM_EXPECTED: ${{ needs.changes.outputs.rust == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
+          CROSS_PLATFORM_EXPECTED: ${{ needs.changes.outputs.rust == 'true' }}
+          SUITES_EXPECTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
         run: |
           if echo "$NEEDS_JSON" | jq -e '. | to_entries | any(.value.result == "failure" or .value.result == "cancelled")' >/dev/null; then
             echo "::error::One or more required jobs failed or were cancelled."
@@ -1197,11 +1193,23 @@ jobs:
             done
           fi
 
-          # A skipped cross-platform job is legitimate on unfiltered PRs and
-          # workflow_dispatch; where it is expected it must actually succeed.
+          # Integration suites: wherever they are expected (same condition as
+          # the jobs' `if:`), setup, archive build and every suite must succeed.
+          # A skip there must not read as green.
+          if [ "$SUITES_EXPECTED" = "true" ]; then
+            for job in integration-suites-setup integration-suites-build integration-suites; do
+              if ! jq -e --arg job "$job" '.[$job].result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+                echo "::error::$job must succeed when integration suites are expected."
+                exit 1
+              fi
+            done
+          fi
+
+          # Cross-platform must succeed whenever Rust changed; a skip is only
+          # legitimate when no Rust changes were detected.
           if [ "$CROSS_PLATFORM_EXPECTED" = "true" ]; then
             if ! jq -e '."cross-platform-matrix".result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
-              echo "::error::cross-platform-matrix must succeed on main pushes, merge queues, and full-ci PRs when Rust changes are detected."
+              echo "::error::cross-platform-matrix must succeed when Rust changes are detected."
               exit 1
             fi
           else
