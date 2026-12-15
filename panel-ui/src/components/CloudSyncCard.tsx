@@ -14,8 +14,9 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { authorizedFetch, getApiUrl } from "../api/client";
+import { authorizedFetch, getEffectiveApiOrigin } from "../api/client";
 import { XAVIER_CLOUD_HOSTNAME, XAVIER_CLOUD_URL } from "../config/cloud";
+import { MAGIC_LINK_ORIGIN } from "../config/magicLink";
 
 export interface CloudSyncStatus {
   connected: boolean;
@@ -70,6 +71,15 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginSuccess, setLoginSuccess] = useState<string | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [, setOriginTick] = useState(0);
+  const magicLinkAvailable = getEffectiveApiOrigin() === MAGIC_LINK_ORIGIN;
+
+  useEffect(() => {
+    const onOriginChanged = () => setOriginTick((tick) => tick + 1);
+    window.addEventListener("xavier-api-origin-changed", onOriginChanged);
+    return () =>
+      window.removeEventListener("xavier-api-origin-changed", onOriginChanged);
+  }, []);
 
   // Exponential Backoff Polling ref
   const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -244,6 +254,12 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
   // Submit Magic Link Login
   const handleMagicLinkSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (getEffectiveApiOrigin() !== MAGIC_LINK_ORIGIN) {
+      setLoginError(
+        `Magic link sign-in is only available on ${MAGIC_LINK_ORIGIN}.`,
+      );
+      return;
+    }
     if (!loginEmail.trim()) {
       setLoginError("Please enter a valid email address.");
       return;
@@ -254,18 +270,11 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
     setLoginSuccess(null);
 
     try {
-      const targetEndpoint = `${XAVIER_CLOUD_URL}/auth/magic-link`;
-      const res = await fetch(getApiUrl("/auth/magic-link"), {
+      const res = await fetch(`${MAGIC_LINK_ORIGIN}/auth/magic-link`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: loginEmail.trim() }),
-      }).catch(async () => {
-        // Direct attempt fallback
-        return fetch(targetEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: loginEmail.trim() }),
-        });
+        redirect: "error",
       });
 
       if (res.ok) {
@@ -503,15 +512,25 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
           </button>
 
           {/* 1-Click Login Modal Trigger */}
-          <button
-            type="button"
-            data-testid="login-magic-link-button"
-            onClick={() => setIsLoginModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-white/80 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono font-medium tracking-wide transition-all cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-            Login with Magic Link
-          </button>
+          {magicLinkAvailable ? (
+            <button
+              type="button"
+              data-testid="login-magic-link-button"
+              onClick={() => setIsLoginModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-white/80 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono font-medium tracking-wide transition-all cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              Login with Magic Link
+            </button>
+          ) : (
+            <div
+              data-testid="cloud-magic-link-unavailable"
+              className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-white/50 leading-relaxed"
+            >
+              Magic link sign-in is only available on {MAGIC_LINK_ORIGIN}. Use
+              the configured server credentials instead.
+            </div>
+          )}
         </div>
 
         <div className="text-[11px] font-mono text-slate-400 dark:text-white/30 flex items-center gap-1.5">
@@ -521,7 +540,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
       </div>
 
       {/* 1-Click Login with Magic Link Modal */}
-      {isLoginModalOpen && (
+      {isLoginModalOpen && magicLinkAvailable && (
         <div
           role="dialog"
           aria-modal="true"

@@ -254,8 +254,8 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		}
 		const provenance: SessionVerificationProvenance = options?.provenance ?? "session";
 		if (provenance === "desktop" && !isTrustedDesktopOrigin(issuingOrigin)) {
-			// Desktop tokens are local credentials bound to the default sidecar origin.
-			return reject("Desktop credentials may only be sent to the default local sidecar.");
+			// Desktop tokens are local credentials bound to the captured native sidecar origin.
+			return reject("Desktop credentials may only be sent to the native local sidecar.");
 		}
 		const cleanToken = sessionToken.trim();
 		let safeToken = "";

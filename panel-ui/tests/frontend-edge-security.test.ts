@@ -457,7 +457,11 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
         const state = useAuthStore.getState();
         expect(state.isAuthenticated).toBe(false);
         expect(state.user).toBeNull();
-        expect(localStorage.getItem("xavier_desktop_token")).toBeNull();
+        // No native sidecar base was captured in this environment, so the
+        // desktop token must never be trusted or sent.
+        expect(JSON.stringify(mockFetch.mock.calls)).not.toContain(
+          "forged-desktop-token",
+        );
       } finally {
         delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
         localStorage.removeItem("xavier_desktop_token");

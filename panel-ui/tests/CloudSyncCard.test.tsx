@@ -1,10 +1,13 @@
 import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setRemoteUrl } from "../src/api/client";
+import { MAGIC_LINK_ORIGIN } from "../src/config/magicLink";
 import CloudSyncCard from "../src/components/CloudSyncCard";
 import Overview from "../src/pages/Overview";
 
 describe("CloudSyncCard Component", () => {
   beforeEach(() => {
+    setRemoteUrl(null);
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.stubGlobal(
       "fetch",
@@ -62,6 +65,9 @@ describe("CloudSyncCard Component", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    setRemoteUrl(null);
+    localStorage.clear();
   });
 
   it("renders live metrics including plan badge, tenant, quota meter and chunks verified", async () => {
@@ -97,7 +103,25 @@ describe("CloudSyncCard Component", () => {
     expect(handleSyncComplete).toHaveBeenCalledTimes(1);
   });
 
+  it("offers no magic link on a local API origin and explains why", async () => {
+    setRemoteUrl("http://127.0.0.1:8006");
+    await act(async () => {
+      render(<CloudSyncCard token="test-token" />);
+    });
+
+    expect(
+      screen.queryByTestId("login-magic-link-button"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Login with Magic Link/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("cloud-magic-link-unavailable")).toHaveTextContent(
+      /magic link/i,
+    );
+  });
+
   it("opens 1-click magic link login modal, submits email and displays confirmation", async () => {
+    setRemoteUrl(MAGIC_LINK_ORIGIN);
     await act(async () => {
       render(<CloudSyncCard token="test-token" />);
     });
@@ -125,6 +149,13 @@ describe("CloudSyncCard Component", () => {
     await waitFor(() => {
       expect(screen.getByText(/Magic link ready!/i)).toBeInTheDocument();
     });
+
+    const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    const magicCall = fetchMock.mock.calls.find((call) =>
+      String(call[0]).endsWith("/auth/magic-link"),
+    );
+    expect(magicCall?.[0]).toBe(`${MAGIC_LINK_ORIGIN}/auth/magic-link`);
+    expect((magicCall?.[1] as RequestInit)?.redirect).toBe("error");
 
     // Close modal via close button
     const closeBtn = screen.getByLabelText("Close modal");

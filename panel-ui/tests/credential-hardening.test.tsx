@@ -151,7 +151,7 @@ describe("origin-bound credential hardening", () => {
     expect(calls.some((call) => call.url.includes("/auth/status"))).toBe(false);
   });
 
-  it("H1: does not send the Tauri token to a remote origin, but uses it on loopback", async () => {
+  it("H1: does not send the Tauri token to a remote origin or to loopback without a captured native base", async () => {
     vi.useFakeTimers();
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     tauriInvoke.mockImplementation(async (command: string) =>
@@ -203,13 +203,11 @@ describe("origin-bound credential hardening", () => {
       await Promise.resolve();
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(localFetch).toHaveBeenCalled();
-    const localHeaders = new Headers(
-      localFetch.mock.calls[0]?.[1]?.headers as HeadersInit,
-    );
-    expect(localHeaders.get("X-Xavier-Token")).toBe(
+    expect(localFetch).not.toHaveBeenCalled();
+    expect(JSON.stringify(localFetch.mock.calls)).not.toContain(
       "h1-tauri-loopback-token",
     );
+    expect(screen.getByRole("alert")).toHaveTextContent(/Inicia sesión/i);
   });
 
   it("H2: rejects a Maloca token when the origin switches while the prompt is open", async () => {
