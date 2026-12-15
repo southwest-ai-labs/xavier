@@ -3612,7 +3612,11 @@ name = "demo"
             ("GET", "/v1/studio/anything"),
         ] {
             let (st, _) = send(&app, method, path, "", Hdr::XToken, None).await;
-            assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {path} without token");
+            assert_eq!(
+                st,
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} without token"
+            );
         }
 
         // (b) Wrong token, in either supported header -> 401.
@@ -3660,8 +3664,15 @@ name = "demo"
 
         for method in ["GET", "POST", "PUT", "DELETE"] {
             for token in ["", "not-a-valid-token"] {
-                let (st, _) = send(&app, method, "/v1/studio/anything", token, Hdr::XToken, None)
-                    .await;
+                let (st, _) = send(
+                    &app,
+                    method,
+                    "/v1/studio/anything",
+                    token,
+                    Hdr::XToken,
+                    None,
+                )
+                .await;
                 assert_eq!(
                     st,
                     StatusCode::UNAUTHORIZED,
@@ -3669,8 +3680,15 @@ name = "demo"
                 );
             }
         }
-        let (st, _) = send(&app, "GET", "/v1/studio/anything", FASEB_TOKEN, Hdr::XToken, None)
-            .await;
+        let (st, _) = send(
+            &app,
+            "GET",
+            "/v1/studio/anything",
+            FASEB_TOKEN,
+            Hdr::XToken,
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
     }
 
@@ -3697,8 +3715,15 @@ name = "demo"
             }
         }
         for method in ["GET", "POST"] {
-            let (st, _) = send(&app, method, "/v1/studio/anything", FASEB_TOKEN, Hdr::XToken, None)
-                .await;
+            let (st, _) = send(
+                &app,
+                method,
+                "/v1/studio/anything",
+                FASEB_TOKEN,
+                Hdr::XToken,
+                None,
+            )
+            .await;
             assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
         }
     }

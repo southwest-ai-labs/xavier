@@ -2369,9 +2369,7 @@ async fn start_http_server_inner(
         auth_store: Some(auth_store),
         // #4147: capture the root token resolved once at startup (line ~1793);
         // `auth_middleware` never calls `resolve_xavier_token()` per request.
-        xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(Some(
-            token.clone(),
-        )),
+        xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(Some(token.clone())),
         openclaw_indexer: Arc::new(crate::memory::openclaw_indexer::OpenClawAgentIndexer::new(
             embedder.clone(),
         )),
