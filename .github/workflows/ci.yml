@@ -1020,6 +1020,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Audit ledger evidence and metadata
+        run: python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:

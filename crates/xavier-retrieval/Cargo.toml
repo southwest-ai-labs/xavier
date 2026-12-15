@@ -1,0 +1,13 @@
+[package]
+name = "xavier-retrieval"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Xavier 3-way hybrid retrieval engine: Adaptive RRF (BM25 + Dense + CodeGraph AST), 1-hop structural expansion, and FallbackChain-protected RerankerPort (ADR-019 / ADR-033)."
+
+[dependencies]
+xavier-ports = { path = "../xavier-ports" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
