@@ -16,6 +16,11 @@ on:
       - 'flake.nix'
       - 'flake.lock'
       - 'Cargo.toml'
+      - 'src/**'
+      - 'crates/**'
+      - 'code-graph/**'
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
       - 'docs/DEPLOY/LINUX_SERVER.md'
       - '.github/workflows/server-packages.yml'
   push:
@@ -27,6 +32,11 @@ on:
       - 'flake.lock'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'src/**'
+      - 'crates/**'
+      - 'code-graph/**'
+      - 'codegraph-types/**'
+      - 'vendor/maloca-core/**'
       - 'docs/DEPLOY/LINUX_SERVER.md'
       - '.github/workflows/server-packages.yml'
   workflow_dispatch:
@@ -69,7 +79,12 @@ jobs:
           if [ -n "$INPUT_VERSION" ]; then
             v="$INPUT_VERSION"
           else
-            v="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)-$(git rev-parse --short HEAD)"
+            pkg_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+            if [ -z "$pkg_version" ]; then
+              echo "::error::could not read package version from Cargo.toml"
+              exit 1
+            fi
+            v="v${pkg_version}-$(git rev-parse --short HEAD)"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
@@ -178,6 +193,12 @@ jobs:
           cargo generate-rpm --target ${{ matrix.target }} --output dist/
           for f in dist/*.deb dist/*.rpm; do
             [ -f "$f" ] && (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256")
+          done
+          for ext in deb rpm; do
+            if ! compgen -G "dist/*.$ext" > /dev/null; then
+              echo "::error::no .$ext package was produced"
+              exit 1
+            fi
           done
           ls -la dist
       - name: Install and start the .deb on Debian 12
