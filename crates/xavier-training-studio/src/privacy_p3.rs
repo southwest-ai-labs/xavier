@@ -94,7 +94,7 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
     let mut out = String::with_capacity(input.len());
     let mut redactions = 0u32;
     let chars: Vec<char> = input.chars().collect();
-    let next_close = compute_next_closes(&chars);
+    let (next_close, next_ambiguous_close) = compute_next_closes(&chars);
     let next_line_break = compute_next_line_breaks(&chars);
     let next_path_start = compute_next_path_starts(&chars);
     let mut i = 0usize;
@@ -107,7 +107,9 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
             continue;
         }
         if quote_kind(c).is_some() && is_quote_boundary(&chars, i) {
-            if let Some((close_char, close)) = quote_span_end(&chars, i, &next_close) {
+            if let Some((close_char, close, ambiguous)) =
+                quote_span_end(&chars, i, &next_close, &next_ambiguous_close)
+            {
                 let inner: String = chars[i + 1..close].iter().collect();
                 let (inner_redacted, _) = redact_paths_in_chunk(&inner);
                 let (inner_out, inner_count) = if inner_redacted.contains("<redacted-path>") {
@@ -119,7 +121,14 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
                 out.push(c);
                 out.push_str(&inner_out);
                 out.push(close_char);
-                i = close + 1;
+                if ambiguous {
+                    // Ambiguous trailing backslash before the quote (e.g. a
+                    // Windows path ending in `\`): fail closed on the rest of
+                    // the line so no suffix (absolute or relative) survives.
+                    i = next_line_break[close + 1];
+                } else {
+                    i = close + 1;
+                }
                 continue;
             }
             // Unclosed/mismatched opening quote: if a path starts later on the
@@ -235,12 +244,11 @@ fn quote_close_char(kind: usize) -> char {
 }
 
 /// Precomputes, for every position and quote kind, the next closing quote
-/// strictly to the right in one right-to-left linear pass.
-fn compute_next_closes(chars: &[char]) -> Vec<[usize; QUOTE_KINDS]> {
-    // A quote preceded by an odd number of backslashes is escaped, not a
-    // closing delimiter. Precompute this in one linear pass; ambiguous Windows
-    // trailing backslashes then fall through to the fail-closed unclosed-quote
-    // path (redact to end of line).
+/// strictly to the right in one right-to-left linear pass. Also records
+/// "ambiguous" closes: escaped quotes followed by a token boundary, which for
+/// a quoted path are more likely a Windows trailing backslash + closing quote
+/// than an embedded escaped quote.
+fn compute_next_closes(chars: &[char]) -> (Vec<[usize; QUOTE_KINDS]>, Vec<[usize; QUOTE_KINDS]>) {
     let mut escaped = vec![false; chars.len()];
     let mut backslashes = 0usize;
     for (i, &c) in chars.iter().enumerate() {
@@ -254,37 +262,57 @@ fn compute_next_closes(chars: &[char]) -> Vec<[usize; QUOTE_KINDS]> {
         backslashes = 0;
     }
     let mut next_close = vec![[NO_CLOSE; QUOTE_KINDS]; chars.len()];
+    let mut next_ambiguous = vec![[NO_CLOSE; QUOTE_KINDS]; chars.len()];
     let mut nearest = [NO_CLOSE; QUOTE_KINDS];
+    let mut nearest_ambiguous = [NO_CLOSE; QUOTE_KINDS];
     for i in (0..chars.len()).rev() {
         next_close[i] = nearest;
+        next_ambiguous[i] = nearest_ambiguous;
         if let Some(kind) = quote_kind(chars[i]) {
-            if chars[i] == quote_close_char(kind) && !escaped[i] {
-                nearest[kind] = i;
+            if chars[i] == quote_close_char(kind) {
+                if !escaped[i] {
+                    nearest[kind] = i;
+                } else if i + 1 >= chars.len() || is_path_boundary(chars[i + 1]) {
+                    nearest_ambiguous[kind] = i;
+                }
             }
         }
     }
-    next_close
+    (next_close, next_ambiguous)
 }
 
 fn is_quote_opener(chars: &[char], i: usize) -> bool {
     quote_kind(chars[i]).is_some() && is_quote_boundary(chars, i)
 }
 
-/// If a complete quote span starts at `i`, returns its closing char and index.
+/// If a complete quote span starts at `i`, returns its closing char, index and
+/// whether the close was an ambiguous trailing-backslash quote on a path.
 fn quote_span_end(
     chars: &[char],
     i: usize,
     next_close: &[[usize; QUOTE_KINDS]],
-) -> Option<(char, usize)> {
+    next_ambiguous: &[[usize; QUOTE_KINDS]],
+) -> Option<(char, usize, bool)> {
     let kind = quote_kind(chars[i])?;
     if !is_quote_boundary(chars, i) {
         return None;
     }
     let close = next_close[i][kind];
+    let ambiguous = next_ambiguous[i][kind];
+    // A quoted span whose content starts with a path: if an escaped quote at a
+    // token boundary precedes the normal close (or there is no normal close),
+    // treat it as a Windows path ending in a backslash and close the span there.
+    if i + 1 < chars.len()
+        && path_starts_at(chars, i + 1)
+        && ambiguous != NO_CLOSE
+        && (close == NO_CLOSE || ambiguous < close)
+    {
+        return Some((quote_close_char(kind), ambiguous, true));
+    }
     if close == NO_CLOSE {
         return None;
     }
-    Some((quote_close_char(kind), close))
+    Some((quote_close_char(kind), close, false))
 }
 
 fn compute_next_line_breaks(chars: &[char]) -> Vec<usize> {

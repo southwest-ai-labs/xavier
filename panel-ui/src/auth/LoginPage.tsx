@@ -14,6 +14,9 @@ import {
 import { useAuthStore } from "./AuthProvider";
 import { useTurnstile } from "./useTurnstile";
 
+/** Fixed origin of the magic-link issuing service. */
+const MAGIC_LINK_ORIGIN = "https://xavier-cloud.swal.network";
+
 /** Response shape returned by the passwordless magic-link endpoint. */
 interface MagicLinkResponse {
   ok: boolean;
@@ -38,6 +41,8 @@ export const LoginPage: React.FC = () => {
   } = useTurnstile();
 
   const { login, requires2FA } = useAuth();
+  const sessionError = useAuthStore((state) => state.sessionError);
+  const displayedError = error ?? sessionError;
 
   const handleSaveServerUrl = () => {
     const trimmed = serverUrl.trim();
@@ -66,7 +71,7 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     try {
       const res = await fetch(
-        "https://xavier-cloud.swal.network/auth/magic-link",
+        `${MAGIC_LINK_ORIGIN}/auth/magic-link`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -87,7 +92,7 @@ export const LoginPage: React.FC = () => {
       const data = (await res.json()) as MagicLinkResponse;
       if (res.ok && data.ok) {
         if (data.magic_url) {
-          setStatus("MAGIC LINK GENERATED - REDIRECTING...");
+          let tokenRejected = false;
           try {
             const url = new URL(data.magic_url, window.location.origin);
             const h = url.hash;
@@ -98,13 +103,27 @@ export const LoginPage: React.FC = () => {
                 const sessionToken = params.get("token");
                 const mail = params.get("email");
                 if (sessionToken) {
-                  await useAuthStore.getState().verifySessionToken(sessionToken, mail || undefined);
+                  const verified = await useAuthStore
+                    .getState()
+                    .verifySessionToken(sessionToken, mail || undefined, {
+                      // The magic-link service issued the token; only verify it
+                      // when the effective API origin is that same origin.
+                      issuingOrigin: MAGIC_LINK_ORIGIN,
+                    });
+                  if (!verified) {
+                    tokenRejected = true;
+                    setError(
+                      "Magic link was issued by a different server than the configured Xavier API; refusing to use the credential.",
+                    );
+                  }
                 }
               }
             }
           } catch {
             // Redirect still proceeds so the session route can handle verification
           }
+          if (tokenRejected) return;
+          setStatus("MAGIC LINK GENERATED - REDIRECTING...");
           window.location.href = data.magic_url;
         } else {
           setError("Magic link generated but no redirect URL was returned");
@@ -214,9 +233,9 @@ export const LoginPage: React.FC = () => {
               />
             </div>
 
-            {error && (
+            {displayedError && (
               <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
-                {error}
+                {displayedError}
               </div>
             )}
 
@@ -299,9 +318,9 @@ export const LoginPage: React.FC = () => {
               </motion.div>
             )}
 
-            {error && (
+            {displayedError && (
               <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
-                {error}
+                {displayedError}
               </div>
             )}
 

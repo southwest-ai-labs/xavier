@@ -1,5 +1,12 @@
 import { render, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+	bindApiToken,
+	bindTokenOrigin,
+	clearApiTokenBinding,
+	getEffectiveApiOrigin,
+	setRemoteUrl,
+} from "../src/api/client";
 import { authClient } from "../src/api/authClient";
 import { AuthProvider, useAuthStore } from "../src/auth/AuthProvider";
 
@@ -27,6 +34,11 @@ describe("AuthProvider Refresh & /auth session token sourcing", () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		setRemoteUrl(null);
+		clearApiTokenBinding();
+		const origin = getEffectiveApiOrigin();
+		bindApiToken("old-jwt-token", origin);
+		bindTokenOrigin("old-refresh-token", origin);
 		useAuthStore.setState({
 			user: existingUser,
 			token: "old-jwt-token",
@@ -36,6 +48,11 @@ describe("AuthProvider Refresh & /auth session token sourcing", () => {
 			requires2FA: false,
 			pendingBackupCodes: null,
 		});
+	});
+
+	afterEach(() => {
+		clearApiTokenBinding();
+		setRemoteUrl(null);
 	});
 
 	// /auth/refresh (refresh_handler, src/auth2/mod.rs) returns only

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const SRC_ROOT = path.resolve(process.cwd(), "src");
@@ -44,6 +45,30 @@ const DOCUMENTED_TOKEN_EXPORTS: Record<string, string[]> = {
   "auth/AuthProvider.tsx": [],
   "auth/nodeIdentity.ts": [],
   "features/training-studio/colabDriveClient.ts": ["DriveAuthToken"],
+};
+
+/**
+ * Documented allowlist of exported functions that return (or build a URL/string
+ * carrying) a token/credential/secret. Any new such export must be added here
+ * after review.
+ */
+const DOCUMENTED_TOKEN_RETURNING_FUNCTIONS: Record<string, string[]> = {
+  "api/client.ts": [
+    "bindTokenOrigin",
+    "bindApiToken",
+    "bindLocalDesktopToken",
+    "clearApiTokenBinding",
+    "isApiTokenValidForCurrentOrigin",
+    "sanitizeTokenForCurrentOrigin",
+    "resolveAuthorizedTokenForOrigin",
+    "resolveAuthorizedTokenForPath",
+    "buildAuthorizedWebSocketUrl",
+    "buildAuthorizedEventSourceUrl",
+  ],
+  "auth/AuthProvider.tsx": [],
+  // Returns Omit<NodeSession, "token"> — documented safe projection, no raw token.
+  "auth/nodeIdentity.ts": ["getSavedNodeSession"],
+  "features/training-studio/colabDriveClient.ts": [],
 };
 
 const RAW_TOKEN_GETTER =
@@ -276,26 +301,130 @@ function constructedStringCandidates(source: string): string[] {
   return candidates;
 }
 
-function extractExportedNames(source: string): string[] {
+const TOKEN_RETURN_PATTERN = /token|credential|secret/i;
+
+interface ModuleExportInfo {
+  names: string[];
+  hasExportStar: boolean;
+  tokenReturningFunctions: string[];
+}
+
+/**
+ * Enumerate the real exports of a module through the TypeScript compiler AST.
+ * Flags `export *` (including `export * as ns`) and every exported function
+ * that returns or is named as a token/credential/secret.
+ */
+function analyzeModuleExports(rel: string): ModuleExportInfo {
+  const full = path.join(SRC_ROOT, rel);
+  const sourceText = fs.readFileSync(full, "utf8");
+  const scriptKind = rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(
+    full,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
   const names = new Set<string>();
-  const code = stripComments(source);
-  for (const match of code.matchAll(
-    /\bexport\s+(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/g,
-  )) {
-    names.add(match[1]);
-  }
-  for (const match of code.matchAll(/\bexport\s+(?:type\s+)?\{([^}]*)\}/g)) {
-    for (const part of match[1].split(",")) {
-      const cleaned = part
-        .replace(/^\s*type\s+/, "")
-        .trim()
-        .split(/\s+as\s+/);
-      const exported = (cleaned[1] ?? cleaned[0] ?? "").trim();
-      if (exported) names.add(exported);
+  const tokenReturning = new Set<string>();
+  let hasExportStar = false;
+
+  const hasExportModifier = (node: ts.Node): boolean =>
+    ts.canHaveModifiers(node) &&
+    (ts.getModifiers(node) ?? []).some(
+      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+    );
+
+  const returnsTokenish = (body?: ts.Node): boolean => {
+    if (!body) return false;
+    let found = false;
+    const visit = (node: ts.Node) => {
+      if (found) return;
+      if (
+        ts.isReturnStatement(node) &&
+        node.expression &&
+        TOKEN_RETURN_PATTERN.test(node.expression.getText(sourceFile))
+      ) {
+        found = true;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(body);
+    return found;
+  };
+
+  const recordFunction = (
+    name: string,
+    returnTypeText: string,
+    body?: ts.Node,
+  ) => {
+    if (
+      TOKEN_RETURN_PATTERN.test(name) ||
+      TOKEN_RETURN_PATTERN.test(returnTypeText) ||
+      returnsTokenish(body)
+    ) {
+      tokenReturning.add(name);
+    }
+  };
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isExportDeclaration(stmt)) {
+      if (!stmt.exportClause || ts.isNamespaceExport(stmt.exportClause)) {
+        hasExportStar = true;
+      } else if (ts.isNamedExports(stmt.exportClause)) {
+        for (const element of stmt.exportClause.elements) {
+          names.add(element.name.text);
+        }
+      }
+      continue;
+    }
+    if (ts.isExportAssignment(stmt)) {
+      names.add("default");
+      continue;
+    }
+    if (!hasExportModifier(stmt)) continue;
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      const name = stmt.name.text;
+      names.add(name);
+      recordFunction(
+        name,
+        stmt.type?.getText(sourceFile) ?? "",
+        stmt.body,
+      );
+    } else if (ts.isClassDeclaration(stmt) && stmt.name) {
+      names.add(stmt.name.text);
+    } else if (
+      ts.isInterfaceDeclaration(stmt) ||
+      ts.isTypeAliasDeclaration(stmt) ||
+      ts.isEnumDeclaration(stmt)
+    ) {
+      names.add(stmt.name.text);
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const declaration of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name)) continue;
+        const name = declaration.name.text;
+        names.add(name);
+        const init = declaration.initializer;
+        if (
+          init &&
+          (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
+        ) {
+          recordFunction(
+            name,
+            init.type?.getText(sourceFile) ?? "",
+            init.body,
+          );
+        }
+      }
     }
   }
-  if (/\bexport\s+default\b/.test(code)) names.add("default");
-  return [...names].sort();
+
+  return {
+    names: [...names].sort(),
+    hasExportStar,
+    tokenReturningFunctions: [...tokenReturning].sort(),
+  };
 }
 
 interface Rule {
@@ -379,7 +508,7 @@ describe("credential/origin binding guard", () => {
     for (const rel of entries) {
       const full = path.join(SRC_ROOT, rel);
       expect(fs.existsSync(full)).toBe(true);
-      const exported = extractExportedNames(fs.readFileSync(full, "utf8"));
+      const { names: exported } = analyzeModuleExports(rel);
       for (const name of exported) {
         // A raw token getter is never allowed to leave an allowlisted module.
         expect(
@@ -391,6 +520,24 @@ describe("credential/origin binding guard", () => {
         /token|credential|secret/i.test(name),
       );
       expect(tokenExports).toEqual([...DOCUMENTED_TOKEN_EXPORTS[rel]].sort());
+    }
+  });
+
+  it("allowlisted modules never use export * and document every token-returning exported function", () => {
+    expect(
+      Object.keys(DOCUMENTED_TOKEN_RETURNING_FUNCTIONS).sort(),
+    ).toEqual(Object.keys(ALLOWLIST).sort());
+    for (const rel of Object.keys(ALLOWLIST)) {
+      const info = analyzeModuleExports(rel);
+      expect(info.hasExportStar, `${rel} must not use export *`).toBe(false);
+      const documented = DOCUMENTED_TOKEN_RETURNING_FUNCTIONS[rel] ?? [];
+      const unexpected = info.tokenReturningFunctions.filter(
+        (fn) => !documented.includes(fn),
+      );
+      expect(
+        unexpected,
+        `${rel} exports undocumented token-returning functions`,
+      ).toEqual([]);
     }
   });
 });

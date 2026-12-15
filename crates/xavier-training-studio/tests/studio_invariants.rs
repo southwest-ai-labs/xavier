@@ -329,6 +329,72 @@ fn p3_redacts_quoted_paths_with_escaped_quotes_without_leaking_suffix() {
 }
 
 #[test]
+fn p3_ambiguous_windows_trailing_backslash_quote_fails_closed() {
+    // A Windows path ending in a backslash directly before the closing quote
+    // is ambiguous with an escaped quote. The span must close there and the
+    // rest of the line must fail closed so no sensitive suffix survives.
+    let cases: &[(&str, &[&str])] = &[
+        (
+            r#""C:\Users\alice\" "D:\Private Folder\confidential.txt""#,
+            &[
+                r"C:\Users\alice",
+                "alice",
+                r"D:\Private",
+                "Private Folder",
+                "Folder",
+                "confidential.txt",
+            ],
+        ),
+        (
+            "\"C:\\Users\\alice\\\"\n\"D:\\Private Folder\\confidential.txt\"",
+            &[
+                r"C:\Users\alice",
+                "alice",
+                "Private Folder",
+                "confidential.txt",
+            ],
+        ),
+        (
+            "\"C:\\Users\\alice\\\"\nsee \"D:\\Private Folder\\confidential.txt\" now",
+            &[
+                r"C:\Users\alice",
+                "alice",
+                "Private Folder",
+                "confidential.txt",
+            ],
+        ),
+        // Second token is not an absolute path but still carries a sensitive
+        // suffix: fail closed on the rest of the line after the ambiguous close.
+        (
+            r#""C:\Users\alice\" "Private Folder\confidential.txt""#,
+            &[
+                r"C:\Users\alice",
+                "alice",
+                "Private Folder",
+                "Folder",
+                "confidential.txt",
+            ],
+        ),
+        (
+            r#""C:\Users\alice\" "confidential.txt""#,
+            &[r"C:\Users\alice", "alice", "confidential.txt"],
+        ),
+    ];
+
+    for (input, leaked) in cases {
+        let (out, count) = redact_pii_and_paths(input);
+        assert!(count >= 1, "{input} must be redacted, got: {out}");
+        assert!(out.contains("<redacted-path>"), "{input} got: {out}");
+        for needle in *leaked {
+            assert!(
+                !out.contains(needle),
+                "{input} leaked {needle:?} in output: {out}"
+            );
+        }
+    }
+}
+
+#[test]
 fn p3_e2e_embedded_and_quoted_paths_do_not_survive_audit() {
     let raw = vec![RawTrainingSample {
         id: "embedded-path-leak-1".to_string(),

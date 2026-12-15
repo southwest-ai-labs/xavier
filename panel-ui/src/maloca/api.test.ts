@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bindApiToken,
   clearApiTokenBinding,
+  getEffectiveApiOrigin,
   setRemoteUrl,
 } from "../api/client";
 import { MalocaHttpError, malocaApi, probeMarketplaceAvailable } from "./api";
@@ -221,7 +222,7 @@ describe("marketplace availability probe and consent scope", () => {
   });
 
   it("sends the origin-bound X-Xavier-Token when checking the marketplace routes", async () => {
-    bindApiToken("tok_probe");
+    bindApiToken("tok_probe", getEffectiveApiOrigin());
     const fn = mockFetch([]);
     expect(await probeMarketplaceAvailable()).toBe(true);
     expect(fn.mock.calls[0][0]).toBe("/v2/marketplace/listings");

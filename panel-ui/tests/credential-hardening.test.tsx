@@ -11,16 +11,21 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import {
+  ApiClient,
   authorizedFetch,
+  bindApiToken,
   bindTokenOrigin,
   buildAuthorizedEventSourceUrl,
   buildAuthorizedWebSocketUrl,
   clearApiTokenBinding,
   getEffectiveApiOrigin,
+  isApiTokenValidForCurrentOrigin,
+  resolveAuthorizedTarget,
   resolveAuthorizedTokenForOrigin,
   setRemoteUrl,
 } from "../src/api/client";
 import { AuthProvider, useAuthStore } from "../src/auth/AuthProvider";
+import { LoginPage } from "../src/auth/LoginPage";
 import { PureRagView } from "../src/components/PureRag/PureRagView";
 import { malocaApi } from "../src/maloca/api";
 import {
@@ -336,6 +341,264 @@ describe("origin-bound credential hardening", () => {
     );
     expect(sseValid).toBe(
       "https://server-a.example/sse?x=1&token=m2-ws-valid-token",
+    );
+  });
+
+  it("H1: magic link issued by cloud is not sent or bound to a different configured remote API", async () => {
+    setRemoteUrl("https://remote-b.example");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        if (url === "https://xavier-cloud.swal.network/auth/magic-link") {
+          return jsonResponse({
+            ok: true,
+            magic_url:
+              "https://xavier-cloud.swal.network/#/session?token=h1-cloud-magic-token&email=user%40example.com",
+          });
+        }
+        return jsonResponse({ status: "authenticated", user_id: "u1" });
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<LoginPage />);
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "user@example.com" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "INITIALIZE SESSION" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/issued by a different server than the configured Xavier API/i),
+      ).toBeInTheDocument(),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(
+      "https://xavier-cloud.swal.network/auth/magic-link",
+    );
+    expect(JSON.stringify(calls)).not.toContain("h1-cloud-magic-token");
+    expect(resolveAuthorizedTokenForOrigin(
+      "https://remote-b.example",
+      "h1-cloud-magic-token",
+    )).toBe("");
+    expect(isApiTokenValidForCurrentOrigin("h1-cloud-magic-token")).toBe(false);
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+
+    const probeFetch = vi.fn(async () => jsonResponse({ ok: true }));
+    vi.stubGlobal("fetch", probeFetch);
+    await authorizedFetch("/v1/ping", { token: "h1-cloud-magic-token" });
+    expect(JSON.stringify(probeFetch.mock.calls)).not.toContain(
+      "h1-cloud-magic-token",
+    );
+  });
+
+  it("H1: same-origin magic link (cloud == API origin) authenticates", async () => {
+    setRemoteUrl("https://xavier-cloud.swal.network");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        if (url === "https://xavier-cloud.swal.network/auth/magic-link") {
+          return jsonResponse({
+            ok: true,
+            magic_url:
+              "https://xavier-cloud.swal.network/#/session?token=h1-same-origin-magic-token&email=user%40example.com",
+          });
+        }
+        if (url === "https://xavier-cloud.swal.network/auth/status") {
+          return jsonResponse({
+            status: "authenticated",
+            user_id: "u2",
+            email: "user@example.com",
+            role: "operator",
+          });
+        }
+        return jsonResponse({ error: "unexpected" }, 500);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<LoginPage />);
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "user@example.com" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "INITIALIZE SESSION" }),
+    );
+
+    await waitFor(() =>
+      expect(useAuthStore.getState().isAuthenticated).toBe(true),
+    );
+    const statusCall = calls.find((call) =>
+      call.url.endsWith("/auth/status"),
+    );
+    expect(statusCall).toBeTruthy();
+    const headers = new Headers(statusCall?.init?.headers as HeadersInit);
+    expect(headers.get("X-Xavier-Token")).toBe(
+      "h1-same-origin-magic-token",
+    );
+    expect(headers.get("Authorization")).toBe(
+      "Bearer h1-same-origin-magic-token",
+    );
+  });
+
+  it("H1: hash #/session token is not sent when API is configured to a remote origin", async () => {
+    setRemoteUrl("https://remote-b.example");
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ status: "authenticated", user_id: "u1" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(
+      null,
+      "",
+      "/#/session?token=h1-hash-session-token&email=user%40example.com",
+    );
+    let unmount: (() => void) | undefined;
+    try {
+      const view = render(
+        React.createElement(AuthProvider, null, React.createElement("div")),
+      );
+      unmount = view.unmount;
+      await waitFor(() =>
+        expect(useAuthStore.getState().sessionError).toMatch(
+          /issued by a different server/i,
+        ),
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(resolveAuthorizedTokenForOrigin(
+        "https://remote-b.example",
+        "h1-hash-session-token",
+      )).toBe("");
+      expect(isApiTokenValidForCurrentOrigin("h1-hash-session-token")).toBe(
+        false,
+      );
+    } finally {
+      unmount?.();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("H2: real MalocaAuthPrompt clears typed token when displayed origin changes and never binds it to B", async () => {
+    setRemoteUrl("https://server-a.example");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        return jsonResponse({ message: "Unauthorized" }, 401);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    render(<MalocaAuthPrompt />);
+
+    const callA = malocaApi.getSupportTickets();
+    await waitFor(() =>
+      expect(screen.getByTestId("maloca-auth-origin")).toHaveTextContent(
+        "https://server-a.example",
+      ),
+    );
+    const input = screen.getByLabelText("Access token") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "h2-token-for-origin-a" } });
+    expect(input.value).toBe("h2-token-for-origin-a");
+
+    setRemoteUrl("https://server-b.example");
+    expect(screen.getByTestId("maloca-auth-origin")).toHaveTextContent(
+      "https://server-a.example",
+    );
+    const callB = malocaApi.getPack();
+    await waitFor(() =>
+      expect(screen.getByTestId("maloca-auth-origin")).toHaveTextContent(
+        "https://server-b.example",
+      ),
+    );
+    await waitFor(() => expect(input.value).toBe(""));
+    fireEvent.submit(screen.getByRole("dialog"));
+
+    for (const call of calls) {
+      if (call.url.startsWith("https://server-b.example")) {
+        expect(JSON.stringify(call)).not.toContain("h2-token-for-origin-a");
+      }
+    }
+    expect(
+      resolveAuthorizedTokenForOrigin(
+        "https://server-b.example",
+        "h2-token-for-origin-a",
+      ),
+    ).toBe("");
+    expect(isApiTokenValidForCurrentOrigin("h2-token-for-origin-a")).toBe(
+      false,
+    );
+
+    cancelMalocaToken();
+    await expect(callA).rejects.toThrow("Unauthorized");
+    await expect(callB).rejects.toThrow("Unauthorized");
+  });
+
+  it("M-a: unknown tokens are invalid and ApiClient never activates or binds them", async () => {
+    setRemoteUrl("https://server-a.example");
+    expect(isApiTokenValidForCurrentOrigin("m-a-unknown-token")).toBe(false);
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ status: "ok", providers: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const unknownClient = new ApiClient("m-a-unknown-token");
+    await unknownClient.getProvidersConfig();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const unknownCall = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    const unknownHeaders = new Headers(unknownCall[1].headers);
+    expect(unknownHeaders.get("X-Xavier-Token")).toBeNull();
+    expect(JSON.stringify(unknownCall)).not.toContain("m-a-unknown-token");
+    expect(isApiTokenValidForCurrentOrigin("m-a-unknown-token")).toBe(false);
+
+    bindTokenOrigin("m-a-known-token", "https://server-a.example");
+    expect(isApiTokenValidForCurrentOrigin("m-a-known-token")).toBe(true);
+    const knownClient = new ApiClient("m-a-known-token");
+    await knownClient.getProvidersConfig();
+    const knownCall = fetchMock.mock.calls[1] as unknown as [
+      string,
+      RequestInit,
+    ];
+    const knownHeaders = new Headers(knownCall[1].headers);
+    expect(knownHeaders.get("X-Xavier-Token")).toBe("m-a-known-token");
+  });
+
+  it("M-b: network-path and absolute URLs resolve to their own origin and receive no page token", async () => {
+    const pageOrigin = window.location.origin;
+    bindApiToken("m-b-page-token", pageOrigin);
+    const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const networkTarget = resolveAuthorizedTarget("//evil.example/x");
+    expect(networkTarget.origin).toBe("http://evil.example");
+    expect(networkTarget.url).toBe("http://evil.example/x");
+    const absoluteTarget = resolveAuthorizedTarget("https://evil.example/y");
+    expect(absoluteTarget.origin).toBe("https://evil.example");
+
+    await authorizedFetch("//evil.example/x");
+    await authorizedFetch("https://evil.example/y");
+    await authorizedFetch("/v1/ping");
+
+    for (const [index, call] of fetchMock.mock.calls.entries()) {
+      const init = (call as unknown as [string, RequestInit])[1];
+      const headers = new Headers(init.headers);
+      if (index < 2) {
+        expect(headers.get("X-Xavier-Token")).toBeNull();
+        expect(headers.get("Authorization")).toBeNull();
+      } else {
+        expect(headers.get("X-Xavier-Token")).toBe("m-b-page-token");
+      }
+    }
+    expect(JSON.stringify(fetchMock.mock.calls.slice(0, 2))).not.toContain(
+      "m-b-page-token",
     );
   });
 

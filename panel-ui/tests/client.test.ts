@@ -2,8 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   ApiClient,
   RateLimitError,
+  bindTokenOrigin,
   getApiUrl,
   getApiBaseUrl,
+  getEffectiveApiOrigin,
   normalizeApiBaseUrl,
   getRemoteUrl,
   setRemoteUrl,
@@ -140,6 +142,7 @@ describe("ApiClient unit tests", () => {
       };
     });
 
+    bindTokenOrigin("token-issued-for-server-a", "https://server-a.example");
     const client = new ApiClient("token-issued-for-server-a");
     await client.getProvidersConfig();
     let sent = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].headers as Record<string, string>;
@@ -447,6 +450,7 @@ describe("ApiClient unit tests", () => {
         json: vi.fn().mockResolvedValue(mockInstallRes),
       });
 
+    bindTokenOrigin("test-token", getEffectiveApiOrigin());
     const client = new ApiClient("test-token");
 
     const statusRes = await client.getCodeSidecarStatus();
