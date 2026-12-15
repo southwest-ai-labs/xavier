@@ -317,6 +317,12 @@ impl Default for HealthStatus {
 }
 
 pub struct HealthMonitor {
+    /// Set once by the composition root when a BYO store is configured.
+    #[cfg(feature = "byo-remote")]
+    pub byo_store: std::sync::OnceLock<Arc<xavier_adapter_remote::MultiBackendByoStore>>,
+    /// Use the actual verifier instance so circuit state is shared.
+    #[cfg(feature = "chain-bridge")]
+    pub market_gate: std::sync::OnceLock<Arc<xavier_adapter_chain::SwalChainMarketGate>>,
     current_status: Arc<RwLock<HealthStatus>>,
     cm: &'static ConnectionManager,
     peer_registry: Arc<RwLock<Option<Arc<PeerRegistry>>>>,
@@ -366,6 +372,10 @@ impl HealthMonitor {
     /// New.
     pub fn new(cm: &'static ConnectionManager) -> Self {
         Self {
+            #[cfg(feature = "byo-remote")]
+            byo_store: std::sync::OnceLock::new(),
+            #[cfg(feature = "chain-bridge")]
+            market_gate: std::sync::OnceLock::new(),
             current_status: Arc::new(RwLock::new(HealthStatus::default())),
             cm,
             peer_registry: Arc::new(RwLock::new(None)),
@@ -461,6 +471,14 @@ impl HealthMonitor {
             tgd_consolidation,
             capabilities: Vec::new(),
         };
+        #[cfg(feature = "byo-remote")]
+        if let Some(store) = self.byo_store.get() {
+            new_status.capabilities.push(store.health_snapshot());
+        }
+        #[cfg(feature = "chain-bridge")]
+        if let Some(gate) = self.market_gate.get() {
+            new_status.capabilities.push(gate.health_snapshot());
+        }
         new_status.degraded_reasons = new_status.compute_degraded_reasons();
 
         // Notify if status changed

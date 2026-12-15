@@ -90,8 +90,10 @@ members = [
     "crates/xavier-wasm",
     "crates/xavier-ports",
     "crates/xavier-vpack",
-    "crates/xavier-retrieval",
+    "crates/xavier-adapter-chain",
+    "crates/xavier-adapter-remote",
     "crates/xavier-auth-guard",
+    "crates/xavier-retrieval",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
@@ -142,6 +144,8 @@ undocumented_unsafe_blocks = "warn"
 # allow_attributes_without_reason = "warn"  # Capa 2
 
 [features]
+chain-bridge = ["dep:xavier-adapter-chain"]
+byo-remote = ["dep:xavier-adapter-remote"]
 # V1.0 Core (Lean, Audited, Cross-Platform)
 default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "telegram"]
 
@@ -249,9 +253,11 @@ harness = false
 [dependencies]
 xavier-crypto = { path = "crates/xavier-crypto" }
 xavier-core-logic = { path = "crates/xavier-core-logic" }
-xavier-ports = { path = "crates/xavier-ports" }
 xavier-retrieval = { path = "crates/xavier-retrieval" }
 xavier-auth-guard = { path = "crates/xavier-auth-guard" }
+xavier-adapter-remote = { path = "crates/xavier-adapter-remote", optional = true }
+xavier-adapter-chain = { path = "crates/xavier-adapter-chain", optional = true }
+xavier-ports = { path = "crates/xavier-ports" }
 xavier-market = { path = "crates/xavier-market", optional = true }
 xavier-embed-ort = { path = "crates/xavier-embed-ort", optional = true }
 xavier-pageindex = { path = "crates/xavier-pageindex", default-features = false, features = ["sqlite", "markdown"], optional = true }
