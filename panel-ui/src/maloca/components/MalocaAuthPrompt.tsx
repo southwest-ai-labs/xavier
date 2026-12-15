@@ -7,20 +7,35 @@ import {
 } from "../authPrompt";
 
 /** Asks for the Xavier token after a 401. Rendered once by MalocaView. */
+interface PromptDraft {
+  origin: string | null;
+  value: string;
+}
+
 export function MalocaAuthPrompt() {
-  const [origin, setOrigin] = useState<string | null>(() =>
-    getPendingMalocaOrigin(),
-  );
-  const [value, setValue] = useState("");
+  // Origin and typed value live in one state object so the value is never
+  // paired with a different origin for even a single render.
+  const [draft, setDraft] = useState<PromptDraft>(() => ({
+    origin: getPendingMalocaOrigin(),
+    value: "",
+  }));
   const inputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const descId = useId();
+  const { origin, value } = draft;
 
-  useEffect(() => subscribeMalocaAuth(setOrigin), []);
+  useEffect(
+    () =>
+      subscribeMalocaAuth((nextOrigin) => {
+        setDraft((prev) =>
+          prev.origin === nextOrigin
+            ? prev
+            : { origin: nextOrigin, value: "" },
+        );
+      }),
+    [],
+  );
   useEffect(() => {
-    // The displayed origin is the credential identity: never carry typed input
-    // over to a different pending origin.
-    setValue("");
     if (origin) inputRef.current?.focus();
   }, [origin]);
 
@@ -28,6 +43,9 @@ export function MalocaAuthPrompt() {
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // Reject synchronously if the pending/displayed origin no longer matches
+    // the origin this draft belongs to.
+    if (getPendingMalocaOrigin() !== origin) return;
     submitMalocaToken(value, origin);
   };
 
@@ -63,7 +81,9 @@ export function MalocaAuthPrompt() {
           type="password"
           autoComplete="off"
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) =>
+            setDraft((prev) => ({ ...prev, value: e.target.value }))
+          }
           className="w-full bg-white/5 border border-[var(--border-subtle)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none font-mono"
         />
         <div className="flex justify-end gap-2">

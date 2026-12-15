@@ -89,6 +89,13 @@ fn contains_secret_pattern(text: &str) -> bool {
 /// containing spaces (`"/srv/my data/x.json"`) are replaced as a whole.
 /// Only known network URL schemes (`http`, `https`, `ws`, `ftp`, ...) are
 /// preserved as non-paths; everything else fails closed.
+///
+/// Fail-closed trade-off: when a quoted span has an ambiguous trailing
+/// backslash before a closing quote (Windows path ending in `\` vs. an escaped
+/// quote) and the span contains a path, the gate redacts through the end of
+/// the line, discarding benign text that may follow on the same line. That
+/// over-redaction is deliberate: keeping any suffix risks leaking a second
+/// path (absolute or relative) that shares the line with an ambiguous quote.
 /// Over-redaction is the safe direction for a pre-upload gate.
 pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
     let mut out = String::with_capacity(input.len());
@@ -107,9 +114,13 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
             continue;
         }
         if quote_kind(c).is_some() && is_quote_boundary(&chars, i) {
-            if let Some((close_char, close, ambiguous)) =
-                quote_span_end(&chars, i, &next_close, &next_ambiguous_close)
-            {
+            if let Some((close_char, close, ambiguous)) = quote_span_end(
+                &chars,
+                i,
+                &next_close,
+                &next_ambiguous_close,
+                &next_path_start,
+            ) {
                 let inner: String = chars[i + 1..close].iter().collect();
                 let (inner_redacted, _) = redact_paths_in_chunk(&inner);
                 let (inner_out, inner_count) = if inner_redacted.contains("<redacted-path>") {
@@ -292,6 +303,7 @@ fn quote_span_end(
     i: usize,
     next_close: &[[usize; QUOTE_KINDS]],
     next_ambiguous: &[[usize; QUOTE_KINDS]],
+    next_path_start: &[usize],
 ) -> Option<(char, usize, bool)> {
     let kind = quote_kind(chars[i])?;
     if !is_quote_boundary(chars, i) {
@@ -299,15 +311,15 @@ fn quote_span_end(
     }
     let close = next_close[i][kind];
     let ambiguous = next_ambiguous[i][kind];
-    // A quoted span whose content starts with a path: if an escaped quote at a
+    // A quoted span whose content contains a path (possibly prefixed, e.g.
+    // `"file=C:\Users\alice\"` or after whitespace): if an escaped quote at a
     // token boundary precedes the normal close (or there is no normal close),
     // treat it as a Windows path ending in a backslash and close the span there.
-    if i + 1 < chars.len()
-        && path_starts_at(chars, i + 1)
-        && ambiguous != NO_CLOSE
-        && (close == NO_CLOSE || ambiguous < close)
-    {
-        return Some((quote_close_char(kind), ambiguous, true));
+    if ambiguous != NO_CLOSE && (close == NO_CLOSE || ambiguous < close) {
+        let path_start = next_path_start[i + 1];
+        if path_start != NO_INDEX && path_start < ambiguous {
+            return Some((quote_close_char(kind), ambiguous, true));
+        }
     }
     if close == NO_CLOSE {
         return None;

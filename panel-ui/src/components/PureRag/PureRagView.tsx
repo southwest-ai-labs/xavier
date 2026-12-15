@@ -8,7 +8,6 @@ import {
   authorizedFetch,
   bindLocalDesktopToken,
   getEffectiveApiOrigin,
-  isLoopbackOrigin,
   resolveAuthorizedTokenForPath,
 } from "../../api/client";
 import { useDebounce } from "../../hooks/useDebounce";
@@ -111,11 +110,9 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
               if (!isBadToken(desktopCandidate)) {
                 if (getEffectiveApiOrigin() !== originAtStart) return "";
                 // The Tauri token is a local desktop credential: bind it ONLY
-                // to a loopback origin and never send it to a remote server.
-                if (
-                  isLoopbackOrigin(originAtStart) &&
-                  bindLocalDesktopToken(desktopCandidate, originAtStart)
-                ) {
+                // to the exact default sidecar origin and never send it to a
+                // remote server or a different loopback port.
+                if (bindLocalDesktopToken(desktopCandidate, originAtStart)) {
                   return desktopCandidate;
                 }
                 candidate = "";

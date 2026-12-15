@@ -13,6 +13,23 @@ export const REMOTE_URL_KEY = "xavier_remote_url";
 export const BUILD_TIME_API_URL_KEY = "VITE_XAVIER_API_URL";
 export const DEFAULT_LOCAL_TAURI_URL = "http://127.0.0.1:8006";
 
+/**
+ * Trusted origin for local desktop credentials (Tauri `get_auth_token` and the
+ * legacy `xavier_desktop_token` storage key).
+ *
+ * No Tauri command exposes the sidecar/API URL (the backend only registers
+ * `scan_system`, `save_initial_config`, `register_window` and `get_auth_token`),
+ * so a desktop credential cannot be matched against a backend-reported issuer.
+ * It is therefore restricted to this single documented default sidecar origin,
+ * matched exactly including the port. A reload with another loopback port
+ * configured must never receive a credential minted for the default sidecar.
+ */
+export const DEFAULT_LOCAL_TAURI_ORIGIN = "http://127.0.0.1:8006";
+
+export function isTrustedDesktopOrigin(origin: string): boolean {
+  return origin === DEFAULT_LOCAL_TAURI_ORIGIN;
+}
+
 /** Hostnames for which plaintext `http://` is allowed (local desktop sidecar / loopback). */
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
@@ -132,38 +149,49 @@ export function bindTokenOrigin(token: string, origin: string): void {
 /**
  * Bind the current session token to the explicit server origin that issued it.
  * Callers must pass the issuing origin; there is no "current origin" fallback.
- * A token explicitly bound to a different origin is recorded there but never
- * activated here.
+ * Provenance is immutable: a token already recorded for a different origin is
+ * refused (returns false) and nothing is activated for the requested origin.
+ * Returns true when provenance was accepted (newly recorded or already mapped
+ * to the same origin), even if the origin is not the currently effective one.
  */
-export function bindApiToken(token: string, origin: string): void {
+export function bindApiToken(token: string, origin: string): boolean {
   const clean = token.trim();
   if (!clean) {
     clearApiTokenBinding();
-    return;
+    return false;
   }
   const boundOrigin = origin.trim();
-  if (!boundOrigin) return;
+  if (!boundOrigin) return false;
+  const existing = tokenOrigins.get(clean);
+  if (existing !== undefined && existing !== boundOrigin) {
+    if (boundApiToken?.token === clean && boundApiToken.origin !== existing) {
+      boundApiToken = null;
+    }
+    return false;
+  }
   bindTokenOrigin(clean, boundOrigin);
+  if (tokenOrigins.get(clean) !== boundOrigin) return false;
   if (boundOrigin !== getEffectiveApiOrigin()) {
     if (boundApiToken?.token === clean) boundApiToken = null;
-    return;
+    return true;
   }
   boundApiToken = { origin: boundOrigin, token: clean };
+  return true;
 }
 
 /**
  * Bind a local desktop credential (Tauri sidecar token or legacy desktop
- * token) ONLY to an explicit loopback origin. Non-loopback origins and tokens
- * already bound to another origin are rejected (returns false).
+ * token) ONLY to the exact default sidecar origin (127.0.0.1:8006). Other
+ * loopback ports/hostnames, non-loopback origins and tokens already bound to
+ * another origin are rejected (returns false).
  */
 export function bindLocalDesktopToken(token: string, origin: string): boolean {
   const clean = token.trim();
   const target = origin.trim();
-  if (!clean || !target || !isLoopbackOrigin(target)) return false;
+  if (!clean || !target || !isTrustedDesktopOrigin(target)) return false;
   const existing = tokenOrigins.get(clean);
   if (existing !== undefined && existing !== target) return false;
-  bindApiToken(clean, target);
-  return tokenOrigins.get(clean) === target;
+  return bindApiToken(clean, target) && tokenOrigins.get(clean) === target;
 }
 
 export function clearApiTokenBinding(): void {
@@ -183,7 +211,7 @@ export function isApiTokenValidForCurrentOrigin(token: string): boolean {
     boundApiToken.token === token &&
     boundApiToken.origin !== currentOrigin
   ) {
-    tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
+    bindTokenOrigin(boundApiToken.token, boundApiToken.origin);
     boundApiToken = null;
   }
   const boundOrigin =
@@ -206,7 +234,7 @@ export function sanitizeTokenForCurrentOrigin(
   if (!clean) return "";
   if (!isApiTokenValidForCurrentOrigin(clean)) {
     if (boundApiToken?.token === clean) {
-      tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
+      bindTokenOrigin(boundApiToken.token, boundApiToken.origin);
       boundApiToken = null;
     }
     return "";
@@ -216,7 +244,7 @@ export function sanitizeTokenForCurrentOrigin(
 
 function invalidateApiTokenForOriginChange(): void {
   if (boundApiToken) {
-    tokenOrigins.set(boundApiToken.token, boundApiToken.origin);
+    bindTokenOrigin(boundApiToken.token, boundApiToken.origin);
     boundApiToken = null;
   }
   if (typeof window !== "undefined" && window.dispatchEvent) {
@@ -377,8 +405,8 @@ export function resolveAuthorizedTokenForOrigin(
     if (!provenance || provenance !== origin) {
       return "";
     }
-    tokenOrigins.set(token, origin);
-    return token;
+    bindTokenOrigin(token, origin);
+    return tokenOrigins.get(token) === origin ? token : "";
   }
   if (boundOrigin !== origin) {
     if (boundApiToken?.token === token) boundApiToken = null;
@@ -456,7 +484,8 @@ export function authorizedFetch(
     hasExplicitToken ? { provenanceOrigin } : undefined,
   );
   const headers = headersToRecord(rawHeaders);
-  if (token && auth !== "none") {
+  const authAttached = Boolean(token && auth !== "none");
+  if (authAttached) {
     if (auth === "xavier" || auth === "both") {
       headers["X-Xavier-Token"] = token;
     }
@@ -464,7 +493,14 @@ export function authorizedFetch(
       headers.Authorization = `Bearer ${token}`;
     }
   }
-  return fetch(url, { ...rest, headers });
+  // Requests with auth attached must never follow redirects: a cross-origin
+  // 307/308 could forward the auth header or body to another origin. This is
+  // forced after spreading caller options so callers cannot override it.
+  return fetch(url, {
+    ...rest,
+    headers,
+    ...(authAttached ? { redirect: "error" as const } : {}),
+  });
 }
 
 function appendTokenQuery(url: string, token: string): string {

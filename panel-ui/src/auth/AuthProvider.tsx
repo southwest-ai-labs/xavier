@@ -25,7 +25,7 @@ import {
 	clearApiTokenBinding,
 	getEffectiveApiOrigin,
 	isApiTokenValidForCurrentOrigin,
-	isLoopbackOrigin,
+	isTrustedDesktopOrigin,
 	REMOTE_URL_KEY,
 	sanitizeTokenForCurrentOrigin,
 } from "../api/client";
@@ -235,14 +235,16 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		options?: SessionVerificationOptions,
 	) => {
 		if (!sessionToken || sessionToken.trim() === "") {
+			set({ isVerifyingSession: false });
 			return false;
 		}
 		const issuingOrigin = (options?.issuingOrigin ?? "").trim();
 		const requestOrigin = getEffectiveApiOrigin();
 		const reject = (message: string) => {
 			// Never send or bind a credential whose issuing origin does not
-			// equal the effective API origin; surface the rejection in the UI.
-			set({ sessionError: message });
+			// equal the effective API origin; surface the rejection in the UI
+			// and make sure startup is never left on the "verifying" screen.
+			set({ sessionError: message, isVerifyingSession: false });
 			return false;
 		};
 		if (!issuingOrigin || !requestOrigin || issuingOrigin !== requestOrigin) {
@@ -251,9 +253,9 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			);
 		}
 		const provenance: SessionVerificationProvenance = options?.provenance ?? "session";
-		if (provenance === "desktop" && !isLoopbackOrigin(issuingOrigin)) {
-			// Legacy desktop tokens are local credentials: never send them to a remote server.
-			return reject("Desktop credentials may only be sent to a loopback server.");
+		if (provenance === "desktop" && !isTrustedDesktopOrigin(issuingOrigin)) {
+			// Desktop tokens are local credentials bound to the default sidecar origin.
+			return reject("Desktop credentials may only be sent to the default local sidecar.");
 		}
 		const cleanToken = sessionToken.trim();
 		let safeToken = "";
@@ -280,6 +282,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			});
 			if (getEffectiveApiOrigin() !== issuingOrigin) {
 				bindApiToken(safeToken, issuingOrigin);
+				set({ isVerifyingSession: false });
 				return false;
 			}
 			if (res.ok) {
@@ -291,6 +294,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				} | null;
 				if (getEffectiveApiOrigin() !== issuingOrigin) {
 					bindApiToken(safeToken, issuingOrigin);
+					set({ isVerifyingSession: false });
 					return false;
 				}
 				if (data && (data.status === "authenticated" || data.user_id || data.email)) {
@@ -328,6 +332,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			if (email && safeToken.length <= 32) {
 				if (getEffectiveApiOrigin() !== issuingOrigin) {
 					bindApiToken(safeToken, issuingOrigin);
+					set({ isVerifyingSession: false });
 					return false;
 				}
 				try {
@@ -340,6 +345,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 							get,
 							set,
 						);
+						set({ isVerifyingSession: false });
 						return false;
 					}
 					if (loginRes.access_token) bindApiToken(loginRes.access_token, issuingOrigin);
@@ -361,6 +367,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 		} catch {}
 		if (getEffectiveApiOrigin() !== issuingOrigin) {
 			bindApiToken(safeToken, issuingOrigin);
+			set({ isVerifyingSession: false });
 			return false;
 		}
 		discardSession(set);
@@ -488,7 +495,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			// If refresh fails, allow a stored desktop token to authenticate ONLY after
 			// backend /auth/status verification (never synthesize admin role client-side)
 			// and ONLY against a loopback origin: it is a local desktop credential.
-			if (typeof window !== "undefined" && isLoopbackOrigin(requestOrigin)) {
+			if (typeof window !== "undefined" && isTrustedDesktopOrigin(requestOrigin)) {
 				let desktopToken: string | null = null;
 				try {
 					const raw = localStorage.getItem("xavier_desktop_token");

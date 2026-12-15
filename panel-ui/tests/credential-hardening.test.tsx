@@ -344,7 +344,7 @@ describe("origin-bound credential hardening", () => {
     );
   });
 
-  it("H1: magic link issued by cloud is not sent or bound to a different configured remote API", async () => {
+  it("H1: magic link is hidden and never offered when API is a different configured remote API", async () => {
     setRemoteUrl("https://remote-b.example");
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const fetchMock = vi.fn(
@@ -364,23 +364,10 @@ describe("origin-bound credential hardening", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(<LoginPage />);
-    fireEvent.change(screen.getByLabelText("Email"), {
-      target: { value: "user@example.com" },
-    });
-    fireEvent.click(
-      screen.getByRole("button", { name: "INITIALIZE SESSION" }),
-    );
-
-    await waitFor(() =>
-      expect(
-        screen.getByText(/issued by a different server than the configured Xavier API/i),
-      ).toBeInTheDocument(),
-    );
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe(
-      "https://xavier-cloud.swal.network/auth/magic-link",
-    );
-    expect(JSON.stringify(calls)).not.toContain("h1-cloud-magic-token");
+    expect(screen.getByTestId("magic-link-unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/Volver a acceso por Magic Link/i)).toBeNull();
+    expect(screen.getByLabelText("Password")).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
     expect(resolveAuthorizedTokenForOrigin(
       "https://remote-b.example",
       "h1-cloud-magic-token",

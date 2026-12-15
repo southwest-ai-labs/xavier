@@ -66,8 +66,9 @@ const DOCUMENTED_TOKEN_RETURNING_FUNCTIONS: Record<string, string[]> = {
     "buildAuthorizedEventSourceUrl",
   ],
   "auth/AuthProvider.tsx": [],
-  // Returns Omit<NodeSession, "token"> — documented safe projection, no raw token.
-  "auth/nodeIdentity.ts": ["getSavedNodeSession"],
+  // `performNodeLogin` returns the node session (including its token) and
+  // `getSavedNodeSession` is the documented safe projection without the token.
+  "auth/nodeIdentity.ts": ["performNodeLogin", "getSavedNodeSession"],
   "features/training-studio/colabDriveClient.ts": [],
 };
 
@@ -309,44 +310,156 @@ interface ModuleExportInfo {
   tokenReturningFunctions: string[];
 }
 
+const GUARD_COMPILER_OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2021,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.NodeJs,
+  jsx: ts.JsxEmit.ReactJSX,
+  allowJs: false,
+  skipLibCheck: true,
+  noEmit: true,
+  strict: false,
+  esModuleInterop: true,
+  allowSyntheticDefaultImports: true,
+};
+
+const guardPrograms = new Map<string, ts.Program>();
+
+function getGuardProgram(fullPath: string): ts.Program {
+  let program = guardPrograms.get(fullPath);
+  if (!program) {
+    program = ts.createProgram({
+      rootNames: [fullPath],
+      options: GUARD_COMPILER_OPTIONS,
+    });
+    guardPrograms.set(fullPath, program);
+  }
+  return program;
+}
+
 /**
- * Enumerate the real exports of a module through the TypeScript compiler AST.
+ * Enumerate the real exports of a module through a TypeScript program and
+ * type checker. This resolves aliases (`export { x as y }`), default exports,
+ * expression-bodied arrows and indirect returns through local variables.
  * Flags `export *` (including `export * as ns`) and every exported function
  * that returns or is named as a token/credential/secret.
  */
-function analyzeModuleExports(rel: string): ModuleExportInfo {
-  const full = path.join(SRC_ROOT, rel);
-  const sourceText = fs.readFileSync(full, "utf8");
-  const scriptKind = rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const sourceFile = ts.createSourceFile(
-    full,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true,
-    scriptKind,
-  );
+function analyzeModuleExports(
+  relOrFull: string,
+  rootDir: string = SRC_ROOT,
+): ModuleExportInfo {
+  const full = path.isAbsolute(relOrFull)
+    ? relOrFull
+    : path.join(rootDir, relOrFull);
+  const program = getGuardProgram(full);
+  const sourceFile = program.getSourceFile(full);
+  if (!sourceFile) {
+    throw new Error(`expected source file not found: ${full}`);
+  }
+  const checker = program.getTypeChecker();
   const names = new Set<string>();
   const tokenReturning = new Set<string>();
   let hasExportStar = false;
 
-  const hasExportModifier = (node: ts.Node): boolean =>
-    ts.canHaveModifiers(node) &&
-    (ts.getModifiers(node) ?? []).some(
-      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
-    );
+  for (const stmt of sourceFile.statements) {
+    if (ts.isExportDeclaration(stmt)) {
+      if (!stmt.exportClause || ts.isNamespaceExport(stmt.exportClause)) {
+        hasExportStar = true;
+      }
+    }
+  }
 
-  const returnsTokenish = (body?: ts.Node): boolean => {
+  const resolveAlias = (symbol: ts.Symbol): ts.Symbol => {
+    let current = symbol;
+    const seen = new Set<ts.Symbol>();
+    while (current.flags & ts.SymbolFlags.Alias) {
+      if (seen.has(current)) break;
+      seen.add(current);
+      const next = checker.getAliasedSymbol(current);
+      if (!next || next === current) break;
+      current = next;
+    }
+    return current;
+  };
+
+  const expressionIsTokenish = (
+    expr: ts.Expression,
+    seen: Set<ts.Symbol> = new Set(),
+  ): boolean => {
+    const text = stripComments(expr.getText(expr.getSourceFile()));
+    if (TOKEN_RETURN_PATTERN.test(text)) return true;
+    if (ts.isIdentifier(expr)) {
+      let sym = checker.getSymbolAtLocation(expr);
+      if (!sym) return false;
+      sym = resolveAlias(sym);
+      if (seen.has(sym)) return false;
+      seen.add(sym);
+      if (TOKEN_RETURN_PATTERN.test(sym.getName())) return true;
+      for (const decl of sym.getDeclarations() ?? []) {
+        if (ts.isVariableDeclaration(decl) && decl.initializer) {
+          if (expressionIsTokenish(decl.initializer, seen)) return true;
+        } else if (ts.isBindingElement(decl) && decl.initializer) {
+          if (expressionIsTokenish(decl.initializer, seen)) return true;
+        }
+      }
+      return false;
+    }
+    if (
+      ts.isParenthesizedExpression(expr) ||
+      ts.isAsExpression(expr) ||
+      ts.isTypeAssertionExpression(expr) ||
+      ts.isNonNullExpression(expr) ||
+      ts.isSatisfiesExpression(expr)
+    ) {
+      return expressionIsTokenish(expr.expression, seen);
+    }
+    if (ts.isCallExpression(expr)) {
+      const sym = checker.getSymbolAtLocation(expr.expression);
+      if (sym) {
+        const resolved = resolveAlias(sym);
+        if (TOKEN_RETURN_PATTERN.test(resolved.getName())) return true;
+      }
+      return expr.arguments.some((arg) => expressionIsTokenish(arg, seen));
+    }
+    if (ts.isConditionalExpression(expr)) {
+      return (
+        expressionIsTokenish(expr.whenTrue, seen) ||
+        expressionIsTokenish(expr.whenFalse, seen)
+      );
+    }
+    if (ts.isBinaryExpression(expr)) {
+      return (
+        expressionIsTokenish(expr.left, seen) ||
+        expressionIsTokenish(expr.right, seen)
+      );
+    }
+    if (ts.isTemplateExpression(expr)) {
+      return expr.templateSpans.some((span) =>
+        expressionIsTokenish(span.expression, seen),
+      );
+    }
+    if (ts.isPropertyAccessExpression(expr)) {
+      return expressionIsTokenish(expr.expression, seen);
+    }
+    return false;
+  };
+
+  const bodyReturnsTokenish = (
+    fn: ts.FunctionLikeDeclaration,
+  ): boolean => {
+    const body = fn.body;
     if (!body) return false;
+    if (!ts.isBlock(body)) {
+      return expressionIsTokenish(body);
+    }
     let found = false;
     const visit = (node: ts.Node) => {
       if (found) return;
-      if (
-        ts.isReturnStatement(node) &&
-        node.expression &&
-        TOKEN_RETURN_PATTERN.test(node.expression.getText(sourceFile))
-      ) {
-        found = true;
-        return;
+      if (ts.isReturnStatement(node) && node.expression) {
+        if (expressionIsTokenish(node.expression)) {
+          found = true;
+          return;
+        }
       }
       ts.forEachChild(node, visit);
     };
@@ -354,70 +467,102 @@ function analyzeModuleExports(rel: string): ModuleExportInfo {
     return found;
   };
 
-  const recordFunction = (
-    name: string,
-    returnTypeText: string,
-    body?: ts.Node,
-  ) => {
-    if (
-      TOKEN_RETURN_PATTERN.test(name) ||
-      TOKEN_RETURN_PATTERN.test(returnTypeText) ||
-      returnsTokenish(body)
-    ) {
-      tokenReturning.add(name);
-    }
+  const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+  if (!moduleSymbol) {
+    return {
+      names: [],
+      hasExportStar,
+      tokenReturningFunctions: [],
+    };
+  }
+
+  const inspectExport = (exportName: string, exportSymbol: ts.Symbol) => {
+    const target = resolveAlias(exportSymbol);
+    let flagged = false;
+    const seenSymbols = new Set<ts.Symbol>();
+
+    const nameIsTokenish = (resolvedName: string) =>
+      TOKEN_RETURN_PATTERN.test(exportName) ||
+      TOKEN_RETURN_PATTERN.test(resolvedName);
+
+    const inspectCallable = (
+      fn: ts.FunctionLikeDeclaration,
+      resolvedName: string,
+    ): boolean => {
+      if (nameIsTokenish(resolvedName)) return true;
+      if (fn.type && TOKEN_RETURN_PATTERN.test(fn.type.getText())) return true;
+      const signature = checker.getSignatureFromDeclaration(fn);
+      if (
+        signature &&
+        TOKEN_RETURN_PATTERN.test(checker.typeToString(signature.getReturnType()))
+      ) {
+        return true;
+      }
+      return bodyReturnsTokenish(fn);
+    };
+
+    const inspectSymbol = (symbol: ts.Symbol, depth: number) => {
+      if (flagged || depth > 8) return;
+      const resolved = resolveAlias(symbol);
+      if (seenSymbols.has(resolved)) return;
+      seenSymbols.add(resolved);
+      const resolvedName = resolved.getName();
+      for (const decl of resolved.getDeclarations() ?? []) {
+        // Only inspect declarations owned by the module itself. Re-exports of
+        // helpers from other modules (e.g. WebAuthn PRF helpers) are covered
+        // where they are defined, not by textual false positives on words like
+        // "PublicKeyCredential".
+        if (decl.getSourceFile() !== sourceFile) continue;
+        if (ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)) {
+          if (inspectCallable(decl, resolvedName)) {
+            flagged = true;
+            return;
+          }
+        } else if (ts.isVariableDeclaration(decl)) {
+          const init = decl.initializer;
+          if (!init) continue;
+          if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+            if (
+              inspectCallable(init, resolvedName) ||
+              (ts.isIdentifier(decl.name) &&
+                TOKEN_RETURN_PATTERN.test(decl.name.text))
+            ) {
+              flagged = true;
+              return;
+            }
+          } else if (ts.isIdentifier(init)) {
+            const initSymbol = checker.getSymbolAtLocation(init);
+            if (initSymbol) {
+              inspectSymbol(initSymbol, depth + 1);
+              if (flagged) return;
+            }
+          }
+        } else if (ts.isExportAssignment(decl)) {
+          const expr = decl.expression;
+          if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+            if (inspectCallable(expr, resolvedName)) {
+              flagged = true;
+              return;
+            }
+          } else if (ts.isIdentifier(expr)) {
+            const exprSymbol = checker.getSymbolAtLocation(expr);
+            if (exprSymbol) {
+              inspectSymbol(exprSymbol, depth + 1);
+              if (flagged) return;
+            }
+          }
+        }
+      }
+    };
+
+    inspectSymbol(target, 0);
+    if (flagged) tokenReturning.add(exportName);
   };
 
-  for (const stmt of sourceFile.statements) {
-    if (ts.isExportDeclaration(stmt)) {
-      if (!stmt.exportClause || ts.isNamespaceExport(stmt.exportClause)) {
-        hasExportStar = true;
-      } else if (ts.isNamedExports(stmt.exportClause)) {
-        for (const element of stmt.exportClause.elements) {
-          names.add(element.name.text);
-        }
-      }
-      continue;
-    }
-    if (ts.isExportAssignment(stmt)) {
-      names.add("default");
-      continue;
-    }
-    if (!hasExportModifier(stmt)) continue;
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const name = stmt.name.text;
-      names.add(name);
-      recordFunction(
-        name,
-        stmt.type?.getText(sourceFile) ?? "",
-        stmt.body,
-      );
-    } else if (ts.isClassDeclaration(stmt) && stmt.name) {
-      names.add(stmt.name.text);
-    } else if (
-      ts.isInterfaceDeclaration(stmt) ||
-      ts.isTypeAliasDeclaration(stmt) ||
-      ts.isEnumDeclaration(stmt)
-    ) {
-      names.add(stmt.name.text);
-    } else if (ts.isVariableStatement(stmt)) {
-      for (const declaration of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(declaration.name)) continue;
-        const name = declaration.name.text;
-        names.add(name);
-        const init = declaration.initializer;
-        if (
-          init &&
-          (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
-        ) {
-          recordFunction(
-            name,
-            init.type?.getText(sourceFile) ?? "",
-            init.body,
-          );
-        }
-      }
-    }
+  for (const symbol of checker.getExportsOfModule(moduleSymbol)) {
+    const exportName = symbol.getName();
+    names.add(exportName);
+    inspectExport(exportName, symbol);
   }
 
   return {
@@ -539,5 +684,38 @@ describe("credential/origin binding guard", () => {
         `${rel} exports undocumented token-returning functions`,
       ).toEqual([]);
     }
+  });
+
+  describe("negative fixtures for missed export forms", () => {
+    const FIXTURES = path.resolve(
+      process.cwd(),
+      "tests/fixtures/credential-guard",
+    );
+
+    it("catches a token-returning function exported through an alias", () => {
+      const info = analyzeModuleExports(path.join(FIXTURES, "alias.ts"));
+      expect(info.tokenReturningFunctions).toContain("harmlessAlias");
+    });
+
+    it("catches a token-returning default export", () => {
+      const info = analyzeModuleExports(
+        path.join(FIXTURES, "default-export.ts"),
+      );
+      expect(info.tokenReturningFunctions).toContain("default");
+    });
+
+    it("catches an expression-bodied arrow returning a token", () => {
+      const info = analyzeModuleExports(
+        path.join(FIXTURES, "expression-arrow.ts"),
+      );
+      expect(info.tokenReturningFunctions).toContain("harmlessArrow");
+    });
+
+    it("catches an indirect token return via a local variable", () => {
+      const info = analyzeModuleExports(
+        path.join(FIXTURES, "indirect-return.ts"),
+      );
+      expect(info.tokenReturningFunctions).toContain("harmlessIndirect");
+    });
   });
 });

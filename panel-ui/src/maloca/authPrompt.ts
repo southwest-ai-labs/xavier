@@ -87,7 +87,12 @@ export function submitMalocaToken(raw: string, origin: string): boolean {
     closeOrigin(entry.origin, null);
     return false;
   }
-  bindApiToken(token, entry.origin);
+  // Provenance is immutable: if this token is already recorded for another
+  // origin, binding fails and the prompt resolves with null (never retried).
+  if (!bindApiToken(token, entry.origin)) {
+    closeOrigin(entry.origin, null);
+    return false;
+  }
   closeOrigin(entry.origin, token);
   return true;
 }
