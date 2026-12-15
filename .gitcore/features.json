@@ -2805,7 +2805,7 @@
         "src/server/maloca/challenge_routes.rs"
       ],
       "tests": [
-        "src/humanchallenge/curation_gate.rs::test_gate_not_ready_below_threshold",
+        "humanchallenge::curation_gate::tests::test_gate_not_ready_below_threshold",
         "server::maloca::challenge_routes::tests::test_curate_endpoint",
         "server::maloca::challenge_routes::tests::test_training_gate_not_ready"
       ],
@@ -2839,7 +2839,7 @@
         "panel-ui/src/maloca/components/IntrospectionTab.tsx"
       ],
       "tests": [
-        "src/humanchallenge/introspection.rs::test_five_whys_auto_completes_at_5",
+        "humanchallenge::introspection::tests::test_five_whys_auto_completes_at_5",
         "server::maloca::challenge_routes::tests::test_introspect_start_session",
         "server::maloca::challenge_routes::tests::test_introspection_available"
       ],
@@ -2872,7 +2872,7 @@
         "src/data_commons/training.rs"
       ],
       "tests": [
-        "src/data_commons/privacy.rs::test_pii_scrubbing"
+        "data_commons::privacy::tests::test_pii_scrubbing"
       ],
       "added": "2026-09-12",
       "progress_pct": 100,
