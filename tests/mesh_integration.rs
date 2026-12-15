@@ -862,6 +862,21 @@ async fn test_e2e_private_sync_two_nodes() {
         });
         (url, server)
     };
+    // `for_server` starts each node's Iroh receiver in the background. Wait for
+    // both to listen before serving HTTP so node A can dial node B and node B's
+    // receiver-info route does not legitimately answer 503 while still starting.
+    for (label, state) in [("A", &state_a), ("B", &state_b)] {
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            state.private_sync_receiver(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("node {label} receiver still starting after 30s"));
+        assert!(
+            matches!(status, f12_routes::ReceiverStatus::Listening { .. }),
+            "node {label} receiver did not start: {status:?}"
+        );
+    }
     let (url_a, server_a) = serve(state_a).await;
     let (url_b, server_b) = serve(state_b).await;
 
@@ -909,14 +924,20 @@ async fn test_e2e_private_sync_two_nodes() {
     };
 
     // Node B advertises its receiver; its address is what node A dials.
-    let receiver_b: serde_json::Value = client
+    let receiver_resp = client
         .get(format!("{}/v1/f12/private-mesh/receiver", url_b))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
+    let receiver_status = receiver_resp.status();
+    let receiver_body = receiver_resp.text().await.unwrap();
+    assert_eq!(
+        receiver_status,
+        reqwest::StatusCode::OK,
+        "node B receiver info failed: {receiver_body}"
+    );
+    let receiver_b: serde_json::Value = serde_json::from_str(&receiver_body)
+        .unwrap_or_else(|e| panic!("node B receiver info was not JSON ({e}): {receiver_body}"));
     assert_eq!(receiver_b["node_id"], identity_b.node_id.as_str());
     let addr_b = receiver_b["iroh_addr"].as_str().unwrap().to_string();
 
