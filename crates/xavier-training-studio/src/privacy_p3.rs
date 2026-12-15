@@ -101,25 +101,23 @@ pub fn redact_pii_and_paths(input: &str) -> (String, u32) {
             i += 1;
             continue;
         }
-        if starts_quote_span(&chars, i) {
-            if let Some(close) = find_closing_quote(&chars, i, c) {
-                let inner: String = chars[i + 1..close].iter().collect();
-                let (inner_redacted, _) = redact_paths_in_chunk(&inner);
-                let (inner_out, inner_count) = if inner_redacted.contains("<redacted-path>") {
-                    ("$HOME/<redacted-path>".to_string(), 1)
-                } else {
-                    (inner, 0)
-                };
-                redactions += inner_count;
-                out.push(c);
-                out.push_str(&inner_out);
-                out.push(c);
-                i = close + 1;
-                continue;
-            }
+        if let Some((close_char, close)) = quote_span_end(&chars, i) {
+            let inner: String = chars[i + 1..close].iter().collect();
+            let (inner_redacted, _) = redact_paths_in_chunk(&inner);
+            let (inner_out, inner_count) = if inner_redacted.contains("<redacted-path>") {
+                ("$HOME/<redacted-path>".to_string(), 1)
+            } else {
+                (inner, 0)
+            };
+            redactions += inner_count;
+            out.push(c);
+            out.push_str(&inner_out);
+            out.push(close_char);
+            i = close + 1;
+            continue;
         }
         let start = i;
-        while i < chars.len() && !chars[i].is_whitespace() && !starts_quote_span(&chars, i) {
+        while i < chars.len() && !chars[i].is_whitespace() && quote_span_end(&chars, i).is_none() {
             i += 1;
         }
         if i == start {
@@ -161,15 +159,48 @@ fn redact_emails(input: &str) -> (String, u32) {
 fn is_quote_boundary(chars: &[char], i: usize) -> bool {
     i == 0 || {
         let prev = chars[i - 1];
-        prev.is_whitespace() || matches!(prev, '=' | ':' | ';' | ',' | '(' | '[' | '{' | '<' | '>')
+        prev.is_whitespace()
+            || matches!(
+                prev,
+                '=' | ':'
+                    | ';'
+                    | ','
+                    | '('
+                    | '['
+                    | '{'
+                    | '<'
+                    | '>'
+                    | '"'
+                    | '\''
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '«'
+                    | '»'
+            )
     }
 }
 
-fn starts_quote_span(chars: &[char], i: usize) -> bool {
-    let c = chars[i];
-    (c == '"' || c == '\'')
-        && is_quote_boundary(chars, i)
-        && find_closing_quote(chars, i, c).is_some()
+/// Closing delimiter for an opening quote, including Unicode quotes.
+fn closing_quote_for(c: char) -> Option<char> {
+    match c {
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        '“' | '”' => Some('”'),
+        '‘' | '’' => Some('’'),
+        '«' | '»' => Some('»'),
+        _ => None,
+    }
+}
+
+/// If a complete quote span starts at `i`, returns its closing char and index.
+fn quote_span_end(chars: &[char], i: usize) -> Option<(char, usize)> {
+    let close_char = closing_quote_for(chars[i])?;
+    if !is_quote_boundary(chars, i) {
+        return None;
+    }
+    find_closing_quote(chars, i, close_char).map(|close| (close_char, close))
 }
 
 fn find_closing_quote(chars: &[char], open: usize, quote: char) -> Option<usize> {
@@ -183,13 +214,45 @@ fn find_closing_quote(chars: &[char], open: usize, quote: char) -> Option<usize>
     None
 }
 
+fn is_scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
+}
+
+/// Precomputes URL scheme starts in one linear pass. A failed scheme scan can
+/// skip the whole scanned run because every inner position ends at the same
+/// blocker and therefore cannot start a URL either; this removes the quadratic
+/// suffix rescanning on inputs such as `a-a-a-...`.
+fn compute_url_starts(chars: &[char]) -> Vec<bool> {
+    let len = chars.len();
+    let mut starts = vec![false; len];
+    let mut i = 0usize;
+    while i < len {
+        let candidate = chars[i].is_ascii_alphabetic()
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
+        if !candidate {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < len && is_scheme_char(chars[j]) {
+            j += 1;
+        }
+        if j + 2 < len && chars[j] == ':' && chars[j + 1] == '/' && chars[j + 2] == '/' {
+            starts[i] = true;
+        }
+        i = j.max(i + 1);
+    }
+    starts
+}
+
 fn redact_paths_in_chunk(chunk: &str) -> (String, u32) {
     let chars: Vec<char> = chunk.chars().collect();
+    let url_starts = compute_url_starts(&chars);
     let mut out = String::with_capacity(chunk.len());
     let mut redactions = 0u32;
     let mut i = 0usize;
     while i < chars.len() {
-        if url_starts_at(&chars, i) {
+        if url_starts[i] {
             let end = url_end(&chars, i);
             out.extend(&chars[i..end]);
             i = end;
@@ -208,27 +271,29 @@ fn redact_paths_in_chunk(chunk: &str) -> (String, u32) {
     (out, redactions)
 }
 
-fn url_starts_at(chars: &[char], i: usize) -> bool {
-    if !chars[i].is_ascii_alphabetic() {
-        return false;
-    }
-    if i > 0 && chars[i - 1].is_ascii_alphanumeric() {
-        return false;
-    }
-    let mut j = i + 1;
-    while j < chars.len()
-        && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '+' | '-' | '.'))
-    {
-        j += 1;
-    }
-    j + 2 < chars.len() && chars[j] == ':' && chars[j + 1] == '/' && chars[j + 2] == '/'
-}
-
 fn url_end(chars: &[char], start: usize) -> usize {
     let mut j = start;
     while j < chars.len() {
         let c = chars[j];
-        if c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | ';') {
+        if c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '«'
+                    | '»'
+                    | '<'
+                    | '>'
+                    | ')'
+                    | ']'
+                    | '}'
+                    | ','
+                    | ';'
+            )
+        {
             break;
         }
         j += 1;
@@ -240,7 +305,22 @@ fn is_path_boundary(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '=' | ':' | ';' | ',' | '(' | '[' | '{' | '<' | '>' | '"' | '\''
+            '=' | ':'
+                | ';'
+                | ','
+                | '('
+                | '['
+                | '{'
+                | '<'
+                | '>'
+                | '"'
+                | '\''
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '«'
+                | '»'
         )
 }
 
@@ -286,6 +366,21 @@ fn path_starts_at(chars: &[char], i: usize) -> bool {
             return true;
         }
     }
+    // Home-relative paths: `~/x` and `~user/x` (also backslash spelling).
+    if c == '~' && boundary && i + 1 < len {
+        if chars[i + 1] == '/' || chars[i + 1] == '\\' {
+            return true;
+        }
+        let mut j = i + 1;
+        while j < len
+            && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '_' | '-' | '.'))
+        {
+            j += 1;
+        }
+        if j > i + 1 && j < len && (chars[j] == '/' || chars[j] == '\\') {
+            return true;
+        }
+    }
     false
 }
 
@@ -293,7 +388,25 @@ fn path_end(chars: &[char], start: usize) -> usize {
     let mut j = start;
     while j < chars.len() {
         let c = chars[j];
-        if c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '}' | ',' | ';' | '<' | '>') {
+        if c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '«'
+                    | '»'
+                    | ')'
+                    | ']'
+                    | '}'
+                    | ','
+                    | ';'
+                    | '<'
+                    | '>'
+            )
+        {
             break;
         }
         j += 1;
