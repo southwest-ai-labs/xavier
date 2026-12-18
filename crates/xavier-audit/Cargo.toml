@@ -1,0 +1,10 @@
+[package]
+name = "xavier-audit"
+version = "0.3.0-alpha.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Core Information Audit & Data Research Engine for Xavier 1.0.0: ingestion inventory, peer topology, organic classification, contradiction detection, corroboration matrix, and deterministic signed reports."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
