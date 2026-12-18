@@ -260,12 +260,12 @@ pub fn reconstruct_master_key(
     let active = &shares[..usize::from(required_m)];
     let mut out = [0u8; MASTER_KEY_LEN];
     let mut points = Vec::with_capacity(active.len());
-    for byte_idx in 0..MASTER_KEY_LEN {
+    for (byte_idx, out_byte) in out.iter_mut().enumerate() {
         points.clear();
         for s in active {
             points.push((s.share_index, s.share_bytes[byte_idx]));
         }
-        out[byte_idx] = lagrange_interpolate_at_zero(&points);
+        *out_byte = lagrange_interpolate_at_zero(&points);
     }
 
     let commitment = compute_key_commitment(&first.vault_id, &out);

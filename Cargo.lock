@@ -16241,12 +16241,14 @@ dependencies = [
  "xavier-auth-guard",
  "xavier-core-logic",
  "xavier-crypto",
+ "xavier-decision-engine",
  "xavier-embed-ort",
  "xavier-market",
  "xavier-net-router",
  "xavier-pageindex",
  "xavier-ports",
  "xavier-retrieval",
+ "xavier-social-vault",
  "xavier-spaces",
  "xavier-training-studio",
  "xavier-v1-contracts",
@@ -16331,6 +16333,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xavier-decision-engine"
+version = "0.5.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-v1-contracts",
+]
+
+[[package]]
 name = "xavier-embed-ort"
 version = "0.1.0"
 dependencies = [
@@ -16408,6 +16420,15 @@ dependencies = [
  "serde",
  "serde_json",
  "xavier-ports",
+]
+
+[[package]]
+name = "xavier-social-vault"
+version = "0.5.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
