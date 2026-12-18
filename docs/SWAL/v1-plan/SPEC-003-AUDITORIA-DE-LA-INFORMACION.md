@@ -1,8 +1,8 @@
-# SPEC-003 — Módulo Core: Auditoría de la Información e Investigación con Datos (`xavier-audit`)
+﻿# SPEC-003 — Módulo Core: Auditoría de la Información e Investigación con Datos (`xavier-audit`)
 
 - **Estado:** Especificación Core v1.0 (2026-12-18)
 - **Autoridad:** Belal (BELA) — SWAL Labs
-- **Alineado con:** ADR-013, RFC-001, SPEC-002, PLAN-XAVIER-V1-OLAS
+- **Alineado con:** ADR-055, RFC-001, SPEC-002, PLAN-XAVIER-V1-OLAS
 - **Ubicación objetivo:** `apps/xavier/crates/xavier-audit` (activado por feature `v1-audit` en `v0.3.0`, core obligatorio en `v1.0.0`)
 
 ---
