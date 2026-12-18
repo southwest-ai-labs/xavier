@@ -53,6 +53,8 @@ pub enum Command {
         #[command(subcommand)]
         cmd: BackupCommand,
     },
+    /// Read-only Information Audit & Data Research (SPEC-003)
+    Audit(super::audit::AuditArgs),
     /// Manage XAVIER projects
     Projects {
         #[command(subcommand)]
