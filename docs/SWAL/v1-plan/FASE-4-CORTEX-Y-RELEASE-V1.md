@@ -50,4 +50,4 @@
 3. Los 9 crates compilan limpiamente a `--target wasm32-unknown-unknown` (`EXIT=0`).
 4. `cargo clippy` sobre los 9 crates con `--all-targets -- -D warnings` pasa con 0 advertencias (`EXIT=0`).
 5. `cargo check --features v1-all` pasa en verde (`EXIT=0`) y `git diff main..HEAD -- src/` permanece intacto (0 regresiones sobre el binario estable `v0.2.32`).
-6. `verify_v1_release_readiness.py` devuelve `"ok": true` con 0 crates faltantes, 0 features faltantes y 0 referencias obsoletas a `ADR-013`.
+6. `verify_v1_release_readiness.py` devuelve `"ok": true` con 0 crates faltantes, 0 features faltantes y 0 referencias obsoletas al número de ADR colisionado (renumerado a `ADR-055`).

@@ -16240,6 +16240,7 @@ dependencies = [
  "xavier-audit-bridge",
  "xavier-auth-guard",
  "xavier-core-logic",
+ "xavier-cortex",
  "xavier-crypto",
  "xavier-decision-engine",
  "xavier-embed-ort",
@@ -16252,6 +16253,7 @@ dependencies = [
  "xavier-spaces",
  "xavier-training-studio",
  "xavier-v1-contracts",
+ "xavier-v1-runtime",
  "xxhash-rust",
  "zeroize",
  "zip 9.9.0",
@@ -16309,6 +16311,16 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "xavier-cortex"
+version = "1.0.0-rc.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
@@ -16458,6 +16470,22 @@ version = "0.3.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "xavier-v1-runtime"
+version = "1.0.0-rc.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-audit-bridge",
+ "xavier-cortex",
+ "xavier-decision-engine",
+ "xavier-net-router",
+ "xavier-social-vault",
+ "xavier-spaces",
+ "xavier-v1-contracts",
 ]
 
 [[package]]

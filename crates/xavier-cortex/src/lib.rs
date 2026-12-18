@@ -478,7 +478,7 @@ pub enum EgressDestination {
     ExternalFrontierApi,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DlpInspectionResult {
     pub allowed: bool,
     pub triggered_rules: Vec<String>,
