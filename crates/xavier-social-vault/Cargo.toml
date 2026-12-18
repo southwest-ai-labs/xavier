@@ -1,6 +1,6 @@
 [package]
 name = "xavier-social-vault"
-version = "0.5.0-alpha.1"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Trustless M-of-N Social Recovery Vault over GF(256) Shamir Secret Sharing, guardian epoch rotation, SAS verification, and stolen-device revocation orders (SPEC-002 Módulo A)."

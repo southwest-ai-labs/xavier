@@ -1,6 +1,6 @@
 [package]
 name = "xavier-cortex"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Cortex Enterprise Engine for Xavier 1.0.0 (Ring 3): hierarchical UCAN delegation, TTL work partitions, offline BeeKEM offboarding, and bidirectional DLP gate (Ley 1581 + Shannon entropy)."
