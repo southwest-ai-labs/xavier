@@ -106,7 +106,7 @@ impl Cli {
                 crate::cli::handlers::backup::handle_backup_command(cmd.clone()).await
             }
             Command::Audit(args) => {
-                let data_dir = crate::settings::resolve_data_dir();
+                let data_dir = crate::settings::XavierSettings::resolve_data_dir();
                 let cwd = std::env::current_dir().ok();
                 audit::run_audit_command(args.clone(), &data_dir, cwd.as_deref())
             }
