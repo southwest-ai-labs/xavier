@@ -16236,6 +16236,7 @@ dependencies = [
  "x25519-dalek 3.0.0",
  "xavier-adapter-chain",
  "xavier-adapter-remote",
+ "xavier-audit",
  "xavier-auth-guard",
  "xavier-core-logic",
  "xavier-crypto",
@@ -16245,6 +16246,7 @@ dependencies = [
  "xavier-ports",
  "xavier-retrieval",
  "xavier-training-studio",
+ "xavier-v1-contracts",
  "xxhash-rust",
  "zeroize",
  "zip 9.9.0",
@@ -16267,6 +16269,14 @@ dependencies = [
  "serde",
  "serde_json",
  "xavier-ports",
+]
+
+[[package]]
+name = "xavier-audit"
+version = "0.3.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -16387,6 +16397,14 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "xavier-v1-contracts"
+version = "0.3.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

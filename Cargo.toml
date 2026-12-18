@@ -95,6 +95,8 @@ members = [
     "crates/xavier-adapter-remote",
     "crates/xavier-auth-guard",
     "crates/xavier-retrieval",
+    "crates/xavier-v1-contracts",
+    "crates/xavier-audit",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
@@ -147,6 +149,9 @@ undocumented_unsafe_blocks = "warn"
 [features]
 chain-bridge = ["dep:xavier-adapter-chain"]
 byo-remote = ["dep:xavier-adapter-remote"]
+# Xavier 1.0.0 — Fase 1 (Ola 1): additive opt-in flags, NOT in `default`.
+v1-decision = ["dep:xavier-v1-contracts"]
+v1-audit = ["dep:xavier-audit"]
 # V1.0 Core (Lean, Audited, Cross-Platform)
 default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "telegram"]
 
@@ -258,6 +263,8 @@ xavier-retrieval = { path = "crates/xavier-retrieval" }
 xavier-auth-guard = { path = "crates/xavier-auth-guard" }
 xavier-adapter-remote = { path = "crates/xavier-adapter-remote", optional = true }
 xavier-adapter-chain = { path = "crates/xavier-adapter-chain", optional = true }
+xavier-v1-contracts = { path = "crates/xavier-v1-contracts", optional = true }
+xavier-audit = { path = "crates/xavier-audit", optional = true }
 xavier-ports = { path = "crates/xavier-ports" }
 xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }
 xavier-market = { path = "crates/xavier-market", optional = true }
