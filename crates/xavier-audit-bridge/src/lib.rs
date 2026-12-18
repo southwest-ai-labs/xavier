@@ -2,7 +2,7 @@
 //!
 //! Translates Xavier's real SQLite metrics (`vec-store.sqlite3`, `pageindex.sqlite3`,
 //! `.xavier/code_graph.db`, orphan stores) into `xavier-audit` findings and defines the
-//! 4 read-only MCP tool schemas ready for `apps/xavier/src/server/mcp/`.
+//! 4 read-only MCP tool schemas wired into `apps/xavier/src/server/mcp/tools_audit.rs`.
 
 use serde::{Deserialize, Serialize};
 use xavier_audit::{
@@ -200,7 +200,7 @@ pub fn build_combined_audit_report(
 }
 
 // ---------------------------------------------------------------------------
-// MCP Read-Only Tool Contracts (ready for apps/xavier/src/server/mcp/)
+// MCP Read-Only Tool Contracts (wired in apps/xavier/src/server/mcp/tools_audit.rs)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,15 +284,53 @@ pub fn dispatch_mcp_audit_query(
 
 #[cfg(feature = "sqlite")]
 pub mod sqlite_reader {
-    use super::StoreHealthMetrics;
+    use super::{build_combined_audit_report, StoreHealthMetrics};
     use rusqlite::{Connection, OpenFlags};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use xavier_audit::{AuditConfig, AuditMode, AuditReport};
 
     fn count_table(conn: &Connection, table: &str) -> u64 {
         let sql = format!("SELECT COUNT(*) FROM \"{}\"", table);
         conn.query_row(&sql, [], |row| row.get::<_, i64>(0))
             .map(|v| v.max(0) as u64)
             .unwrap_or(0)
+    }
+
+    /// Resolves `code_graph.db` following FASE5_WIRING_MAP §4.2 precedence:
+    /// 1. Explicit CLI/MCP override
+    /// 2. `XAVIER_CODE_GRAPH_DB_PATH` environment variable
+    /// 3. `<workspace>/.xavier/code_graph.db` (canonical live graph)
+    /// 4. `<data_dir>/code_graph.db` (fallback)
+    pub fn resolve_code_graph_path(
+        explicit: Option<&Path>,
+        workspace_dir: Option<&Path>,
+        data_dir: &Path,
+    ) -> Option<PathBuf> {
+        if let Some(p) = explicit {
+            if p.exists() {
+                return Some(p.to_path_buf());
+            }
+        }
+        if let Ok(env_path) = std::env::var("XAVIER_CODE_GRAPH_DB_PATH") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+        if let Some(ws) = workspace_dir {
+            let ws_cg = ws.join(".xavier").join("code_graph.db");
+            if ws_cg.exists() {
+                return Some(ws_cg);
+            }
+        }
+        let data_cg = data_dir.join("code_graph.db");
+        if data_cg.exists() {
+            return Some(data_cg);
+        }
+        None
     }
 
     /// Reads real baseline health metrics from Xavier's SQLite stores strictly in READ-ONLY mode.
@@ -369,6 +407,123 @@ pub mod sqlite_reader {
 
         Ok(m)
     }
+
+    /// Executes a complete live read-only Information Audit directly from Xavier's disk stores.
+    pub fn run_live_audit_from_disk(
+        data_dir: &Path,
+        explicit_code_graph: Option<&Path>,
+        workspace_dir: Option<&Path>,
+        scope_label: &str,
+        mode: AuditMode,
+        now_ms: u64,
+    ) -> Result<(StoreHealthMetrics, AuditReport), String> {
+        let resolved_cg = resolve_code_graph_path(explicit_code_graph, workspace_dir, data_dir);
+        let metrics = read_store_health_readonly(data_dir, resolved_cg.as_deref())?;
+        let config = AuditConfig {
+            mode,
+            scope_label: scope_label.to_string(),
+            generated_at_ms: now_ms,
+            staleness_threshold_ms: 7 * 86_400_000,
+            require_evidence_for_facts: true,
+        };
+        let report = build_combined_audit_report(&config, &metrics, &[], &[]);
+        Ok((metrics, report))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::{dispatch_mcp_audit_query, McpAuditRequest};
+
+        #[test]
+        fn reads_real_sqlite_fixture_readonly_and_dispatches_mcp() {
+            let base = std::env::temp_dir()
+                .join(format!("xavier_audit_bridge_test_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let ws_xavier = base.join(".xavier");
+            std::fs::create_dir_all(&ws_xavier).unwrap();
+
+            // Create minimal vec-store.sqlite3 matching real schema
+            {
+                let conn = Connection::open(base.join("vec-store.sqlite3")).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE memory_records (id TEXT PRIMARY KEY);
+                     CREATE TABLE memory_fts (id TEXT);
+                     CREATE TABLE memory_embeddings_768 (id TEXT);
+                     CREATE TABLE memory_embeddings (id TEXT);
+                     CREATE TABLE entities (id TEXT);
+                     CREATE TABLE memory_entities (id TEXT);
+                     CREATE TABLE relations (id TEXT);
+                     CREATE TABLE memory_chain (id TEXT);
+                     CREATE TABLE timeline_events (id TEXT);
+                     INSERT INTO memory_records VALUES ('m1'), ('m2'), ('m3');
+                     INSERT INTO memory_fts VALUES ('m1'), ('m2');
+                     INSERT INTO memory_embeddings_768 VALUES ('m1');",
+                )
+                .unwrap();
+            }
+
+            // Create minimal pageindex.sqlite3
+            {
+                let conn = Connection::open(base.join("pageindex.sqlite3")).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE pi_documents (id TEXT);
+                     CREATE TABLE pi_nodes (id TEXT);
+                     INSERT INTO pi_documents VALUES ('d1');
+                     INSERT INTO pi_nodes VALUES ('n1'), ('n2');",
+                )
+                .unwrap();
+            }
+
+            // Create canonical <workspace>/.xavier/code_graph.db
+            {
+                let conn = Connection::open(ws_xavier.join("code_graph.db")).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE symbols (id TEXT);
+                     CREATE TABLE edges (id TEXT);
+                     CREATE TABLE file_metadata (id TEXT);
+                     CREATE TABLE memory_symbol_links (id TEXT);
+                     INSERT INTO symbols VALUES ('s1'), ('s2');
+                     INSERT INTO edges VALUES ('e1');
+                     INSERT INTO file_metadata VALUES ('f1');",
+                )
+                .unwrap();
+            }
+
+            let (metrics, report) = run_live_audit_from_disk(
+                &base,
+                None,
+                Some(&base),
+                "Fixture-Live-Test",
+                AuditMode::EnterpriseInternal,
+                1_800_000_000_000,
+            )
+            .unwrap();
+
+            assert_eq!(metrics.memory_records, 3);
+            assert_eq!(metrics.missing_fts_count(), 1);
+            assert_eq!(metrics.missing_embeddings_estimate(), 2);
+            assert_eq!(metrics.pageindex_documents, 1);
+            assert_eq!(metrics.code_graph_symbols, 2);
+            assert_eq!(metrics.code_graph_memory_symbol_links, 0);
+            assert!(report.findings.len() >= 3);
+
+            let topo = dispatch_mcp_audit_query(
+                &McpAuditRequest {
+                    tool: "audit_topology_map".into(),
+                    scope: None,
+                    mode: None,
+                    severity_filter: None,
+                    subject_filter: None,
+                },
+                &report,
+            )
+            .unwrap();
+            assert!(topo.get("sources").is_some());
+
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -377,7 +532,6 @@ mod tests {
 
     #[test]
     fn evaluates_real_v0232_baseline_gaps_and_dispatches_all_mcp_tools() {
-        // Mirrors the exact empirical metrics from DIAGNOSTICO_BASELINE_v0.2.32.md
         let metrics = StoreHealthMetrics {
             memory_records: 46_998,
             memory_fts: 46_994,
@@ -414,7 +568,6 @@ mod tests {
             &[],
         );
 
-        // Expect all 5 structural findings detected automatically
         assert_eq!(report.findings.len(), 5);
         assert_eq!(report.topology.sources.len(), 3);
         assert_eq!(mcp_audit_tool_descriptors().len(), 4);

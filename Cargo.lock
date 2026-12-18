@@ -16288,7 +16288,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit-bridge"
-version = "0.4.0-alpha.1"
+version = "1.0.0-rc.1"
 dependencies = [
  "rusqlite",
  "serde",
