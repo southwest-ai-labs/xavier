@@ -100,6 +100,8 @@ members = [
     "crates/xavier-spaces",
     "crates/xavier-net-router",
     "crates/xavier-audit-bridge",
+    "crates/xavier-social-vault",
+    "crates/xavier-decision-engine",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
@@ -152,12 +154,13 @@ undocumented_unsafe_blocks = "warn"
 [features]
 chain-bridge = ["dep:xavier-adapter-chain"]
 byo-remote = ["dep:xavier-adapter-remote"]
-# Xavier 1.0.0 — Fase 1-2 (Olas 1-2): additive opt-in flags, NOT in `default`.
-v1-decision = ["dep:xavier-v1-contracts"]
+# Xavier 1.0.0 — Fase 1-3 (Olas 1-3): additive opt-in flags, NOT in `default`.
+v1-decision = ["dep:xavier-v1-contracts", "dep:xavier-decision-engine"]
 v1-audit = ["dep:xavier-audit", "dep:xavier-audit-bridge"]
 v1-spaces = ["dep:xavier-spaces"]
 v1-mesh = ["dep:xavier-net-router"]
-v1-all = ["v1-decision", "v1-audit", "v1-spaces", "v1-mesh"]
+v1-vault = ["dep:xavier-social-vault"]
+v1-all = ["v1-decision", "v1-audit", "v1-spaces", "v1-mesh", "v1-vault"]
 # V1.0 Core (Lean, Audited, Cross-Platform)
 default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "telegram"]
 
@@ -274,6 +277,8 @@ xavier-audit = { path = "crates/xavier-audit", optional = true }
 xavier-spaces = { path = "crates/xavier-spaces", optional = true }
 xavier-net-router = { path = "crates/xavier-net-router", optional = true }
 xavier-audit-bridge = { path = "crates/xavier-audit-bridge", optional = true }
+xavier-social-vault = { path = "crates/xavier-social-vault", optional = true }
+xavier-decision-engine = { path = "crates/xavier-decision-engine", optional = true }
 xavier-ports = { path = "crates/xavier-ports" }
 xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }
 xavier-market = { path = "crates/xavier-market", optional = true }
