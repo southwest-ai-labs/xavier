@@ -1,0 +1,10 @@
+[package]
+name = "xavier-v1-contracts"
+version = "0.3.0-alpha.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure sans-IO contracts for Xavier 1.0.0: SynapticPacket firewall, DecisionPort (RLCD bands), MultiTransportRouter, Bilateral Receipts and Blind Merkle Batches."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
