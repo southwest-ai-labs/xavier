@@ -169,10 +169,16 @@ pub async fn handle_tool_call(
 
     #[cfg(feature = "v1-audit")]
     if super::tools_audit::is_audit_tool(name) {
-        let data_dir = crate::settings::resolve_data_dir();
+        let data_dir = crate::settings::XavierSettings::resolve_data_dir();
+        let candidate_ws = std::path::PathBuf::from(&workspace.workspace_id);
+        let ws_dir = if candidate_ws.join(".xavier").exists() {
+            Some(candidate_ws)
+        } else {
+            std::env::current_dir().ok()
+        };
         return super::tools_audit::handle_audit_tool(
             &data_dir,
-            Some(state.workspace_dir.as_path()),
+            ws_dir.as_deref(),
             name,
             arguments,
         );
