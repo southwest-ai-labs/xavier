@@ -7,6 +7,8 @@ pub mod metadata_redact;
 pub mod server;
 pub mod session;
 pub mod telecom_tools;
+#[cfg(feature = "v1-audit")]
+pub mod tools_audit;
 pub mod tools_context;
 pub mod tools_core;
 pub mod tools_expert;
