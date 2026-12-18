@@ -16144,7 +16144,7 @@ dependencies = [
 
 [[package]]
 name = "xavier"
-version = "0.2.32"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "aho-corasick",
@@ -16280,7 +16280,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit"
-version = "0.3.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16288,7 +16288,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit-bridge"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -16315,7 +16315,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-cortex"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16346,7 +16346,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-decision-engine"
-version = "0.5.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16385,7 +16385,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-net-router"
-version = "0.4.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16436,7 +16436,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-social-vault"
-version = "0.5.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16445,7 +16445,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-spaces"
-version = "0.4.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16466,7 +16466,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-v1-contracts"
-version = "0.3.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16474,7 +16474,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-v1-runtime"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
