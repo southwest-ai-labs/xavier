@@ -16237,14 +16237,17 @@ dependencies = [
  "xavier-adapter-chain",
  "xavier-adapter-remote",
  "xavier-audit",
+ "xavier-audit-bridge",
  "xavier-auth-guard",
  "xavier-core-logic",
  "xavier-crypto",
  "xavier-embed-ort",
  "xavier-market",
+ "xavier-net-router",
  "xavier-pageindex",
  "xavier-ports",
  "xavier-retrieval",
+ "xavier-spaces",
  "xavier-training-studio",
  "xavier-v1-contracts",
  "xxhash-rust",
@@ -16277,6 +16280,16 @@ version = "0.3.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "xavier-audit-bridge"
+version = "0.4.0-alpha.1"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "xavier-audit",
 ]
 
 [[package]]
@@ -16347,6 +16360,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xavier-net-router"
+version = "0.4.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-v1-contracts",
+]
+
+[[package]]
 name = "xavier-pageindex"
 version = "0.1.0"
 dependencies = [
@@ -16386,6 +16408,16 @@ dependencies = [
  "serde",
  "serde_json",
  "xavier-ports",
+]
+
+[[package]]
+name = "xavier-spaces"
+version = "0.4.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
