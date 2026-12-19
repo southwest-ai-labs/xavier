@@ -16238,6 +16238,7 @@ dependencies = [
  "xavier-adapter-remote",
  "xavier-audit",
  "xavier-audit-bridge",
+ "xavier-audit-semantic",
  "xavier-auth-guard",
  "xavier-core-logic",
  "xavier-cortex",
@@ -16294,6 +16295,18 @@ dependencies = [
  "serde",
  "serde_json",
  "xavier-audit",
+]
+
+[[package]]
+name = "xavier-audit-semantic"
+version = "1.1.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-audit-bridge",
+ "xavier-decision-engine",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
