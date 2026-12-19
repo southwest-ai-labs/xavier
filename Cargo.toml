@@ -104,6 +104,7 @@ members = [
     "crates/xavier-decision-engine",
     "crates/xavier-cortex",
     "crates/xavier-v1-runtime",
+    "crates/xavier-audit-semantic",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
@@ -158,7 +159,7 @@ chain-bridge = ["dep:xavier-adapter-chain"]
 byo-remote = ["dep:xavier-adapter-remote"]
 # Xavier 1.0.0 — Fase 1-4 (Olas 1-4): additive opt-in flags, NOT in `default`.
 v1-decision = ["dep:xavier-v1-contracts", "dep:xavier-decision-engine"]
-v1-audit = ["dep:xavier-audit", "dep:xavier-audit-bridge", "xavier-audit-bridge/sqlite"]
+v1-audit = ["dep:xavier-audit", "dep:xavier-audit-bridge", "xavier-audit-bridge/sqlite", "dep:xavier-audit-semantic"]
 v1-spaces = ["dep:xavier-spaces"]
 v1-mesh = ["dep:xavier-net-router"]
 v1-vault = ["dep:xavier-social-vault"]
@@ -285,6 +286,7 @@ xavier-social-vault = { path = "crates/xavier-social-vault", optional = true }
 xavier-decision-engine = { path = "crates/xavier-decision-engine", optional = true }
 xavier-cortex = { path = "crates/xavier-cortex", optional = true }
 xavier-v1-runtime = { path = "crates/xavier-v1-runtime", optional = true }
+xavier-audit-semantic = { path = "crates/xavier-audit-semantic", optional = true }
 xavier-ports = { path = "crates/xavier-ports" }
 xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }
 xavier-market = { path = "crates/xavier-market", optional = true }
