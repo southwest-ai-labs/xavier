@@ -1,0 +1,17 @@
+[package]
+name = "xavier-ffi"
+version = "1.2.0-alpha.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Flat FFI bridge for Flutter (Android/iOS/PC) and Tauri Desktop over XavierV1Kernel, EncryptedSpace, SocialVault, and Semantic Audit (RFC-001 / v1.2.0)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+xavier-audit = { path = "../xavier-audit" }
+xavier-audit-bridge = { path = "../xavier-audit-bridge" }
+xavier-cortex = { path = "../xavier-cortex" }
+xavier-spaces = { path = "../xavier-spaces" }
+xavier-transport-iroh = { path = "../xavier-transport-iroh" }
+xavier-v1-contracts = { path = "../xavier-v1-contracts" }
+xavier-v1-runtime = { path = "../xavier-v1-runtime" }
