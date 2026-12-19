@@ -1,0 +1,11 @@
+[package]
+name = "xavier-net-router"
+version = "1.3.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Ring-aware MultiTransportRouter and Blind Store-and-Forward Mailbox for Xavier 1.0.0 (Iroh 1.0 / LAN / WebRTC / HTTPS Relay / Tor abstraction)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+xavier-v1-contracts = { path = "../xavier-v1-contracts" }

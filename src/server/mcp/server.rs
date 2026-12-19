@@ -42,6 +42,8 @@ pub fn get_xavier_tools(_has_telecom: bool) -> Vec<MCPTool> {
     tools.extend(super::tools_wiki::get_xavier_wiki_tools());
     #[cfg(feature = "pageindex")]
     tools.extend(super::tools_pageindex::get_pageindex_tools());
+    #[cfg(feature = "v1-audit")]
+    tools.extend(super::tools_audit::get_xavier_audit_tools());
     tools
 }
 
@@ -163,6 +165,23 @@ pub async fn handle_tool_call(
             arguments,
         )
         .await;
+    }
+
+    #[cfg(feature = "v1-audit")]
+    if super::tools_audit::is_audit_tool(name) {
+        let data_dir = crate::settings::XavierSettings::resolve_data_dir();
+        let candidate_ws = std::path::PathBuf::from(&workspace.workspace_id);
+        let ws_dir = if candidate_ws.join(".xavier").exists() {
+            Some(candidate_ws)
+        } else {
+            std::env::current_dir().ok()
+        };
+        return super::tools_audit::handle_audit_tool(
+            &data_dir,
+            ws_dir.as_deref(),
+            name,
+            arguments,
+        );
     }
 
     if super::tools_wiki::is_wiki_tool(name) {

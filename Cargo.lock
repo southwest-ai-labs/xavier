@@ -16144,7 +16144,7 @@ dependencies = [
 
 [[package]]
 name = "xavier"
-version = "0.2.32"
+version = "1.3.0"
 dependencies = [
  "aes-gcm",
  "aho-corasick",
@@ -16236,15 +16236,29 @@ dependencies = [
  "x25519-dalek 3.0.0",
  "xavier-adapter-chain",
  "xavier-adapter-remote",
+ "xavier-audit",
+ "xavier-audit-bridge",
+ "xavier-audit-semantic",
  "xavier-auth-guard",
  "xavier-core-logic",
+ "xavier-cortex",
  "xavier-crypto",
+ "xavier-decision-engine",
+ "xavier-decision-ondevice",
  "xavier-embed-ort",
+ "xavier-ffi",
  "xavier-market",
+ "xavier-net-router",
  "xavier-pageindex",
  "xavier-ports",
  "xavier-retrieval",
+ "xavier-social-vault",
+ "xavier-spaces",
+ "xavier-training-exporter",
  "xavier-training-studio",
+ "xavier-transport-iroh",
+ "xavier-v1-contracts",
+ "xavier-v1-runtime",
  "xxhash-rust",
  "zeroize",
  "zip 9.9.0",
@@ -16270,6 +16284,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "xavier-audit"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "xavier-audit-bridge"
+version = "1.3.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "xavier-audit",
+]
+
+[[package]]
+name = "xavier-audit-semantic"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-audit-bridge",
+ "xavier-decision-engine",
+ "xavier-v1-contracts",
+]
+
+[[package]]
 name = "xavier-auth-guard"
 version = "0.1.0"
 dependencies = [
@@ -16284,6 +16328,16 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "xavier-cortex"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
@@ -16308,6 +16362,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "xavier-decision-engine"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-v1-contracts",
+]
+
+[[package]]
+name = "xavier-decision-ondevice"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-decision-engine",
+ "xavier-v1-contracts",
+]
+
+[[package]]
 name = "xavier-embed-ort"
 version = "0.1.0"
 dependencies = [
@@ -16317,6 +16391,21 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokenizers 0.23.2",
+]
+
+[[package]]
+name = "xavier-ffi"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-audit-bridge",
+ "xavier-cortex",
+ "xavier-spaces",
+ "xavier-transport-iroh",
+ "xavier-v1-contracts",
+ "xavier-v1-runtime",
 ]
 
 [[package]]
@@ -16334,6 +16423,15 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "x25519-dalek 3.0.0",
+]
+
+[[package]]
+name = "xavier-net-router"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
@@ -16379,6 +16477,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "xavier-social-vault"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-v1-contracts",
+]
+
+[[package]]
+name = "xavier-spaces"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-v1-contracts",
+]
+
+[[package]]
+name = "xavier-training-exporter"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-cortex",
+ "xavier-v1-contracts",
+]
+
+[[package]]
 name = "xavier-training-studio"
 version = "0.1.0"
 dependencies = [
@@ -16387,6 +16514,40 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "xavier-transport-iroh"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-net-router",
+ "xavier-v1-contracts",
+]
+
+[[package]]
+name = "xavier-v1-contracts"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "xavier-v1-runtime"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-audit-bridge",
+ "xavier-cortex",
+ "xavier-decision-engine",
+ "xavier-net-router",
+ "xavier-social-vault",
+ "xavier-spaces",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
