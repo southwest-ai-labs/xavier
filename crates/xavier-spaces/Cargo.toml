@@ -1,6 +1,6 @@
 [package]
 name = "xavier-spaces"
-version = "1.0.0"
+version = "1.3.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Encrypted 1-to-N Spaces (Tripro pilot), Braid-style CRDT project orchestration, WebRTC E2EE call signaling, CognitiveBoundaryGuard, and xavier-audit projection."

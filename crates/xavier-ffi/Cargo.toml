@@ -1,6 +1,6 @@
 [package]
 name = "xavier-ffi"
-version = "1.2.0-alpha.1"
+version = "1.3.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Flat FFI bridge for Flutter (Android/iOS/PC) and Tauri Desktop over XavierV1Kernel, EncryptedSpace, SocialVault, and Semantic Audit (RFC-001 / v1.2.0)."

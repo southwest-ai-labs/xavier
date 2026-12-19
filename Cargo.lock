@@ -16144,7 +16144,7 @@ dependencies = [
 
 [[package]]
 name = "xavier"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "aes-gcm",
  "aho-corasick",
@@ -16285,7 +16285,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16293,7 +16293,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit-bridge"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -16303,7 +16303,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit-semantic"
-version = "1.1.0-alpha.1"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16332,7 +16332,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-cortex"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16363,7 +16363,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-decision-engine"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16373,7 +16373,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-decision-ondevice"
-version = "1.3.0-alpha.1"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16395,7 +16395,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-ffi"
-version = "1.2.0-alpha.1"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16427,7 +16427,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-net-router"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16478,7 +16478,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-social-vault"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16487,7 +16487,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-spaces"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16497,7 +16497,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-training-exporter"
-version = "1.3.0-alpha.1"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16518,7 +16518,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-transport-iroh"
-version = "1.2.0-alpha.1"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16528,7 +16528,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-v1-contracts"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -16536,7 +16536,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-v1-runtime"
-version = "1.0.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",

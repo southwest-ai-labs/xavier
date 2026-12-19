@@ -1,6 +1,6 @@
 [package]
 name = "xavier-decision-engine"
-version = "1.0.0"
+version = "1.3.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Calibrated System 1 Decision Engine for Xavier 1.0.0: Brier Score & ECE calibration guard, 0.90/0.50 cascade routing, DLP & audit triage, OnDeviceDecisionDriver registry (ADR-055 §3)."

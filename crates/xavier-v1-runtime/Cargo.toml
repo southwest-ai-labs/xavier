@@ -1,6 +1,6 @@
 [package]
 name = "xavier-v1-runtime"
-version = "1.0.0"
+version = "1.3.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Unified Xavier 1.0.0 Cognitive OS Kernel assembling contracts, audit, audit-bridge, spaces, net-router, social-vault, decision-engine, and cortex."
