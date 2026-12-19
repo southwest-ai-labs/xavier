@@ -1,6 +1,6 @@
 [package]
 name = "xavier-audit-bridge"
-version = "1.0.0"
+version = "1.3.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Read-only SQLite/CodeGraph/PageIndex bridge and MCP Tool contracts for Xavier Information Audit (SPEC-003)."

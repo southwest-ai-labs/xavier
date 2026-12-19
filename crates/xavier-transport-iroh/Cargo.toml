@@ -1,6 +1,6 @@
 [package]
 name = "xavier-transport-iroh"
-version = "1.2.0-alpha.1"
+version = "1.3.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Iroh 1.0 QUIC TransportDriver adapter and blind swal-relay mailbox frame codec for Xavier (RFC-001 / v1.2.0)."

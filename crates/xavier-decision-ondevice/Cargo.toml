@@ -1,6 +1,6 @@
 [package]
 name = "xavier-decision-ondevice"
-version = "1.3.0-alpha.1"
+version = "1.3.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Calibrated System 1 On-Device & Local ONNX adapters (Laya, H2O-Lightning, MediaPipe .litertlm, Android ML Kit Gemini Nano 4) with live Brier/ECE fallback (ADR-055 §3)."
