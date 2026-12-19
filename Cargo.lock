@@ -16244,6 +16244,7 @@ dependencies = [
  "xavier-cortex",
  "xavier-crypto",
  "xavier-decision-engine",
+ "xavier-decision-ondevice",
  "xavier-embed-ort",
  "xavier-ffi",
  "xavier-market",
@@ -16253,6 +16254,7 @@ dependencies = [
  "xavier-retrieval",
  "xavier-social-vault",
  "xavier-spaces",
+ "xavier-training-exporter",
  "xavier-training-studio",
  "xavier-transport-iroh",
  "xavier-v1-contracts",
@@ -16370,6 +16372,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xavier-decision-ondevice"
+version = "1.3.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-decision-engine",
+ "xavier-v1-contracts",
+]
+
+[[package]]
 name = "xavier-embed-ort"
 version = "0.1.0"
 dependencies = [
@@ -16480,6 +16492,16 @@ dependencies = [
  "serde",
  "serde_json",
  "xavier-audit",
+ "xavier-v1-contracts",
+]
+
+[[package]]
+name = "xavier-training-exporter"
+version = "1.3.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-cortex",
  "xavier-v1-contracts",
 ]
 
