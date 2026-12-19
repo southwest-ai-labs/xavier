@@ -16245,6 +16245,7 @@ dependencies = [
  "xavier-crypto",
  "xavier-decision-engine",
  "xavier-embed-ort",
+ "xavier-ffi",
  "xavier-market",
  "xavier-net-router",
  "xavier-pageindex",
@@ -16253,6 +16254,7 @@ dependencies = [
  "xavier-social-vault",
  "xavier-spaces",
  "xavier-training-studio",
+ "xavier-transport-iroh",
  "xavier-v1-contracts",
  "xavier-v1-runtime",
  "xxhash-rust",
@@ -16380,6 +16382,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "xavier-ffi"
+version = "1.2.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-audit",
+ "xavier-audit-bridge",
+ "xavier-cortex",
+ "xavier-spaces",
+ "xavier-transport-iroh",
+ "xavier-v1-contracts",
+ "xavier-v1-runtime",
+]
+
+[[package]]
 name = "xavier-market"
 version = "0.1.0"
 dependencies = [
@@ -16475,6 +16492,16 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "xavier-transport-iroh"
+version = "1.2.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xavier-net-router",
+ "xavier-v1-contracts",
 ]
 
 [[package]]
