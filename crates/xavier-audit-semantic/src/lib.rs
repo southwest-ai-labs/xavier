@@ -5,12 +5,12 @@
 //! claim extraction, contradiction detection, System 1 triage, and dry-run DB remediation plans.
 
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use xavier_audit::AuditMode;
 use xavier_audit::{
     run_information_audit, AuditConfig, AuditMemoryRecord, AuditReport, ClaimStatus,
     ConnectedPeerInfo, RingScope, StructuredClaim,
 };
-#[cfg(test)]
-use xavier_audit::AuditMode;
 use xavier_audit_bridge::{build_combined_audit_report, StoreHealthMetrics};
 use xavier_decision_engine::{
     triage_audit_findings_batch, DeterministicLocalDecisionDriver, TriagedDecision,
