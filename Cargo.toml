@@ -107,6 +107,8 @@ members = [
     "crates/xavier-audit-semantic",
     "crates/xavier-transport-iroh",
     "crates/xavier-ffi",
+    "crates/xavier-decision-ondevice",
+    "crates/xavier-training-exporter",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
@@ -160,7 +162,7 @@ undocumented_unsafe_blocks = "warn"
 chain-bridge = ["dep:xavier-adapter-chain"]
 byo-remote = ["dep:xavier-adapter-remote"]
 # Xavier 1.0.0 — Fase 1-4 (Olas 1-4): additive opt-in flags, NOT in `default`.
-v1-decision = ["dep:xavier-v1-contracts", "dep:xavier-decision-engine"]
+v1-decision = ["dep:xavier-v1-contracts", "dep:xavier-decision-engine", "dep:xavier-decision-ondevice"]
 v1-audit = ["dep:xavier-audit", "dep:xavier-audit-bridge", "xavier-audit-bridge/sqlite", "dep:xavier-audit-semantic"]
 v1-spaces = ["dep:xavier-spaces"]
 v1-mesh = ["dep:xavier-net-router", "dep:xavier-transport-iroh"]
@@ -168,7 +170,8 @@ v1-vault = ["dep:xavier-social-vault"]
 v1-cortex = ["dep:xavier-cortex"]
 v1-runtime = ["dep:xavier-v1-runtime"]
 v1-ffi = ["dep:xavier-ffi"]
-v1-all = ["v1-decision", "v1-audit", "v1-spaces", "v1-mesh", "v1-vault", "v1-cortex", "v1-runtime", "v1-ffi"]
+v1-cognitive = ["dep:xavier-training-exporter"]
+v1-all = ["v1-decision", "v1-audit", "v1-spaces", "v1-mesh", "v1-vault", "v1-cortex", "v1-runtime", "v1-ffi", "v1-cognitive"]
 # V1.0 Core (Lean, Audited, Cross-Platform)
 default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "telegram"]
 
@@ -292,6 +295,8 @@ xavier-v1-runtime = { path = "crates/xavier-v1-runtime", optional = true }
 xavier-audit-semantic = { path = "crates/xavier-audit-semantic", optional = true }
 xavier-transport-iroh = { path = "crates/xavier-transport-iroh", optional = true }
 xavier-ffi = { path = "crates/xavier-ffi", optional = true }
+xavier-decision-ondevice = { path = "crates/xavier-decision-ondevice", optional = true }
+xavier-training-exporter = { path = "crates/xavier-training-exporter", optional = true }
 xavier-ports = { path = "crates/xavier-ports" }
 xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }
 xavier-market = { path = "crates/xavier-market", optional = true }
