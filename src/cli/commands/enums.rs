@@ -55,6 +55,8 @@ pub enum Command {
     },
     /// Read-only Information Audit & Data Research (SPEC-003)
     Audit(super::audit::AuditArgs),
+    /// Local CLI-admin quarantine and remediation (Fase 9). Never exposed via MCP.
+    Remediate(super::remediate::RemediateArgs),
     /// Manage XAVIER projects
     Projects {
         #[command(subcommand)]
