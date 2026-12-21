@@ -1,0 +1,1637 @@
+//! Xavier v1.4 (`Fase 9`) — Live RAM Semantic Audit, Isolated Quarantine Ledger,
+//! and Backup-Gated Database Remediation Engine (`REM-001`..`REM-005`).
+//!
+//! Security & Reliability Invariants:
+//! - Pure Rust core compiles cleanly on `wasm32-unknown-unknown` with default features.
+//! - Optional `sqlite` feature uses `rusqlite 0.42` (`bundled`) matching the workspace.
+//! - All mutating database operations require a verified [`BackupReceipt`] (`VACUUM INTO`
+//!   + `PRAGMA quick_check = ok` + 64-hex SHA-256).
+//! - Plaintext records decrypted in RAM are processed in bounded batches and explicitly
+//!   cleared at batch boundaries; report excerpts are automatically redacted for secrets.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// Idempotent DDL for the isolated side-table that tracks unreadable memories
+/// without altering `memory_records` (100% backward compatible with `release/0.2.x`).
+pub const QUARANTINE_TABLE_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS memory_quarantine (
+    memory_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    key_fingerprint TEXT,
+    detected_at_utc TEXT NOT NULL,
+    quarantine_epoch INTEGER NOT NULL DEFAULT 1,
+    restorable INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_memory_quarantine_space
+    ON memory_quarantine(space_id);
+"#;
+
+/// Reason a memory row failed in-RAM decryption and was placed in quarantine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarantineReason {
+    DekUnwrapFailed,
+    PayloadDecryptFailed,
+    CorruptEnvelope,
+}
+
+impl QuarantineReason {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DekUnwrapFailed => "dek_unwrap_failed",
+            Self::PayloadDecryptFailed => "payload_decrypt_failed",
+            Self::CorruptEnvelope => "corrupt_envelope",
+        }
+    }
+}
+
+/// Persistent quarantine ledger entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineEntry {
+    pub memory_id: String,
+    pub space_id: String,
+    pub reason: QuarantineReason,
+    pub key_fingerprint: Option<String>,
+    pub detected_at_utc: String,
+    pub quarantine_epoch: u32,
+    pub restorable: bool,
+}
+
+/// Summary produced by a quarantine scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineScanReport {
+    pub total_scanned: usize,
+    pub readable_count: usize,
+    pub quarantined_count: usize,
+    pub by_space: BTreeMap<String, usize>,
+    pub by_reason: BTreeMap<String, usize>,
+    pub applied_to_db: bool,
+}
+
+/// Explicit quarantine exclusion filter used by backfill, FTS sync, entity linking,
+/// code-graph linking, and live semantic auditing.
+#[derive(Debug, Clone, Default)]
+pub struct QuarantineFilter {
+    ids: BTreeSet<String>,
+}
+
+impl QuarantineFilter {
+    pub fn from_ids<I: IntoIterator<Item = String>>(iter: I) -> Self {
+        Self {
+            ids: iter.into_iter().collect(),
+        }
+    }
+
+    pub fn is_quarantined(&self, memory_id: &str) -> bool {
+        self.ids.contains(memory_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Standard SQL predicate fragment that excludes quarantined IDs whenever
+    /// `memory_quarantine` exists in the database.
+    pub fn sql_not_in_quarantine(alias: &str) -> String {
+        format!("{alias}.id NOT IN (SELECT memory_id FROM memory_quarantine)")
+    }
+}
+
+/// Verified pre-remediation snapshot receipt produced by `VACUUM INTO`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupReceipt {
+    pub created_at_utc: String,
+    pub source_path: String,
+    pub backup_path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub quick_check_ok: bool,
+    pub mode: String,
+}
+
+/// Hard safety gate that blocks every write remediation without a valid backup receipt.
+pub struct BackupGate;
+
+impl BackupGate {
+    pub fn validate(receipt: &BackupReceipt) -> Result<(), String> {
+        if !receipt.quick_check_ok {
+            return Err("BackupGate rejected: PRAGMA quick_check did not pass".to_string());
+        }
+        if receipt.backup_path.trim().is_empty() {
+            return Err("BackupGate rejected: backup_path is empty".to_string());
+        }
+        let hash = receipt.sha256.trim();
+        let valid_hex = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid_hex {
+            return Err(format!(
+                "BackupGate rejected: invalid SHA-256 digest length/format ('{}')",
+                hash
+            ));
+        }
+        if receipt.bytes == 0 {
+            return Err("BackupGate rejected: backup file size is 0 bytes".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Raw memory row handed to an in-RAM [`RecordDecryptor`].
+#[derive(Debug, Clone)]
+pub struct RawMemoryRow {
+    pub id: String,
+    pub space_id: String,
+    pub content: String,
+    pub metadata: Option<String>,
+    pub encrypted_dek: Option<Vec<u8>>,
+    pub created_at: Option<String>,
+}
+
+/// Result of attempting in-RAM decryption of a single memory row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecryptOutcome {
+    Plaintext {
+        content: String,
+        metadata: Option<String>,
+    },
+    Quarantined {
+        reason: QuarantineReason,
+        key_fingerprint: Option<String>,
+    },
+}
+
+/// Abstraction over Xavier's `at_rest.rs` decryption layer so core logic remains
+/// testable, deterministic, and portable across targets.
+pub trait RecordDecryptor {
+    fn decrypt_row(&self, row: &RawMemoryRow) -> DecryptOutcome;
+}
+
+/// Trivial pass-through decryptor for plaintext fixtures or pre-decrypted buffers.
+#[derive(Debug, Default)]
+pub struct PlaintextDecryptor;
+
+impl RecordDecryptor for PlaintextDecryptor {
+    fn decrypt_row(&self, row: &RawMemoryRow) -> DecryptOutcome {
+        if row.content.contains("LOCKED_PLACEHOLDER") || row.content.starts_with("unreadable") {
+            return DecryptOutcome::Quarantined {
+                reason: QuarantineReason::DekUnwrapFailed,
+                key_fingerprint: None,
+            };
+        }
+        DecryptOutcome::Plaintext {
+            content: row.content.clone(),
+            metadata: row.metadata.clone(),
+        }
+    }
+}
+
+/// Configuration for bounded in-RAM live semantic auditing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveSemanticConfig {
+    pub batch_size: usize,
+    pub max_excerpt_chars: usize,
+    pub redact_secrets: bool,
+    pub max_contradictions_reported: usize,
+}
+
+impl Default for LiveSemanticConfig {
+    fn default() -> Self {
+        Self {
+            batch_size: 512,
+            max_excerpt_chars: 140,
+            redact_secrets: true,
+            max_contradictions_reported: 250,
+        }
+    }
+}
+
+/// Extracted deterministic claim from a decrypted memory record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticClaim {
+    pub memory_id: String,
+    pub space_id: String,
+    pub subject: String,
+    pub value: String,
+    pub negated: bool,
+    pub excerpt: String,
+}
+
+/// Contradiction detected between two readable memories sharing a normalized subject.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticContradiction {
+    pub subject: String,
+    pub memory_a: String,
+    pub value_a: String,
+    pub memory_b: String,
+    pub value_b: String,
+    pub reason: String,
+}
+
+/// Complete report emitted by [`LiveSemanticAuditor`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSemanticAuditReport {
+    pub total_records_seen: usize,
+    pub skipped_pre_quarantined: usize,
+    pub newly_quarantined: usize,
+    pub readable_audited: usize,
+    pub batches_processed: usize,
+    pub claims_extracted: usize,
+    pub exact_duplicate_groups: usize,
+    pub exact_duplicate_rows: usize,
+    pub categories: BTreeMap<String, usize>,
+    pub contradictions_count: usize,
+    pub contradictions: Vec<SemanticContradiction>,
+    pub deterministic_fingerprint: String,
+}
+
+/// Deterministic 128-bit FNV-1a hex digest for content clustering & report fingerprinting.
+pub fn fnv1a_128_hex(input: &[u8]) -> String {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET_BASIS;
+    for &b in input {
+        hash ^= u128::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("fnv1a128:{hash:032x}")
+}
+
+/// Redacts common API tokens, bearer strings, private key headers, and emails
+/// before an excerpt is serialized into an audit report.
+pub fn redact_sensitive_excerpt(text: &str, max_chars: usize) -> String {
+    let mut tokens = Vec::new();
+    for raw_tok in text.split_whitespace() {
+        let lower = raw_tok.to_ascii_lowercase();
+        let is_secret = lower.starts_with("sk-")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("xai-")
+            || lower.starts_with("akia")
+            || lower.starts_with("bearer")
+            || lower.contains("-----begin")
+            || lower.contains("password=")
+            || lower.contains("secret=")
+            || lower.contains("token=")
+            || (raw_tok.contains('@') && raw_tok.contains('.'))
+            || (raw_tok.len() >= 32
+                && raw_tok
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        if is_secret {
+            tokens.push("[REDACTED]".to_string());
+        } else {
+            tokens.push(raw_tok.to_string());
+        }
+    }
+    let joined = tokens.join(" ");
+    let mut out: String = joined.chars().take(max_chars).collect();
+    if joined.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
+}
+
+fn classify_organic_category(text: &str) -> &'static str {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("cargo")
+        || lower.contains("rust")
+        || lower.contains("sqlite")
+        || lower.contains("fn ")
+        || lower.contains("struct ")
+        || lower.contains("commit")
+        || lower.contains("pull request")
+    {
+        "engineering_code"
+    } else if lower.contains("adr-")
+        || lower.contains("rfc-")
+        || lower.contains("spec-")
+        || lower.contains("arquitectura")
+        || lower.contains("architecture")
+    {
+        "architecture_decision"
+    } else if lower.contains("precio")
+        || lower.contains("factura")
+        || lower.contains("cop")
+        || lower.contains("usd")
+        || lower.contains("wompi")
+        || lower.contains("cliente")
+    {
+        "business_finance"
+    } else if lower.contains("seguridad")
+        || lower.contains("cifrado")
+        || lower.contains("clave")
+        || lower.contains("cuarentena")
+        || lower.contains("dlp")
+    {
+        "security_governance"
+    } else {
+        "general_knowledge"
+    }
+}
+
+fn extract_claims_from_plaintext(
+    memory_id: &str,
+    space_id: &str,
+    text: &str,
+    cfg: &LiveSemanticConfig,
+) -> Vec<SemanticClaim> {
+    let mut claims = Vec::new();
+    let excerpt = if cfg.redact_secrets {
+        redact_sensitive_excerpt(text, cfg.max_excerpt_chars)
+    } else {
+        text.chars().take(cfg.max_excerpt_chars).collect()
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.len() < 8 {
+            continue;
+        }
+        // Match structured key=value or key: value assertions deterministically.
+        let sep = if let Some(idx) = trimmed.find(": ") {
+            Some((idx, 2))
+        } else {
+            trimmed.find('=').map(|idx| (idx, 1))
+        };
+
+        if let Some((idx, sep_len)) = sep {
+            let subj_raw = trimmed[..idx].trim();
+            let val_raw = trimmed[idx + sep_len..].trim();
+            if subj_raw.len() >= 3
+                && subj_raw.len() <= 48
+                && !val_raw.is_empty()
+                && val_raw.len() <= 120
+                && !subj_raw.contains("http")
+            {
+                let subject = subj_raw
+                    .to_ascii_lowercase()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == ' ')
+                    .collect::<String>()
+                    .trim()
+                    .to_string();
+                if subject.len() < 3 {
+                    continue;
+                }
+                let val_norm = if cfg.redact_secrets {
+                    redact_sensitive_excerpt(val_raw, 96)
+                } else {
+                    val_raw.to_string()
+                };
+                let lower_val = val_norm.to_ascii_lowercase();
+                let negated = lower_val.starts_with("no ")
+                    || lower_val == "false"
+                    || lower_val == "disabled"
+                    || lower_val.starts_with("not ");
+                claims.push(SemanticClaim {
+                    memory_id: memory_id.to_string(),
+                    space_id: space_id.to_string(),
+                    subject,
+                    value: val_norm,
+                    negated,
+                    excerpt: excerpt.clone(),
+                });
+            }
+        }
+    }
+    claims
+}
+
+/// Bounded-RAM live semantic auditor.
+pub struct LiveSemanticAuditor {
+    config: LiveSemanticConfig,
+}
+
+impl LiveSemanticAuditor {
+    pub fn new(config: LiveSemanticConfig) -> Self {
+        Self { config }
+    }
+
+    /// Runs live in-RAM decryption & semantic analysis over `rows`, skipping any
+    /// IDs present in `quarantine`, returning both the semantic audit report and
+    /// any newly discovered quarantine entries.
+    pub fn audit_rows<D: RecordDecryptor>(
+        &self,
+        rows: &[RawMemoryRow],
+        decryptor: &D,
+        quarantine: &QuarantineFilter,
+        detected_at_utc: &str,
+    ) -> (LiveSemanticAuditReport, Vec<QuarantineEntry>) {
+        let batch_size = self.config.batch_size.max(1);
+        let mut skipped_pre_quarantined = 0usize;
+        let mut readable_audited = 0usize;
+        let mut batches_processed = 0usize;
+        let mut newly_quarantined = Vec::new();
+        let mut categories: BTreeMap<String, usize> = BTreeMap::new();
+        let mut content_hashes: HashMap<String, usize> = HashMap::new();
+        let mut claims_by_subject: HashMap<String, SemanticClaim> = HashMap::new();
+        let mut contradictions: Vec<SemanticContradiction> = Vec::new();
+        let mut claims_extracted = 0usize;
+
+        for chunk in rows.chunks(batch_size) {
+            batches_processed += 1;
+            let mut batch_plaintexts: Vec<(String, String, String)> =
+                Vec::with_capacity(chunk.len());
+
+            for row in chunk {
+                if quarantine.is_quarantined(&row.id) {
+                    skipped_pre_quarantined += 1;
+                    continue;
+                }
+                match decryptor.decrypt_row(row) {
+                    DecryptOutcome::Plaintext { content, .. } => {
+                        batch_plaintexts.push((row.id.clone(), row.space_id.clone(), content));
+                    }
+                    DecryptOutcome::Quarantined {
+                        reason,
+                        key_fingerprint,
+                    } => {
+                        newly_quarantined.push(QuarantineEntry {
+                            memory_id: row.id.clone(),
+                            space_id: row.space_id.clone(),
+                            reason,
+                            key_fingerprint,
+                            detected_at_utc: detected_at_utc.to_string(),
+                            quarantine_epoch: 1,
+                            restorable: true,
+                        });
+                    }
+                }
+            }
+
+            for (mem_id, space_id, plaintext) in &batch_plaintexts {
+                readable_audited += 1;
+                let cat = classify_organic_category(plaintext);
+                *categories.entry(cat.to_string()).or_insert(0) += 1;
+
+                let norm = plaintext.trim().to_ascii_lowercase();
+                let digest = fnv1a_128_hex(norm.as_bytes());
+                *content_hashes.entry(digest).or_insert(0) += 1;
+
+                let extracted =
+                    extract_claims_from_plaintext(mem_id, space_id, plaintext, &self.config);
+                claims_extracted += extracted.len();
+                for claim in extracted {
+                    if let Some(prev) = claims_by_subject.get(&claim.subject) {
+                        if prev.memory_id != claim.memory_id
+                            && !prev.value.eq_ignore_ascii_case(&claim.value)
+                            && contradictions.len() < self.config.max_contradictions_reported
+                        {
+                            let reason = if prev.negated != claim.negated {
+                                "polarity_conflict"
+                            } else {
+                                "value_divergence"
+                            };
+                            contradictions.push(SemanticContradiction {
+                                subject: claim.subject.clone(),
+                                memory_a: prev.memory_id.clone(),
+                                value_a: prev.value.clone(),
+                                memory_b: claim.memory_id.clone(),
+                                value_b: claim.value.clone(),
+                                reason: reason.to_string(),
+                            });
+                        }
+                    } else {
+                        claims_by_subject.insert(claim.subject.clone(), claim);
+                    }
+                }
+            }
+
+            // Explicit RAM scrub at end of every batch.
+            for (_, _, content) in &mut batch_plaintexts {
+                content.clear();
+            }
+            batch_plaintexts.clear();
+            batch_plaintexts.shrink_to_fit();
+        }
+
+        let mut exact_duplicate_groups = 0usize;
+        let mut exact_duplicate_rows = 0usize;
+        for &count in content_hashes.values() {
+            if count > 1 {
+                exact_duplicate_groups += 1;
+                exact_duplicate_rows += count - 1;
+            }
+        }
+
+        let fp_payload = format!(
+            "total={}|skip={}|newq={}|read={}|claims={}|dupg={}|contr={}",
+            rows.len(),
+            skipped_pre_quarantined,
+            newly_quarantined.len(),
+            readable_audited,
+            claims_extracted,
+            exact_duplicate_groups,
+            contradictions.len()
+        );
+
+        let report = LiveSemanticAuditReport {
+            total_records_seen: rows.len(),
+            skipped_pre_quarantined,
+            newly_quarantined: newly_quarantined.len(),
+            readable_audited,
+            batches_processed,
+            claims_extracted,
+            exact_duplicate_groups,
+            exact_duplicate_rows,
+            categories,
+            contradictions_count: contradictions.len(),
+            contradictions,
+            deterministic_fingerprint: fnv1a_128_hex(fp_payload.as_bytes()),
+        };
+
+        (report, newly_quarantined)
+    }
+}
+
+/// Identifiers for the 5 controlled remediation actions (`REM-001`..`REM-005`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemediationStep {
+    Rem001FtsSync,
+    Rem002EmbeddingReconcile,
+    Rem003EntityGraphRebuild,
+    Rem004CodeGraphSymbolLinks,
+    Rem005ArchiveEmptyStores,
+}
+
+impl RemediationStep {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Rem001FtsSync => "REM-001",
+            Self::Rem002EmbeddingReconcile => "REM-002",
+            Self::Rem003EntityGraphRebuild => "REM-003",
+            Self::Rem004CodeGraphSymbolLinks => "REM-004",
+            Self::Rem005ArchiveEmptyStores => "REM-005",
+        }
+    }
+}
+
+/// Summary of `embedding_status` vs real vector tables (`REM-002`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbeddingReconcileSummary {
+    pub total_records: usize,
+    pub quarantined_rows: usize,
+    pub embedded_768: usize,
+    pub embedded_legacy: usize,
+    pub status_completed: usize,
+    pub status_pending: usize,
+    pub status_retry: usize,
+    pub reconcilable_to_completed: usize,
+    pub true_missing_readable: usize,
+    pub planned_batches_256: usize,
+}
+
+/// Read-only pre-remediation snapshot of live databases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreRemediationSnapshot {
+    pub memory_records_total: usize,
+    pub memory_fts_total: usize,
+    pub missing_fts_count: usize,
+    pub missing_fts_ids: Vec<String>,
+    pub quarantine_table_exists: bool,
+    pub quarantined_rows: usize,
+    pub embedding_summary: EmbeddingReconcileSummary,
+    pub entities_total: usize,
+    pub memory_entities_total: usize,
+    pub relations_total: usize,
+    pub code_graph_symbols_total: usize,
+    pub code_graph_memory_symbol_links_total: usize,
+    pub orphan_empty_stores: Vec<String>,
+}
+
+/// Outcome of executing (or dry-running) a single remediation step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemediationActionResult {
+    pub step_code: String,
+    pub dry_run: bool,
+    pub rows_inspected: usize,
+    pub rows_mutated: usize,
+    pub rows_skipped_quarantined: usize,
+    pub notes: String,
+}
+
+/// Lightweight code symbol descriptor loaded from `.xavier/code_graph.db`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolCandidate {
+    pub symbol_id: String,
+    pub name: String,
+    pub file_path: String,
+}
+
+/// Deterministic link candidate between a readable memory and a CodeGraph symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySymbolLinkCandidate {
+    pub memory_id: String,
+    pub symbol_id: String,
+    pub matched_token: String,
+    pub confidence_bps: u16,
+}
+
+/// Matches readable memory text against indexed CodeGraph symbols using exact
+/// identifier token boundaries (ignoring short tokens `< 4` chars and common
+/// noise words) with an upper cap per memory.
+pub fn match_memory_to_symbols(
+    memory_id: &str,
+    plaintext: &str,
+    symbol_index: &HashMap<String, Vec<SymbolCandidate>>,
+    max_links_per_memory: usize,
+) -> Vec<MemorySymbolLinkCandidate> {
+    let mut seen_symbols: BTreeSet<String> = BTreeSet::new();
+    let mut matches = Vec::new();
+
+    for token in plaintext.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if token.len() < 4 || token.len() > 80 {
+            continue;
+        }
+        if matches!(
+            token,
+            "true"
+                | "false"
+                | "self"
+                | "Self"
+                | "None"
+                | "Some"
+                | "Result"
+                | "Option"
+                | "String"
+                | "from"
+                | "into"
+                | "with"
+                | "that"
+                | "this"
+                | "data"
+                | "file"
+                | "test"
+                | "main"
+        ) {
+            continue;
+        }
+        if let Some(candidates) = symbol_index.get(token) {
+            // Avoid ultra-generic symbol names appearing in > 5 files.
+            if candidates.len() > 5 {
+                continue;
+            }
+            for cand in candidates {
+                if seen_symbols.insert(cand.symbol_id.clone()) {
+                    let confidence_bps = if candidates.len() == 1 { 9200 } else { 7800 };
+                    matches.push(MemorySymbolLinkCandidate {
+                        memory_id: memory_id.to_string(),
+                        symbol_id: cand.symbol_id.clone(),
+                        matched_token: token.to_string(),
+                        confidence_bps,
+                    });
+                    if matches.len() >= max_links_per_memory {
+                        return matches;
+                    }
+                }
+            }
+        }
+    }
+
+    matches
+}
+
+#[cfg(feature = "sqlite")]
+pub mod sqlite_exec {
+    use super::*;
+    use rusqlite::{params, Connection, OpenFlags};
+    use std::path::Path;
+    use std::time::Duration;
+
+    pub fn open_readonly(path: &Path) -> Result<Connection, String> {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("open_readonly({}): {e}", path.display()))
+    }
+
+    pub fn open_readwrite(path: &Path) -> Result<Connection, String> {
+        let conn = Connection::open(path)
+            .map_err(|e| format!("open_readwrite({}): {e}", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(10))
+            .map_err(|e| format!("busy_timeout: {e}"))?;
+        Ok(conn)
+    }
+
+    fn table_exists(conn: &Connection, table: &str) -> Result<bool, String> {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name = ?1",
+                params![table],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("table_exists({table}): {e}"))?;
+        Ok(count > 0)
+    }
+
+    fn count_table(conn: &Connection, table: &str) -> Result<usize, String> {
+        if !table_exists(conn, table)? {
+            return Ok(0);
+        }
+        let sql = format!("SELECT COUNT(*) FROM \"{table}\"");
+        let n: i64 = conn
+            .query_row(&sql, [], |r| r.get(0))
+            .map_err(|e| format!("count_table({table}): {e}"))?;
+        Ok(n.max(0) as usize)
+    }
+
+    /// Loads the current persistent quarantine filter (empty if table not created yet).
+    pub fn load_quarantine_filter(conn: &Connection) -> Result<QuarantineFilter, String> {
+        if !table_exists(conn, "memory_quarantine")? {
+            return Ok(QuarantineFilter::default());
+        }
+        let mut stmt = conn
+            .prepare("SELECT memory_id FROM memory_quarantine")
+            .map_err(|e| format!("prepare quarantine: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("query quarantine: {e}"))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(|e| format!("row quarantine: {e}"))?);
+        }
+        Ok(QuarantineFilter::from_ids(ids))
+    }
+
+    /// Creates `memory_quarantine` (idempotently) and inserts entries under `BackupGate`.
+    pub fn apply_quarantine_entries(
+        conn: &mut Connection,
+        entries: &[QuarantineEntry],
+        receipt: &BackupReceipt,
+        dry_run: bool,
+    ) -> Result<usize, String> {
+        if dry_run {
+            return Ok(entries.len());
+        }
+        BackupGate::validate(receipt)?;
+        conn.execute_batch(QUARANTINE_TABLE_DDL)
+            .map_err(|e| format!("create memory_quarantine: {e}"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin quarantine tx: {e}"))?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO memory_quarantine \
+                     (memory_id, space_id, reason, key_fingerprint, detected_at_utc, quarantine_epoch, restorable) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|e| format!("prepare insert quarantine: {e}"))?;
+            for entry in entries {
+                stmt.execute(params![
+                    entry.memory_id,
+                    entry.space_id,
+                    entry.reason.as_str(),
+                    entry.key_fingerprint,
+                    entry.detected_at_utc,
+                    entry.quarantine_epoch,
+                    if entry.restorable { 1 } else { 0 }
+                ])
+                .map_err(|e| format!("insert quarantine {}: {e}", entry.memory_id))?;
+                inserted += 1;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("commit quarantine tx: {e}"))?;
+        Ok(inserted)
+    }
+
+    /// Strictly read-only inspection of `vec-store.sqlite3` and `.xavier/code_graph.db`.
+    pub fn inspect_pre_remediation(
+        vec_store_path: &Path,
+        code_graph_path: Option<&Path>,
+        data_dir: Option<&Path>,
+    ) -> Result<PreRemediationSnapshot, String> {
+        let conn = open_readonly(vec_store_path)?;
+        let memory_records_total = count_table(&conn, "memory_records")?;
+        let memory_fts_total = count_table(&conn, "memory_fts")?;
+        let quarantine_table_exists = table_exists(&conn, "memory_quarantine")?;
+        let quarantined_rows = if quarantine_table_exists {
+            count_table(&conn, "memory_quarantine")?
+        } else {
+            0
+        };
+
+        let mut missing_fts_ids = Vec::new();
+        if table_exists(&conn, "memory_records")? && table_exists(&conn, "memory_fts")? {
+            let query = if quarantine_table_exists {
+                "SELECT m.id FROM memory_records m \
+                 WHERE m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
+                 AND m.id NOT IN (SELECT id FROM memory_fts) \
+                 LIMIT 64"
+            } else {
+                "SELECT m.id FROM memory_records m \
+                 WHERE m.id NOT IN (SELECT id FROM memory_fts) \
+                 LIMIT 64"
+            };
+            if let Ok(mut stmt) = conn.prepare(query) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for id in rows.flatten() {
+                        missing_fts_ids.push(id);
+                    }
+                }
+            }
+        }
+        let missing_fts_count = memory_records_total.saturating_sub(memory_fts_total);
+
+        let embedded_768 = count_table(&conn, "memory_embeddings_768")?;
+        let embedded_legacy = count_table(&conn, "memory_embeddings")?;
+
+        let count_status = |st: &str| -> usize {
+            conn.query_row(
+                "SELECT COUNT(*) FROM memory_records WHERE embedding_status = ?1",
+                params![st],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
+        };
+        let status_completed = count_status("completed");
+        let status_pending = count_status("pending");
+        let status_retry = count_status("retry");
+
+        let reconcilable_to_completed = if table_exists(&conn, "memory_embeddings_768")? {
+            conn.query_row(
+                "SELECT COUNT(*) FROM memory_records m \
+                 WHERE COALESCE(m.embedding_status, '') != 'completed' \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
+        } else {
+            0
+        };
+
+        let readable_est = memory_records_total.saturating_sub(quarantined_rows);
+        let embedded_total = (embedded_768 + embedded_legacy).min(readable_est);
+        let true_missing_readable = readable_est.saturating_sub(embedded_total);
+        let planned_batches_256 = true_missing_readable.div_ceil(256);
+
+        let entities_total = count_table(&conn, "entities")?;
+        let memory_entities_total = count_table(&conn, "memory_entities")?;
+        let relations_total = count_table(&conn, "relations")?;
+
+        let (code_graph_symbols_total, code_graph_memory_symbol_links_total) =
+            if let Some(cg_path) = code_graph_path {
+                if cg_path.exists() {
+                    let cg = open_readonly(cg_path)?;
+                    (
+                        count_table(&cg, "symbols")?,
+                        count_table(&cg, "memory_symbol_links")?,
+                    )
+                } else {
+                    (0, 0)
+                }
+            } else {
+                (0, 0)
+            };
+
+        let mut orphan_empty_stores = Vec::new();
+        if let Some(dir) = data_dir {
+            for candidate in ["code_graph.db", "memory-store.sqlite3"] {
+                let p = dir.join(candidate);
+                if p.exists() && is_sqlite_store_empty(&p).unwrap_or(false) {
+                    orphan_empty_stores.push(candidate.to_string());
+                }
+            }
+        }
+
+        Ok(PreRemediationSnapshot {
+            memory_records_total,
+            memory_fts_total,
+            missing_fts_count,
+            missing_fts_ids,
+            quarantine_table_exists,
+            quarantined_rows,
+            embedding_summary: EmbeddingReconcileSummary {
+                total_records: memory_records_total,
+                quarantined_rows,
+                embedded_768,
+                embedded_legacy,
+                status_completed,
+                status_pending,
+                status_retry,
+                reconcilable_to_completed,
+                true_missing_readable,
+                planned_batches_256,
+            },
+            entities_total,
+            memory_entities_total,
+            relations_total,
+            code_graph_symbols_total,
+            code_graph_memory_symbol_links_total,
+            orphan_empty_stores,
+        })
+    }
+
+    fn is_sqlite_store_empty(path: &Path) -> Result<bool, String> {
+        let conn = open_readonly(path)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite_%' \
+                 AND name NOT LIKE '%_fts%' \
+                 AND name NOT IN ('schema_migrations', 'metadata', 'entity_graph_snapshots', 'maintenance_meta')",
+            )
+            .map_err(|e| format!("inspect empty store: {e}"))?;
+        let tables: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("query tables: {e}"))?
+            .filter_map(Result::ok)
+            .collect();
+        for t in tables {
+            if count_table(&conn, &t)? > 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// `REM-001` (P0): Synchronizes missing readable `memory_records` into `memory_fts`.
+    pub fn apply_rem001_fts_sync(
+        conn: &mut Connection,
+        receipt: &BackupReceipt,
+        dry_run: bool,
+    ) -> Result<RemediationActionResult, String> {
+        let q_exists = table_exists(conn, "memory_quarantine")?;
+        let q_count = if q_exists {
+            count_table(conn, "memory_quarantine")?
+        } else {
+            0
+        };
+        let missing_sql = if q_exists {
+            "SELECT m.id, COALESCE(m.content, '') FROM memory_records m \
+             WHERE m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
+             AND m.id NOT IN (SELECT id FROM memory_fts)"
+        } else {
+            "SELECT m.id, COALESCE(m.content, '') FROM memory_records m \
+             WHERE m.id NOT IN (SELECT id FROM memory_fts)"
+        };
+
+        let missing: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare(missing_sql)
+                .map_err(|e| format!("REM-001 prepare: {e}"))?;
+            let collected: Vec<_> = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("REM-001 query: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            collected
+        };
+
+        if dry_run {
+            return Ok(RemediationActionResult {
+                step_code: RemediationStep::Rem001FtsSync.code().to_string(),
+                dry_run: true,
+                rows_inspected: missing.len(),
+                rows_mutated: 0,
+                rows_skipped_quarantined: q_count,
+                notes: format!(
+                    "Dry-run: {} readable rows missing from memory_fts",
+                    missing.len()
+                ),
+            });
+        }
+
+        BackupGate::validate(receipt)?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("REM-001 begin tx: {e}"))?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("INSERT INTO memory_fts (id, content) VALUES (?1, ?2)")
+                .map_err(|e| format!("REM-001 insert prepare: {e}"))?;
+            for (id, content) in &missing {
+                stmt.execute(params![id, content])
+                    .map_err(|e| format!("REM-001 insert {id}: {e}"))?;
+                inserted += 1;
+            }
+        }
+        tx.commit().map_err(|e| format!("REM-001 commit: {e}"))?;
+
+        Ok(RemediationActionResult {
+            step_code: RemediationStep::Rem001FtsSync.code().to_string(),
+            dry_run: false,
+            rows_inspected: missing.len(),
+            rows_mutated: inserted,
+            rows_skipped_quarantined: q_count,
+            notes: format!("Synchronized {inserted} missing readable rows into memory_fts"),
+        })
+    }
+
+    /// `REM-002` (P1): Reconciles `embedding_status` against existing vectors and marks
+    /// quarantined rows as `'quarantined'` so embedding backfill never spins on locked rows.
+    pub fn apply_rem002_embedding_reconcile(
+        conn: &mut Connection,
+        receipt: &BackupReceipt,
+        dry_run: bool,
+    ) -> Result<RemediationActionResult, String> {
+        let q_exists = table_exists(conn, "memory_quarantine")?;
+        let q_count = if q_exists {
+            count_table(conn, "memory_quarantine")?
+        } else {
+            0
+        };
+        let has_768 = table_exists(conn, "memory_embeddings_768")?;
+
+        let reconcilable: usize = if has_768 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM memory_records m \
+                 WHERE COALESCE(m.embedding_status, '') != 'completed' \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
+        } else {
+            0
+        };
+
+        if dry_run {
+            return Ok(RemediationActionResult {
+                step_code: RemediationStep::Rem002EmbeddingReconcile.code().to_string(),
+                dry_run: true,
+                rows_inspected: reconcilable + q_count,
+                rows_mutated: 0,
+                rows_skipped_quarantined: q_count,
+                notes: format!(
+                    "Dry-run: {reconcilable} rows already have 768d vectors and can reconcile to completed; {q_count} quarantined rows excluded from backfill queue"
+                ),
+            });
+        }
+
+        BackupGate::validate(receipt)?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("REM-002 begin tx: {e}"))?;
+        let mut mutated = 0usize;
+        if has_768 {
+            mutated += tx
+                .execute(
+                    "UPDATE memory_records SET embedding_status = 'completed' \
+                     WHERE COALESCE(embedding_status, '') != 'completed' \
+                     AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = memory_records.id)",
+                    [],
+                )
+                .map_err(|e| format!("REM-002 update completed: {e}"))?;
+        }
+        if q_exists {
+            mutated += tx
+                .execute(
+                    "UPDATE memory_records SET embedding_status = 'quarantined' \
+                     WHERE id IN (SELECT memory_id FROM memory_quarantine) \
+                     AND COALESCE(embedding_status, '') != 'quarantined'",
+                    [],
+                )
+                .map_err(|e| format!("REM-002 mark quarantined: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("REM-002 commit: {e}"))?;
+
+        Ok(RemediationActionResult {
+            step_code: RemediationStep::Rem002EmbeddingReconcile.code().to_string(),
+            dry_run: false,
+            rows_inspected: reconcilable + q_count,
+            rows_mutated: mutated,
+            rows_skipped_quarantined: q_count,
+            notes: format!(
+                "Reconciled embedding_status on {mutated} rows (quarantined rows excluded from backfill)"
+            ),
+        })
+    }
+
+    /// `REM-003` (P2): Rebuilds `memory_entities` links from decrypted in-RAM readable
+    /// memories against known `entities`, strictly excluding `memory_quarantine`.
+    pub fn apply_rem003_entity_links<D: RecordDecryptor>(
+        conn: &mut Connection,
+        decryptor: &D,
+        receipt: &BackupReceipt,
+        dry_run: bool,
+        max_links_per_memory: usize,
+    ) -> Result<RemediationActionResult, String> {
+        let q_filter = load_quarantine_filter(conn)?;
+        let entities: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, name FROM entities WHERE length(name) >= 4")
+                .map_err(|e| format!("REM-003 entities: {e}"))?;
+            let collected: Vec<_> = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("REM-003 entities query: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            collected
+        };
+
+        let mut entity_map: HashMap<String, String> = HashMap::with_capacity(entities.len());
+        for (eid, name) in entities {
+            entity_map.entry(name.to_ascii_lowercase()).or_insert(eid);
+        }
+
+        let rows: Vec<RawMemoryRow> = {
+            let mut stmt = conn
+                .prepare("SELECT id, COALESCE(workspace_id, 'default'), COALESCE(content, '') FROM memory_records")
+                .map_err(|e| format!("REM-003 records: {e}"))?;
+            let collected: Vec<_> = stmt
+                .query_map([], |r| {
+                    Ok(RawMemoryRow {
+                        id: r.get(0)?,
+                        space_id: r.get(1)?,
+                        content: r.get(2)?,
+                        metadata: None,
+                        encrypted_dek: None,
+                        created_at: None,
+                    })
+                })
+                .map_err(|e| format!("REM-003 records query: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            collected
+        };
+
+        let mut pending_links: Vec<(String, String, String)> = Vec::new();
+        let mut skipped_q = 0usize;
+        for row in &rows {
+            if q_filter.is_quarantined(&row.id) {
+                skipped_q += 1;
+                continue;
+            }
+            if let DecryptOutcome::Plaintext { content, .. } = decryptor.decrypt_row(row) {
+                let mut seen: BTreeSet<String> = BTreeSet::new();
+                for token in
+                    content.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                {
+                    if token.len() < 4 {
+                        continue;
+                    }
+                    if let Some(eid) = entity_map.get(&token.to_ascii_lowercase()) {
+                        if seen.insert(eid.clone()) {
+                            pending_links.push((row.id.clone(), row.space_id.clone(), eid.clone()));
+                            if seen.len() >= max_links_per_memory {
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                skipped_q += 1;
+            }
+        }
+
+        if dry_run {
+            return Ok(RemediationActionResult {
+                step_code: RemediationStep::Rem003EntityGraphRebuild.code().to_string(),
+                dry_run: true,
+                rows_inspected: rows.len(),
+                rows_mutated: 0,
+                rows_skipped_quarantined: skipped_q,
+                notes: format!(
+                    "Dry-run: {} memory_entities links ready to upsert across {} readable rows",
+                    pending_links.len(),
+                    rows.len().saturating_sub(skipped_q)
+                ),
+            });
+        }
+
+        BackupGate::validate(receipt)?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("REM-003 begin tx: {e}"))?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO memory_entities (id, workspace_id, memory_id, entity_id, relation_type) \
+                     VALUES (?1, ?2, ?3, ?4, 'mentions')",
+                )
+                .map_err(|e| format!("REM-003 insert prepare: {e}"))?;
+            for (mid, ws, eid) in &pending_links {
+                let link_id = format!("rem003:{mid}:{eid}");
+                inserted += stmt
+                    .execute(params![link_id, ws, mid, eid])
+                    .map_err(|e| format!("REM-003 insert ({mid},{eid}): {e}"))?;
+            }
+        }
+        tx.commit().map_err(|e| format!("REM-003 commit: {e}"))?;
+
+        Ok(RemediationActionResult {
+            step_code: RemediationStep::Rem003EntityGraphRebuild.code().to_string(),
+            dry_run: false,
+            rows_inspected: rows.len(),
+            rows_mutated: inserted,
+            rows_skipped_quarantined: skipped_q,
+            notes: format!("Upserted {inserted} new memory_entities links"),
+        })
+    }
+
+    /// `REM-004` (P2): Links decrypted in-RAM readable memories to indexed symbols in
+    /// `.xavier/code_graph.db` (`memory_symbol_links`), excluding quarantined memories.
+    pub fn apply_rem004_code_graph_links<D: RecordDecryptor>(
+        vec_conn: &Connection,
+        code_graph_conn: &mut Connection,
+        decryptor: &D,
+        receipt: &BackupReceipt,
+        dry_run: bool,
+        max_links_per_memory: usize,
+    ) -> Result<RemediationActionResult, String> {
+        let q_filter = load_quarantine_filter(vec_conn)?;
+        let mut symbol_index: HashMap<String, Vec<SymbolCandidate>> = HashMap::new();
+        {
+            let mut stmt = code_graph_conn
+                .prepare("SELECT name, name, COALESCE(file_path, '') FROM symbols WHERE length(name) >= 4")
+                .map_err(|e| format!("REM-004 symbols: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SymbolCandidate {
+                        symbol_id: r.get(0)?,
+                        name: r.get(1)?,
+                        file_path: r.get(2)?,
+                    })
+                })
+                .map_err(|e| format!("REM-004 symbols query: {e}"))?;
+            for cand in rows.flatten() {
+                symbol_index
+                    .entry(cand.name.clone())
+                    .or_default()
+                    .push(cand);
+            }
+        }
+
+        let mem_rows: Vec<RawMemoryRow> = {
+            let mut stmt = vec_conn
+                .prepare("SELECT id, COALESCE(workspace_id, 'default'), COALESCE(content, '') FROM memory_records")
+                .map_err(|e| format!("REM-004 memory_records: {e}"))?;
+            let collected: Vec<_> = stmt
+                .query_map([], |r| {
+                    Ok(RawMemoryRow {
+                        id: r.get(0)?,
+                        space_id: r.get(1)?,
+                        content: r.get(2)?,
+                        metadata: None,
+                        encrypted_dek: None,
+                        created_at: None,
+                    })
+                })
+                .map_err(|e| format!("REM-004 memory query: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            collected
+        };
+
+        let mut all_links = Vec::new();
+        let mut skipped_q = 0usize;
+        for row in &mem_rows {
+            if q_filter.is_quarantined(&row.id) {
+                skipped_q += 1;
+                continue;
+            }
+            if let DecryptOutcome::Plaintext { content, .. } = decryptor.decrypt_row(row) {
+                let matched =
+                    match_memory_to_symbols(&row.id, &content, &symbol_index, max_links_per_memory);
+                all_links.extend(matched);
+            } else {
+                skipped_q += 1;
+            }
+        }
+
+        if dry_run {
+            return Ok(RemediationActionResult {
+                step_code: RemediationStep::Rem004CodeGraphSymbolLinks
+                    .code()
+                    .to_string(),
+                dry_run: true,
+                rows_inspected: mem_rows.len(),
+                rows_mutated: 0,
+                rows_skipped_quarantined: skipped_q,
+                notes: format!(
+                    "Dry-run: {} memory_symbol_links matched across {} unique symbols",
+                    all_links.len(),
+                    symbol_index.len()
+                ),
+            });
+        }
+
+        BackupGate::validate(receipt)?;
+        let tx = code_graph_conn
+            .transaction()
+            .map_err(|e| format!("REM-004 begin tx: {e}"))?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO memory_symbol_links (memory_id, symbol_id) VALUES (?1, ?2)",
+                )
+                .map_err(|e| format!("REM-004 insert prepare: {e}"))?;
+            for link in &all_links {
+                inserted += stmt
+                    .execute(params![link.memory_id, link.symbol_id])
+                    .map_err(|e| format!("REM-004 insert {}: {e}", link.memory_id))?;
+            }
+        }
+        tx.commit().map_err(|e| format!("REM-004 commit: {e}"))?;
+
+        Ok(RemediationActionResult {
+            step_code: RemediationStep::Rem004CodeGraphSymbolLinks
+                .code()
+                .to_string(),
+            dry_run: false,
+            rows_inspected: mem_rows.len(),
+            rows_mutated: inserted,
+            rows_skipped_quarantined: skipped_q,
+            notes: format!("Inserted {inserted} memory_symbol_links into code_graph.db"),
+        })
+    }
+
+    /// `REM-005` (P3): Archives verified-empty legacy stores (`code_graph.db`,
+    /// `memory-store.sqlite3`) from `data_dir` into `archive_dir` without deletion.
+    pub fn apply_rem005_archive_empty_stores(
+        data_dir: &Path,
+        archive_dir: &Path,
+        receipt: &BackupReceipt,
+        dry_run: bool,
+    ) -> Result<RemediationActionResult, String> {
+        let targets = ["code_graph.db", "memory-store.sqlite3"];
+        let mut eligible = Vec::new();
+        for name in targets {
+            let p = data_dir.join(name);
+            if p.exists() && is_sqlite_store_empty(&p)? {
+                eligible.push(name);
+            }
+        }
+
+        if dry_run {
+            return Ok(RemediationActionResult {
+                step_code: RemediationStep::Rem005ArchiveEmptyStores.code().to_string(),
+                dry_run: true,
+                rows_inspected: targets.len(),
+                rows_mutated: 0,
+                rows_skipped_quarantined: 0,
+                notes: format!("Dry-run: verified-empty stores eligible for archive: {eligible:?}"),
+            });
+        }
+
+        BackupGate::validate(receipt)?;
+        std::fs::create_dir_all(archive_dir)
+            .map_err(|e| format!("REM-005 create archive dir: {e}"))?;
+        let mut moved = 0usize;
+        for name in &eligible {
+            let src = data_dir.join(name);
+            let dst = archive_dir.join(name);
+            std::fs::rename(&src, &dst)
+                .map_err(|e| format!("REM-005 archive {}: {e}", src.display()))?;
+            moved += 1;
+        }
+
+        Ok(RemediationActionResult {
+            step_code: RemediationStep::Rem005ArchiveEmptyStores.code().to_string(),
+            dry_run: false,
+            rows_inspected: targets.len(),
+            rows_mutated: moved,
+            rows_skipped_quarantined: 0,
+            notes: format!(
+                "Archived {moved} verified-empty stores into {}",
+                archive_dir.display()
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_receipt() -> BackupReceipt {
+        BackupReceipt {
+            created_at_utc: "2026-12-20T20:30:00Z".to_string(),
+            source_path: "data/vec-store.sqlite3".to_string(),
+            backup_path: "backups/vec-store.sqlite3".to_string(),
+            sha256: "a".repeat(64),
+            bytes: 4096,
+            quick_check_ok: true,
+            mode: "vacuum_into".to_string(),
+        }
+    }
+
+    #[test]
+    fn quarantine_filter_excludes_unreadable_and_redacts_secrets() {
+        let filter = QuarantineFilter::from_ids(vec!["m-bad-1".to_string()]);
+        assert!(filter.is_quarantined("m-bad-1"));
+        assert!(!filter.is_quarantined("m-ok-1"));
+        assert!(QuarantineFilter::sql_not_in_quarantine("m").contains("memory_quarantine"));
+
+        let redacted = redact_sensitive_excerpt(
+            "Clave sk-live-9876543210abcdef y correo dev@swal.network en despliegue",
+            120,
+        );
+        assert!(!redacted.contains("sk-live-"));
+        assert!(!redacted.contains("dev@swal.network"));
+        assert!(redacted.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn live_semantic_auditor_extracts_claims_contradictions_and_duplicates_in_ram() {
+        let rows = vec![
+            RawMemoryRow {
+                id: "m1".to_string(),
+                space_id: "default".to_string(),
+                content: "release_policy: v1-audit only\nArquitectura ADR-055".to_string(),
+                metadata: None,
+                encrypted_dek: None,
+                created_at: None,
+            },
+            RawMemoryRow {
+                id: "m2".to_string(),
+                space_id: "default".to_string(),
+                content: "release_policy: v1-all unverified\nCargo build".to_string(),
+                metadata: None,
+                encrypted_dek: None,
+                created_at: None,
+            },
+            RawMemoryRow {
+                id: "m3".to_string(),
+                space_id: "default".to_string(),
+                content: "release_policy: v1-audit only\nArquitectura ADR-055".to_string(),
+                metadata: None,
+                encrypted_dek: None,
+                created_at: None,
+            },
+            RawMemoryRow {
+                id: "m-locked".to_string(),
+                space_id: "agent:hermes".to_string(),
+                content: "LOCKED_PLACEHOLDER".to_string(),
+                metadata: None,
+                encrypted_dek: None,
+                created_at: None,
+            },
+            RawMemoryRow {
+                id: "m-preq".to_string(),
+                space_id: "default".to_string(),
+                content: "should be skipped".to_string(),
+                metadata: None,
+                encrypted_dek: None,
+                created_at: None,
+            },
+        ];
+
+        let filter = QuarantineFilter::from_ids(vec!["m-preq".to_string()]);
+        let auditor = LiveSemanticAuditor::new(LiveSemanticConfig {
+            batch_size: 2,
+            ..LiveSemanticConfig::default()
+        });
+        let (report, newly_q) =
+            auditor.audit_rows(&rows, &PlaintextDecryptor, &filter, "2026-12-20T20:30:00Z");
+
+        assert_eq!(report.total_records_seen, 5);
+        assert_eq!(report.skipped_pre_quarantined, 1);
+        assert_eq!(report.newly_quarantined, 1);
+        assert_eq!(newly_q[0].memory_id, "m-locked");
+        assert_eq!(report.readable_audited, 3);
+        assert_eq!(report.exact_duplicate_groups, 1);
+        assert_eq!(report.exact_duplicate_rows, 1);
+        assert_eq!(report.contradictions_count, 1);
+        assert_eq!(report.contradictions[0].subject, "release_policy");
+        assert!(report.deterministic_fingerprint.starts_with("fnv1a128:"));
+    }
+
+    #[test]
+    fn backup_gate_rejects_unverified_receipt_and_accepts_valid_sha256() {
+        let mut bad = valid_receipt();
+        bad.quick_check_ok = false;
+        assert!(BackupGate::validate(&bad).is_err());
+
+        let mut bad_hash = valid_receipt();
+        bad_hash.sha256 = "short".to_string();
+        assert!(BackupGate::validate(&bad_hash).is_err());
+
+        assert!(BackupGate::validate(&valid_receipt()).is_ok());
+    }
+
+    #[test]
+    fn symbol_matcher_links_identifiers_without_noise() {
+        let mut index: HashMap<String, Vec<SymbolCandidate>> = HashMap::new();
+        index.insert(
+            "decrypt_with_resolved_key".to_string(),
+            vec![SymbolCandidate {
+                symbol_id: "sym-1".to_string(),
+                name: "decrypt_with_resolved_key".to_string(),
+                file_path: "src/memory/sqlite_vec_store/at_rest.rs".to_string(),
+            }],
+        );
+        let links = match_memory_to_symbols(
+            "m-42",
+            "Usar decrypt_with_resolved_key para auditar en RAM (true, self, data)",
+            &index,
+            8,
+        );
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].symbol_id, "sym-1");
+        assert_eq!(links[0].confidence_bps, 9200);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_end_to_end_quarantine_and_rem001_to_rem004_on_fixture() {
+        use sqlite_exec::*;
+
+        let mut vec_conn = rusqlite::Connection::open_in_memory().expect("open vec fixture");
+        vec_conn
+            .execute_batch(
+                r#"
+                CREATE TABLE memory_records (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT,
+                    content TEXT,
+                    embedding_status TEXT
+                );
+                CREATE TABLE memory_fts (
+                    id TEXT,
+                    content TEXT
+                );
+                CREATE TABLE memory_embeddings_768 (
+                    id TEXT PRIMARY KEY
+                );
+                CREATE TABLE entities (
+                    id TEXT PRIMARY KEY,
+                    name TEXT
+                );
+                CREATE TABLE memory_entities (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL,
+                    memory_id TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    relation_type TEXT
+                );
+                INSERT INTO memory_records VALUES ('m1', 'default', 'Xavier uses decrypt_with_resolved_key in Rust', 'retry');
+                INSERT INTO memory_records VALUES ('m2', 'default', 'Missing from FTS index', 'pending');
+                INSERT INTO memory_records VALUES ('m3', 'agent:hermes', 'LOCKED_PLACEHOLDER', 'retry');
+                INSERT INTO memory_fts VALUES ('m1', 'Xavier uses decrypt_with_resolved_key in Rust');
+                INSERT INTO memory_embeddings_768 VALUES ('m1');
+                INSERT INTO entities VALUES ('e1', 'Xavier');
+                "#,
+            )
+            .expect("seed vec fixture");
+
+        let mut cg_conn = rusqlite::Connection::open_in_memory().expect("open cg fixture");
+        cg_conn
+            .execute_batch(
+                r#"
+                CREATE TABLE symbols (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, file_path TEXT);
+                CREATE TABLE memory_symbol_links (
+                    memory_id TEXT,
+                    symbol_id TEXT,
+                    PRIMARY KEY (memory_id, symbol_id)
+                );
+                INSERT INTO symbols VALUES (1, 'decrypt_with_resolved_key', 'src/memory/sqlite_vec_store/at_rest.rs');
+                "#,
+            )
+            .expect("seed cg fixture");
+
+        let receipt = valid_receipt();
+        let q_entries = vec![QuarantineEntry {
+            memory_id: "m3".to_string(),
+            space_id: "agent:hermes".to_string(),
+            reason: QuarantineReason::DekUnwrapFailed,
+            key_fingerprint: None,
+            detected_at_utc: "2026-12-20T20:30:00Z".to_string(),
+            quarantine_epoch: 1,
+            restorable: true,
+        }];
+        let q_ins = apply_quarantine_entries(&mut vec_conn, &q_entries, &receipt, false)
+            .expect("apply quarantine");
+        assert_eq!(q_ins, 1);
+
+        let r1 = apply_rem001_fts_sync(&mut vec_conn, &receipt, false).expect("REM-001");
+        assert_eq!(r1.rows_mutated, 1);
+        assert_eq!(r1.rows_skipped_quarantined, 1);
+
+        let r2 = apply_rem002_embedding_reconcile(&mut vec_conn, &receipt, false).expect("REM-002");
+        assert_eq!(r2.rows_mutated, 2);
+
+        let r3 = apply_rem003_entity_links(&mut vec_conn, &PlaintextDecryptor, &receipt, false, 16)
+            .expect("REM-003");
+        assert_eq!(r3.rows_mutated, 1);
+        assert_eq!(r3.rows_skipped_quarantined, 1);
+
+        let r4 = apply_rem004_code_graph_links(
+            &vec_conn,
+            &mut cg_conn,
+            &PlaintextDecryptor,
+            &receipt,
+            false,
+            16,
+        )
+        .expect("REM-004");
+        assert_eq!(r4.rows_mutated, 1);
+        assert_eq!(r4.rows_skipped_quarantined, 1);
+    }
+}
