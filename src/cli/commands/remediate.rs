@@ -21,6 +21,7 @@ pub enum RemediationStepArg {
     Rem003,
     Rem004,
     Rem005,
+    /// REM-001, REM-002, REM-003 and REM-005. REM-004 must be requested explicitly.
     All,
 }
 
@@ -380,7 +381,9 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
                         .map_err(|e| anyhow::anyhow!(e))?,
                 );
             }
-            if (run_all || step == RemediationStepArg::Rem004) && code_graph.exists() {
+            // REM-004 is excluded from `--step all` pending an anti-noise threshold;
+            // it only runs when requested explicitly with `--step rem004`.
+            if step == RemediationStepArg::Rem004 && code_graph.exists() {
                 let mut cg_conn = if apply {
                     open_readwrite(&code_graph).map_err(|e| anyhow::anyhow!(e))?
                 } else {

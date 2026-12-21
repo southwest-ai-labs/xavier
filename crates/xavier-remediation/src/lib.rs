@@ -969,20 +969,28 @@ pub mod sqlite_exec {
             0
         };
         let missing_sql = if q_exists {
-            "SELECT m.id, COALESCE(m.content, '') FROM memory_records m \
+            "SELECT m.id, COALESCE(m.path, ''), COALESCE(m.content, ''), \
+             length(COALESCE(m.encrypted_dek, X'')) > 0 FROM memory_records m \
              WHERE m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
              AND m.id NOT IN (SELECT id FROM memory_fts)"
         } else {
-            "SELECT m.id, COALESCE(m.content, '') FROM memory_records m \
+            "SELECT m.id, COALESCE(m.path, ''), COALESCE(m.content, ''), \
+             length(COALESCE(m.encrypted_dek, X'')) > 0 FROM memory_records m \
              WHERE m.id NOT IN (SELECT id FROM memory_fts)"
         };
 
-        let missing: Vec<(String, String)> = {
+        let missing: Vec<(String, String, String)> = {
             let mut stmt = conn
                 .prepare(missing_sql)
                 .map_err(|e| format!("REM-001 prepare: {e}"))?;
             let collected: Vec<_> = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .query_map([], |r| {
+                    let encrypted: bool = r.get(3)?;
+                    // Mirror at_rest::fts_rewrite: encrypted rows index path only,
+                    // never the ciphertext stored in `content`.
+                    let content = if encrypted { String::new() } else { r.get(2)? };
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, content))
+                })
                 .map_err(|e| format!("REM-001 query: {e}"))?
                 .filter_map(Result::ok)
                 .collect();
@@ -1010,10 +1018,12 @@ pub mod sqlite_exec {
         let mut inserted = 0usize;
         {
             let mut stmt = tx
-                .prepare("INSERT INTO memory_fts (id, content) VALUES (?1, ?2)")
+                .prepare(
+                    "INSERT INTO memory_fts (id, path, content, code_tokens) VALUES (?1, ?2, ?3, '')",
+                )
                 .map_err(|e| format!("REM-001 insert prepare: {e}"))?;
-            for (id, content) in &missing {
-                stmt.execute(params![id, content])
+            for (id, path, content) in &missing {
+                stmt.execute(params![id, path, content])
                     .map_err(|e| format!("REM-001 insert {id}: {e}"))?;
                 inserted += 1;
             }
@@ -1540,6 +1550,40 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[test]
+    fn rem001_never_indexes_ciphertext_for_encrypted_rows() {
+        let mut conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE memory_records (id TEXT PRIMARY KEY, path TEXT, content TEXT, encrypted_dek BLOB);
+            CREATE TABLE memory_fts (id TEXT, path TEXT, content TEXT, code_tokens TEXT);
+            INSERT INTO memory_records VALUES ('enc', 'notes/a', 'deadbeefcafe', X'58524B3100');
+            INSERT INTO memory_records VALUES ('plain', 'notes/b', 'hello world', NULL);
+            "#,
+        )
+        .expect("fixture");
+        let r = sqlite_exec::apply_rem001_fts_sync(&mut conn, &valid_receipt(), false)
+            .expect("REM-001");
+        assert_eq!(r.rows_mutated, 2);
+        let enc: (String, String) = conn
+            .query_row(
+                "SELECT path, content FROM memory_fts WHERE id = 'enc'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("enc row");
+        assert_eq!(enc, ("notes/a".to_string(), String::new()));
+        let plain: String = conn
+            .query_row(
+                "SELECT content FROM memory_fts WHERE id = 'plain'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("plain row");
+        assert_eq!(plain, "hello world");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
     fn sqlite_end_to_end_quarantine_and_rem001_to_rem004_on_fixture() {
         use sqlite_exec::*;
 
@@ -1551,11 +1595,15 @@ mod tests {
                     id TEXT PRIMARY KEY,
                     workspace_id TEXT,
                     content TEXT,
-                    embedding_status TEXT
+                    embedding_status TEXT,
+                    path TEXT,
+                    encrypted_dek BLOB
                 );
                 CREATE TABLE memory_fts (
                     id TEXT,
-                    content TEXT
+                    path TEXT,
+                    content TEXT,
+                    code_tokens TEXT
                 );
                 CREATE TABLE memory_embeddings_768 (
                     id TEXT PRIMARY KEY
@@ -1571,10 +1619,10 @@ mod tests {
                     entity_id TEXT NOT NULL,
                     relation_type TEXT
                 );
-                INSERT INTO memory_records VALUES ('m1', 'default', 'Xavier uses decrypt_with_resolved_key in Rust', 'retry');
-                INSERT INTO memory_records VALUES ('m2', 'default', 'Missing from FTS index', 'pending');
-                INSERT INTO memory_records VALUES ('m3', 'agent:hermes', 'LOCKED_PLACEHOLDER', 'retry');
-                INSERT INTO memory_fts VALUES ('m1', 'Xavier uses decrypt_with_resolved_key in Rust');
+                INSERT INTO memory_records VALUES ('m1', 'default', 'Xavier uses decrypt_with_resolved_key in Rust', 'retry', 'p1', NULL);
+                INSERT INTO memory_records VALUES ('m2', 'default', 'Missing from FTS index', 'pending', 'p2', NULL);
+                INSERT INTO memory_records VALUES ('m3', 'agent:hermes', 'LOCKED_PLACEHOLDER', 'retry', 'p3', NULL);
+                INSERT INTO memory_fts VALUES ('m1', 'p1', 'Xavier uses decrypt_with_resolved_key in Rust', '');
                 INSERT INTO memory_embeddings_768 VALUES ('m1');
                 INSERT INTO entities VALUES ('e1', 'Xavier');
                 "#,
