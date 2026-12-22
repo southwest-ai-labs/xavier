@@ -47,7 +47,7 @@ pub trait TransportDriver: Send + Sync {
     fn send_direct(&mut self, envelope: &WireEnvelope, now_ms: u64) -> Result<(), RouterError>;
 }
 
-/// Blind store-and-forward mailbox (evolves `swal-relay` for offline Cali–Chile sync).
+/// Blind store-and-forward mailbox (evolves `swal-relay` for offline peer sync).
 /// Stores strictly opaque ciphertexts with anti-DoS per-peer caps and TTL eviction.
 #[derive(Debug, Clone)]
 pub struct BlindMailboxQueue {
@@ -218,9 +218,9 @@ mod tests {
         let env_online = WireEnvelope {
             envelope_id: "env_1".into(),
             sender_node: "did:xavier:belal_cali".into(),
-            target_node: "did:xavier:leonardo_chile".into(),
+            target_node: "did:xavier:alex_remote".into(),
             ring: TrustRing::Organization,
-            space_id: "space_tripro_collab_v1".into(),
+            space_id: "space_acme_collab_v1".into(),
             created_at_ms: 1_800_000_000_000,
             ttl_ms: 3_600_000,
             ciphertext: b"opaque-e2ee-payload-1".to_vec(),
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(rep.protocol_used, ProtocolId::IrohQuic);
         assert!(!rep.via_blind_mailbox);
 
-        // Now simulate Leonardo offline in Chile -> falls back cleanly to blind mailbox
+        // Now simulate Alex offline -> falls back cleanly to blind mailbox
         let mut offline_router =
             MultiTransportRouter::new(true, BlindMailboxQueue::new(16, 65_536));
         offline_router.register_driver(Box::new(SimDriver {
@@ -243,9 +243,9 @@ mod tests {
         let env_offline = WireEnvelope {
             envelope_id: "env_2".into(),
             sender_node: "did:xavier:belal_cali".into(),
-            target_node: "did:xavier:leonardo_chile".into(),
+            target_node: "did:xavier:alex_remote".into(),
             ring: TrustRing::Organization,
-            space_id: "space_tripro_collab_v1".into(),
+            space_id: "space_acme_collab_v1".into(),
             created_at_ms: 1_800_000_002_000,
             ttl_ms: 3_600_000,
             ciphertext: b"opaque-e2ee-payload-2".to_vec(),
@@ -258,13 +258,13 @@ mod tests {
         assert_eq!(
             offline_router
                 .blind_mailbox
-                .pending_count("did:xavier:leonardo_chile"),
+                .pending_count("did:xavier:alex_remote"),
             1
         );
 
         let drained = offline_router
             .blind_mailbox
-            .drain_for_peer("did:xavier:leonardo_chile", 1_800_000_010_000);
+            .drain_for_peer("did:xavier:alex_remote", 1_800_000_010_000);
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].envelope_id, "env_2");
     }

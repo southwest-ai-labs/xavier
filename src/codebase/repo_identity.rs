@@ -166,7 +166,7 @@ pub fn derive_repo_identity(cwd: &Path) -> RepoIdentity {
     // monorepo separable instead of collapsing to a single instance.
     //
     // The search starts at `cwd`, not at the git root: a product living at
-    // `apps/duque-mvp` carries its config in ITS OWN directory, and the git
+    // `apps/demo-mvp` carries its config in ITS OWN directory, and the git
     // root is an ancestor of it — looking only at the root would miss the
     // product's config and hand both products the repo-level id.
     //
@@ -332,7 +332,7 @@ mod repo_config_identity_tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let repo = tmp.path().join("monorepo");
         git_repo(&repo);
-        let product = repo.join("apps").join("duque-mvp");
+        let product = repo.join("apps").join("demo-mvp");
         std::fs::create_dir_all(product.join(".xavier")).expect("mkdir product");
 
         // Precondition: same repo, no config ⇒ one shared id.
@@ -344,11 +344,11 @@ mod repo_config_identity_tests {
 
         std::fs::write(
             product.join(".xavier").join("config.toml"),
-            "project_id = \"duque-mvp\"\nname = \"duque-mvp\"\n",
+            "project_id = \"demo-mvp\"\nname = \"demo-mvp\"\n",
         )
         .expect("write config");
 
-        assert_eq!(derive_repo_identity(&product).project_id, "duque-mvp");
+        assert_eq!(derive_repo_identity(&product).project_id, "demo-mvp");
     }
 
     /// A repo with no config must keep deriving from the directory name: the

@@ -3,7 +3,7 @@
 > Some features are experimental or beta — see [Feature Tiers: V1.0 Supported Core vs Experimental Opt-In](#feature-tiers-v10-supported-core-vs-experimental-opt-in).
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
-[![Version](https://img.shields.io/badge/version-0.2.25-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
+[![Version](https://img.shields.io/badge/version-1.3.0-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
 [![CI Build Status](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml/badge.svg)](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
@@ -205,37 +205,37 @@ cp skills/xavier-cognitive-memory/SKILL.md ~/.hermes/skills/xavier-cognitive-mem
 
 ## 📦 Downloads
 
-Latest release: **[v0.2.25](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
+Latest release: **[v1.3.0](https://github.com/southwest-ai-labs/xavier/releases/tag/v1.3.0)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
 
 ### Windows Installers & Packages
 | Type | Artifact | Description |
 |---|---|---|
-| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
-| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
-| **Portable (ZIP)** | [xavier-v0.2.25-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
+| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
+| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
+| **Portable (ZIP)** | [xavier-v1.3.0-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-v1.3.0-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
 
 ### Linux & macOS Packages
 | OS | Arch | Artifact |
 |---|---|---|
-| Linux (Desktop) | x86_64 | [Xavier_0.2.25_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/Xavier_0.2.25_amd64.deb) |
-| Linux (Server) | x86_64 | [xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-v0.2.25-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-server-0.2.25-1.x86_64.rpm) |
-| macOS | aarch64 | [xavier-v0.2.25-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-aarch64-apple-darwin.tar.gz) |
+| Linux (Desktop) | x86_64 | [Xavier_1.3.0_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/Xavier_1.3.0_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/Xavier_1.3.0_amd64.deb) |
+| Linux (Server) | x86_64 | [xavier-server-v1.3.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-server-v1.3.0-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-server-1.3.0-1.x86_64.rpm) |
+| macOS | aarch64 | [xavier-v1.3.0-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-v1.3.0-aarch64-apple-darwin.tar.gz) |
 
-Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v0.2.25).
+Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v1.3.0).
 
 > **UI vs CLI**: `xavier http 8006` serves the visual Web Panel at **`http://localhost:8006`** (Brain 2 Living Knowledge Dashboard, PureRAG, and memory explorer) plus the MCP server — **only when `panel-ui/build` is present**. The portable tarballs (`xavier-*` and `xavier-server-*`) contain the `xavier` binary only (the server tarball adds systemd units and `install.sh`), so from a tarball the panel route answers **503 "Panel frontend assets are missing"** (`src/server/panel/assets.rs`). For the Panel UI use a package that bundles the built assets (the Windows EXE/MSI installers and the Docker image do), or build it yourself — `cd panel-ui && pnpm install && pnpm run build` — or point `XAVIER_PANEL_UI_DIR` at an existing build. Headless-only: `xavier http --no-ui`; the terminal monitor `xavier-tui` is not included in the tarballs.
 
 ```bash
 # Linux example — keep the published filename so the .sha256 sidecar matches
-curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz
-curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v0.2.25/xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf xavier-v0.2.25-x86_64-unknown-linux-gnu.tar.gz && ./xavier --help
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-v1.3.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-v1.3.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c xavier-v1.3.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf xavier-v1.3.0-x86_64-unknown-linux-gnu.tar.gz && ./xavier --help
 ```
 
 The `xavier-server-*.tar.gz` archive is laid out for `/opt`: inside it the binary is at `bin/xavier`, with systemd units under `share/xavier/systemd/`.
 
-Docker image: `ghcr.io/southwest-ai-labs/xavier:0.2.25` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
+Docker image: `ghcr.io/southwest-ai-labs/xavier:1.3.0` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
 
 ---
 
@@ -291,7 +291,7 @@ Short summary:
 
 ## Feature Tiers: V1.0 Supported Core vs Experimental Opt-In
 
-Starting with **v0.2.25** (the stepping stone towards the **V1.0** production release), Xavier explicitly distinguishes **V1.0 Supported Core** capabilities from **Experimental Opt-In Features**.
+Xavier explicitly distinguishes **V1.0 Supported Core** capabilities from **Experimental Opt-In Features**.
 
 This separation ensures the core memory and contextual reasoning engine remains lean, cross-platform, auditable, and reliable for production deployments, while bleeding-edge research components remain accessible behind explicit compile-time feature gates.
 

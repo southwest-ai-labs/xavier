@@ -73,7 +73,7 @@ puntero de 3 líneas. Cuatro ficheros que pueden contradecirse son peor que uno
 que puede estar mal en un sitio.
 
 **Alcance:** empezar por los 6 repos con 4 docs (`xavier`, `gara-g`, `GOS`,
-`software-factory`, `synapse-protocol`, `CGP-Colegios`).
+`software-factory`, `synapse-protocol` y otro privado).
 
 ## B2. `AGENTS.md` debe llevar mapa de símbolos
 

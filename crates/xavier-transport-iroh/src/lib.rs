@@ -134,20 +134,20 @@ mod tests {
             local_node_id: "did:xavier:belal_cali".into(),
             ..IrohEndpointConfig::default()
         });
-        driver.set_peer_reachable("did:xavier:leonardo_chile", true);
+        driver.set_peer_reachable("did:xavier:alex_remote", true);
 
         let mut router = MultiTransportRouter::new(false, BlindMailboxQueue::new(32, 131_072));
         router.register_driver(Box::new(driver));
 
         let env = WireEnvelope {
-            envelope_id: "env_tripro_iroh_1".into(),
+            envelope_id: "env_acme_iroh_1".into(),
             sender_node: "did:xavier:belal_cali".into(),
-            target_node: "did:xavier:leonardo_chile".into(),
+            target_node: "did:xavier:alex_remote".into(),
             ring: TrustRing::Organization,
-            space_id: "space_tripro_collab_v1".into(),
+            space_id: "space_acme_collab_v1".into(),
             created_at_ms: 1_800_000_000_000,
             ttl_ms: 3_600_000,
-            ciphertext: b"e2ee-tripro-delta".to_vec(),
+            ciphertext: b"e2ee-acme-delta".to_vec(),
         };
 
         let rep = router.dispatch(env.clone(), 1_800_000_001_000).unwrap();
@@ -164,17 +164,17 @@ mod tests {
     #[test]
     fn iroh_driver_falls_back_to_blind_mailbox_when_peer_offline() {
         let mut driver = IrohTransportDriver::new(IrohEndpointConfig::default());
-        driver.set_peer_reachable("did:xavier:leonardo_chile", false);
+        driver.set_peer_reachable("did:xavier:alex_remote", false);
 
         let mut router = MultiTransportRouter::new(false, BlindMailboxQueue::new(32, 131_072));
         router.register_driver(Box::new(driver));
 
         let env = WireEnvelope {
-            envelope_id: "env_tripro_offline_1".into(),
+            envelope_id: "env_acme_offline_1".into(),
             sender_node: "did:xavier:belal_cali".into(),
-            target_node: "did:xavier:leonardo_chile".into(),
+            target_node: "did:xavier:alex_remote".into(),
             ring: TrustRing::Organization,
-            space_id: "space_tripro_collab_v1".into(),
+            space_id: "space_acme_collab_v1".into(),
             created_at_ms: 1_800_000_000_000,
             ttl_ms: 3_600_000,
             ciphertext: b"e2ee-offline-delta".to_vec(),
@@ -183,9 +183,7 @@ mod tests {
         let rep = router.dispatch(env, 1_800_000_002_000).unwrap();
         assert!(rep.via_blind_mailbox);
         assert_eq!(
-            router
-                .blind_mailbox
-                .pending_count("did:xavier:leonardo_chile"),
+            router.blind_mailbox.pending_count("did:xavier:alex_remote"),
             1
         );
     }

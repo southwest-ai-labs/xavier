@@ -32,7 +32,7 @@ pub fn get_xavier_audit_tools() -> Vec<MCPTool> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "scope": { "type": "string", "description": "Etiqueta del alcance de auditoría (ej. all, org:tripro, research:datos)" },
+                    "scope": { "type": "string", "description": "Etiqueta del alcance de auditoría (ej. all, org:acme, research:datos)" },
                     "mode": { "type": "string", "enum": ["enterprise", "research", "personal"], "default": "enterprise" },
                     "include_markdown": { "type": "boolean", "default": false }
                 }

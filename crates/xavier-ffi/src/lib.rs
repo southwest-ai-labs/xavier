@@ -1,6 +1,6 @@
 //! `xavier-ffi` — Flat FFI Facade for Flutter (PC/Android/iOS) & Tauri Desktop (v1.2.0 / Fase 7).
 //!
-//! Exposes `XavierV1Kernel`, `EncryptedSpace` (Tripro pilot), `IrohTransportDriver`,
+//! Exposes `XavierV1Kernel`, `EncryptedSpace` (Acme pilot), `IrohTransportDriver`,
 //! and live audit summaries via flat, serializable DTOs with zero Tree-sitter parser bloat.
 
 use serde::{Deserialize, Serialize};
@@ -223,34 +223,34 @@ mod tests {
     use xavier_v1_runtime::KernelDisposition;
 
     #[test]
-    fn ffi_bridge_runs_tripro_space_dlp_and_mobile_audit() {
+    fn ffi_bridge_runs_acme_space_dlp_and_mobile_audit() {
         let mut ffi = XavierFfiBridge::initialize(
             "did:xavier:belal_android",
             "https://relay.swal.network",
             false,
         );
         ffi.create_space(
-            "space_tripro_collab_v1",
-            "Tripro Cali-Chile",
+            "space_acme_collab_v1",
+            "Acme North-South",
             "Belal",
             TrustRing::Organization,
         )
         .unwrap();
         ffi.add_space_member(
-            "space_tripro_collab_v1",
-            "did:xavier:leonardo_chile",
-            "Leonardo",
+            "space_acme_collab_v1",
+            "did:xavier:alex_remote",
+            "Alex",
             SpaceRole::Lead,
         )
         .unwrap();
 
         let applied = ffi
             .upsert_project_task(
-                "space_tripro_collab_v1",
+                "space_acme_collab_v1",
                 "op_ffi_1",
-                "TRIPRO-201",
+                "ACME-201",
                 "Probar app instalable PC-Android",
-                Some("did:xavier:leonardo_chile".into()),
+                Some("did:xavier:alex_remote".into()),
                 TaskStatus::InProgress,
                 1_800_000_000_000,
             )
@@ -260,7 +260,7 @@ mod tests {
         // DLP blocks secret egress to external frontier
         let blocked = ffi.send_protected_message(
             "pkt_bad",
-            "space_tripro_collab_v1",
+            "space_acme_collab_v1",
             "frontier_cloud",
             "Confidencial C.C. 1144029182 sk-live-secret",
             EgressDestination::ExternalFrontierApi,
@@ -297,8 +297,8 @@ mod tests {
             orphan_empty_dbs: vec![],
         };
         let audit_json = ffi
-            .run_mobile_audit_json("Tripro-Mobile-Audit", &metrics, 1_800_000_005_000)
+            .run_mobile_audit_json("Acme-Mobile-Audit", &metrics, 1_800_000_005_000)
             .unwrap();
-        assert!(audit_json.contains("Tripro-Mobile-Audit"));
+        assert!(audit_json.contains("Acme-Mobile-Audit"));
     }
 }

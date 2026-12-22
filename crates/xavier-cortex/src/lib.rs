@@ -65,7 +65,7 @@ pub struct UcanCapability {
     pub issuer_node: String,
     pub subject_node: String,
     pub role: CortexRole,
-    /// Namespace prefix such as `org/tripro` or `org/tripro/area/ing/project/portal`.
+    /// Namespace prefix such as `org/acme` or `org/acme/area/ing/project/portal`.
     pub scope_prefix: String,
     pub remaining_depth: u8,
     pub issued_at_ms: u64,
@@ -613,9 +613,9 @@ mod tests {
     #[test]
     fn ucan_hierarchy_prevents_escalation_and_cross_area_delegation() {
         let (mut org, root_cap) = CortexOrganization::new(
-            "tripro_spa",
-            "Tripro Ingeniería Eléctrica",
-            "did:xavier:leonardo_cl",
+            "acme_spa",
+            "Acme Engineering",
+            "did:xavier:alex_remote",
             1_800_000_000_000,
             30 * 86_400_000,
         );
@@ -630,7 +630,7 @@ mod tests {
                     new_cap_id: "cap_ing_admin".into(),
                     target_node: "did:xavier:belal_cali".into(),
                     target_role: CortexRole::AreaAdmin,
-                    target_scope_prefix: "org/tripro_spa/area/ingenieria".into(),
+                    target_scope_prefix: "org/acme_spa/area/ingenieria".into(),
                     ttl_ms: 14 * 86_400_000,
                     now_ms: 1_800_000_001_000,
                     sig_dual: "sig_owner".into(),
@@ -646,7 +646,7 @@ mod tests {
                     new_cap_id: "cap_bad_esc".into(),
                     target_node: "did:xavier:dev_1".into(),
                     target_role: CortexRole::Owner,
-                    target_scope_prefix: "org/tripro_spa/area/ingenieria".into(),
+                    target_scope_prefix: "org/acme_spa/area/ingenieria".into(),
                     ttl_ms: 86_400_000,
                     now_ms: 1_800_000_002_000,
                     sig_dual: "sig_admin".into(),
@@ -663,7 +663,7 @@ mod tests {
                     new_cap_id: "cap_bad_area".into(),
                     target_node: "did:xavier:dev_1".into(),
                     target_role: CortexRole::Employee,
-                    target_scope_prefix: "org/tripro_spa/area/finanzas".into(),
+                    target_scope_prefix: "org/acme_spa/area/finanzas".into(),
                     ttl_ms: 86_400_000,
                     now_ms: 1_800_000_002_000,
                     sig_dual: "sig_admin".into(),
@@ -680,7 +680,7 @@ mod tests {
                     new_cap_id: "cap_dev_1".into(),
                     target_node: "did:xavier:dev_1".into(),
                     target_role: CortexRole::Employee,
-                    target_scope_prefix: "org/tripro_spa/area/ingenieria/space/portal_cert".into(),
+                    target_scope_prefix: "org/acme_spa/area/ingenieria/space/portal_cert".into(),
                     ttl_ms: 7 * 86_400_000,
                     now_ms: 1_800_000_003_000,
                     sig_dual: "sig_admin".into(),

@@ -15,8 +15,6 @@ $tempBranch = "feat/self-healing-$(Get-Date -Format 'yyyyMMddHHmmss')"
 # Repos por defecto (los más críticos detectados)
 $defaultRepos = @(
     "iberi22/software-factory",
-    "iberi22/domus-otec",
-    "iberi22/less-colegio",
     "iberi22/synapse-protocol"
 )
 

@@ -35,8 +35,8 @@ xavier repo config set project_id <v> -C <dir>
 El fichero se commitea para compartir la instancia con el equipo.
 
 ```toml
-project_id = "duque-mvp"
-name = "duque-mvp"
+project_id = "demo-mvp"
+name = "demo-mvp"
 
 [privacy]
 default_clearance = "internal"    # private | internal | team | public
@@ -55,8 +55,8 @@ TOML inválido produce un error claro, nunca un panic.
 ### Por qué `project_id` es configurable
 
 `derive_project_id()` deriva el id del **nombre del directorio del repo**.
-En un monorepo eso colapsa todos los productos al mismo id: `duque-mvp` y
-`tripro-web` serían la misma instancia. Declarando `project_id` en cada
+En un monorepo eso colapsa todos los productos al mismo id: `demo-mvp` y
+`acme-web` serían la misma instancia. Declarando `project_id` en cada
 producto, cada uno tiene la suya.
 
 Por eso `init -C <producto>` escribe el config **junto al producto**, no en
@@ -109,7 +109,7 @@ commitearse a un repo git —privado o público— sin filtrar nada.
 ### Verificado con una BD real
 
 Cifrando un `code_graph.db` que contenía el secreto
-`SECRETO_CLIENTE_LEONARDO_DUQUE_9931`:
+`SECRETO_CLIENTE_ALEX_DOE_9931`:
 
 - el secreto **no** aparece en claro en el `.enc`;
 - la cabecera `SQLite format 3` tampoco;

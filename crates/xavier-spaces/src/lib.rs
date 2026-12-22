@@ -455,10 +455,10 @@ mod tests {
     use xavier_audit::{run_information_audit, AuditConfig, AuditMode};
 
     #[test]
-    fn tripro_space_enforces_privacy_wall_revocation_and_audits_cleanly() {
+    fn acme_space_enforces_privacy_wall_revocation_and_audits_cleanly() {
         let mut space = EncryptedSpace::new(
-            "space_tripro_collab_v1",
-            "Tripro Portal Cali-Chile",
+            "space_acme_collab_v1",
+            "Acme Portal North-South",
             TrustRing::Organization,
             "did:xavier:belal_cali",
             "Belal (Cali)",
@@ -468,8 +468,8 @@ mod tests {
             .add_member(
                 "did:xavier:belal_cali",
                 SpaceMember {
-                    node_id: "did:xavier:leonardo_chile".into(),
-                    display_name: "Leonardo (Tripro Chile)".into(),
+                    node_id: "did:xavier:alex_remote".into(),
+                    display_name: "Alex (Acme)".into(),
                     role: SpaceRole::Lead,
                     joined_epoch: 1,
                     active: true,
@@ -483,7 +483,7 @@ mod tests {
             space.guard_personal_pin(TrustRing::Personal, "mem_personal_42", None),
             Err(SpaceError::PersonalMemoryBoundaryViolation {
                 record_id: "mem_personal_42".into(),
-                space_id: "space_tripro_collab_v1".into(),
+                space_id: "space_acme_collab_v1".into(),
             })
         );
 
@@ -491,7 +491,7 @@ mod tests {
             grant_id: "grant_01".into(),
             owner_node: "did:xavier:belal_cali".into(),
             source_record_id: "mem_personal_42".into(),
-            target_space_id: "space_tripro_collab_v1".into(),
+            target_space_id: "space_acme_collab_v1".into(),
             granted_at_ms: 1_800_000_000_000,
             owner_sig_dual: "sig_dual_ok".into(),
         };
@@ -500,25 +500,25 @@ mod tests {
             Ok(())
         );
 
-        // 2. Braid task upsert by Leonardo + idempotent replay
+        // 2. Braid task upsert by Alex + idempotent replay
         let task_op = SpaceOp {
             op_id: "op_task_1".into(),
-            space_id: "space_tripro_collab_v1".into(),
+            space_id: "space_acme_collab_v1".into(),
             key_epoch: 1,
             lamport_ts: 1,
             timestamp_ms: 1_800_000_001_000,
-            actor_node: "did:xavier:leonardo_chile".into(),
+            actor_node: "did:xavier:alex_remote".into(),
             actor_kind: ActorKind::Human,
             sig_dual: "sig_leo".into(),
             kind: SpaceOpKind::UpsertTask(ProjectTask {
-                task_id: "TRIPRO-101".into(),
+                task_id: "ACME-101".into(),
                 title: "Integrar portal de certificados".into(),
                 assignee: Some("did:xavier:belal_cali".into()),
                 status: TaskStatus::InProgress,
                 dependencies: vec![],
                 acceptance_criteria: vec!["Tests E2EE en verde".into()],
-                code_refs: vec!["ast://tripro/cert.rs#L12".into()],
-                updated_by: "did:xavier:leonardo_chile".into(),
+                code_refs: vec!["ast://acme/cert.rs#L12".into()],
+                updated_by: "did:xavier:alex_remote".into(),
                 updated_by_kind: ActorKind::Human,
                 updated_at_ms: 1_800_000_001_000,
                 version_lamport: 1,
@@ -530,7 +530,7 @@ mod tests {
         // 3. Bilateral receipt recorded
         let rcpt_op = SpaceOp {
             op_id: "op_rcpt_1".into(),
-            space_id: "space_tripro_collab_v1".into(),
+            space_id: "space_acme_collab_v1".into(),
             key_epoch: 1,
             lamport_ts: 2,
             timestamp_ms: 1_800_000_002_000,
@@ -538,12 +538,12 @@ mod tests {
             actor_kind: ActorKind::Human,
             sig_dual: "sig_belal".into(),
             kind: SpaceOpKind::RecordBilateralReceipt(BilateralReceipt {
-                receipt_id: "rcpt_tripro_01".into(),
-                space_id: "space_tripro_collab_v1".into(),
+                receipt_id: "rcpt_acme_01".into(),
+                space_id: "space_acme_collab_v1".into(),
                 timestamp_ms: 1_800_000_002_000,
                 payload_digest: "blake3_deadbeef".into(),
                 sender_node: "did:xavier:belal_cali".into(),
-                receiver_node: "did:xavier:leonardo_chile".into(),
+                receiver_node: "did:xavier:alex_remote".into(),
                 sender_sig_dual: "sig_belal".into(),
                 receiver_sig_dual: "sig_leo".into(),
             }),
@@ -558,7 +558,7 @@ mod tests {
         let report = run_information_audit(
             &AuditConfig {
                 mode: AuditMode::EnterpriseInternal,
-                scope_label: "Tripro Space Live Audit".into(),
+                scope_label: "Acme Space Live Audit".into(),
                 generated_at_ms: 1_800_000_010_000,
                 staleness_threshold_ms: 7 * 86_400_000,
                 require_evidence_for_facts: true,
@@ -573,7 +573,7 @@ mod tests {
         let new_epoch = space
             .revoke_member(
                 "did:xavier:belal_cali",
-                "did:xavier:leonardo_chile",
+                "did:xavier:alex_remote",
                 1_800_000_020_000,
                 "op_revoke_1",
                 "sig_belal",
@@ -583,17 +583,17 @@ mod tests {
 
         let rejected = space.apply_op(SpaceOp {
             op_id: "op_after_revoke".into(),
-            space_id: "space_tripro_collab_v1".into(),
+            space_id: "space_acme_collab_v1".into(),
             key_epoch: 1,
             lamport_ts: 4,
             timestamp_ms: 1_800_000_025_000,
-            actor_node: "did:xavier:leonardo_chile".into(),
+            actor_node: "did:xavier:alex_remote".into(),
             actor_kind: ActorKind::Human,
             sig_dual: "sig_leo".into(),
             kind: SpaceOpKind::PostMessage(SpaceMessage {
                 msg_id: "m_late".into(),
                 thread_id: "general".into(),
-                author_node: "did:xavier:leonardo_chile".into(),
+                author_node: "did:xavier:alex_remote".into(),
                 author_kind: ActorKind::Human,
                 timestamp_ms: 1_800_000_025_000,
                 ciphertext_ref: "enc:00".into(),

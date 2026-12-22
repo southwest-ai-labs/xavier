@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+- **New workspaces are no longer seeded with internal SWAL project notes.** The `system/swal` memory now only says who develops Xavier. Existing workspaces are not modified.
+- **Download links point to 1.3.0.** The README, the Windows guide and the downloads page still linked to 0.2.25.
+
+### Removed
+- **Benchmark reports that did not support their claims**, together with result files and training scripts containing internal data. `docs/benchmark/README.md` lists what a published score needs.
+- Real names in tests, examples and docs are now fictional.
+
 ## [0.2.32] — 2026-12-15
 
 The `v0.2.31` tag exists but its release run failed and published nothing; 0.2.32 is the first published release with everything listed under [0.2.31] below.

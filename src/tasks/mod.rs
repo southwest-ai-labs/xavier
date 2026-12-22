@@ -134,8 +134,6 @@ pub fn default_projects() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Xavier", "Sistema de memoria y cognitive"),
         ("ZeroClaw", "Runtime Rust para agentes"),
-        ("Trading Bot", "Automatizacion de trading"),
-        ("ManteniApp", "SaaS mantenimiento industrial"),
         ("Research", "Investigacion y experimentos"),
         ("Ops", "Infraestructura y DevOps"),
     ]

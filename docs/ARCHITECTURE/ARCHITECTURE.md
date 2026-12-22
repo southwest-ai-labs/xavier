@@ -189,7 +189,7 @@ Security is applied at:
 ## Extensions
 
 - [Security](../../.github/SECURITY.md) - Detailed security documentation
-- [Benchmark Comparison](../benchmark/BENCHMARK_COMPARISON.md) - Performance vs competitors
+- [Benchmarks](../benchmark/README.md) - What is measured and how to reproduce it
 - [ROADMAP](../ROADMAP.md) - Development roadmap
 
 ## Workspace Evolution

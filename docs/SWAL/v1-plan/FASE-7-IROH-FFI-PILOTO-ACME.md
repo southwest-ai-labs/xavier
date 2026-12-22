@@ -1,8 +1,8 @@
-# Guía de Integración — Fase 7 (`v1.2.0`): Transporte Iroh 1.0, Buzón Ciego y Puente FFI PC/Android (Piloto Tripro)
+# Guía de Integración — Fase 7 (`v1.2.0`): Transporte Iroh 1.0, Buzón Ciego y Puente FFI PC/Android (Piloto Acme)
 
 - **Paquete:** `xavier-v1.2-fase7-iroh-ffi-bundle.zip`
 - **Hito SemVer:** `v1.2.0` (Sprint 2 de 3 hacia Producción 100%)
-- **Alineado con:** `ADR-055`, `RFC-001`, `SPEC-002`, `SPEC-003`, `V1.1-ROADMAP-PRODUCTION-100.md`
+- **Alineado con:** `ADR-055`, `RFC-001`, `SPEC-002`, `SPEC-003`
 - **Base esperada:** `main` en `v1.1.0` (tras merge de `integrate/v1.1-fase6-semantic-audit`), `release/0.2.x` intacta en `468ca1998`.
 
 ---
@@ -11,8 +11,8 @@
 
 | Crate | Destino | `wasm32` | Responsabilidad Core |
 | :--- | :--- | :--- | :--- |
-| `xavier-transport-iroh` | `apps/xavier/crates/xavier-transport-iroh` | Sí (`EXIT=0`) | Implementación de `IrohTransportDriver` sobre `xavier-net-router::TransportDriver` (`ProtocolId::IrohQuic`), direccionamiento por `NodeId` de llave pública, configuración de relay stateless + códec de buzón ciego (`RelayMailboxFrame`) para `swal-relay` y fallback automático offline Cali–Chile. |
-| `xavier-ffi` | `apps/xavier/crates/xavier-ffi` | Sí (`EXIT=0`) | Fachada FFI plana (`XavierFfiBridge`) sobre `XavierV1Kernel`, `EncryptedSpace` (Piloto Tripro), `RecoverySession` (Shamir M-de-N) y `xavier-audit-semantic`. Cero dependencia de Tree-sitter (`code-parsers` queda aislado a PC) para mantener la APK Android liviana y lista para `flutter_rust_bridge` v2. |
+| `xavier-transport-iroh` | `apps/xavier/crates/xavier-transport-iroh` | Sí (`EXIT=0`) | Implementación de `IrohTransportDriver` sobre `xavier-net-router::TransportDriver` (`ProtocolId::IrohQuic`), direccionamiento por `NodeId` de llave pública, configuración de relay stateless + códec de buzón ciego (`RelayMailboxFrame`) para `swal-relay` y fallback automático offline entre dos sedes. |
+| `xavier-ffi` | `apps/xavier/crates/xavier-ffi` | Sí (`EXIT=0`) | Fachada FFI plana (`XavierFfiBridge`) sobre `XavierV1Kernel`, `EncryptedSpace` (Piloto Acme), `RecoverySession` (Shamir M-de-N) y `xavier-audit-semantic`. Cero dependencia de Tree-sitter (`code-parsers` queda aislado a PC) para mantener la APK Android liviana y lista para `flutter_rust_bridge` v2. |
 
 ---
 
