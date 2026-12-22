@@ -5,7 +5,7 @@
 Current product label: `0.0.1` — **Status computed from the ledger: 70 stable, 17 beta, 2 in_progress, 28 planned. See [Implementation Audit](plans/IMPLEMENTATION-AUDIT_2026-10-28.md) for details.**
 
 <!-- ledger:summary:start -->
-Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). Generated from .gitcore/features.json by scripts/ledger-docs-sync.py; do not edit by hand.
+Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). Generated from .gitcore/features.json by scripts/ledger-docs-sync.py; do not edit by hand.
 
 | category | stable | beta | in_progress | planned | other | total |
 |---|---|---|---|---|---|---|
@@ -25,7 +25,7 @@ Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). 
 | governance | 2 | 0 | 0 | 0 | 1 | 3 |
 | identity | 1 | 0 | 0 | 0 | 3 | 4 |
 | infra | 1 | 0 | 0 | 0 | 0 | 1 |
-| integration | 7 | 0 | 0 | 0 | 0 | 7 |
+| integration | 6 | 0 | 0 | 0 | 1 | 7 |
 | local-first | 1 | 0 | 0 | 0 | 0 | 1 |
 | maloca | 0 | 0 | 0 | 0 | 5 | 5 |
 | marketplace | 0 | 0 | 0 | 0 | 1 | 1 |
@@ -38,7 +38,7 @@ Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). 
 | process | 2 | 0 | 0 | 0 | 0 | 2 |
 | retrieval | 3 | 0 | 0 | 0 | 0 | 3 |
 | runtime | 1 | 0 | 0 | 0 | 0 | 1 |
-| search | 5 | 0 | 0 | 0 | 0 | 5 |
+| search | 4 | 0 | 0 | 0 | 1 | 5 |
 | security | 14 | 0 | 0 | 0 | 0 | 14 |
 | self-manage | 2 | 0 | 0 | 0 | 0 | 2 |
 | self-management | 1 | 0 | 0 | 0 | 0 | 1 |
@@ -48,7 +48,7 @@ Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). 
 | testing | 2 | 0 | 0 | 0 | 0 | 2 |
 | ui | 2 | 0 | 0 | 0 | 0 | 2 |
 | ui / search | 1 | 0 | 0 | 0 | 0 | 1 |
-| uncategorized | 3 | 0 | 0 | 0 | 0 | 3 |
+| uncategorized | 3 | 0 | 0 | 1 | 0 | 4 |
 <!-- ledger:summary:end -->
 
 This matrix is the operational truth for the repository as of v0.0.1 stabilization.
