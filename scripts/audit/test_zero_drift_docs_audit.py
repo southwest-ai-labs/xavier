@@ -39,6 +39,21 @@ def run_tests() -> None:
         assert "ZD-02-SAAS-BUYBACK-SECURITY-RISK" in rules
         assert "ZD-03-KARMA-SCALE-DRIFT" in rules
 
+    # 3. ZD-05: generic AI-lab wording fails unless the same line anchors it
+    for line, expected in (
+        ("SWAL es un laboratorio de IA.", False),
+        ("Construimos sistemas de inteligencia artificial.", False),
+        ("Sistemas de IA que mantienen sistemas de información.", True),
+        ("SWAL construye sistemas de información para personas y agentes de IA.", True),
+        ("SouthWest AI Labs (SWAL) es un laboratorio independiente.", True),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "DOC.md").write_text(f"# Doc\n{line}\n", encoding="utf-8")
+            res = audit_docs_directory(Path(tmp))
+            assert res["passed"] is expected, f"{line!r}: {res}"
+            if not expected:
+                assert [v["rule"] for v in res["violations"]] == ["ZD-05-GENERIC-AI-LAB"]
+
     print("test_zero_drift_docs_audit: ALL PASSED (clean=PASS, deprecated=SKIP, drift=FAIL)")
 
 
