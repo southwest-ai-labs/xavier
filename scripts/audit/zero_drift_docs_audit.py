@@ -8,6 +8,8 @@ canonical SWAL docs (skipping files marked with a DEPRECATED / OBSOLETO banner):
   2. No regulatory security-risk phrasing linking SaaS commercial revenue to token buyback/burn.
   3. No mixed Karma 0-100 scale alongside canonical 0..=10_000 bps in active specs.
   4. No overclaiming ("ISO 27001 certified", "SOC2 certified", "BFT mainnet live").
+  5. No generic "AI lab" / "AI systems" wording unless the same line anchors it to
+     information systems or AI agents (see docs/SWAL/BRAND_VOICE.md).
 
 Usage:
   python3 apps/xavier/scripts/audit/zero_drift_docs_audit.py --docs-dir docs/SWAL
@@ -53,6 +55,12 @@ FORBIDDEN_RULES = [
         "pattern": re.compile(r"\b(iso\s*27001\s+certifi|soc\s*2\s+certifi|bft\s+mainnet\s+live)\b", re.IGNORECASE),
         "message": "Unverified certification or BFT mainnet overclaim detected",
     },
+    {
+        "id": "ZD-05-GENERIC-AI-LAB",
+        "pattern": re.compile(r"\b(laboratorio|sistemas)\s+de\s+(ia|inteligencia\s+artificial)\b", re.IGNORECASE),
+        "unless": re.compile(r"sistemas\s+de\s+informaci[oó]n|agentes\s+de\s+ia", re.IGNORECASE),
+        "message": "Generic AI-lab wording; anchor it to information systems or AI agents",
+    },
 ]
 
 
@@ -86,7 +94,8 @@ def audit_docs_directory(docs_dir: Path, target_files: list[str] | None = None) 
         scanned += 1
         for line_no, line in enumerate(text.splitlines(), start=1):
             for rule in FORBIDDEN_RULES:
-                if rule["pattern"].search(line):
+                unless = rule.get("unless")
+                if rule["pattern"].search(line) and not (unless and unless.search(line)):
                     violations.append(
                         {
                             "file": path.name,
