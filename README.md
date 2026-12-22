@@ -1,4 +1,4 @@
-# Xavier — Fast Vector Memory & Communal Context Runtime for AI Agents
+# Xavier — Local-First Memory for AI Agents
 
 > Some features are experimental or beta — see [Feature Tiers: V1.0 Supported Core vs Experimental Opt-In](#feature-tiers-v10-supported-core-vs-experimental-opt-in).
 
@@ -7,7 +7,7 @@
 [![CI Build Status](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml/badge.svg)](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
-Xavier is a **high-performance, Rust-based vector memory runtime for AI agents** with native HTTP REST, CLI, and Model Context Protocol (MCP) entry points. It manages vector embeddings, hierarchical context graphs, and semantic relationships using a robust SQLite-backed store (`sqlite-vec`), granting agents sub-millisecond contextual recall without external service dependencies.
+Xavier is a **memory core for AI agents that you run on your own machine**. It is written in Rust, with native HTTP REST, CLI, and Model Context Protocol (MCP) entry points. It manages vector embeddings, hierarchical context graphs, and semantic relationships using a robust SQLite-backed store (`sqlite-vec`), without depending on external services. Performance figures are not published yet: see [docs/benchmark](docs/benchmark/README.md).
 
 ---
 
@@ -115,13 +115,13 @@ node ./bin/swal-preflight.js check --cwd /path/to/xavier
 
 ## 🤖 Ready-to-Use Prompt for Coding Agents
 
-Give this prompt to your AI coding assistant (**Claude Code**, **Cursor**, **Antigravity**, **Jules**, or **Codex**) to immediately connect it to Xavier, leverage Brain 2 Living Knowledge Graph-RAG, and compress terminal outputs via the RTK kernel (saving 90%+ tokens):
+Give this prompt to your AI coding assistant (**Claude Code**, **Cursor**, **Antigravity**, **Jules**, or **Codex**) to immediately connect it to Xavier, leverage Brain 2 Living Knowledge Graph-RAG, and compress terminal outputs via the RTK kernel:
 
 > **Copy-paste into your agent's chat, `.cursorrules`, or `CLAUDE.md`:**
 
 ```text
 You have access to Xavier, the high-performance Rust vector memory and knowledge graph runtime.
-Your primary goals when working in this codebase are to minimize LLM token consumption (saving up to 90%+ tokens) and maintain continuous architectural alignment.
+Your primary goals when working in this codebase are to minimize LLM token consumption and maintain continuous architectural alignment.
 
 1. CONTEXT & MEMORY RETRIEVAL:
    - Before implementing complex features or refactors, query Xavier for existing context, architectural decisions, and symbol references:
@@ -132,13 +132,13 @@ Your primary goals when working in this codebase are to minimize LLM token consu
      • CLI: `xavier add "<content>" "<tag>" --kind decision`
 
 2. TOKEN-EFFICIENT TERMINAL EXECUTION (RTK Kernel):
-   - When running cargo, git, or verbose commands, execute through the Xavier RTK proxy to compress CLI outputs by 60–99%:
+   - When running cargo, git, or verbose commands, execute through the Xavier RTK proxy to compress CLI outputs:
      • MCP tool: `xavier_run_command`
      • CLI: `xavier exec "cargo test -p code-graph --lib"`
      • CLI: `xavier exec "git diff"`
 
 3. BRAIN 2 GRAPH-RAG & WIKI INTELLIGENCE:
-   - Use Brain 2 VRAM-resident CSR graph for sub-millisecond symbol and call hierarchy traversal (14.4µs hop latency, 2.52 MB footprint). Brain 2 VRAM CSR (`experimental-wiki-vram`) is opt-in: it requires building with `--features experimental-wiki-vram` and is not part of the default build.
+   - Use Brain 2 VRAM-resident CSR graph for symbol and call hierarchy traversal. Brain 2 VRAM CSR (`experimental-wiki-vram`) is opt-in: it requires building with `--features experimental-wiki-vram` and is not part of the default build.
    - Access the Living Knowledge Engine via CLI (`xavier wiki`) or web panel (`http://127.0.0.1:8006/?tab=brain2`).
 
 4. MCP CONFIGURATION:
@@ -164,7 +164,7 @@ Your primary goals when working in this codebase are to minimize LLM token consu
 Xavier provides native, standardized agent skills located in [`skills/`](skills/) for continuous development, code-graph navigation, and maintenance:
 
 - **[`xavier-cognitive-memory`](skills/xavier-cognitive-memory/SKILL.md)**: Memory persistence, hybrid search (BM25 + vector), and MCP protocol integration.
-- **[`xavier-rtk-execution`](skills/xavier-rtk-execution/SKILL.md)**: High-speed command execution and 60–90% token reduction via the `rtk-kernel` proxy plugin.
+- **[`xavier-rtk-execution`](skills/xavier-rtk-execution/SKILL.md)**: Command execution with compressed output via the `rtk-kernel` proxy plugin.
 - **[`xavier-code-graph-analysis`](skills/xavier-code-graph-analysis/SKILL.md)**: AST symbol navigation, call hierarchy mapping, and blast-radius analysis.
 - **[`xavier-wave-verification`](skills/xavier-wave-verification/SKILL.md)**: Automated GitCore feature verification and CI test execution.
 - **[`xavier-maintenance-hygiene`](skills/xavier-maintenance-hygiene/SKILL.md)**: Anti-sprawl guidelines, database cache quarantine, and deprecated script handling.
@@ -319,7 +319,7 @@ Experimental features are under active development, pending consensus, or requir
 | `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat, ChaCha20-Poly1305 packet mesh, and telecom frame codecs. |
 | `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation, challenge introspection, and human-in-the-loop scoring guide. |
 | `experimental-training` | **No** | `src/training/`, `src/server/training_routes.rs` | Continuous night trainer engine, training dataset export pipeline, and synthetic fine-tuning datasets. |
-| `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | Compressed Sparse Row (CSR) graph & tensor engine resident in GPU VRAM for sub-millisecond knowledge traversal. |
+| `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | Compressed Sparse Row (CSR) graph & tensor engine resident in GPU VRAM for knowledge traversal. |
 
 ### 3. Compilation Guide: Lean V1.0 vs Experimental Binaries
 
