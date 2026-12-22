@@ -21,7 +21,7 @@ Welcome to the Xavier documentation!
 
 ## Planning
 
-- [Benchmark Comparison](./benchmark/BENCHMARK_COMPARISON.md) - Performance vs competitors
+- [Benchmarks](./benchmark/README.md) - What is measured and how to reproduce it
 
 ## Contributing
 
@@ -34,5 +34,5 @@ Welcome to the Xavier documentation!
 |-------|-------------|
 | [Memory Types](./reference/README.md) | Semantic, episodic, procedural memory |
 | [Security](../.github/SECURITY.md) | Prompt injection protection |
-| [Benchmarks](./benchmark/BENCHMARK_COMPARISON.md) | Performance analysis |
+| [Benchmarks](./benchmark/README.md) | What is measured and how to reproduce it |
 | [Docker](./DEPLOY/DOCKER_DEPLOY.md) | Container deployment |

@@ -33,13 +33,13 @@ project:
 
 ```bash
 # Register new project
-gitcore project add --name "ManteniApp" --repo "iberi22/manteniapp" --lang "TypeScript"
+gitcore project add --name "DemoApp" --repo "iberi22/demoapp" --lang "TypeScript"
 
 # List projects
 gitcore project list --status active
 
 # Get project details
-gitcore project show manteniapp
+gitcore project show demoapp
 ```
 
 ---
@@ -72,10 +72,10 @@ task:
 
 ```bash
 # Create task
-gitcore task create --project manteniapp --title "Fix login bug" --priority high
+gitcore task create --project demoapp --title "Fix login bug" --priority high
 
 # List tasks
-gitcore task list --project manteniapp --status todo
+gitcore task list --project demoapp --status todo
 
 # Move task to in progress
 gitcore task start TASK-123
@@ -154,13 +154,13 @@ artifact:
 
 ```bash
 # Create release
-gitcore release create --project manteniapp --version "1.0.0"
+gitcore release create --project demoapp --version "1.0.0"
 
 # Add changelog entry
-gitcore release changelog --project manteniapp --version "1.0.0" --add "Added user authentication"
+gitcore release changelog --project demoapp --version "1.0.0" --add "Added user authentication"
 
 # Deploy release
-gitcore release deploy --project manteniapp --version "1.0.0"
+gitcore release deploy --project demoapp --version "1.0.0"
 ```
 
 ---
@@ -192,13 +192,13 @@ issue:
 
 ```bash
 # Check dependencies
-gitcore deps check --project manteniapp
+gitcore deps check --project demoapp
 
 # Update dependency
-gitcore deps update --project manteniapp --package react
+gitcore deps update --project demoapp --package react
 
 # Security audit
-gitcore deps audit --project manteniapp
+gitcore deps audit --project demoapp
 ```
 
 ---
@@ -230,7 +230,7 @@ resource_usage:
 
 ```bash
 # Get cost report
-gitcore costs report --project manteniapp --period monthly
+gitcore costs report --project demoapp --period monthly
 
 # Compare projects
 gitcore costs compare --period quarterly

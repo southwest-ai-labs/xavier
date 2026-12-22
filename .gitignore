@@ -135,3 +135,5 @@ sessions/
 # Token-bearing MCP configs (auto-generated)
 scripts/subagents/mcp/GENERATED/
 
+# Local benchmark output (may contain private memories)
+benches/results/

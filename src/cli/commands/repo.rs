@@ -143,7 +143,7 @@ pub fn run_repo_config_command(cmd: RepoConfigCommand) -> Result<()> {
 ///
 /// 1. an explicit `--root`,
 /// 2. the nearest **ancestor-or-self** directory that carries its own
-///    `<dir>/.xavier/config.toml` (this is what makes `apps/duque-mvp` pick up
+///    `<dir>/.xavier/config.toml` (this is what makes `apps/demo-mvp` pick up
 ///    *its own* declared identity instead of inheriting the monorepo root's),
 /// 3. the git root containing the cwd,
 /// 4. the cwd itself.
@@ -420,14 +420,14 @@ mod tests {
 
         run_repo_config_command(RepoConfigCommand::Set {
             key: "project_id".to_string(),
-            value: "duque mvp".to_string(),
+            value: "demo mvp".to_string(),
             args: args(repo.clone(), false),
         })
         .expect("set");
 
         let cfg = RepoConfig::load(&repo).expect("load");
         assert_eq!(
-            cfg.project_id, "duque_mvp",
+            cfg.project_id, "demo_mvp",
             "sanitized like derive_project_id"
         );
 
@@ -463,25 +463,25 @@ mod tests {
     fn repo_config_cli_resolves_a_monorepo_product_not_the_git_root() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let repo = tmp.path().join("swal");
-        let duque = repo.join("apps").join("duque-mvp");
-        let tripro = repo.join("apps").join("tripro-web");
-        for d in [&duque, &tripro] {
+        let demo = repo.join("apps").join("demo-mvp");
+        let acme = repo.join("apps").join("acme-web");
+        for d in [&demo, &acme] {
             std::fs::create_dir_all(d.join(".xavier")).expect("mkdir product .xavier");
         }
         std::fs::create_dir_all(repo.join(".git")).expect("mkdir .git");
         std::fs::write(
-            duque.join(".xavier").join("config.toml"),
-            "project_id = \"duque-mvp\"\n",
+            demo.join(".xavier").join("config.toml"),
+            "project_id = \"demo-mvp\"\n",
         )
-        .expect("write duque config");
+        .expect("write demo config");
         std::fs::write(
-            tripro.join(".xavier").join("config.toml"),
-            "project_id = \"tripro-web\"\n",
+            acme.join(".xavier").join("config.toml"),
+            "project_id = \"acme-web\"\n",
         )
-        .expect("write tripro config");
+        .expect("write acme config");
 
         // Each product, addressed by its own path, must report its own id…
-        for (dir, expected) in [(&duque, "duque-mvp"), (&tripro, "tripro-web")] {
+        for (dir, expected) in [(&demo, "demo-mvp"), (&acme, "acme-web")] {
             let resolved = resolve_root(Some(dir.clone())).expect("resolve product root");
             assert_eq!(
                 resolved,
@@ -496,8 +496,8 @@ mod tests {
         // three stay distinct inside ONE checkout.
         let root_cfg =
             RepoConfig::load(&resolve_root(Some(repo.clone())).expect("root")).expect("load root");
-        assert_ne!(root_cfg.project_id, "duque-mvp");
-        assert_ne!(root_cfg.project_id, "tripro-web");
+        assert_ne!(root_cfg.project_id, "demo-mvp");
+        assert_ne!(root_cfg.project_id, "acme-web");
     }
 
     /// Regression for the `init` half of the monorepo bug: asking to create the
@@ -514,8 +514,8 @@ mod tests {
     fn repo_config_cli_init_creates_config_in_the_explicit_product_not_the_git_root() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let repo = tmp.path().join("swal-init");
-        let duque = repo.join("apps").join("duque-mvp");
-        std::fs::create_dir_all(&duque).expect("mkdir product");
+        let demo = repo.join("apps").join("demo-mvp");
+        std::fs::create_dir_all(&demo).expect("mkdir product");
         std::fs::create_dir_all(repo.join(".git")).expect("mkdir .git");
         // Pre-existing config on the git root: the ancestor lookup must not
         // capture `init` and write the product's identity into it.
@@ -526,25 +526,24 @@ mod tests {
         )
         .expect("write root config");
 
-        let resolved = resolve_root_for_init(Some(duque.clone())).expect("resolve init target");
+        let resolved = resolve_root_for_init(Some(demo.clone())).expect("resolve init target");
         assert_eq!(
             resolved,
-            duque.canonicalize().unwrap_or(duque.clone()),
+            demo.canonicalize().unwrap_or(demo.clone()),
             "init -C <product> must target the product, never the git root"
         );
 
         let path = init_config(&resolved, false).expect("init product config");
         assert_eq!(
             path,
-            duque
-                .canonicalize()
-                .unwrap_or(duque.clone())
+            demo.canonicalize()
+                .unwrap_or(demo.clone())
                 .join(".xavier")
                 .join("config.toml"),
             "config file must be created inside the product"
         );
         assert!(
-            duque.join(".xavier").join("config.toml").is_file(),
+            demo.join(".xavier").join("config.toml").is_file(),
             "product must own its config"
         );
 
@@ -563,50 +562,50 @@ mod tests {
     fn repo_config_cli_init_two_products_get_distinct_project_ids() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let repo = tmp.path().join("swal-two-products");
-        let duque = repo.join("apps").join("duque-mvp");
-        let tripro = repo.join("apps").join("tripro-web");
-        for d in [&duque, &tripro] {
+        let demo = repo.join("apps").join("demo-mvp");
+        let acme = repo.join("apps").join("acme-web");
+        for d in [&demo, &acme] {
             std::fs::create_dir_all(d).expect("mkdir product");
         }
         std::fs::create_dir_all(repo.join(".git")).expect("mkdir .git");
 
         // First product: nothing exists anywhere in the repo yet.
-        let duque_root = resolve_root_for_init(Some(duque.clone())).expect("resolve duque");
-        init_config(&duque_root, false).expect("init duque");
+        let demo_root = resolve_root_for_init(Some(demo.clone())).expect("resolve demo");
+        init_config(&demo_root, false).expect("init demo");
 
         // Second product: the FIRST product's config now exists as a sibling,
         // and its project dir is *not* an ancestor of this one — so a
-        // nearest-ancestor walk must still land on tripro-web itself.
-        let tripro_root = resolve_root_for_init(Some(tripro.clone())).expect("resolve tripro");
-        init_config(&tripro_root, false).expect("init tripro");
+        // nearest-ancestor walk must still land on acme-web itself.
+        let acme_root = resolve_root_for_init(Some(acme.clone())).expect("resolve acme");
+        init_config(&acme_root, false).expect("init acme");
 
         assert_eq!(
-            duque_root,
-            duque.canonicalize().unwrap_or(duque.clone()),
-            "duque-mvp keeps its own identity"
+            demo_root,
+            demo.canonicalize().unwrap_or(demo.clone()),
+            "demo-mvp keeps its own identity"
         );
         assert_eq!(
-            tripro_root,
-            tripro.canonicalize().unwrap_or(tripro.clone()),
-            "tripro-web keeps its own identity"
+            acme_root,
+            acme.canonicalize().unwrap_or(acme.clone()),
+            "acme-web keeps its own identity"
         );
 
-        let duque_cfg = RepoConfig::load(&duque).expect("load duque config");
-        let tripro_cfg = RepoConfig::load(&tripro).expect("load tripro config");
+        let demo_cfg = RepoConfig::load(&demo).expect("load demo config");
+        let acme_cfg = RepoConfig::load(&acme).expect("load acme config");
         // ONE policy for every project_id, whichever route produced it: the
         // value goes through `sanitize_project_id` (repo_identity.rs) — both
         // the directory-derived id written by `init` and a value declared in
         // config.toml by `set`. There is deliberately no second normalizer.
         //
         // A hyphen is NOT rewritten to an underscore: it is already inside the
-        // legal `[A-Za-z0-9_-]` set, so `duque-mvp` survives as `duque-mvp`.
+        // legal `[A-Za-z0-9_-]` set, so `demo-mvp` survives as `demo-mvp`.
         // Sanitizing means stripping what is NOT legal (spaces, dots, slashes,
         // `..`), which is what keeps the id safe as a filesystem path. So these
         // two ids keep their hyphens and still differ.
-        assert_eq!(duque_cfg.project_id, "duque-mvp");
-        assert_eq!(tripro_cfg.project_id, "tripro-web");
+        assert_eq!(demo_cfg.project_id, "demo-mvp");
+        assert_eq!(acme_cfg.project_id, "acme-web");
         assert_ne!(
-            duque_cfg.project_id, tripro_cfg.project_id,
+            demo_cfg.project_id, acme_cfg.project_id,
             "two products in one git repo must be two memory instances"
         );
         assert!(
@@ -618,8 +617,8 @@ mod tests {
     /// Policy lock: ONE sanitizer for a `project_id`, whichever route produced it —
     /// `init` (directory name) or `set project_id` (declared in config.toml).
     ///
-    /// Two tests once disagreed here (hyphen kept as `duque-mvp` vs rewritten to
-    /// `duque_mvp`) because nothing made the single policy explicit. This one does.
+    /// Two tests once disagreed here (hyphen kept as `demo-mvp` vs rewritten to
+    /// `demo_mvp`) because nothing made the single policy explicit. This one does.
     /// A hyphen is LEGAL (`[A-Za-z0-9_-]`), so it survives; sanitizing strips what
     /// is NOT legal, which is what keeps an id usable as a path.
     #[test]
@@ -627,9 +626,9 @@ mod tests {
         // Single path components only: `derive_project_id` reads `file_name()`, so
         // a raw containing `/` would nest directories and keep just the last one.
         for (raw, expected) in [
-            ("duque-mvp", "duque-mvp"),
-            ("tripro web", "tripro_web"),
-            ("duque.mvp", "duque_mvp"),
+            ("demo-mvp", "demo-mvp"),
+            ("acme web", "acme_web"),
+            ("demo.mvp", "demo_mvp"),
             ("Mixed_Case-123", "Mixed_Case-123"),
         ] {
             // Route A: `init` derives the id from the directory name.

@@ -590,7 +590,7 @@ mod tests {
     fn base_config() -> AuditConfig {
         AuditConfig {
             mode: AuditMode::EnterpriseInternal,
-            scope_label: "SWAL-Tripro-Audit".into(),
+            scope_label: "SWAL-Acme-Audit".into(),
             generated_at_ms: 1_800_000_000_000,
             staleness_threshold_ms: 7 * 86_400_000,
             require_evidence_for_facts: true,
@@ -644,9 +644,9 @@ mod tests {
             },
             AuditMemoryRecord {
                 id: "mem_stale_task".into(),
-                namespace: "projects/tripro/tasks".into(),
+                namespace: "projects/acme/tasks".into(),
                 ring: RingScope::Organization,
-                source_uri: "space:tripro".into(),
+                source_uri: "space:acme".into(),
                 created_at_ms: 1_790_000_000_000,
                 updated_at_ms: 1_790_000_000_000,
                 readable: true,
@@ -684,8 +684,8 @@ mod tests {
             stale: false,
         }];
         let peers = vec![ConnectedPeerInfo {
-            node_id: "did:xavier:leo_tripro_cl".into(),
-            label: "Leonardo (Tripro Chile)".into(),
+            node_id: "did:xavier:alex_acme".into(),
+            label: "Alex (Acme)".into(),
             ring: RingScope::Organization,
             transport: "iroh_quic".into(),
             online: true,

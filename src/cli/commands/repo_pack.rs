@@ -942,7 +942,7 @@ mod tests {
     fn explicit_root_targets_the_named_directory() {
         let tmp = tempdir().expect("tempdir");
         let monorepo = tmp.path().join("monorepo-pack");
-        let product = monorepo.join("apps").join("duque-mvp");
+        let product = monorepo.join("apps").join("demo-mvp");
         std::fs::create_dir_all(product.join(".git")).expect("mkdir product");
         std::fs::create_dir_all(monorepo.join(".git")).expect("mkdir root");
         // A config at the git root must NOT capture the product.
