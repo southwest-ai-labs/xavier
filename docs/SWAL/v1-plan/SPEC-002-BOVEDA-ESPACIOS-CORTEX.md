@@ -1,4 +1,4 @@
-# SPEC-002 — Bóveda Social M-de-N, Espacios Cifrados 1-a-N (Tripro) y Empresas Cortex
+# SPEC-002 — Bóveda Social M-de-N, Espacios Cifrados 1-a-N (Acme) y Empresas Cortex
 
 - **Estado:** Especificación v1.1 alineada a `ADR-055` (2026-12-18)
 - **Autoridad:** Belal (BELA) — SWAL Labs
@@ -14,11 +14,11 @@
 
 ---
 
-## Módulo B — Espacios Cifrados 1-a-N (Piloto Real Cali–Chile con Tripro)
+## Módulo B — Espacios Cifrados 1-a-N (piloto con un tercero)
 
 Implementado en Fase 2 mediante `crates/xavier-spaces` y `crates/xavier-net-router`:
 
-1. **Primitiva Universal `Space`:** Mismo modelo para laboratorio personal (`1-a-1`) o proyecto colaborativo (`1-a-N`, ej. `space_tripro_collab_v1` entre Belal en Cali y Leonardo en Chile).
+1. **Primitiva Universal `Space`:** Mismo modelo para laboratorio personal (`1-a-1`) o proyecto colaborativo (`1-a-N`, ej. `space_acme_collab_v1` entre Belal en Cali y Alex en la otra sede).
 2. **Operaciones offline-first (`SpaceOpLog`):** Mensajes, hilos, anclajes de decisiones/archivos (digest BLAKE3/SHA-256) y tareas convergen determinísticamente con orden causal HLC y sincronización por buzón ciego (`BlindMailboxQueue`) cuando los nodos no coinciden en línea.
 3. **Orquestación de proyectos estilo Braid:** Tareas compartidas (`ProjectTask`) editables por humanos y agentes delegados (`ActorKind::Human | AgentDelegated`), con firma por operación, dependencias, criterios de aceptación y referencias al CodeGraph (`ast://...`).
 4. **Llamadas E2EE WebRTC:** Señalización cifrada en el Espacio y vinculación a la época de clave del grupo (`key_epoch`) para cifrado por frame (SFrame).

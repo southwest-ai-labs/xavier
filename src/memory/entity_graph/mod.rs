@@ -513,7 +513,7 @@ mod tests {
         let view = graph
             .upsert_memory(
                 "memory-1",
-                "BELA works at SWAL and knows Leonardo in Bogota.",
+                "BELA works at SWAL and knows Alex in Bogota.",
                 None,
             )
             .await
@@ -709,7 +709,7 @@ mod tests {
 
         // Construct a large 60KB text with various repeating sentences, punctuation, and entities
         let base_paragraphs = [
-            "BELA works at SWAL and knows Leonardo in Bogota.",
+            "BELA works at SWAL and knows Alex in Bogota.",
             "Alice works at Acme Corporation in New York and uses Rust with Python.",
             "Bob is a SoftwareEngineer and part of the CoreTeam.",
             "Acme Corp is located in London near the Thames River.",

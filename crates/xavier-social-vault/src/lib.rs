@@ -409,7 +409,7 @@ mod tests {
             ("did:xavier:pc_cali".into(), "PC Desktop Cali".into()),
             ("did:xavier:sammy_phone".into(), "Sammy".into()),
             ("did:xavier:family_1".into(), "Familia 1".into()),
-            ("did:xavier:leonardo_cl".into(), "Leonardo Chile".into()),
+            ("did:xavier:alex_remote".into(), "Alex Remote".into()),
             ("did:xavier:backup_tablet".into(), "Tablet Backup".into()),
         ]
     }

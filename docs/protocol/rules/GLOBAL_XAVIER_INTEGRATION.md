@@ -14,7 +14,7 @@ Xavier debe integrarse completamente en los flujos de **Cascade** (Antigravity A
 
 1. **Turn-Based Context**: En cada turno de Cascade, el agente debe verificar si hay contexto nuevo en Xavier que afecte la decisión actual.
 2. **Atomic Verification**: Cada paso verificado en Cascade debe ser persistido en Xavier inmediatamente.
-3. **Cross-Agent Sync**: Cascade utiliza Xavier para asegurar que el estado sea consistente entre diferentes agentes (Xavier, Bela, Leonardo, etc.).
+3. **Cross-Agent Sync**: Cascade utiliza Xavier para asegurar que el estado sea consistente entre diferentes agentes (Xavier, Bela, Alex, etc.).
 
 ## 📡 Essential Protocols
 
