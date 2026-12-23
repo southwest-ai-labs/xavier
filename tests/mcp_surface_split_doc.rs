@@ -55,6 +55,9 @@ async fn mcp_surface_split_drift_test() {
     if !cfg!(feature = "pageindex") {
         doc_tools_8100.retain(|name| !name.starts_with("pageindex_"));
     }
+    if !cfg!(feature = "v1-audit") {
+        doc_tools_8100.retain(|name| !name.starts_with("audit_"));
+    }
     if !cfg!(feature = "experimental-telecom") {
         doc_tools_8100.retain(|name| !name.starts_with("telecom_"));
     }
