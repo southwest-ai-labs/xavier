@@ -75,7 +75,6 @@ pub struct PipelinedSearch {
 
 fn embedder_configured() -> bool {
     crate::memory::embedder::EmbeddingClient::is_configured_from_env()
-        || std::env::var("XAVIER_EMBEDDING_URL").is_ok()
 }
 
 /// Runs the pure retrieval pipeline over already-retrieved documents.
@@ -430,6 +429,14 @@ mod tests {
         assert_eq!(result.reranker_adapter, LEXICAL_RERANKER_ID);
         assert_eq!(result.docs.len(), 1);
         assert_eq!(result.docs[0].id.as_deref(), Some("d1"));
+    }
+
+    #[test]
+    fn disabled_embedder_is_not_configured_even_with_an_endpoint_url() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        std::env::set_var("XAVIER_EMBEDDING_URL", "http://127.0.0.1:0/v1/embeddings");
+        assert!(!embedder_configured());
     }
 
     #[tokio::test]
