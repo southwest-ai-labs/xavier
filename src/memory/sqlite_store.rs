@@ -262,6 +262,7 @@ impl SqliteMemoryStore {
         filters: Option<&MemoryQueryFilters>,
         query: Option<&str>,
         limit: Option<usize>,
+        exclude_quarantined: bool,
     ) -> Option<(String, Vec<rusqlite::types::Value>)> {
         if let Some(fws) = filters.and_then(|f| f.workspace_id.as_deref()) {
             if fws != workspace_id {
@@ -270,6 +271,9 @@ impl SqliteMemoryStore {
         }
 
         let mut clauses = vec!["workspace_id = ?".to_string()];
+        if exclude_quarantined {
+            clauses.push("embedding_status IS NOT 'quarantined'".to_string());
+        }
         let mut params = vec![rusqlite::types::Value::Text(workspace_id.to_string())];
 
         if let Some(filters) = filters {
@@ -660,7 +664,7 @@ impl MemoryStore for SqliteMemoryStore {
         };
 
         let (sql, query_params) =
-            match Self::build_filtered_query(workspace_id, Some(filters), None, sql_limit) {
+            match Self::build_filtered_query(workspace_id, Some(filters), None, sql_limit, false) {
                 Some(q) => q,
                 None => return Ok(Vec::new()),
             };
@@ -748,7 +752,7 @@ impl MemoryStore for SqliteMemoryStore {
         filters: Option<&MemoryQueryFilters>,
     ) -> Result<Vec<MemoryRecord>> {
         let (sql, query_params) =
-            match Self::build_filtered_query(workspace_id, filters, Some(query), None) {
+            match Self::build_filtered_query(workspace_id, filters, Some(query), None, false) {
                 Some(q) => q,
                 None => return Ok(Vec::new()),
             };
@@ -1333,6 +1337,7 @@ mod tests {
             Some(&empty_filters),
             None,
             Some(3),
+            false,
         )
         .unwrap();
         assert!(sql.contains("LIMIT ?"), "SQL must contain LIMIT ?");
@@ -1362,6 +1367,7 @@ mod tests {
             Some(&level_filter),
             None,
             Some(2),
+            false,
         )
         .unwrap();
         assert!(sql_level.contains("level IN (?)"));
