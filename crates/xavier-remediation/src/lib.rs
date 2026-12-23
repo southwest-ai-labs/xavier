@@ -311,6 +311,9 @@ pub enum DecryptOutcome {
     Plaintext {
         content: String,
         metadata: Option<String>,
+        /// The row is explicitly public. Only then may anything derived from
+        /// its text be written to a table that is not encrypted.
+        public: bool,
     },
     Quarantined {
         reason: QuarantineReason,
@@ -339,6 +342,7 @@ impl RecordDecryptor for PlaintextDecryptor {
         DecryptOutcome::Plaintext {
             content: row.content.clone(),
             metadata: row.metadata.clone(),
+            public: !row.content.contains("PRIVATE_FIXTURE"),
         }
     }
 }
@@ -786,8 +790,8 @@ pub struct MemorySymbolLinkCandidate {
 }
 
 /// Matches readable memory text against indexed CodeGraph symbols using exact
-/// identifier token boundaries (ignoring short tokens `< 4` chars and common
-/// noise words) with an upper cap per memory.
+/// identifier token boundaries, with an upper cap per memory. Tokens that could
+/// be ordinary words are ignored even when a symbol has that name.
 pub fn match_memory_to_symbols(
     memory_id: &str,
     plaintext: &str,
@@ -798,55 +802,13 @@ pub fn match_memory_to_symbols(
     let mut matches = Vec::new();
 
     for token in plaintext.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        // Require >= 6 chars (or >= 5 with an underscore / camelCase boundary) to avoid prose noise.
-        let looks_code_ident = token.contains('_')
-            || (token.bytes().any(|b| b.is_ascii_uppercase())
-                && token.bytes().any(|b| b.is_ascii_lowercase()));
-        if token.len() > 80 || (token.len() < 6 && !(token.len() >= 5 && looks_code_ident)) {
-            continue;
-        }
-        if matches!(
-            token.to_ascii_lowercase().as_str(),
-            "true"
-                | "false"
-                | "self"
-                | "none"
-                | "some"
-                | "result"
-                | "option"
-                | "string"
-                | "from"
-                | "into"
-                | "with"
-                | "that"
-                | "this"
-                | "data"
-                | "file"
-                | "test"
-                | "main"
-                | "config"
-                | "status"
-                | "error"
-                | "errors"
-                | "index"
-                | "state"
-                | "value"
-                | "values"
-                | "default"
-                | "handle"
-                | "client"
-                | "server"
-                | "memory"
-                | "record"
-                | "update"
-                | "create"
-                | "delete"
-                | "search"
-                | "report"
-                | "output"
-                | "format"
-                | "system"
-        ) {
+        // Only shapes that prose does not have: `snake_case` or an inner camelCase hump.
+        let looks_code_ident = token.trim_matches('_').contains('_')
+            || token
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
+        if !(5..=80).contains(&token.len()) || !looks_code_ident {
             continue;
         }
         if let Some(candidates) = symbol_index.get(token) {
@@ -1424,8 +1386,9 @@ pub mod sqlite_exec {
         })
     }
 
-    /// `REM-003` (P2): Rebuilds `memory_entities` links from decrypted in-RAM readable
-    /// memories against known `entities`, strictly excluding `memory_quarantine`.
+    /// `REM-003` (P2): Rebuilds `memory_entities` links from public readable memories
+    /// against known `entities`, strictly excluding `memory_quarantine`. The table is
+    /// in clear, so private memories are never linked (same rule as the write path).
     pub fn apply_rem003_entity_links<D: RecordDecryptor>(
         conn: &mut Connection,
         decryptor: &D,
@@ -1474,12 +1437,20 @@ pub mod sqlite_exec {
 
         let mut pending_links: Vec<(String, String, String)> = Vec::new();
         let mut skipped_q = 0usize;
+        let mut skipped_private = 0usize;
         for row in &rows {
             if q_filter.is_quarantined(&row.id) {
                 skipped_q += 1;
                 continue;
             }
-            if let DecryptOutcome::Plaintext { content, .. } = decryptor.decrypt_row(row) {
+            if let DecryptOutcome::Plaintext {
+                content, public, ..
+            } = decryptor.decrypt_row(row)
+            {
+                if !public {
+                    skipped_private += 1;
+                    continue;
+                }
                 let mut seen: BTreeSet<String> = BTreeSet::new();
                 for token in
                     content.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
@@ -1509,9 +1480,9 @@ pub mod sqlite_exec {
                 rows_mutated: 0,
                 rows_skipped_quarantined: skipped_q,
                 notes: format!(
-                    "Dry-run: {} memory_entities links ready to upsert across {} readable rows",
+                    "Dry-run: {} memory_entities links ready to upsert across {} public rows ({skipped_private} private rows skipped)",
                     pending_links.len(),
-                    rows.len().saturating_sub(skipped_q)
+                    rows.len().saturating_sub(skipped_q + skipped_private)
                 ),
             });
         }
@@ -1543,12 +1514,17 @@ pub mod sqlite_exec {
             rows_inspected: rows.len(),
             rows_mutated: inserted,
             rows_skipped_quarantined: skipped_q,
-            notes: format!("Upserted {inserted} new memory_entities links"),
+            notes: format!(
+                "Upserted {inserted} new memory_entities links ({skipped_private} private rows skipped)"
+            ),
         })
     }
 
-    /// `REM-004` (P2): Links decrypted in-RAM readable memories to indexed symbols in
-    /// `.xavier/code_graph.db` (`memory_symbol_links`), excluding quarantined memories.
+    /// `code_graph.db` empties `memory_symbol_links` when it opens with more rows.
+    const MAX_SYMBOL_LINKS: usize = 100_000;
+
+    /// `REM-004` (P2): Links public readable memories to indexed symbols in
+    /// `.xavier/code_graph.db` (`memory_symbol_links`), a table in clear.
     pub fn apply_rem004_code_graph_links<D: RecordDecryptor>(
         vec_conn: &Connection,
         code_graph_conn: &mut Connection,
@@ -1603,12 +1579,20 @@ pub mod sqlite_exec {
 
         let mut all_links = Vec::new();
         let mut skipped_q = 0usize;
+        let mut skipped_private = 0usize;
         for row in &mem_rows {
             if q_filter.is_quarantined(&row.id) {
                 skipped_q += 1;
                 continue;
             }
-            if let DecryptOutcome::Plaintext { content, .. } = decryptor.decrypt_row(row) {
+            if let DecryptOutcome::Plaintext {
+                content, public, ..
+            } = decryptor.decrypt_row(row)
+            {
+                if !public {
+                    skipped_private += 1;
+                    continue;
+                }
                 let matched =
                     match_memory_to_symbols(&row.id, &content, &symbol_index, max_links_per_memory);
                 all_links.extend(matched);
@@ -1627,13 +1611,19 @@ pub mod sqlite_exec {
                 rows_mutated: 0,
                 rows_skipped_quarantined: skipped_q,
                 notes: format!(
-                    "Dry-run: {} memory_symbol_links matched across {} unique symbols",
+                    "Dry-run: {} memory_symbol_links matched across {} unique symbols ({skipped_private} private rows skipped)",
                     all_links.len(),
                     symbol_index.len()
                 ),
             });
         }
 
+        if all_links.len() > MAX_SYMBOL_LINKS {
+            return Err(format!(
+                "REM-004 refused: {} links exceed the {MAX_SYMBOL_LINKS} the code graph keeps; lower --max-links-per-memory",
+                all_links.len()
+            ));
+        }
         BackupGate::validate(receipt)?;
         let tx = code_graph_conn
             .transaction()
@@ -1642,12 +1632,16 @@ pub mod sqlite_exec {
         {
             let mut stmt = tx
                 .prepare(
-                    "INSERT OR IGNORE INTO memory_symbol_links (memory_id, symbol_id) VALUES (?1, ?2)",
+                    "INSERT OR IGNORE INTO memory_symbol_links (memory_id, symbol_id, confidence) VALUES (?1, ?2, ?3)",
                 )
                 .map_err(|e| format!("REM-004 insert prepare: {e}"))?;
             for link in &all_links {
                 inserted += stmt
-                    .execute(params![link.memory_id, link.symbol_id])
+                    .execute(params![
+                        link.memory_id,
+                        link.symbol_id,
+                        f64::from(link.confidence_bps) / 10_000.0
+                    ])
                     .map_err(|e| format!("REM-004 insert {}: {e}", link.memory_id))?;
             }
         }
@@ -1661,7 +1655,9 @@ pub mod sqlite_exec {
             rows_inspected: mem_rows.len(),
             rows_mutated: inserted,
             rows_skipped_quarantined: skipped_q,
-            notes: format!("Inserted {inserted} memory_symbol_links into code_graph.db"),
+            notes: format!(
+                "Inserted {inserted} memory_symbol_links into code_graph.db ({skipped_private} private rows skipped)"
+            ),
         })
     }
 
@@ -1857,6 +1853,22 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].symbol_id, "sym-1");
         assert_eq!(links[0].confidence_bps, 9200);
+
+        // Ordinary words are prose even when a symbol has that name.
+        for word in ["Session", "transfer", "Xavier", "_private"] {
+            let index = HashMap::from([(
+                word.to_string(),
+                vec![SymbolCandidate {
+                    symbol_id: word.to_string(),
+                    name: word.to_string(),
+                    file_path: "src/x.rs".to_string(),
+                }],
+            )]);
+            assert!(
+                match_memory_to_symbols("m", &format!("the {word} ended"), &index, 8).is_empty(),
+                "{word}"
+            );
+        }
     }
 
     #[cfg(feature = "sqlite")]
@@ -1932,6 +1944,8 @@ mod tests {
                 );
                 INSERT INTO memory_records VALUES ('m1', 'default', 'Xavier uses decrypt_with_resolved_key in Rust', 'retry', 'p1', NULL);
                 INSERT INTO memory_records VALUES ('m2', 'default', 'Missing from FTS index', 'pending', 'p2', NULL);
+                INSERT INTO memory_records VALUES ('m4', 'default', 'PRIVATE_FIXTURE Xavier decrypt_with_resolved_key', 'pending', 'p4', NULL);
+                INSERT INTO memory_fts VALUES ('m4', 'p4', '', '');
                 INSERT INTO memory_records VALUES ('m3', 'agent:hermes', 'LOCKED_PLACEHOLDER', 'retry', 'p3', NULL);
                 INSERT INTO memory_fts VALUES ('m1', 'p1', 'Xavier uses decrypt_with_resolved_key in Rust', '');
                 INSERT INTO memory_embeddings_768 VALUES ('m1');
@@ -1948,6 +1962,7 @@ mod tests {
                 CREATE TABLE memory_symbol_links (
                     memory_id TEXT,
                     symbol_id TEXT,
+                    confidence REAL NOT NULL DEFAULT 1.0,
                     PRIMARY KEY (memory_id, symbol_id)
                 );
                 INSERT INTO symbols VALUES (1, 'decrypt_with_resolved_key', 'src/memory/sqlite_vec_store/at_rest.rs');

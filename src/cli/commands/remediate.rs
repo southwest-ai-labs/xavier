@@ -165,6 +165,7 @@ impl xavier_remediation::RecordDecryptor for AtRestRecordDecryptor {
         };
         if record.encrypted_dek.as_ref().is_none_or(|d| d.is_empty()) {
             return DecryptOutcome::Plaintext {
+                public: !at_rest::is_private_record(&record.metadata, &record.path),
                 content: record.content,
                 metadata: None,
             };
@@ -173,6 +174,7 @@ impl xavier_remediation::RecordDecryptor for AtRestRecordDecryptor {
             Ok(()) if !at_rest::is_locked_placeholder(&record) => DecryptOutcome::Plaintext {
                 content: record.content,
                 metadata: None,
+                public: false,
             },
             _ => quarantined(),
         }
