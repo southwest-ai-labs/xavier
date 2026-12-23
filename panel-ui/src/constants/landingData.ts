@@ -4,10 +4,8 @@ export interface FeatureItem {
   category: "core" | "search" | "code-graph" | "cognitive" | "security" | "integration" | "skills" | "experimental";
   tier: "v1_core" | "experimental_opt_in";
   status: "stable" | "active" | "deferred";
-  progressPct: number;
   description: string;
   cargoFeature?: string;
-  testEvidence: string;
 }
 
 export interface RoadmapMilestone {
@@ -18,7 +16,6 @@ export interface RoadmapMilestone {
   statusKey: string;
   statusType: "completed" | "active" | "in_progress";
   highlights: string[];
-  metrics: string;
 }
 
 export interface ToolItem {
@@ -39,44 +36,37 @@ export const CANONICAL_ROADMAP: RoadmapMilestone[] = [
     statusType: "completed",
     highlights: [
       "Unified SQLite storage engine + sqlite-vec vector runtime",
-      "Ed25519 node sovereign identity & BIP39 recovery seeds",
+      "Ed25519 node identity with recovery phrase",
       "REST endpoints (:8006) for vector CRUD and semantic search",
       "Connection pooling (r2d2) and atomic write transactions",
     ],
-    metrics: "100% Core Pass Rate · <85ms Startup",
   },
   {
     phase: "02",
-    version: "v0.2.0 - v0.2.25",
+    version: "v0.2",
     titleKey: "roadmap.m2Title",
     descKey: "roadmap.m2Desc",
     statusKey: "roadmap.m2Status",
-    statusType: "active",
+    statusType: "completed",
     highlights: [
-      "Tree-sitter AST CodeGraph with blast-radius analysis across 5 languages",
-      "40+ native MCP tools suite over Stdio and HTTP/SSE transports",
-      "Socratic Introspection Engine with ground-truth distillation pairs",
-      "Multi-Engine vector embeddings (Nomics, Ollama, OpenAI, BGE)",
-      "Docker container (iberi22/xavier:v0.2.25) & NixOS desktop daemon",
-      "GitCore 3.8.0 Wave 31 E2E validation: 113 stable features & 0 regressions",
+      "Code graph with blast-radius analysis",
+      "MCP tools over Stdio and HTTP/SSE",
+      "Hybrid search: keyword and vector",
+      "Embeddings from local or external providers",
     ],
-    metrics: "122/129 Tests Passing · 113 Stable Features",
   },
   {
     phase: "03",
-    version: "v1.0.0 Target",
+    version: "v1.0 - v1.3",
     titleKey: "roadmap.m3Title",
     descKey: "roadmap.m3Desc",
     statusKey: "roadmap.m3Status",
-    statusType: "in_progress",
+    statusType: "active",
     highlights: [
-      "V1.0 Supported Core stabilization: audited zero-regression boundary",
-      "Cross-platform desktop daemon (Linux AppImage, macOS Apple Silicon, Windows 11/10)",
-      "Multi-tenant Shamir secret sharing (2-of-3 threshold backup)",
-      "Distributed sovereign mesh synchronization with zero central cloud lock-in",
-      "Continuous autonomous self-improvement and memory pruning loops",
+      "Installers for Windows and Linux, CLI binary for macOS (Apple Silicon)",
+      "Stable core separated from experimental modules",
+      "Optional encrypted cloud backup",
     ],
-    metrics: "Enterprise Production Grade · 0 Cloud Lock-In",
   },
 ];
 
@@ -88,10 +78,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "core",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
     description: "Unified durable storage using SQLite + SQLite-vec for vectors, graph data, and memory persistence.",
     cargoFeature: "sqlite-vec",
-    testEvidence: "src/storage/, src/memory/ · test_multi_db_manager_lifecycle",
   },
   {
     id: "feat-hybrid-search",
@@ -99,10 +87,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "search",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
-    description: "Hybrid search combining lexical BM25 token matching with sub-millisecond vector similarity search.",
+    description: "Hybrid search combining lexical BM25 token matching with vector similarity search.",
     cargoFeature: "sqlite-vec",
-    testEvidence: "tests/llm_routes_e2e.rs · sub-millisecond recall",
   },
   {
     id: "feat-session-management",
@@ -110,10 +96,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "core",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
     description: "Thread isolation, memory compaction, and streaming token accounting for autonomous agent conversations.",
     cargoFeature: "headless",
-    testEvidence: "src/server/session.rs · verified in Wave 31",
   },
   {
     id: "feat-code-graph-index",
@@ -121,10 +105,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "code-graph",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
     description: "Multi-language AST parser, symbol call graph, blast-radius calculator, and reverse dependency indexing.",
     cargoFeature: "code-graph",
-    testEvidence: "code-graph/src/ · ast_traversal_tests",
   },
   {
     id: "feat-mcp-server",
@@ -132,32 +114,26 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "integration",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
     description: "Model Context Protocol server exposing 40+ canonical tools over Stdio and HTTP/SSE transports.",
     cargoFeature: "mcp",
-    testEvidence: "src/server/mcp/ · test_mcp_existing_tool_names_unchanged",
   },
   {
     id: "feat-diff-privacy-p4",
-    name: "Differential Privacy P4 Engine",
+    name: "Local Anonymizer",
     category: "security",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
-    description: "Zero-telemetry local operation scrubbing credentials, paths, and PII with Laplacian noise perturbation.",
+    description: "Local anonymization that replaces credentials, paths, and PII.",
     cargoFeature: "security",
-    testEvidence: "src/crypto/ · zero external network egress verified",
   },
   {
     id: "feat-ed25519-identity",
-    name: "Ed25519 Sovereign Node Identity",
+    name: "Ed25519 Node Identity",
     category: "security",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
     description: "BIP39 24-word seed recovery and Ed25519 cryptographic signing for multi-node agent federation.",
     cargoFeature: "security",
-    testEvidence: "src/auth/nodeIdentity.ts · cryptographic signature tests",
   },
   {
     id: "feat-socratic-engine",
@@ -165,10 +141,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "cognitive",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
     description: "Autonomous reasoning engine that executes 5-Whys root cause discovery and produces verified critic pairs.",
     cargoFeature: "cognitive",
-    testEvidence: "src/introspection/ · ground-truth distillation validated",
   },
   {
     id: "feat-pageindex-trees",
@@ -176,10 +150,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "search",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
     description: "Tree-structured document indexing for PDFs and codebases enabling rapid hierarchical reasoning.",
     cargoFeature: "pageindex",
-    testEvidence: "crates/pageindex/ · tree_retrieval_tests",
   },
   {
     id: "feat-rtk-proxy",
@@ -187,10 +159,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "skills",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
-    description: "Terminal CLI proxy intercepting tool output to save 60-90% LLM tokens while preserving semantic intent.",
+    description: "Terminal CLI proxy intercepting tool output so agents read fewer tokens.",
     cargoFeature: "cli-interactive",
-    testEvidence: "src/server/mcp/regression_token_savings.rs",
   },
   {
     id: "feat-shamir-backup",
@@ -198,10 +168,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "security",
     tier: "v1_core",
     status: "stable",
-    progressPct: 100,
-    description: "Threshold cryptographic backup of master node keys across distributed sovereign nodes.",
+    description: "Threshold cryptographic backup of master node keys across several nodes.",
     cargoFeature: "security",
-    testEvidence: "src/crypto/shamir.rs · threshold recovery verified",
   },
   {
     id: "feat-colab-anonymizer",
@@ -209,10 +177,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "experimental",
     tier: "experimental_opt_in",
     status: "active",
-    progressPct: 85,
     description: "Scrubbed dataset generator with k-anonymity for fine-tuning micro-experts on public Colab GPUs safely.",
     cargoFeature: "experimental-training",
-    testEvidence: "src/training/ · P3 dataset export pipeline",
   },
   {
     id: "feat-mesh-telecom",
@@ -220,10 +186,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "experimental",
     tier: "experimental_opt_in",
     status: "active",
-    progressPct: 80,
     description: "Encrypted node-to-node ChaCha20-Poly1305 packet mesh and decentralized agent-to-agent channels.",
     cargoFeature: "experimental-telecom",
-    testEvidence: "src/telecom/ · direct chat & frame socket tests",
   },
   {
     id: "feat-wiki-vram-gpu",
@@ -231,10 +195,8 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     category: "experimental",
     tier: "experimental_opt_in",
     status: "active",
-    progressPct: 75,
-    description: "Compressed Sparse Row (CSR) graph resident directly in GPU VRAM for sub-millisecond knowledge traversal.",
+    description: "Compressed Sparse Row (CSR) graph resident directly in GPU VRAM for graph traversal.",
     cargoFeature: "experimental-wiki-vram",
-    testEvidence: "src/wiki/gpu_vram.rs · CUDA/ROCm CSR benchmarks",
   },
 ];
 
