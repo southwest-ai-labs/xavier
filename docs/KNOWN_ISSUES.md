@@ -1,24 +1,40 @@
 # Xavier — Known Issues & Remediation Guide
 
-> Last updated: 2026-09-01 — covers browser-compat wave5, config gaps, and SQLite WAL remediation.
+- **Last updated:** `2026-12-22`
+- **Canonical workspace version:** `1.3.0` (`v1.4.0` in progress on `integrate/v1.4-fase9-live-semantic`)
+- **Feature status:** [`FEATURE_STATUS.md`](FEATURE_STATUS.md)
 
-## Known Bugs (active)
+## Active Known Issues (`v1.3.0` / `v1.4.0-dev`)
 
-| # | Bug / Broken Path | Impact | Workaround | Fix |
+| # | Area | Issue / Limitation | Impact | Workaround / Planned Fix |
 |---|---|---|---|---|
-| 1 | `panel-ui` without Tauri guard → `invoke`/`listen` crash `TypeError/Cannot read transformCallback` | 🔴 Critical browser | Use `__TAURI_INTERNALS__` guard + dynamic import (wave5) | Fixed 4af11709 |
+| A1 | **HTTP / CLI `501` Stubs** | Several deferred routes still return `501 NOT_IMPLEMENTED`: unconfigured OAuth providers (`src/auth2/mod.rs`), encrypted spaces (`src/cli/http_setup.rs`, `xavier space lock`), headless agent management (`src/cli/handlers/headless_api.rs`), HTTP master key export/import (`src/cli/handlers/recovery.rs`), `/v1/maloca/models/*` (`src/server/maloca/model_routes.rs`), and Clavis proxy/admin (`src/adapters/inbound/http/handlers/clavis.rs`). | 🟡 Explicit `501` error when invoked | Keep behind `v1-deferred-routes` or wire in `v1.5.0`–`v1.6.0`. |
+| A2 | **Core v1 Runtime Wiring** | Only `v1-audit` is wired end-to-end in `src/`; the other 8 `v1-*` flags (`v1-mesh`, `v1-spaces`, `v1-vault`, `v1-ffi`, `v1-decision`, `v1-cortex`, `v1-cognitive`, `v1-runtime`) have unit-tested crates but are not yet wired into CLI/HTTP/daemon. Related functionality ships separately: `xavier space` (`src/espacio/`), Iroh QUIC (`src/mesh/iroh_transport.rs`, `mesh` feature) and 2-of-3 Shamir (`src/node_identity/shamir.rs`). `xavier-audit-semantic` is linked by `v1-audit` but unused in `src/`. | 🟡 Opt-in `v1-*` features not yet user-facing | Planned in Fases 10–11 (`v1.5.0` → `v1.6.0`). |
+| A3 | **Quarantine of unreadable memories** | Rows whose key can no longer be unwrapped stay in the store until quarantined with `xavier remediate quarantine-scan --apply`. Stop the daemon, MCP clients and CLI writers first. | 🟡 Degraded backfill/audit noise until applied | Implemented for `v1.4.0`; run the scan before `remediate apply --step all`. |
+| A4 | **Playwright Auth E2E (`#2547`)** | 5 Chromium Playwright tests in `decentralized-node-login.spec.ts` and `webauthn-prf.spec.ts` remain marked `fixme`. | 🟢 CI coverage gap on auth UI | Tracked in `docs/plans/TODO_ESTABILIZACION_XAVIER_2026-11-27.md`. |
+| A5 | **Auto-Update Modalidad B & Workflow Fallbacks** | Binary install path mismatch (`$XAVIER_DATA_DIR/xavier` vs `/usr/bin/xavier` systemd / `%LOCALAPPDATA%\Xavier\bin\xavier.exe`), `XAVIER_UPDATE_CHANNEL=server` commented out in `packaging/linux/xavier.env.example`, and hardcoded `"0.2.20"` fallbacks in `release.yml:111` and `windows-installers.yml:79`. | 🟡 Ops / release hygiene | Scheduled for PR-3 (`chore/ci-version-hygiene-and-precommit`). |
+| A6 | **macOS Desktop Installer** | macOS currently ships the Apple Silicon CLI tarball only; no `.dmg` bundle yet. | 🟢 macOS UX | Build panel locally or use tarball + `panel-ui/build`. |
+| A7 | **Security Advisories (Expiry `2027-03-31`)** | 11 ignored RustSec advisories (`jsonwebtoken 10.3`/`rsa 0.9`/`ed25519-dalek 2.2` `#4249`, `alloy`/`dao-evm` `#4250`, `gllm`) expire `2027-03-31`. | 🟡 Upcoming dependency migration | Tracked in [`docs/KNOWN_VULNERABILITIES.md`](KNOWN_VULNERABILITIES.md). |
+| A8 | **Pre-commit Hook on Git Bash** | Local `pre-commit` hook fails in Windows Git Bash when `jq` is absent. | 🟢 Developer ergonomics | Run `git commit` from WSL Debian or make hook POSIX-portable (PR-3). |
+| A9 | **Graph hops on encrypted memories** | `perform_graph_hops` matches entity names with `content LIKE` on the stored column, so encrypted memories are never matched. | 🟡 Fewer graph-expanded results | Hybrid, vector and FTS search are separate paths. Fix planned after `v1.4.0`. |
+
+## Resolved / Historical Issues (WAVE-5 – WAVE-7)
+
+| # | Bug / Broken Path | Impact | Workaround | Resolution |
+|---|---|---|---|---|
+| 1 | `panel-ui` without Tauri guard → `invoke`/`listen` crash `TypeError/Cannot read transformCallback` | 🔴 Critical browser | Use `__TAURI_INTERNALS__` guard + dynamic import (wave5) | Fixed `4af11709` |
 | 2 | `get_xavier_token` → `""` → 401 loop `/v1/memories`/`/notifications` | 🔴 | Hook `useApiToken` reading `VITE_XAVIER_API_TOKEN` | Fixed |
 | 3 | `GET /v1/config` 404, real is `/v1/config/providers` | 🟡 hasConfig never true | Fallback `hasConfig=true` (Ollama local) | Fixed |
 | 4 | `GET /panel/api/config` 404 | 🟡 | Use `/v1/config/providers` | Fixed |
 | 5 | `AuthProvider` refresh 400 clears `token` → loses `API_TOKEN` | 🟡 logout loop | Preserve `API_TOKEN` in catch | Fixed |
 | 6 | `InputArea` `scan_project_folder` no File API fallback | 🟡 button dead | `webkitdirectory` hidden input | Fixed |
-| 7 | `vite __APP_VERSION__` hardcode `0.6.1-beta` vs `0.0.1` | 🟢 | Read `Cargo.toml` via `fs` | Fixed b4a0fd2c |
+| 7 | `vite __APP_VERSION__` hardcode `0.6.1-beta` vs `Cargo.toml` | 🟢 | Read `Cargo.toml` via `fs` | Fixed `b4a0fd2c` |
 | 8 | `pnpm.overrides` deprecated warning | 🟢 | Migrate to `pnpm-workspace.yaml` | Fixed |
-| 9 | `XAVIER_TOKEN=foo # comment` inline → token includes `# comment` | 🟡 silent auth fail | Put comment on own line | Docs fix |
-| 10 | `.env` vs `config/xavier.config.json` canon confusion | 🟡 | Settings loader is source of truth | Docs fix |
-| 11 | `panel-ui/build` vs `panel-ui/dist` drift (Dockerfile vs vite vs assets.rs) | 🟡 Docker serves empty | Align to `dist` | Fixed |
-| 12 | `XAVIER_WORKSPACE_DIR=.` vs `workspace_id=default` | 🟢 | Documented | Docs |
-| 13 | `FEATURE_STATUS.md` says `1.0.0` when canon `0.0.1` | 🟢 drift | Align to 0.0.1 | Fixed below |
+| 9 | `XAVIER_TOKEN=foo # comment` inline → token includes `# comment` | 🟡 silent auth fail | Put comment on own line | Documented in `ENV_VARS.md` |
+| 10 | `.env` vs `config/xavier.config.json` canon confusion | 🟡 | Settings loader is source of truth | Documented |
+| 11 | `panel-ui/build` vs `panel-ui/dist` drift (Dockerfile vs vite vs assets.rs) | 🟡 Docker serves empty | Align build output | Fixed |
+| 12 | `XAVIER_WORKSPACE_DIR=.` vs `workspace_id=default` | 🟢 | Documented | Documented |
+| 13 | `FEATURE_STATUS.md` version drift | 🟢 drift | Aligned to `1.3.0` (`2026-12-22`) | Resolved |
 | 14 | `docs/api/README.md` Spanish when README EN | 🟢 i18n | Translate | Resolved, English translation complete |
 | 15 | `docker-compose` without `XAVIER_DEV_MODE` | 🟡 dev needs token | Add `XAVIER_DEV_MODE` | Fixed |
 | 16 | SQLite WAL size exceeds threshold (`wal_size_bytes` > 50MB / 55175072 bytes) causing `database.status` to report `unhealthy` | 🟡 Database degraded / health check flapping | Execute manual checkpoint with `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;` or run `scripts/checkpoint.sh` | Fixed in `src/storage/pragma.rs` (WAVE 7.03) |

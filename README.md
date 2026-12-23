@@ -1,6 +1,6 @@
 # Xavier — Local-First Memory for AI Agents
 
-> Some features are experimental or beta — see [Feature Tiers: V1.0 Supported Core vs Experimental Opt-In](#feature-tiers-v10-supported-core-vs-experimental-opt-in).
+> Some features are opt-in, beta, or experimental — see [Feature Tiers: Production Core, Core v1 Opt-In & Experimental](#feature-tiers-production-core-core-v1-opt-in--experimental) and [Feature Status](docs/FEATURE_STATUS.md).
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Version](https://img.shields.io/badge/version-1.3.0-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
@@ -214,8 +214,8 @@ Latest release: **[v1.3.0](https://github.com/southwest-ai-labs/xavier/releases/
 | **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
 | **Portable (ZIP)** | [xavier-v1.3.0-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-v1.3.0-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
 
-### Linux & macOS Packages
-| OS | Arch | Artifact |
+### Linux & macOS Packages (from [Latest GitHub Releases](https://github.com/southwest-ai-labs/xavier/releases/latest))
+| OS | Arch | Artifacts |
 |---|---|---|
 | Linux (Desktop) | x86_64 | [Xavier_1.3.0_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/Xavier_1.3.0_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/Xavier_1.3.0_amd64.deb) |
 | Linux (Server) | x86_64 | [xavier-server-v1.3.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-server-v1.3.0-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v1.3.0/xavier-server-1.3.0-1.x86_64.rpm) |
@@ -289,70 +289,69 @@ Short summary:
 
 ---
 
-## Feature Tiers: V1.0 Supported Core vs Experimental Opt-In
+## Feature Tiers: Production Core, Core v1 Opt-In & Experimental
 
-Xavier explicitly distinguishes **V1.0 Supported Core** capabilities from **Experimental Opt-In Features**.
+As of **v1.3.0** (with `v1.4.0` in progress), Xavier separates **Production Core** (`default` / `release-safe`), **Core v1 Additive Crates** (`v1-*`), and **Opt-In / Experimental** features in `Cargo.toml`. For runtime wiring status, see [`docs/FEATURE_STATUS.md`](docs/FEATURE_STATUS.md).
 
-This separation ensures the core memory and contextual reasoning engine remains lean, cross-platform, auditable, and reliable for production deployments, while bleeding-edge research components remain accessible behind explicit compile-time feature gates.
+### 1. Production Core (`default` / `release-safe`)
 
-### 1. V1.0 Supported Core (Enabled by Default)
-
-All default builds of Xavier compile the full, production-ready memory runtime without requiring extra build flags:
-
-| Cargo Feature Flag | Default | Component / Modules | Description |
+| Cargo Feature Flag | Profile | Component / Modules | Description |
 |---|---|---|---|
-| `sqlite-vec` | **Yes** | `src/storage/`, `src/memory/` | High-performance vector storage, BM25 + vector hybrid search, and persistent memory storage (`sqlite-vec`). |
-| `code-graph` | **Yes** | `code-graph/`, `src/codebase/` | Tree-sitter AST code indexer, symbol graph traversal, reverse dependencies, and blast-radius analysis. |
-| `pageindex` | **Yes** | `crates/xavier-pageindex/`, `src/server/pageindex_routes.rs` | Hierarchical tree-based document indexing, PDF reasoning trees, and structured document retrieval. |
-| `mcp` | **Yes** | `src/server/mcp/`, `src/server/mcp_stdio.rs` | Native Model Context Protocol (MCP) server over HTTP/SSE and Stdio, exposing the canonical 65-tool suite. |
-| `panel` / `panel-ui` | **Yes** | `panel-ui/`, `src/server/panel.rs` | React-based web management portal, real-time agent dashboard, and Tauri desktop integration. |
+| `sqlite-vec` | `default` | `src/storage/`, `src/memory/` | Hybrid BM25 + vector storage (`sqlite-vec`), encrypted-at-rest records, and quarantine support. |
+| `code-graph` | `default` | `code-graph/`, `src/codebase/` | Tree-sitter AST indexer (Rust, TS, Python, Go, Java, C, C++), symbol graph, and blast-radius analysis. |
+| `pageindex` | `default`, `release-safe` | `crates/xavier-pageindex/`, `src/server/pageindex_routes.rs` | Hierarchical tree-based document indexing and structured retrieval. |
+| `mcp` | `default` | `src/server/mcp/`, `src/server/mcp_stdio.rs` | Native MCP server (**Protocol `2026-07-28`**) over Streamable HTTP/SSE (`:8100`) and Stdio. |
+| `panel` / `panel-ui` | `default` | `panel-ui/`, `src/server/panel.rs` | React 19 + Tailwind v4 web dashboard and Tauri v2 desktop integration. |
+| `v1-audit` | `release-safe`, `ci-safe` | `crates/xavier-audit*`, `crates/xavier-remediation`, `src/cli/commands/{audit,remediate}.rs` | Information audit, semantic contradiction check, quarantine remediation (`xavier remediate`), and 4 read-only MCP audit tools. |
 
-*Core runtime components also include:* `headless` (Axum REST daemon), `cli-interactive` (terminal CLI and interactive tools), and `notification-*` (webhook, in-app, and email delivery).
+*Core builds also include:* `headless` (Axum REST daemon + `self-manage`), `cli-interactive` (`xavier-tui`), `telegram`, and `notification-*` (in-app, webhook, email).
 
-### 2. Experimental Opt-In Features (Disabled by Default)
+### 2. Core v1 Opt-In Crates (`v1-all`)
 
-Experimental features are under active development, pending consensus, or require specialized hardware. They are disabled by default in `Cargo.toml` and must be explicitly enabled at compile time:
+All 15 Core v1 crates live in `crates/` with unit-tested core logic; **`v1-audit`** is wired end-to-end today, while the remaining 8 flags are rolling out in Runtime Wiring phases (`v1.5.0`–`v1.6.0`):
+
+| Cargo Feature Flag | Crates | Current Runtime Wiring |
+|---|---|---|
+| `v1-audit` | `xavier-audit`, `xavier-audit-bridge`, `xavier-audit-semantic`, `xavier-remediation` | **Wired** (CLI `audit`/`remediate` + MCP tools; in `release-safe`), except `xavier-audit-semantic`, which `src/` does not use yet |
+| `v1-mesh` | `xavier-net-router`, `xavier-transport-iroh` | Crates not connected yet. `xavier node`/`mesh` and the Iroh QUIC transport ship separately under the `mesh` feature |
+| `v1-spaces` | `xavier-spaces` | Crate not connected yet (`v1.5.0`). `xavier space` already exists and runs on `src/espacio/` |
+| `v1-vault` | `xavier-social-vault` | Crate ready (M-of-N Shamir); CLI `xavier vault` planned for `v1.5.0`. 2-of-3 Shamir recovery shares already exist in `src/node_identity/` |
+| `v1-ffi` | `xavier-ffi` | Crate ready; `flutter_rust_bridge` v2 PC/Android bindings planned for `v1.5.0` |
+| `v1-decision` | `xavier-v1-contracts`, `xavier-decision-engine`, `xavier-decision-ondevice` | Crate ready; ONNX System 1 wiring planned for `v1.6.0` |
+| `v1-cortex` | `xavier-cortex` | Crate ready (UCAN/BeeKEM/DLP); HTTP/MCP/mesh middleware planned for `v1.6.0` |
+| `v1-cognitive` | `xavier-training-exporter` | Crate ready (anti-distillation JSONL); CLI `xavier train export` planned for `v1.6.0` |
+| `v1-runtime` | `xavier-v1-runtime` | Crate ready (`XavierV1Kernel`); daemon orchestration planned for `v1.6.0` |
+
+### 3. Opt-In Market, Native Embeddings & Experimental Flags
 
 | Cargo Feature Flag | Default | Source Locations | Purpose & Current Status |
 |---|---|---|---|
-| `experimental-tokenomics` | **No** | `src/mesh/tokenomics/`, `src/cli/commands/wallet.rs` | XP wallet, contribution reward engine, and economy models pending community BELA consensus. |
-| `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat, ChaCha20-Poly1305 packet mesh, and telecom frame codecs. |
-| `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation, challenge introspection, and human-in-the-loop scoring guide. |
-| `experimental-training` | **No** | `src/training/`, `src/server/training_routes.rs` | Continuous night trainer engine, training dataset export pipeline, and synthetic fine-tuning datasets. |
-| `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | Compressed Sparse Row (CSR) graph & tensor engine resident in GPU VRAM for knowledge traversal. |
+| `market-v2` / `chain-bridge` / `byo-remote` | **No** | `crates/xavier-market/`, `crates/xavier-adapter-*` | Persistent marketplace beta (`XAVIER_MARKET_V2=beta`), chain RPC bridge, and BYO remote storage. |
+| `embed-native` / `local-gllm` | **No** | `crates/xavier-embed-ort/`, `gllm` | Local ONNX / GLLM (`wgpu`/`cuda`) embeddings; Ollama remains the production default. |
+| `experimental-tokenomics` | **No** | `src/mesh/tokenomics/`, `src/cli/commands/wallet.rs` | Experimental wallet / reward engine (disabled in `default` and `release-safe`). |
+| `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat and `telecom_*` MCP tools. |
+| `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation and human-in-the-loop challenge scoring. |
+| `experimental-training` | **No** | `crates/xavier-training-studio/`, `src/training/` | Training studio & dataset export pipeline. |
+| `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | GPU VRAM CSR graph traversal prototype. |
+| `post-quantum` / `data-commons` / `dao-evm` | **No** | `crates/xavier-vpack/`, `oqs`, `alloy` | Optional PQ/crypto and EVM adapters; disabled by default. |
 
-### 3. Compilation Guide: Lean V1.0 vs Experimental Binaries
+### 4. Compilation Guide
 
-#### Building the Lean V1.0 Supported Core Binary
-Standard release builds automatically include all V1.0 Supported Core features without any experimental overhead:
 ```bash
-# Standard release build with default V1.0 Core features
+# Standard build with default Core features
 cargo build --release
 
-# Ultra-lean headless server build (no GUI or panel-ui, pure HTTP + MCP + CLI)
+# Release-safe server profile (includes v1-audit + pageindex + telegram)
+cargo build --release --features release-safe
+
+# Ultra-lean headless server build (HTTP + MCP + CLI only)
 cargo build --release --no-default-features --features headless,mcp,sqlite-vec,code-graph,pageindex
-```
 
-#### Building with Experimental Opt-In Features
-To compile with one or more experimental subsystems, activate the corresponding feature flags:
-```bash
-# Enable encrypted P2P telecom subsystem
-cargo build --release --features experimental-telecom
+# Enable all Core v1 additive crates
+cargo build --release --features v1-all
 
-# Enable tokenomics XP wallet
-cargo build --release --features experimental-tokenomics
-
-# Enable night trainer & training dataset export pipeline
-cargo build --release --features experimental-training
-
-# Enable human challenge & curation introspection
-cargo build --release --features experimental-humanchallenge
-
-# Enable GPU VRAM CSR knowledge graph engine
-cargo build --release --features experimental-wiki-vram
-
-# Enable all experimental opt-in features alongside default core
-cargo build --release --features experimental-tokenomics,experimental-telecom,experimental-humanchallenge,experimental-training,experimental-wiki-vram
+# Enable specific experimental opt-in flags
+cargo build --release --features experimental-telecom,experimental-training
 ```
 
 ---
