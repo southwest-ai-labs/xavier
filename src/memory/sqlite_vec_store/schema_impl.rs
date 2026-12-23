@@ -16,6 +16,11 @@ pub static REINDEX_PROCESSED: AtomicUsize = AtomicUsize::new(0);
 pub static REINDEX_SUCCESS: AtomicUsize = AtomicUsize::new(0);
 pub static REINDEX_FAILED: AtomicUsize = AtomicUsize::new(0);
 
+pub(crate) const REINDEX_COMPLETE_SQL: &str =
+    "UPDATE memory_records SET embedding = ?1, updated_at = ?2, embedding_status = 'completed', embedding_attempts = 0 WHERE id = ?3 AND embedding_status IS NOT 'quarantined'";
+pub(crate) const REINDEX_RETRY_SQL: &str =
+    "UPDATE memory_records SET embedding_status = ?1, embedding_attempts = ?2, updated_at = ?3 WHERE id = ?4 AND embedding_status IS NOT 'quarantined'";
+
 struct ReindexRunningGuard;
 
 impl Drop for ReindexRunningGuard {
@@ -350,14 +355,21 @@ impl VecSqliteMemoryStore {
                                         vector::serialize_embedding(&embedding)
                                     };
 
-                                    tx.execute(
-                                        "UPDATE memory_records SET embedding = ?1, updated_at = ?2, embedding_status = 'completed', embedding_attempts = 0 WHERE id = ?3",
+                                    let updated = tx.execute(
+                                        REINDEX_COMPLETE_SQL,
                                         params![
                                             embedding_blob,
                                             jiff::Timestamp::now().to_string(),
                                             record_id.as_str()
                                         ],
                                     )?;
+                                    if updated == 0 {
+                                        tracing::debug!(
+                                            record_id = %record_id,
+                                            "reindex skipped quarantined or missing record"
+                                        );
+                                        continue;
+                                    }
 
                                     tx.execute(
                                         "DELETE FROM memory_embeddings WHERE id = ?1",
@@ -423,7 +435,7 @@ impl VecSqliteMemoryStore {
                                 let new_status = if new_attempts >= 5 { "failed" } else { "retry" };
 
                                 tx.execute(
-                                    "UPDATE memory_records SET embedding_status = ?1, embedding_attempts = ?2, updated_at = ?3 WHERE id = ?4",
+                                    REINDEX_RETRY_SQL,
                                     params![
                                         new_status,
                                         new_attempts,
