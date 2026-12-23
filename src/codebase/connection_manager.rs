@@ -559,11 +559,7 @@ fn resolve_db_path_with_test_store(
         let pid = project_id
             .strip_prefix("conv_")
             .ok_or_else(|| anyhow::anyhow!("invalid conversation prefix"))?;
-        dirs::home_dir()
-            .ok_or_else(|| anyhow::anyhow!("could not find home directory"))?
-            .join(".xavier")
-            .join("conversations")
-            .join(format!("{}.db", pid))
+        crate::codebase::conversations_db::resolve_conversations_path(pid)
     } else if is_test_only_id(project_id) {
         // Production, plain `test_*` codebase id: no test-only route exists, so
         // the id keeps its own file directly under the canonical data dir
@@ -2454,10 +2450,13 @@ mod tests {
                  working-directory-relative branch #4146 removes",
                 path.display()
             );
-            assert!(
-                !path.starts_with(data_dir.path()),
-                "{id} leaked into the data dir's test diversion {}",
-                path.display()
+            assert_eq!(
+                path,
+                data_dir
+                    .path()
+                    .join("conversations")
+                    .join(format!("{workspace}.db")),
+                "{id} must live next to the data dir's own key"
             );
         }
 

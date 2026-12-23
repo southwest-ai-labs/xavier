@@ -558,8 +558,27 @@ pub fn parse_log_line(line: &str) -> Option<LogScanEntry> {
     }
 }
 
+/// `<data dir>/state/<name>`. A file left in `~/.xavier/state`, which every data
+/// dir used to share, is copied over the first time.
+fn state_file(name: &str) -> std::path::PathBuf {
+    let path = crate::settings::XavierSettings::resolve_data_dir()
+        .join("state")
+        .join(name);
+    let legacy = dirs::home_dir().map(|h| h.join(".xavier/state").join(name));
+    if let (false, Some(legacy)) = (path.exists(), legacy.filter(|l| l.is_file())) {
+        let copied = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(&legacy, &path));
+        if let Err(e) = copied {
+            tracing::warn!("could not copy {} to the data dir: {e}", legacy.display());
+        }
+    }
+    path
+}
+
 pub fn default_cursor_path() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|h| h.join(".xavier/state/scan.cursor"))
+    Some(state_file("scan.cursor"))
 }
 
 pub fn load_cursor_from(path: &std::path::Path) -> LogCursor {
@@ -1456,9 +1475,13 @@ mod env_status_tests {
     }
 
     #[test]
-    fn test_tcp_probe_timeout() {
-        // Resolve target that fails or times out quickly
-        let res = tcp_probe("10.255.255.1:80");
+    fn test_tcp_probe_reports_failure() {
+        // A port that was just released on loopback refuses the connection;
+        // an unroutable address may be answered by a local proxy or NAT.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let res = tcp_probe(&addr.to_string());
         assert!(res.contains("failed"));
     }
 
@@ -1633,9 +1656,9 @@ pub struct CreatedTicketsRegistry {
     pub creation_timestamps: Vec<u64>, // timestamp of ticket creations (seconds since epoch)
 }
 
-/// Loads the tickets registry from ~/.xavier/state/tickets.json
+/// Loads the tickets registry from `<data dir>/state/tickets.json`.
 /// Path of the tickets registry. Unit tests use a per-process temp file so they
-/// never overwrite the user's real `~/.xavier/state/tickets.json`.
+/// never overwrite the user's real registry.
 fn tickets_registry_path() -> Option<std::path::PathBuf> {
     if cfg!(test) {
         Some(std::env::temp_dir().join(format!(
@@ -1643,7 +1666,7 @@ fn tickets_registry_path() -> Option<std::path::PathBuf> {
             std::process::id()
         )))
     } else {
-        dirs::home_dir().map(|home| home.join(".xavier/state/tickets.json"))
+        Some(state_file("tickets.json"))
     }
 }
 
@@ -1662,7 +1685,7 @@ fn load_tickets_registry_from(path: Option<&std::path::Path>) -> CreatedTicketsR
     CreatedTicketsRegistry::default()
 }
 
-/// Saves the tickets registry to ~/.xavier/state/tickets.json
+/// Saves the tickets registry to `<data dir>/state/tickets.json`.
 pub fn save_tickets_registry(reg: &CreatedTicketsRegistry) {
     save_tickets_registry_to(reg, tickets_registry_path().as_deref())
 }
