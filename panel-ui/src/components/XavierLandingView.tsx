@@ -61,7 +61,7 @@ export function XavierLandingView() {
     {
       phase: "03",
       title: t("pipeline.p3Title"),
-      tech: "P4 Local / P3 Zero-Leak",
+      tech: "P4 local / P3 export",
       desc: t("pipeline.p3Desc"),
     },
     {
@@ -109,7 +109,7 @@ export function XavierLandingView() {
                 <span className="font-bold tracking-wider text-[var(--foreground,#fff)] text-lg font-mono">
                   XAVIER
                 </span>
-                <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+                <span className="hidden sm:inline text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
                   {t("nav.brandSubtitle")}
                 </span>
               </div>
@@ -118,8 +118,8 @@ export function XavierLandingView() {
 
           {/* Center Navigation Links */}
           <div className="hidden lg:flex items-center gap-6 text-xs font-mono text-[var(--foreground)]/70">
-            <a href="#pipeline" className="hover:text-emerald-400 transition-colors">
-              Pipeline
+            <a href="#pipeline" className="lowercase first-letter:uppercase hover:text-emerald-400 transition-colors">
+              {t("pipeline.tag")}
             </a>
             <a href="#roadmap" className="hover:text-emerald-400 transition-colors">
               {t("nav.roadmap")}
@@ -130,8 +130,8 @@ export function XavierLandingView() {
             <a href="#tools" className="hover:text-emerald-400 transition-colors">
               {t("nav.tools")}
             </a>
-            <a href="#privacy" className="hover:text-emerald-400 transition-colors">
-              Privacy (P4/P3)
+            <a href="#privacy" className="lowercase first-letter:uppercase hover:text-emerald-400 transition-colors">
+              {t("privacy.tag")}
             </a>
           </div>
 
@@ -197,15 +197,16 @@ export function XavierLandingView() {
               href="https://swal.network"
               className="text-xs font-mono text-[var(--foreground)]/70 hover:text-[var(--foreground)] dark:hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-white/5 transition-all hidden md:flex items-center gap-1"
             >
-              <span>SWAL Mesh</span>
+              <span>SWAL</span>
               <ExternalLink className="w-3 h-3" />
             </a>
 
             <a
               href={CLOUD_URL}
-              className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-mono font-bold transition-all shadow-[0_0_20px_rgba(16,185,129,0.4)] hover:scale-[1.02] active:scale-[0.98]"
+              className="inline-flex items-center gap-2 whitespace-nowrap px-3 sm:px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-mono font-bold transition-all shadow-[0_0_20px_rgba(16,185,129,0.4)] hover:scale-[1.02] active:scale-[0.98]"
             >
-              <span>{t("nav.login")}</span>
+              <span className="hidden sm:inline">{t("nav.login")}</span>
+              <span className="sm:hidden">Cloud</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </a>
           </div>
@@ -233,53 +234,47 @@ export function XavierLandingView() {
         {/* CTA Group */}
         <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-16">
           <a
-            href={CLOUD_URL}
+            href="https://github.com/southwest-ai-labs/xavier/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-mono font-bold transition-all shadow-[0_0_25px_rgba(16,185,129,0.5)] hover:scale-[1.03] active:scale-[0.98]"
           >
-            <span>{t("hero.ctaCloud")}</span>
+            <span>{t("hero.ctaDaemon")}</span>
             <ExternalLink className="w-4 h-4" />
           </a>
           <a
-            href="https://github.com/southwest-ai-labs/xavier/releases"
-            target="_blank"
-            rel="noopener noreferrer"
+            href={CLOUD_URL}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[var(--surface-card,#131b2e)] hover:bg-[var(--surface-card)]/80 border border-[var(--border-subtle,#1e293b)] text-[var(--foreground)] text-sm font-mono transition-all hover:border-emerald-500/30"
           >
             <Terminal className="w-4 h-4 text-emerald-400" />
-            <span>{t("hero.ctaDaemon")}</span>
+            <span>{t("hero.ctaCloud")}</span>
           </a>
         </div>
 
-        {/* Live Metrics Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 max-w-5xl mx-auto">
+        {/* Product facts: nothing here is a measurement */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 max-w-5xl mx-auto">
           <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)]/80 border border-[var(--border-subtle,#1e293b)] backdrop-blur-md">
-            <div className="text-2xl font-bold font-mono text-emerald-400">{t("hero.metricBoot")}</div>
+            <div className="text-lg font-bold font-mono text-emerald-400">{t("hero.factStorage")}</div>
             <div className="text-[11px] text-[var(--foreground)]/70 mt-1 font-mono uppercase">
-              {t("hero.metricBootLabel")}
+              {t("hero.factStorageLabel")}
             </div>
           </div>
           <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)]/80 border border-[var(--border-subtle,#1e293b)] backdrop-blur-md">
-            <div className="text-2xl font-bold font-mono text-cyan-400">{t("hero.metricSearch")}</div>
+            <div className="text-lg font-bold font-mono text-emerald-400">{t("hero.factInterfaces")}</div>
             <div className="text-[11px] text-[var(--foreground)]/70 mt-1 font-mono uppercase">
-              {t("hero.metricSearchLabel")}
+              {t("hero.factInterfacesLabel")}
             </div>
           </div>
           <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)]/80 border border-[var(--border-subtle,#1e293b)] backdrop-blur-md">
-            <div className="text-2xl font-bold font-mono text-indigo-400">{t("hero.metricInference")}</div>
+            <div className="text-lg font-bold font-mono text-emerald-400">{t("hero.factAccount")}</div>
             <div className="text-[11px] text-[var(--foreground)]/70 mt-1 font-mono uppercase">
-              {t("hero.metricInferenceLabel")}
+              {t("hero.factAccountLabel")}
             </div>
           </div>
           <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)]/80 border border-[var(--border-subtle,#1e293b)] backdrop-blur-md">
-            <div className="text-2xl font-bold font-mono text-emerald-400">{t("hero.metricPrivacy")}</div>
+            <div className="text-lg font-bold font-mono text-emerald-400">{t("hero.factLicense")}</div>
             <div className="text-[11px] text-[var(--foreground)]/70 mt-1 font-mono uppercase">
-              {t("hero.metricPrivacyLabel")}
-            </div>
-          </div>
-          <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)]/80 border border-[var(--border-subtle,#1e293b)] backdrop-blur-md col-span-2 sm:col-span-1">
-            <div className="text-2xl font-bold font-mono text-emerald-400">113 / 129</div>
-            <div className="text-[11px] text-[var(--foreground)]/70 mt-1 font-mono uppercase">
-              Features Estables
+              {t("hero.factLicenseLabel")}
             </div>
           </div>
         </div>
@@ -389,10 +384,6 @@ export function XavierLandingView() {
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-[var(--border-subtle,#1e293b)] flex items-center justify-between text-[11px] font-mono text-[var(--foreground)]/60">
-                  <span>Métrica clave:</span>
-                  <span className="text-emerald-400 font-bold">{milestone.metrics}</span>
-                </div>
               </div>
             );
           })}
@@ -412,34 +403,6 @@ export function XavierLandingView() {
           <p className="text-[var(--foreground)]/70 text-sm max-w-2xl mx-auto mb-8">
             {t("features.subtitle")}
           </p>
-
-          {/* Stats Bar */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 max-w-3xl mx-auto mb-10">
-            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
-              <div className="text-2xl font-bold font-mono text-emerald-400">129</div>
-              <div className="text-xs text-[var(--foreground)]/70 mt-1 font-mono">
-                {t("features.statTotal")}
-              </div>
-            </div>
-            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
-              <div className="text-2xl font-bold font-mono text-cyan-400">121</div>
-              <div className="text-xs text-[var(--foreground)]/70 mt-1 font-mono">
-                V1 Supported Core
-              </div>
-            </div>
-            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
-              <div className="text-2xl font-bold font-mono text-emerald-400">100%</div>
-              <div className="text-xs text-[var(--foreground)]/70 mt-1 font-mono">
-                {t("features.statVerified")}
-              </div>
-            </div>
-            <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
-              <div className="text-2xl font-bold font-mono text-emerald-400">0</div>
-              <div className="text-xs text-[var(--foreground)]/70 mt-1 font-mono">
-                {t("features.statRegressions")}
-              </div>
-            </div>
-          </div>
 
           {/* Filter Pills */}
           <div className="flex flex-wrap items-center justify-center gap-2 mb-8 font-mono text-xs">
@@ -487,10 +450,6 @@ export function XavierLandingView() {
                     >
                       {isCore ? "V1 Core" : "Experimental"}
                     </span>
-                    <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3" />
-                      <span>{feat.progressPct}%</span>
-                    </span>
                   </div>
 
                   <h3 className="text-base font-bold text-[var(--foreground)] mb-1">
@@ -502,20 +461,6 @@ export function XavierLandingView() {
                   <p className="text-xs text-[var(--foreground)]/70 leading-relaxed mb-4">
                     {feat.description}
                   </p>
-                </div>
-
-                <div className="pt-3 border-t border-[var(--border-subtle,#1e293b)]">
-                  <div className="w-full bg-white/5 rounded-full h-1.5 mb-2 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${
-                        isCore ? "bg-emerald-500" : "bg-indigo-500"
-                      }`}
-                      style={{ width: `${feat.progressPct}%` }}
-                    />
-                  </div>
-                  <div className="text-[10px] font-mono text-[var(--foreground)]/60 truncate" title={feat.testEvidence}>
-                    {feat.testEvidence}
-                  </div>
                 </div>
               </div>
             );
@@ -652,25 +597,25 @@ export function XavierLandingView() {
               <div>
                 <div className="text-slate-400 mb-1"># Búsqueda semántica de memorias</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
-                  xavier memory search --query "arquitectura de base de datos" --limit 5
+                  xavier search "arquitectura de base de datos" -n 5
                 </div>
               </div>
               <div>
                 <div className="text-slate-400 mb-1"># Exploración de árbol AST y blast-radius</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
-                  xavier codegraph explore --symbol "UserAuth" --depth 2
+                  xavier code blast-radius UserAuth
                 </div>
               </div>
               <div>
-                <div className="text-slate-400 mb-1"># Ejecución proxy RTK (ahorro de 60-90% de tokens en LLM)</div>
+                <div className="text-slate-400 mb-1"># Ejecutar un comando y acortar su salida</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
-                  xavier rtk-execution cargo test --package xavier-core
+                  xavier exec "git diff"
                 </div>
               </div>
               <div>
                 <div className="text-slate-400 mb-1"># Estado de salud y engines activos</div>
                 <div className="text-emerald-400 p-2.5 rounded bg-white/5 select-all">
-                  xavier health --format json
+                  xavier doctor
                 </div>
               </div>
             </div>
@@ -695,7 +640,6 @@ export function XavierLandingView() {
                   <tr>
                     <th scope="col" className="p-3">Método</th>
                     <th scope="col" className="p-3">Endpoint (:8006)</th>
-                    <th scope="col" className="p-3">Latencia</th>
                     <th scope="col" className="p-3">Descripción</th>
                   </tr>
                 </thead>
@@ -703,33 +647,29 @@ export function XavierLandingView() {
                   <tr>
                     <td className="p-3 font-bold text-emerald-700 dark:text-emerald-400">POST</td>
                     <td className="p-3 text-[var(--foreground)]">/v1/memories/search</td>
-                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 1ms</td>
                     <td className="p-3 font-sans text-[var(--foreground)]/80">
                       Búsqueda de similaridad coseno vectorial + BM25.
                     </td>
                   </tr>
                   <tr>
                     <td className="p-3 font-bold text-cyan-700 dark:text-cyan-400">GET</td>
-                    <td className="p-3 text-[var(--foreground)]">/v1/sys/health</td>
-                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 0.5ms</td>
+                    <td className="p-3 text-[var(--foreground)]">/health</td>
                     <td className="p-3 font-sans text-[var(--foreground)]/80">
-                      Chequeo de estado de SQLite, sqlite-vec y uptime de daemon.
+                      Estado del servicio.
                     </td>
                   </tr>
                   <tr>
                     <td className="p-3 font-bold text-emerald-700 dark:text-emerald-400">POST</td>
-                    <td className="p-3 text-[var(--foreground)]">/v1/context/search</td>
-                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 2ms</td>
+                    <td className="p-3 text-[var(--foreground)]">/v1/context/assemble</td>
                     <td className="p-3 font-sans text-[var(--foreground)]/80">
-                      Inyección contextual multi-capa para agentes CLI.
+                      Prepara el contexto para un agente.
                     </td>
                   </tr>
                   <tr>
                     <td className="p-3 font-bold text-emerald-700 dark:text-emerald-400">POST</td>
-                    <td className="p-3 text-[var(--foreground)]">/v1/graph/query</td>
-                    <td className="p-3 text-cyan-700 dark:text-cyan-400">&lt; 1.5ms</td>
+                    <td className="p-3 text-[var(--foreground)]">/memory/add</td>
                     <td className="p-3 font-sans text-[var(--foreground)]/80">
-                      Consulta de relaciones semánticas y jerarquías AST.
+                      Guarda una memoria.
                     </td>
                   </tr>
                 </tbody>
@@ -807,54 +747,54 @@ export function XavierLandingView() {
           <div className="lg:col-span-6 space-y-4">
             <h3 className="text-xs font-mono uppercase tracking-wider text-[var(--foreground)]/70 flex items-center gap-2">
               <Lock className="w-4 h-4 text-cyan-400" />
-              <span>Garantías Criptográficas de Privacidad</span>
+              <span>Cómo se protegen tus datos</span>
             </h3>
 
             <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
               <div className="flex items-center justify-between mb-1.5">
-                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Identidad Soberana Ed25519</span>
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Identidad del nodo (Ed25519)</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                   BIP39 24-Words
                 </span>
               </div>
               <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
-                Firma criptográfica determinista sin cuentas externas. Cada nodo genera su identidad localmente sin depender de ningún proveedor centralizado.
+                Cada nodo genera sus claves en tu equipo, sin crear una cuenta.
               </p>
             </div>
 
             <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
               <div className="flex items-center justify-between mb-1.5">
-                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Perturbación Laplaciana Diferencial</span>
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Limpieza antes de exportar</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
                   P3 Sanitizer
                 </span>
               </div>
               <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
-                Scrubbing automático con ruido matemático sobre PII, tokens, rutas y credenciales antes de cualquier sincronización o exportación.
+                La exportación anonimizada busca datos personales, claves y rutas y los reemplaza. Revisa el resultado antes de compartirlo.
               </p>
             </div>
 
             <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
               <div className="flex items-center justify-between mb-1.5">
-                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Cero Telemetría Saliente (Air-Gapped)</span>
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Escucha local por defecto</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  P4 100% On-Device
+                  127.0.0.1:8006
                 </span>
               </div>
               <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
-                El daemon se enlaza estrictamente a loopback (127.0.0.1:8006). Cero llamadas a APIs de analíticas, cero rastreadores y cero llamadas no solicitadas.
+                El servicio escucha solo en tu equipo salvo que cambies la configuración.
               </p>
             </div>
 
             <div className="p-4 rounded-xl bg-[var(--surface-card,#131b2e)] border border-[var(--border-subtle,#1e293b)]">
               <div className="flex items-center justify-between mb-1.5">
-                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Cifrado Local en Reposo</span>
+                <span className="font-mono font-bold text-sm text-[var(--foreground)]">Cifrado en reposo (opcional)</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
                   AES-256 / ChaCha20
                 </span>
               </div>
               <p className="text-xs text-[var(--foreground)]/70 leading-relaxed font-sans">
-                Base de datos vectorial y grafo de creencias sellados criptográficamente. Desbloqueo mediante credenciales en memoria local.
+                Puedes activar el cifrado de la base local en la configuración de seguridad.
               </p>
             </div>
           </div>
@@ -869,11 +809,11 @@ export function XavierLandingView() {
           </div>
 
           <h2 className="text-2xl sm:text-3xl font-bold text-[var(--foreground)] mb-4">
-            ¿Listo para orquestar tu nodo en la nube?
+            ¿Quieres una copia en la nube?
           </h2>
           <p className="text-sm text-[var(--foreground)]/80 mb-8 max-w-xl mx-auto">
-            Inicia sesión en Xavier Cloud (<code className="text-emerald-700 dark:text-emerald-300">{XAVIER_CLOUD_HOSTNAME}</code>)
-            para sincronizar chunks cifrados vía Shamir 2-de-3 y monitorear la salud de tus agentes.
+            Xavier Cloud (<code className="text-emerald-700 dark:text-emerald-300">{XAVIER_CLOUD_HOSTNAME}</code>)
+            guarda una copia cifrada en tu equipo antes de subirla. Es opcional.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
@@ -888,7 +828,7 @@ export function XavierLandingView() {
               href="https://swal.network"
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[var(--surface-card,#131b2e)] hover:bg-[var(--surface-card)]/80 border border-[var(--border-subtle,#1e293b)] text-[var(--foreground)]/80 text-sm font-mono transition-all"
             >
-              <span>Conocer la Red SWAL</span>
+              <span>Conocer SWAL</span>
               <ExternalLink className="w-4 h-4" />
             </a>
           </div>

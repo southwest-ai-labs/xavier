@@ -1,6 +1,6 @@
 const RAW_CLOUD_URL =
   import.meta.env.VITE_XAVIER_CLOUD_URL?.trim() ||
-  "https://xaviercloud.swal.network";
+  "https://xavier-cloud.swal.network";
 
 export const XAVIER_CLOUD_URL = RAW_CLOUD_URL.replace(/\/+$/, "");
 
@@ -10,7 +10,7 @@ export const XAVIER_CLOUD_HOSTNAME = (() => {
   try {
     return new URL(XAVIER_CLOUD_URL).hostname;
   } catch {
-    return "xaviercloud.swal.network";
+    return "xavier-cloud.swal.network";
   }
 })();
 
