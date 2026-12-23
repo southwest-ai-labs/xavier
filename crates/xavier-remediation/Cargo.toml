@@ -1,0 +1,20 @@
+[package]
+name = "xavier-remediation"
+version = "1.3.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Xavier v1.4 live RAM semantic audit, isolated quarantine ledger, and backup-gated remediation engine (REM-001..REM-005)."
+
+[features]
+default = []
+sqlite = ["dep:rusqlite", "dep:jiff", "dep:sha2"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.42", features = ["bundled"], optional = true }
+jiff = { version = "0.2", optional = true }
+sha2 = { version = "0.11", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

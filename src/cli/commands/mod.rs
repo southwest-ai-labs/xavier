@@ -42,6 +42,7 @@ pub mod projects;
 pub mod provider;
 pub mod recovery;
 pub mod regen;
+pub mod remediate;
 pub mod repo;
 pub mod repo_pack;
 pub mod response;
@@ -110,6 +111,7 @@ impl Cli {
                 let cwd = std::env::current_dir().ok();
                 audit::run_audit_command(args.clone(), &data_dir, cwd.as_deref())
             }
+            Command::Remediate(args) => remediate::handle_remediate(args.clone()),
             Command::Config(args) => {
                 let code = config::run(args).await;
                 if code != 0 {

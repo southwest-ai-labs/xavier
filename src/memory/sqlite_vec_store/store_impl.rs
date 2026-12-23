@@ -203,13 +203,21 @@ impl MemoryStore for VecSqliteMemoryStore {
                 } else {
                     vector::serialize_embedding(&embedding)
                 };
-                tx.execute(
+                let updated = tx.execute(
                     &format!(
-                        "UPDATE {} SET embedding = ?1, embedding_status = 'completed', embedding_attempts = 0 WHERE id = ?2 AND workspace_id = ?3",
+                        "UPDATE {} SET embedding = ?1, embedding_status = 'completed', embedding_attempts = 0 WHERE id = ?2 AND workspace_id = ?3 AND embedding_status IS NOT 'quarantined'",
                         TABLE_MEMORIES
                     ),
                     params![blob, record_id, workspace_id],
                 )?;
+                if updated == 0 {
+                    tracing::debug!(
+                        record_id = %record_id,
+                        workspace_id = %workspace_id,
+                        "set_embedding skipped quarantined or missing record"
+                    );
+                    return Ok(());
+                }
                 tx.execute(
                     "DELETE FROM memory_embeddings WHERE id = ?1",
                     params![record_id],
@@ -553,31 +561,7 @@ impl MemoryStore for VecSqliteMemoryStore {
     }
 
     async fn list(&self, workspace_id: &str) -> Result<Vec<MemoryRecord>> {
-        let workspace_id = workspace_id.to_string();
-        let records = self.conn_provider.with_conn(&self.project_id, move |conn| {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM {} WHERE workspace_id = ?",
-                TABLE_MEMORIES
-            ))?;
-
-            let mut rows = stmt.query([workspace_id])?;
-            let mut records = Vec::new();
-            while let Some(row) = rows.next()? {
-                records.push(VecSqliteMemoryStore::deserialize_record(row)?);
-            }
-            Ok(records)
-        }).await?;
-
-        let mut results = Vec::with_capacity(records.len());
-        for mut record in records {
-            let _ = super::at_rest::decrypt_for(
-                self.crypto.as_ref(),
-                &mut record,
-                self.record_key.as_ref(),
-            );
-            results.push(record);
-        }
-        Ok(results)
+        self.list_rows(workspace_id, true).await
     }
 
     async fn project_counts(
@@ -685,6 +669,7 @@ impl MemoryStore for VecSqliteMemoryStore {
                 Some(filters),
                 None,
                 sql_limit,
+                true,
             ) {
                 Some(q) => q,
                 None => return Ok(Vec::new()),
@@ -770,6 +755,7 @@ impl MemoryStore for VecSqliteMemoryStore {
                 filters,
                 Some(query),
                 None,
+                true,
             ) {
                 Some(q) => q,
                 None => return Ok(Vec::new()),
@@ -825,7 +811,7 @@ impl MemoryStore for VecSqliteMemoryStore {
     }
 
     async fn load_workspace_state(&self, workspace_id: &str) -> Result<DurableWorkspaceState> {
-        let memories = self.list(workspace_id).await?;
+        let memories = self.list_rows(workspace_id, false).await?;
         let workspace_id_c = workspace_id.to_string();
         let crypto = self.crypto.clone();
 
@@ -1400,6 +1386,48 @@ impl MemoryStore for VecSqliteMemoryStore {
 }
 
 impl VecSqliteMemoryStore {
+    async fn list_rows(
+        &self,
+        workspace_id: &str,
+        include_quarantined: bool,
+    ) -> Result<Vec<MemoryRecord>> {
+        let workspace_id = workspace_id.to_string();
+        let sql = if include_quarantined {
+            format!(
+                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM {} WHERE workspace_id = ?",
+                TABLE_MEMORIES
+            )
+        } else {
+            format!(
+                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM {} WHERE workspace_id = ? AND embedding_status IS NOT 'quarantined'",
+                TABLE_MEMORIES
+            )
+        };
+        let records = self
+            .conn_provider
+            .with_conn(&self.project_id, move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query([workspace_id])?;
+                let mut records = Vec::new();
+                while let Some(row) = rows.next()? {
+                    records.push(VecSqliteMemoryStore::deserialize_record(row)?);
+                }
+                Ok(records)
+            })
+            .await?;
+
+        let mut results = Vec::with_capacity(records.len());
+        for mut record in records {
+            let _ = super::at_rest::decrypt_for(
+                self.crypto.as_ref(),
+                &mut record,
+                self.record_key.as_ref(),
+            );
+            results.push(record);
+        }
+        Ok(results)
+    }
+
     pub(crate) fn link_code_graph_path(&self) -> std::path::PathBuf {
         if let Some(root) = &self.repo_root {
             crate::codebase::codegraph_paths::code_graph_db_path_for(root)
@@ -1817,6 +1845,37 @@ impl VecSqliteMemoryStore {
         // resolves; plaintext + warning otherwise, never a startup failure).
         // Private rows (everything except explicitly public) use the
         // default-space key (XDK2) once its keystore exists.
+        let incoming_unreadable = super::at_rest::is_locked_placeholder(&record)
+            || record
+                .encrypted_dek
+                .as_deref()
+                .is_some_and(|d| !d.is_empty());
+        if incoming_unreadable {
+            let project_id = self.project_id.clone();
+            let rec_id = record.id.clone();
+            let is_quarantined = self
+                .conn_provider
+                .with_conn(&project_id, move |conn| {
+                    let status: Option<String> = match conn.query_row(
+                        "SELECT embedding_status FROM memory_records WHERE id = ?1",
+                        params![rec_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    ) {
+                        Ok(s) => s,
+                        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                        Err(e) => return Err(anyhow::anyhow!("quarantine check failed: {e}")),
+                    };
+                    Ok(status.as_deref() == Some("quarantined"))
+                })
+                .await?;
+            if is_quarantined {
+                anyhow::bail!(
+                    "refusing to overwrite quarantined record {} with unreadable content",
+                    record.id
+                );
+            }
+        }
+
         // Legacy `encryption_at_rest_enabled` KEK path is retired for this
         // store: the node record key (XAVIER_RECORD_KEY / node/record.key)
         // replaces it. Reads still understand legacy KEK rows.
@@ -1899,6 +1958,20 @@ impl VecSqliteMemoryStore {
                 record.embedding_attempts,
             ],
         )?;
+
+        let has_quarantine_table = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_quarantine'",
+                [],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if has_quarantine_table {
+            conn.execute(
+                "DELETE FROM memory_quarantine WHERE memory_id = ?1",
+                params![record.id],
+            )?;
+        }
 
         // Plaintext classification index (not secret). A failure is an error: a
         // private row must never be left without its classification.
@@ -2072,7 +2145,7 @@ impl VecSqliteMemoryStore {
             [],
         )?;
         let c2 = tx.execute(
-            "UPDATE memory_records SET embedding_status = 'completed', updated_at = CURRENT_TIMESTAMP WHERE (embedding_status IS NULL OR embedding_status != 'completed') AND embedding IS NOT NULL AND length(embedding) > 100",
+            "UPDATE memory_records SET embedding_status = 'completed', updated_at = CURRENT_TIMESTAMP WHERE (embedding_status IS NULL OR (embedding_status != 'completed' AND embedding_status != 'quarantined')) AND embedding IS NOT NULL AND length(embedding) > 100",
             [],
         )?;
         tx.commit()?;
@@ -2589,8 +2662,14 @@ mod tests {
             params![fake_vec_blob],
         ).unwrap();
 
+        // 4. Quarantined record (even if an old blob exists) must never be promoted or retried
+        conn.execute(
+            "INSERT INTO memory_records (id, workspace_id, path, content, created_at, updated_at, embedding, embedding_status, embedding_attempts) VALUES ('rec_4', 'ws1', 'p4', 'c4', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?1, 'quarantined', 0)",
+            params![fake_vec_blob],
+        ).unwrap();
+
         let stats_before = VecSqliteMemoryStore::embedding_integrity_stats_conn(&conn).unwrap();
-        assert_eq!(stats_before.total, 3);
+        assert_eq!(stats_before.total, 4);
         assert_eq!(stats_before.completed_without_vector, 2);
         assert_eq!(stats_before.completed_real, 0);
 
@@ -2598,11 +2677,20 @@ mod tests {
         assert_eq!(reconciled, 3);
 
         let stats_after = VecSqliteMemoryStore::embedding_integrity_stats_conn(&conn).unwrap();
-        assert_eq!(stats_after.total, 3);
+        assert_eq!(stats_after.total, 4);
         assert_eq!(stats_after.completed_without_vector, 0);
         assert_eq!(stats_after.completed_real, 1);
         assert_eq!(stats_after.pending, 1);
         assert_eq!(stats_after.retry, 1);
+
+        let q_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'rec_4'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(q_status, "quarantined");
     }
 
     #[test]
@@ -3006,5 +3094,633 @@ mod tests {
             store.link_code_graph_path(),
             crate::codebase::codegraph_paths::code_graph_db_path_for(std::path::Path::new("."))
         );
+    }
+
+    async fn quarantine_test_store(temp: &tempfile::TempDir) -> VecSqliteMemoryStore {
+        let mut store = latency_store(temp).await;
+        store.record_key = None;
+        store
+    }
+
+    async fn mark_quarantined(store: &VecSqliteMemoryStore, id: &str) {
+        let id = id.to_string();
+        store
+            .conn_provider
+            .with_conn(&store.project_id, move |conn| {
+                conn.execute(
+                    "UPDATE memory_records SET embedding_status = 'quarantined' WHERE id = ?1",
+                    params![id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    fn public_record(id: &str, path: &str, content: &str) -> MemoryRecord {
+        MemoryRecord {
+            id: id.into(),
+            workspace_id: "ws".into(),
+            path: path.into(),
+            content: content.into(),
+            metadata: serde_json::json!({"clearance": "PUBLIC"}),
+            revision: 1,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_vector_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        let vec768 = vec![0.5f32; 768];
+        for id in ["q_vec", "ok_vec"] {
+            store
+                .put_without_embedding(public_record(id, &format!("v/{id}"), "vector body"))
+                .await
+                .unwrap();
+            store.set_embedding("ws", id, vec768.clone()).await.unwrap();
+        }
+        mark_quarantined(&store, "q_vec").await;
+
+        let hits = store
+            .perform_hybrid_search("ws", "", HybridSearchMode::Vector, None, 10, Some(vec768))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = hits.iter().map(|h| h.record.id.as_str()).collect();
+        assert!(ids.contains(&"ok_vec"), "healthy row must be returned");
+        assert!(!ids.contains(&"q_vec"), "quarantined row must be excluded");
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_fts_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record(
+                "q_fts",
+                "fts/q",
+                "uniquequarantineftsphrase alpha",
+            ))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record(
+                "ok_fts",
+                "fts/ok",
+                "uniquequarantineftsphrase beta",
+            ))
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_fts").await;
+
+        let hits = store
+            .perform_hybrid_search(
+                "ws",
+                "uniquequarantineftsphrase",
+                HybridSearchMode::Text,
+                None,
+                10,
+                None,
+            )
+            .await
+            .unwrap();
+        let ids: Vec<&str> = hits.iter().map(|h| h.record.id.as_str()).collect();
+        assert!(ids.contains(&"ok_fts"), "healthy row must be returned");
+        assert!(!ids.contains(&"q_fts"), "quarantined row must be excluded");
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_kg_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_kg", "kg/q", "unrelated body one"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record("ok_kg", "kg/ok", "unrelated body two"))
+            .await
+            .unwrap();
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                conn.execute(
+                    "INSERT INTO entities (id, name, entity_type, properties, workspace_id) VALUES ('ent_q', 'zephyrentity', 'topic', '{}', 'ws')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO memory_entities (id, workspace_id, memory_id, entity_id, relation_type) VALUES ('me_q', 'ws', 'q_kg', 'ent_q', 'tags')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO memory_entities (id, workspace_id, memory_id, entity_id, relation_type) VALUES ('me_ok', 'ws', 'ok_kg', 'ent_q', 'tags')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_kg").await;
+
+        let hits = store
+            .perform_hybrid_search("ws", "zephyrentity", HybridSearchMode::Text, None, 10, None)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = hits.iter().map(|h| h.record.id.as_str()).collect();
+        assert!(ids.contains(&"ok_kg"), "healthy KG row must be returned");
+        assert!(
+            !ids.contains(&"q_kg"),
+            "quarantined KG row must be excluded"
+        );
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_streaming_fallback_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_fb", "fb/q", "fallback_token_xyz one"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record("ok_fb", "fb/ok", "fallback_token_xyz two"))
+            .await
+            .unwrap();
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                conn.execute_batch("DELETE FROM memory_fts; DELETE FROM entities;")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_fb").await;
+
+        let hits = store
+            .perform_hybrid_search(
+                "ws",
+                "fallback_token_xyz",
+                HybridSearchMode::Text,
+                None,
+                10,
+                None,
+            )
+            .await
+            .unwrap();
+        let ids: Vec<&str> = hits.iter().map(|h| h.record.id.as_str()).collect();
+        assert!(
+            ids.contains(&"ok_fb"),
+            "healthy fallback row must be returned"
+        );
+        assert!(
+            !ids.contains(&"q_fb"),
+            "quarantined fallback row must be excluded"
+        );
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_graph_hops_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("src_hop", "hop/src", "origin memory"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record(
+                "q_hop",
+                "hop/q",
+                "references targetnodealpha directly",
+            ))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record(
+                "ok_hop",
+                "hop/ok",
+                "references targetnodealpha directly",
+            ))
+            .await
+            .unwrap();
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                conn.execute(
+                    "INSERT INTO entities (id, name, entity_type, properties, workspace_id) VALUES ('e_seed', 'seednodealpha', 'topic', '{}', 'ws')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO entities (id, name, entity_type, properties, workspace_id) VALUES ('e_target', 'targetnodealpha', 'topic', '{}', 'ws')",
+                    [],
+                )?;
+                conn.execute(
+                    "UPDATE memory_records SET content = 'references targetnodealpha directly', metadata = '{}', encrypted_dek = NULL, content_iv = NULL, metadata_iv = NULL WHERE id IN ('q_hop', 'ok_hop')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO relations (id, source_id, target_id, relation_type, properties, confidence_score, provenance_id, workspace_id) VALUES ('rel_1', 'e_seed', 'e_target', 'links_to', '{}', 1.0, 'src_hop', 'ws')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_hop").await;
+
+        let hop_res = store
+            .graph_hops("ws", "src_hop", 2, "seednodealpha")
+            .await
+            .unwrap();
+        let hit_ids: Vec<&str> = hop_res
+            .paths
+            .iter()
+            .flat_map(|p| p.memory_hits.iter().map(|m| m.id.as_str()))
+            .collect();
+        assert!(
+            hit_ids.contains(&"ok_hop"),
+            "healthy hop hit must be returned"
+        );
+        assert!(
+            !hit_ids.contains(&"q_hop"),
+            "quarantined hop hit must be excluded"
+        );
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_search_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_s", "s/q", "search_needle_99"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record("ok_s", "s/ok", "search_needle_99"))
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_s").await;
+
+        let hits = store.search("ws", "search_needle_99", None).await.unwrap();
+        let ids: Vec<&str> = hits.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains(&"ok_s"));
+        assert!(!ids.contains(&"q_s"));
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_list_filtered_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_lf", "lf/q", "filtered body"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record("ok_lf", "lf/ok", "filtered body"))
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_lf").await;
+
+        let hits = store
+            .list_filtered("ws", &MemoryQueryFilters::default(), 10)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = hits.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains(&"ok_lf"));
+        assert!(!ids.contains(&"q_lf"));
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_load_workspace_state_excludes_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_ws", "ws/q", "workspace body"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record("ok_ws", "ws/ok", "workspace body"))
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_ws").await;
+
+        let state = store.load_workspace_state("ws").await.unwrap();
+        let ids: Vec<&str> = state.memories.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains(&"ok_ws"));
+        assert!(!ids.contains(&"q_ws"));
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_null_status_is_included() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("null_rec", "n/1", "null_status_needle"))
+            .await
+            .unwrap();
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                conn.execute(
+                    "UPDATE memory_records SET embedding_status = NULL WHERE id = 'null_rec'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        assert!(store
+            .search("ws", "null_status_needle", None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "null_rec"));
+        assert!(store
+            .list_filtered("ws", &MemoryQueryFilters::default(), 10)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "null_rec"));
+        assert!(store
+            .load_workspace_state("ws")
+            .await
+            .unwrap()
+            .memories
+            .iter()
+            .any(|r| r.id == "null_rec"));
+        assert!(store
+            .perform_hybrid_search(
+                "ws",
+                "null_status_needle",
+                HybridSearchMode::Text,
+                None,
+                10,
+                None,
+            )
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.record.id == "null_rec"));
+    }
+
+    #[tokio::test]
+    async fn quarantine_search_list_still_returns_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_list", "l/q", "list body"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(public_record("ok_list", "l/ok", "list body"))
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_list").await;
+
+        let all = store.list("ws").await.unwrap();
+        let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains(&"ok_list"));
+        assert!(
+            ids.contains(&"q_list"),
+            "list() must retain quarantined rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn quarantine_writer_set_embedding_skips_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_emb", "e/q", "quarantined body"))
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_emb").await;
+
+        store
+            .set_embedding("ws", "q_emb", vec![0.1, 0.2, 0.3])
+            .await
+            .unwrap();
+
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                let (status, has_blob): (String, bool) = conn.query_row(
+                    "SELECT embedding_status, embedding IS NOT NULL FROM memory_records WHERE id = 'q_emb'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                assert_eq!(status, "quarantined");
+                assert!(!has_blob);
+                let vec_cnt: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM memory_embeddings WHERE id = 'q_emb'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let vec768_cnt: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM memory_embeddings_768 WHERE id = 'q_emb'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(vec_cnt, 0);
+                assert_eq!(vec768_cnt, 0);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn quarantine_writer_put_rejects_locked_placeholder_on_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_put", "p/q_put", "original-payload"))
+            .await
+            .unwrap();
+        mark_quarantined(&store, "q_put").await;
+
+        let locked = MemoryRecord {
+            id: "q_put".into(),
+            workspace_id: "ws".into(),
+            path: "p/q_put".into(),
+            content: super::super::at_rest::LOCKED_PLACEHOLDER.to_string(),
+            metadata: serde_json::json!({"locked": true}),
+            ..Default::default()
+        };
+        assert!(super::super::at_rest::is_locked_placeholder(&locked));
+        assert!(store.put(locked).await.is_err());
+
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                let status: String = conn.query_row(
+                    "SELECT embedding_status FROM memory_records WHERE id = 'q_put'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(status, "quarantined");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let kept = store.get("ws", "q_put").await.unwrap().unwrap();
+        assert_eq!(kept.content, "original-payload");
+    }
+
+    #[tokio::test]
+    async fn quarantine_writer_put_readable_replaces_and_clears_quarantine() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        store
+            .put_without_embedding(public_record("q_rep", "p/q_rep", "old-body"))
+            .await
+            .unwrap();
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                conn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS memory_quarantine (
+                        memory_id TEXT PRIMARY KEY,
+                        space_id TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        key_fingerprint TEXT,
+                        detected_at_utc TEXT NOT NULL,
+                        quarantine_epoch INTEGER NOT NULL DEFAULT 1,
+                        restorable INTEGER NOT NULL DEFAULT 1
+                    );
+                    INSERT INTO memory_quarantine (memory_id, space_id, reason, detected_at_utc)
+                    VALUES ('q_rep', 'ws', 'dek_unwrap_failed', '2026-12-22T00:00:00Z');
+                    UPDATE memory_records SET embedding_status = 'quarantined' WHERE id = 'q_rep';",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        store
+            .put(public_record("q_rep", "p/q_rep", "fresh readable body"))
+            .await
+            .unwrap();
+
+        store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                let q_count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM memory_quarantine WHERE memory_id = 'q_rep'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(q_count, 0, "memory_quarantine entry must be cleared");
+                let status: String = conn.query_row(
+                    "SELECT embedding_status FROM memory_records WHERE id = 'q_rep'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_ne!(status, "quarantined");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let fresh = store.get("ws", "q_rep").await.unwrap().unwrap();
+        assert_eq!(fresh.content, "fresh readable body");
+    }
+
+    #[test]
+    fn quarantine_writer_reindex_complete_sql_skips_quarantined() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memory_records (
+                id TEXT PRIMARY KEY,
+                embedding BLOB,
+                updated_at TEXT,
+                embedding_status TEXT,
+                embedding_attempts INTEGER DEFAULT 0
+            );
+            INSERT INTO memory_records VALUES ('q1', NULL, '2026-01-01', 'quarantined', 2);
+            INSERT INTO memory_records VALUES ('ok1', NULL, '2026-01-01', 'pending', 1);",
+        )
+        .unwrap();
+
+        let blob = vec![1u8, 2, 3, 4];
+        let q_rows = conn
+            .execute(
+                super::super::schema_impl::REINDEX_COMPLETE_SQL,
+                params![blob, "2026-12-22T00:00:00Z", "q1"],
+            )
+            .unwrap();
+        assert_eq!(q_rows, 0);
+        let q_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'q1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(q_status, "quarantined");
+
+        let ok_rows = conn
+            .execute(
+                super::super::schema_impl::REINDEX_COMPLETE_SQL,
+                params![blob, "2026-12-22T00:00:00Z", "ok1"],
+            )
+            .unwrap();
+        assert_eq!(ok_rows, 1);
+        let ok_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'ok1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ok_status, "completed");
+    }
+
+    #[test]
+    fn quarantine_writer_reindex_retry_sql_skips_quarantined() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memory_records (
+                id TEXT PRIMARY KEY,
+                embedding_status TEXT,
+                embedding_attempts INTEGER DEFAULT 0,
+                updated_at TEXT
+            );
+            INSERT INTO memory_records VALUES ('q1', 'quarantined', 0, '2026-01-01');
+            INSERT INTO memory_records VALUES ('ok1', 'pending', 0, '2026-01-01');",
+        )
+        .unwrap();
+
+        let q_rows = conn
+            .execute(
+                super::super::schema_impl::REINDEX_RETRY_SQL,
+                params!["retry", 1u32, "2026-12-22T00:00:00Z", "q1"],
+            )
+            .unwrap();
+        assert_eq!(q_rows, 0);
+        let q_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'q1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(q_status, "quarantined");
+
+        let ok_rows = conn
+            .execute(
+                super::super::schema_impl::REINDEX_RETRY_SQL,
+                params!["retry", 1u32, "2026-12-22T00:00:00Z", "ok1"],
+            )
+            .unwrap();
+        assert_eq!(ok_rows, 1);
+        let ok_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'ok1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ok_status, "retry");
     }
 }

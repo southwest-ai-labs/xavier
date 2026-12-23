@@ -157,6 +157,7 @@ impl VecSqliteMemoryStore {
                         FROM {} e
                         JOIN memory_records m ON m.id = e.id AND m.workspace_id = ?2
                         WHERE e.workspace_id = ?2
+                          AND m.embedding_status IS NOT 'quarantined'
                         ORDER BY distance ASC
                         LIMIT ?3
                     "#,
@@ -233,6 +234,7 @@ impl VecSqliteMemoryStore {
                         FROM memory_fts f
                         JOIN memory_records m ON m.id = f.id AND m.workspace_id = ?
                         WHERE f.memory_fts MATCH ?
+                          AND m.embedding_status IS NOT 'quarantined'
                         ORDER BY rank
                         LIMIT ?
                     "#;
@@ -283,7 +285,7 @@ impl VecSqliteMemoryStore {
                          FROM entities e \
                          JOIN memory_entities me ON me.entity_id = e.id AND me.workspace_id = ? \
                          JOIN memory_records m ON m.id = me.memory_id AND m.workspace_id = ? \
-                         WHERE e.workspace_id = ? AND ({like_clauses}) \
+                         WHERE e.workspace_id = ? AND ({like_clauses}) AND m.embedding_status IS NOT 'quarantined' \
                          ORDER BY m.updated_at DESC LIMIT {candidate_limit}"
                     );
                     let mut bind_params: Vec<String> = Vec::with_capacity(3 + entity_terms.len());
@@ -359,7 +361,7 @@ impl VecSqliteMemoryStore {
                     .with_conn(&self.project_id, move |conn| {
                         let mut stmt = conn.prepare(&format!(
                             "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv \
-                             FROM {} WHERE workspace_id = ? AND (encrypted_dek IS NOT NULL OR path LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR metadata LIKE ? ESCAPE '\\') \
+                             FROM {} WHERE workspace_id = ? AND embedding_status IS NOT 'quarantined' AND (encrypted_dek IS NOT NULL OR path LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR metadata LIKE ? ESCAPE '\\') \
                              ORDER BY updated_at DESC",
                             TABLE_MEMORIES
                         ))?;
@@ -498,6 +500,7 @@ impl VecSqliteMemoryStore {
                     "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv
                      FROM {}
                      WHERE workspace_id = ?
+                       AND embedding_status IS NOT 'quarantined'
                        AND content LIKE '%' || ? || '%'
                      ORDER BY updated_at DESC
                      LIMIT 3",

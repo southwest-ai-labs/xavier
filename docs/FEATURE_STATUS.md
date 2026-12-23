@@ -1,11 +1,13 @@
 # Xavier Feature Status
 
-> **Out of date.** The 52/52 (100%) figure below predates WAVE-6 to WAVE-43. Feature status lives in `.gitcore/features.json` and is promoted only by the verification pipeline. A dated code-evidence audit is in [`docs/plans/IMPLEMENTATION-AUDIT_2026-10-28.md`](plans/IMPLEMENTATION-AUDIT_2026-10-28.md).
+- **Last updated:** 2026-12-22
+- **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.3.0` (`main` published `2026-12-19`; `v1.4.0` Fase 9 + Fase A1 in progress on `integrate/v1.4-fase9-live-semantic`; `release/0.2.x` frozen at `0.2.32`)
+- **Historical baseline:** [`docs/plans/IMPLEMENTATION-AUDIT_2026-10-28.md`](plans/IMPLEMENTATION-AUDIT_2026-10-28.md)
 
-Current product label: `0.0.1` — **Status computed from the ledger: 70 stable, 17 beta, 2 in_progress, 28 planned. See [Implementation Audit](plans/IMPLEMENTATION-AUDIT_2026-10-28.md) for details.**
+> **What the ledger covers:** the summary below is generated from `.gitcore/features.json`, which is promoted only by the Ledger Promoter. It does not cover the 15 Core v1 crates or their runtime wiring; see **Runtime wiring by layer** for those.
 
 <!-- ledger:summary:start -->
-Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). Generated from .gitcore/features.json by scripts/ledger-docs-sync.py; do not edit by hand.
+Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). Generated from .gitcore/features.json by scripts/ledger-docs-sync.py; do not edit by hand.
 
 | category | stable | beta | in_progress | planned | other | total |
 |---|---|---|---|---|---|---|
@@ -25,7 +27,7 @@ Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). 
 | governance | 2 | 0 | 0 | 0 | 1 | 3 |
 | identity | 1 | 0 | 0 | 0 | 3 | 4 |
 | infra | 1 | 0 | 0 | 0 | 0 | 1 |
-| integration | 7 | 0 | 0 | 0 | 0 | 7 |
+| integration | 6 | 0 | 0 | 0 | 1 | 7 |
 | local-first | 1 | 0 | 0 | 0 | 0 | 1 |
 | maloca | 0 | 0 | 0 | 0 | 5 | 5 |
 | marketplace | 0 | 0 | 0 | 0 | 1 | 1 |
@@ -38,7 +40,7 @@ Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). 
 | process | 2 | 0 | 0 | 0 | 0 | 2 |
 | retrieval | 3 | 0 | 0 | 0 | 0 | 3 |
 | runtime | 1 | 0 | 0 | 0 | 0 | 1 |
-| search | 5 | 0 | 0 | 0 | 0 | 5 |
+| search | 4 | 0 | 0 | 0 | 1 | 5 |
 | security | 14 | 0 | 0 | 0 | 0 | 14 |
 | self-manage | 2 | 0 | 0 | 0 | 0 | 2 |
 | self-management | 1 | 0 | 0 | 0 | 0 | 1 |
@@ -48,29 +50,34 @@ Ledger: 113 stable, 0 beta, 0 in_progress, 0 planned (129 total, 87.6% stable). 
 | testing | 2 | 0 | 0 | 0 | 0 | 2 |
 | ui | 2 | 0 | 0 | 0 | 0 | 2 |
 | ui / search | 1 | 0 | 0 | 0 | 0 | 1 |
-| uncategorized | 3 | 0 | 0 | 0 | 0 | 3 |
+| uncategorized | 3 | 0 | 0 | 1 | 0 | 4 |
 <!-- ledger:summary:end -->
 
-This matrix is the operational truth for the repository as of v0.0.1 stabilization.
-As of v0.0.1 stabilization, features declared in `.gitcore/features.json` were `stable` with automated verification. See the file for current status.
+## Runtime wiring by layer
 
-## Release Status (WAVE-4 verified)
+| Layer | Wiring in `src/` | Remaining gap |
+|---|---|---|
+| **Production Core** (`default` / `release-safe`) | HTTP, CLI, MCP and panel | Quarantine and on-disk backup verification are implemented for `v1.4.0`; the 3/3 release matrix is pending. Graph hops do not match encrypted memories. |
+| `v1-audit` (in `release-safe`) | CLI `audit` / `remediate` and 4 read-only MCP tools | `xavier-audit-semantic` is linked by the flag but not used from `src/`. |
+| `v1-mesh` | Not connected | `xavier-transport-iroh` mocks peers in memory. The real QUIC transport is `src/mesh/iroh_transport.rs`, under the `mesh` feature. |
+| `v1-spaces` | Not connected | `xavier space` exists and runs on `src/espacio/`, not on this crate. |
+| `v1-vault` | Not connected | 2-of-3 Shamir exists in `src/node_identity/shamir.rs`; the crate adds M-of-N. |
+| `v1-ffi`, `v1-decision`, `v1-cortex`, `v1-cognitive`, `v1-runtime` | Not connected | Crates with unit tests only. |
+| **Opt-in / experimental** (`market-v2`, `chain-bridge`, `byo-remote`, `embed-native`, `local-gllm`, `post-quantum`, `data-commons`, `dao-evm`, `experimental-*`) | Behind their own flags | Not part of `default` or `release-safe`. |
+
+## Current Surface Status (`v1.3.0` / `v1.4.0-dev`)
 
 | Surface | Current status | Notes |
 |---|---|---|
-| HTTP health/readiness | Stable | `/health` and `/readiness` work correctly. |
-| HTTP memory add/search/stats | Stable | Authenticated memory write and search work. CLI, HTTP, and MCP contracts aligned. |
-| Canonical runtime config | Stable | `config/xavier.config.json` is the canonical source of non-secret config. `.env` is reserved for secrets and credentials. 25+ settings migrated. All env var reads funnel through settings loader. |
-| CLI add/search/stats | Stable | Commands act as HTTP clients using `XAVIER_URL` (primary) or `XAVIER_HOST`+`XAVIER_PORT` (fallback). No hardcoded port output. Contract aligned with server. |
-| MCP stdio | Stable | 16 core tools (was 12): create_memory, search_memory, get_memory, stats, list_projects, get_project_context, sync_gitcore, save_fragment/search_fragments/get_recent_fragments/memoryfragment_get/memoryfragment_delete, plus `codegraph_route` and `codegraph_gods` since wave-24. Security scanning applied uniformly. Protocol 2025-03-26. |
-| Panel shell/API | Stable | The CLI server exposes `/panel` (frontend shell). Building frontend assets requires Node.js 22+ and pnpm — verified `pnpm --filter xavier-panel-ui run build` 0 (vite 8.0.16, 3647 modules, gzip 334k). Panel API routes work independently of frontend assets. |
-| Tauri Desktop Installer | Stable (Canonical) | Tauri is the canonical desktop packaging solution on Windows. Configured in `panel-ui/src-tauri`. |
-| Inno Setup Portable | Stable | Inno Setup packaging generates portable installer setups (`XavierSetup.exe`) bundling the built CLI and Panel UI assets. |
-| WiX Toolset Installer | Supported | NOT deprecated. `installer/xavier.wxs` is compiled by `.github/workflows/release.yml` (step "Build Windows Installers") via `installer/build-installer.ps1`, which runs WiX `candle`/`light`/`heat` to produce `XavierInstaller.msi`. Inno Setup (`installer/setup.iss`) produces the second installer, `XavierSetup.exe`. Both ship. An earlier revision of this table called WiX deprecated; that was wrong and contradicted the release pipeline. |
-| Windows CI Workflow | Disabled / Staged | The `integration-windows.yml` workflow (when present) manages automatic Windows build pipelines and packaging. |
-| Release smoke scripts | Stable | Shell and PowerShell smoke scripts test identical contract (`/health`, `/readiness`, auth gate, memory add/search, usage). `/build` and panel checks are optional. Pre-commit hooks verify auth. |
-| Workspace/storage isolation | Stable | Canonical env vars documented. `XAVIER_WORKSPACE_DIR` / `XAVIER_DATA_DIR` fully isolate runtime. `seed_workspace()` documented as intentional. Tests prove temp workspace isolation. |
-| Public docs consistency | Stable | README, MCP_CONTRACT.md, ARCHITECTURE.md, FEATURE_STATUS.md, smoke scripts all aligned with v1.0 surface. |
+| HTTP health/readiness | Stable | `/health` and `/readiness` work correctly. Several deferred routes still return `501 NOT_IMPLEMENTED` (e.g. `/v1/maloca/models/*`, HTTP master key export/import, headless agent stubs, spaces encryption, Clavis proxy). |
+| HTTP memory add/search/stats | Stable | Authenticated memory write and search work. Fase A1 adds quarantine exclusion across hybrid search, graph hops, `search`, `list_filtered`, and `load_workspace_state`. Known gap: graph hops do not match encrypted memories. |
+| Canonical runtime config | Stable | `config/xavier.config.json` is canonical for non-secret config; `.env` is reserved for secrets and credentials. |
+| CLI (`xavier`) | Stable | Includes HTTP client commands, `audit`/`remediate` (`v1-audit`, promoted to `release-safe`), `wiki`, `node`/`nodes`, `space`. `xavier space lock` remains a stub until Fase 10. |
+| MCP (`stdio` + Streamable HTTP) | Stable | **Protocol `2026-07-28`** (`src/server/mcp/session.rs:22`) with result envelope and `Origin` validation. Modular tool registries: `tools_core`, `tools_memory`, `tools_context`, `tools_secrets`, `tools_expert`, `tools_wiki`, `tools_pageindex` (`pageindex`), `tools_audit` (`v1-audit`, 4 read-only tools), `telecom_tools` (`experimental-telecom`). |
+| Panel UI & Tauri Desktop | Stable | React 19, Tailwind v4, Vite 8, Tauri v2 (`panel-ui/`, synced at `1.3.0`). 5 Playwright auth tests still marked `fixme` (#2547); full programmatic agent configurability still in progress. |
+| Windows Installers (Inno + WiX) | Stable | Both `XavierSetup.exe` (Inno Setup) and `XavierInstaller.msi` (WiX) ship via `.github/workflows/release.yml`. macOS `.dmg` installer pending (CLI tarball ships). |
+| Workspace/storage isolation | Stable | `XAVIER_WORKSPACE_DIR` / `XAVIER_DATA_DIR` isolate runtime cleanly. |
+| Public docs alignment | **Aligned (`2026-12-23`)** | `README.md`, `CHANGELOG.md`, `MCP_CONTRACT.md`, `ARCHITECTURE.md`, `KNOWN_ISSUES.md`, `PUBLIC_LAUNCH_CHECKLIST.md`, and `FEATURE_STATUS.md` reconciled against `v1.3.0` / `v1.4.0-dev`. |
 
 ## XTSP (Token-Saving Protocol) — Ola 9
 
@@ -161,37 +168,13 @@ Verification WAVE-4 (2026-08-31):
 Duplicados cerrados: #1763, #1764 (superados por PRs de WAVE-4 con islas disjuntas).
 Harness: `~/.hermes/skills/xavier-jules-wave/SKILL.md` v1.0 (template canónico Rust 11 secciones)
 
-See `docs/ARCH_WAVE4.md`.
+## Historical Snapshot (WAVE-4 — 2026-08-31, Archived)
 
-## What Was Verified (v1.0.0 2026-08-31)
+> Preserved for historical traceability only. Superseded by the sections above. The earlier `52/52 stable 100%` figure only covered the initial WAVE-4 baseline before `0.2.x` expansion and the 15 Core v1 crates.
 
-### Confirmed working
-- `xavier http` + `POST /memory/add` + `POST /memory/search` + `GET /memory/stats` + `GET /health` + auth gate
-- `xavier mcp` + MCP `tools/list` + `tools/call` for `add` and `search`
-- Mesh P2P: Ed25519 identity + pairing codes + libp2p gossipsub (planned) + Iroh QUIC NAT + fallback chain + heartbeat
-- Clearance 6 levels + redaction middleware + groups ACL + audit trail
-- Training datasets REST + mini-experts registry + service network INTERNAL + private mesh wallet isolation
-- Human curation approve/classify/history + issue-context packager + store path hierarchy
-- IVN karma rewards/sanctions + WASM IndexedDB + RAG RRF+HyDE + knowledge consolidation + XenBench 6 slices
-- Panel UI build + docs SRS REQ-001..040 verified 100%
-
-### Previously “not 1.0-ready” — resolved in WAVE-3/4
-- ~~CLI commands depend on HTTP server~~ → documented as HTTP-first design, verified in smoke scripts
-- ~~`scripts/release-smoke.ps1` expects `/build`~~ → now optional check, panel assets built via `panel-ui/build`
-- ~~Panel routes require built frontend assets~~ → `pnpm --filter xavier-panel-ui run build` verified 0
-- ~~Stale references in scripts/docs~~ → fixed (WAVE-4 docs update, harness v1.0)
-- ~~Direct `std::env::var` reads~~ → funnel through `src/secrets/` + settings loader, masked in logs
-
-## Definition Of `1.0`
-
-Xavier should only be labeled `1.0` when all of the following are true:
-- one canonical server contract exists for CLI, HTTP, MCP, panel, and smoke scripts
-- token and port behavior are documented and consistent
-- release smoke passes without manual patching
-- workspace and storage isolation are reproducible
-- panel build and route expectations are either stable or clearly scoped out
-- public dataset export emits reproducible read-only context with documented schema versions
-- public docs describe the real product surface, not the aspirational one
-- remaining `dev-token` and insecure-default references are removed from production-facing surfaces
-
-**Status 2026-08-31:** All criteria met — 52/52 stable 100%, verified E2E, panel build green, docs 100%, no stale insecure defaults (Clavis + Vault hardening checked).
+### Definition Of `1.0` (Baseline Gate)
+- One canonical server contract for CLI, HTTP, MCP, panel, and smoke scripts.
+- Token and port behavior documented and consistent.
+- Release smoke passes without manual patching.
+- Workspace and storage isolation reproducible.
+- Public docs describe the real product surface rather than aspirational plans.
