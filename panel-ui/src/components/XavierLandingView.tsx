@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import {
   XAVIER_CLOUD_HOSTNAME,
-  XAVIER_CLOUD_URL,
+  XAVIER_CLOUD_APP_URL,
   XAVIER_GITHUB_URL,
 } from "../config/cloud";
 import {
@@ -43,7 +43,7 @@ export function XavierLandingView() {
   const [activeToolCategory, setActiveToolCategory] = useState<string>("all");
   const [isLangMenuOpen, setIsLangMenuOpen] = useState<boolean>(false);
 
-  const CLOUD_URL = XAVIER_CLOUD_URL;
+  const CLOUD_URL = XAVIER_CLOUD_APP_URL;
 
   const pipelineSteps = [
     {
@@ -222,7 +222,7 @@ export function XavierLandingView() {
 
         <h1 className="text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight text-[var(--foreground)] mb-6 leading-tight">
           {t("hero.title")} <br />
-          <span className="bg-clip-text text-transparent bg-gradient-to-r from-emerald-400 via-cyan-400 to-indigo-400 drop-shadow-[0_0_35px_rgba(16,185,129,0.3)]">
+          <span className="text-emerald-600 dark:text-emerald-400">
             {t("hero.titleGradient")}
           </span>
         </h1>

@@ -10,7 +10,7 @@ import {
   type SupportedLanguage,
 } from "../src/i18n";
 import { TRANSLATIONS } from "../src/i18n/translations";
-import { XAVIER_CLOUD_URL } from "../src/config/cloud";
+import { XAVIER_CLOUD_APP_URL } from "../src/config/cloud";
 import { CANONICAL_ROADMAP, FEATURE_CATALOG, MCP_TOOLS_SUITE } from "../src/constants/landingData";
 
 describe("Xavier i18n System", () => {
@@ -134,6 +134,6 @@ describe("Xavier Landing Data & Metadata", () => {
   });
 
   it("points the cloud link at the host that serves the panel", () => {
-    expect(XAVIER_CLOUD_URL).toBe("https://xavier-cloud.swal.network");
+    expect(XAVIER_CLOUD_APP_URL).toBe("https://xavier-cloud.swal.network");
   });
 });
