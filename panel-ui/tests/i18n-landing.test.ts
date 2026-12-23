@@ -1,3 +1,5 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   detectLocale,
@@ -9,6 +11,8 @@ import {
   getInternalLocale,
   type SupportedLanguage,
 } from "../src/i18n";
+import { TRANSLATIONS } from "../src/i18n/translations";
+import { XavierLandingView } from "../src/components/XavierLandingView";
 import { CANONICAL_ROADMAP, FEATURE_CATALOG, MCP_TOOLS_SUITE } from "../src/constants/landingData";
 
 describe("Xavier i18n System", () => {
@@ -51,10 +55,10 @@ describe("Xavier i18n System", () => {
 
   it("translates core keys in English and Spanish", () => {
     setLocale("en");
-    expect(t("hero.title")).toContain("Cognitive Memory");
+    expect(t("hero.title")).toBe("Memory for AI agents");
 
     setLocale("es");
-    expect(t("hero.title")).toContain("Memoria Cognitiva");
+    expect(t("hero.title")).toBe("Memoria para agentes de IA");
   });
 
   it("strictly clamps internal UI languages to EN and ES only", () => {
@@ -99,8 +103,8 @@ describe("Xavier Landing Data & Metadata", () => {
   it("includes all 3 canonical roadmap phases", () => {
     expect(CANONICAL_ROADMAP.length).toBe(3);
     expect(CANONICAL_ROADMAP[0].version).toBe("v0.1.0");
-    expect(CANONICAL_ROADMAP[1].version).toBe("v0.2.0 - v0.2.25");
-    expect(CANONICAL_ROADMAP[2].version).toBe("v1.0.0 Target");
+    expect(CANONICAL_ROADMAP[1].version).toBe("v0.2");
+    expect(CANONICAL_ROADMAP[2].version).toBe("v1.0 - v1.3");
   });
 
   it("features catalog distinguishes V1 Core and Experimental Opt-In", () => {
@@ -111,7 +115,6 @@ describe("Xavier Landing Data & Metadata", () => {
     expect(experimental.length).toBeGreaterThan(1);
     v1Core.forEach((feat) => {
       expect(feat.status).toBe("stable");
-      expect(feat.progressPct).toBe(100);
     });
   });
 
@@ -123,5 +126,29 @@ describe("Xavier Landing Data & Metadata", () => {
     expect(categories.has("security")).toBe(true);
     expect(categories.has("wiki")).toBe(true);
     expect(categories.has("pageindex")).toBe(true);
+  });
+
+  const banned =
+    /soberan|sovereign|souverain|суверен|主权|sub-?milli|submiliseg|\d\s?ms\b|tokens?\/s|zero[- ]leak|cero fugas|\$SWAL|karma|wallet|\bDAO\b|60-90%|\b100%/i;
+
+  it("publishes no unmeasured figures, sovereignty or token wording", () => {
+    const text = JSON.stringify([TRANSLATIONS, CANONICAL_ROADMAP, FEATURE_CATALOG, MCP_TOOLS_SUITE]);
+    expect(text.match(banned)?.[0]).toBeUndefined();
+  });
+
+  it("renders that copy in every tool tab and links the cloud to the page people open", () => {
+    const { container } = render(createElement(XavierLandingView));
+    for (const tab of [/CLI/, /REST/]) {
+      expect(container.textContent?.match(banned)?.[0]).toBeUndefined();
+      fireEvent.click(screen.getAllByRole("button", { name: tab })[0]);
+    }
+    expect(container.textContent?.match(banned)?.[0]).toBeUndefined();
+
+    const cloudLinks = screen.getAllByRole("link", { name: /Xavier Cloud/ });
+    expect(cloudLinks.length).toBeGreaterThan(2);
+    for (const link of cloudLinks) {
+      expect(link.getAttribute("href")).toBe("https://xavier-cloud.swal.network");
+    }
+    cleanup();
   });
 });

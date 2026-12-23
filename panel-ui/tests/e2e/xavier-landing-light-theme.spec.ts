@@ -46,7 +46,7 @@ test.describe("XavierLandingView Theme Consistency", () => {
     const rootEl = page.locator("html");
     await expect(rootEl).toHaveAttribute("data-theme", "studio-bone");
 
-    const xavierLandingHeading = page.getByRole("heading", { name: /The Cognitive Memory Core|La memoria cognitiva/i });
+    const xavierLandingHeading = page.getByRole("heading", { name: /Memory for AI agents|Memoria para agentes de IA/i });
     await expect(xavierLandingHeading).toBeVisible();
 
     // Assert on computed luminance
@@ -135,7 +135,7 @@ test.describe("XavierLandingView Theme Consistency", () => {
     const rootEl = page.locator("html");
     await expect(rootEl).not.toHaveAttribute("data-theme", "studio-bone");
 
-    const xavierLandingHeading = page.getByRole("heading", { name: /The Cognitive Memory Core|La memoria cognitiva/i });
+    const xavierLandingHeading = page.getByRole("heading", { name: /Memory for AI agents|Memoria para agentes de IA/i });
     await expect(xavierLandingHeading).toBeVisible();
 
     // Assert on computed luminance
