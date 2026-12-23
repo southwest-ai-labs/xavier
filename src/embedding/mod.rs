@@ -1054,19 +1054,47 @@ impl Embedder for CircuitBreakerEmbedder {
     }
 }
 
+/// How long a failed Ollama probe is trusted before probing again.
+const OLLAMA_PROBE_FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Last failed probe. Embedders are rebuilt per query, so without this every
+/// search pays the full connect timeout while Ollama is down.
+static OLLAMA_PROBE_FAILURE: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+fn ollama_probe_recently_failed(url: &str) -> bool {
+    OLLAMA_PROBE_FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|(failed, at)| failed == url && at.elapsed() < OLLAMA_PROBE_FAILURE_TTL)
+}
+
 pub(crate) fn probe_ollama_models() -> Option<Vec<String>> {
     let probe_url = std::env::var("_XAVIER_TEST_OLLAMA_PROBE_URL")
         .unwrap_or_else(|_| "http://localhost:11434/v1/models".to_string());
+    if ollama_probe_recently_failed(&probe_url) {
+        return None;
+    }
+    let models = probe_ollama_uncached(&probe_url);
+    if models.is_none() {
+        *OLLAMA_PROBE_FAILURE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((probe_url, std::time::Instant::now()));
+    }
+    models
+}
 
+fn probe_ollama_uncached(probe_url: &str) -> Option<Vec<String>> {
     let handle = tokio::runtime::Handle::try_current();
     match handle {
         Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(|| {
-                h.block_on(async { probe_ollama_async(&probe_url).await })
+                h.block_on(async { probe_ollama_async(probe_url).await })
             })
         }
         _ => {
-            let probe_url_clone = probe_url.clone();
+            let probe_url_clone = probe_url.to_string();
             std::thread::spawn(move || {
                 if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -1118,6 +1146,7 @@ pub(crate) fn select_ollama_fallback_model(models: &[String]) -> Option<String> 
 
 async fn probe_ollama_async(url: &str) -> Option<Vec<String>> {
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(1))
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .ok()?;
@@ -1659,6 +1688,36 @@ mod tests {
 
         std::env::remove_var("_XAVIER_TEST_OLLAMA_PROBE_URL");
         std::env::remove_var("XAVIER_CONFIG_PATH");
+    }
+
+    /// While Ollama is down, only the first build may touch the network.
+    #[tokio::test]
+    async fn failed_ollama_probe_is_not_repeated_per_build() {
+        let _temp_env = crate::settings::tests::TempEnv::new();
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/v1/models")
+            .with_status(503)
+            .expect(1)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "_XAVIER_TEST_OLLAMA_PROBE_URL",
+            format!("{}/v1/models", server.url()),
+        );
+
+        for _ in 0..3 {
+            assert!(probe_ollama_models().is_none());
+        }
+        mock.assert_async().await;
+
+        // Another endpoint is not affected by the cached failure.
+        assert!(!ollama_probe_recently_failed(
+            "http://other.invalid/v1/models"
+        ));
+        // mockito reuses server addresses: do not leave this one marked as down.
+        *OLLAMA_PROBE_FAILURE.lock().unwrap() = None;
+        std::env::remove_var("_XAVIER_TEST_OLLAMA_PROBE_URL");
     }
 
     #[test]
