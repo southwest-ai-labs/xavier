@@ -1,3 +1,5 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   detectLocale,
@@ -10,7 +12,7 @@ import {
   type SupportedLanguage,
 } from "../src/i18n";
 import { TRANSLATIONS } from "../src/i18n/translations";
-import { XAVIER_CLOUD_APP_URL } from "../src/config/cloud";
+import { XavierLandingView } from "../src/components/XavierLandingView";
 import { CANONICAL_ROADMAP, FEATURE_CATALOG, MCP_TOOLS_SUITE } from "../src/constants/landingData";
 
 describe("Xavier i18n System", () => {
@@ -126,14 +128,27 @@ describe("Xavier Landing Data & Metadata", () => {
     expect(categories.has("pageindex")).toBe(true);
   });
 
+  const banned =
+    /soberan|sovereign|souverain|суверен|主权|sub-?milli|submiliseg|\d\s?ms\b|tokens?\/s|zero[- ]leak|cero fugas|\$SWAL|karma|wallet|\bDAO\b|60-90%|\b100%/i;
+
   it("publishes no unmeasured figures, sovereignty or token wording", () => {
     const text = JSON.stringify([TRANSLATIONS, CANONICAL_ROADMAP, FEATURE_CATALOG, MCP_TOOLS_SUITE]);
-    const banned =
-      /soberan|sovereign|souverain|суверен|主权|sub-?milli|submiliseg|\d\s?ms\b|tokens?\/s|zero[- ]leak|cero fugas|\$SWAL|karma|wallet|\bDAO\b|60-90%/i;
     expect(text.match(banned)?.[0]).toBeUndefined();
   });
 
-  it("points the cloud link at the host that serves the panel", () => {
-    expect(XAVIER_CLOUD_APP_URL).toBe("https://xavier-cloud.swal.network");
+  it("renders that copy in every tool tab and links the cloud to the page people open", () => {
+    const { container } = render(createElement(XavierLandingView));
+    for (const tab of [/CLI/, /REST/]) {
+      expect(container.textContent?.match(banned)?.[0]).toBeUndefined();
+      fireEvent.click(screen.getAllByRole("button", { name: tab })[0]);
+    }
+    expect(container.textContent?.match(banned)?.[0]).toBeUndefined();
+
+    const cloudLinks = screen.getAllByRole("link", { name: /Xavier Cloud/ });
+    expect(cloudLinks.length).toBeGreaterThan(2);
+    for (const link of cloudLinks) {
+      expect(link.getAttribute("href")).toBe("https://xavier-cloud.swal.network");
+    }
+    cleanup();
   });
 });

@@ -63,7 +63,7 @@ export const CANONICAL_ROADMAP: RoadmapMilestone[] = [
     statusKey: "roadmap.m3Status",
     statusType: "active",
     highlights: [
-      "Installers for Windows and Linux, CLI binary for macOS",
+      "Installers for Windows and Linux, CLI binary for macOS (Apple Silicon)",
       "Stable core separated from experimental modules",
       "Optional encrypted cloud backup",
     ],

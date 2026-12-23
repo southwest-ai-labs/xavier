@@ -54,11 +54,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.factLicenseLabel": "Open source, or commercial",
     "hero.factAccount": "No account",
     "hero.factAccountLabel": "The cloud is optional",
-    "hero.ctaDaemon": "Download for Windows, Linux or macOS",
+    "hero.ctaDaemon": "Download for Windows, Linux or macOS (Apple Silicon)",
 
     "pipeline.tag": "HOW IT WORKS",
     "pipeline.title": "From loose notes to context your agents can use",
-    "pipeline.subtitle": "Four steps. The last two are optional and experimental.",
+    "pipeline.subtitle": "Four steps. The last two are optional; training is experimental.",
     "pipeline.p1Title": "Store",
     "pipeline.p1Desc": "Memories, decisions and code symbols are indexed in a local database.",
     "pipeline.p2Title": "Review",
@@ -102,7 +102,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     "privacy.tag": "PRIVACY",
     "privacy.title": "Your data stays on your machine unless you decide otherwise",
-    "privacy.desc": "Xavier stores memory locally. Data leaves your computer only if you configure an external model or embedding provider, turn on the cloud backup, or export it.",
+    "privacy.desc": "Xavier stores memory locally. Data leaves your computer when you turn on something that sends it: an external model or embedding provider, the cloud backup, a connection to other nodes, or an export.",
     "privacy.p4Btn": "P4: Local Only",
     "privacy.p3Btn": "P3: Anonymized export",
     "privacy.p4Title": "P4: local only",
@@ -139,11 +139,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.factLicenseLabel": "Código abierto, o comercial",
     "hero.factAccount": "Sin cuenta",
     "hero.factAccountLabel": "La nube es opcional",
-    "hero.ctaDaemon": "Descargar para Windows, Linux o macOS",
+    "hero.ctaDaemon": "Descargar para Windows, Linux o macOS (Apple Silicon)",
 
     "pipeline.tag": "CÓMO FUNCIONA",
     "pipeline.title": "De notas sueltas a contexto que tus agentes pueden usar",
-    "pipeline.subtitle": "Cuatro pasos. Los dos últimos son opcionales y experimentales.",
+    "pipeline.subtitle": "Cuatro pasos. Los dos últimos son opcionales; el entrenamiento es experimental.",
     "pipeline.p1Title": "Guardar",
     "pipeline.p1Desc": "Las memorias, las decisiones y los símbolos de código se indexan en una base local.",
     "pipeline.p2Title": "Revisar",
@@ -187,7 +187,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     "privacy.tag": "PRIVACIDAD",
     "privacy.title": "Tus datos se quedan en tu máquina salvo que decidas otra cosa",
-    "privacy.desc": "Xavier guarda la memoria en local. Los datos solo salen de tu equipo si configuras un proveedor externo de modelos o embeddings, activas la copia en la nube o los exportas.",
+    "privacy.desc": "Xavier guarda la memoria en local. Los datos salen de tu equipo cuando activas algo que los envía: un proveedor externo de modelos o embeddings, la copia en la nube, la conexión con otros nodos o una exportación.",
     "privacy.p4Btn": "P4: Solo Local",
     "privacy.p3Btn": "P3: Exportación anonimizada",
     "privacy.p4Title": "P4: solo local",
@@ -213,12 +213,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "在你自己的电脑上运行",
     "hero.description": "Xavier 将智能体学到的内容保存在你电脑上的 SQLite 中，并可按含义、关键词或代码符号检索。",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "下载 (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "下载 (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "项目路线图",
     "roadmap.title": "已发布内容",
     "features.tag": "特性成熟度矩阵",
     "features.title": "稳定功能与实验功能",
     "tools.tag": "工具套件与运行机制",
+    "tools.title": "三种使用方式",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   },
 
@@ -234,12 +235,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "जो आपके अपने कंप्यूटर पर चलती है",
     "hero.description": "Xavier आपके एजेंट्स की सीखी बातें आपके कंप्यूटर पर SQLite में रखता है और उन्हें अर्थ, शब्द या कोड सिंबल से खोजता है।",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "डाउनलोड करें (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "डाउनलोड करें (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "परियोजना रोडमैप",
     "roadmap.title": "क्या प्रकाशित है",
     "features.tag": "फीचर परिपक्वता मैट्रिक्स",
     "features.title": "क्या स्थिर है और क्या प्रायोगिक",
     "tools.tag": "टूल सूट और संचालन",
+    "tools.title": "इसे इस्तेमाल करने के तीन तरीके",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   },
 
@@ -255,12 +257,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "تعمل على جهازك الخاص",
     "hero.description": "يحفظ Xavier ما يتعلمه وكلاؤك في قاعدة SQLite على جهازك، ويعثر عليه بالمعنى أو بالكلمة أو برمز الكود.",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "تنزيل (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "تنزيل (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "خارطة طريق المشروع",
     "roadmap.title": "ما نُشر",
     "features.tag": "مصفوفة نضج الميزات",
     "features.title": "ما هو مستقر وما هو تجريبي",
     "tools.tag": "حزمة الأدوات وآلية العمل",
+    "tools.title": "ثلاث طرق لاستخدامه",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   },
 
@@ -276,12 +279,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "qui tourne sur votre propre machine",
     "hero.description": "Xavier enregistre ce que vos agents apprennent dans SQLite sur votre ordinateur et le retrouve par le sens, par mot-clé ou par symbole de code.",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "Télécharger (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "Télécharger (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "FEUILLE DE ROUTE CANONIQUE",
     "roadmap.title": "Ce qui est publié",
     "features.tag": "MATRICE DE MATURITÉ DES FEATURES",
     "features.title": "Ce qui est stable et ce qui est expérimental",
     "tools.tag": "SUITE D'OUTILS & FONCTIONNEMENT",
+    "tools.title": "Trois façons de l'utiliser",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   },
 
@@ -297,12 +301,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "que roda na sua própria máquina",
     "hero.description": "O Xavier guarda o que seus agentes aprendem em SQLite no seu computador e encontra por significado, palavra ou símbolo de código.",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "Baixar (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "Baixar (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "ROTEIRO CANÔNICO DO PROJETO",
     "roadmap.title": "O que está publicado",
     "features.tag": "MATRIZ DE MATURIDADE DE RECURSOS",
     "features.title": "O que é estável e o que é experimental",
     "tools.tag": "SUÍTE DE FERRAMENTAS & OPERAÇÃO",
+    "tools.title": "Três formas de usar",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   },
 
@@ -318,12 +323,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "যা আপনার নিজের কম্পিউটারে চলে",
     "hero.description": "আপনার এজেন্টরা যা শেখে Xavier তা আপনার কম্পিউটারের SQLite-এ রাখে এবং অর্থ, শব্দ বা কোড সিম্বল দিয়ে খুঁজে দেয়।",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "ডাউনলোড করুন (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "ডাউনলোড করুন (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "প্রজেক্ট রোডম্যাপ",
     "roadmap.title": "কী প্রকাশিত",
     "features.tag": "ফিচার পরিপক্কতা ম্যাট্রিক্স",
     "features.title": "কোনটি স্থিতিশীল, কোনটি পরীক্ষামূলক",
     "tools.tag": "টুল স্যুট ও কার্যপ্রণালী",
+    "tools.title": "ব্যবহারের তিনটি উপায়",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   },
 
@@ -339,12 +345,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "которая работает на вашем компьютере",
     "hero.description": "Xavier хранит то, что узнают ваши агенты, в SQLite на вашем компьютере и находит это по смыслу, слову или символу кода.",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "Скачать (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "Скачать (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "КАНОНИЧЕСКАЯ ДОРОЖНАЯ КАРТА",
     "roadmap.title": "Что опубликовано",
     "features.tag": "МАТРИЦА ЗРЕЛОСТИ ФУНКЦИЙ",
     "features.title": "Что стабильно, а что экспериментально",
     "tools.tag": "НАБОР ИНСТРУМЕНТОВ И РАБОТА",
+    "tools.title": "Три способа использования",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   },
 
@@ -360,12 +367,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "hero.titleGradient": "جو آپ کے اپنے کمپیوٹر پر چلتی ہے",
     "hero.description": "Xavier آپ کے ایجنٹس کی سیکھی ہوئی باتیں آپ کے کمپیوٹر پر SQLite میں رکھتا ہے اور انہیں معنی، لفظ یا کوڈ علامت سے ڈھونڈتا ہے۔",
     "hero.ctaCloud": "Xavier Cloud",
-    "hero.ctaDaemon": "ڈاؤن لوڈ کریں (Windows / Linux / macOS)",
+    "hero.ctaDaemon": "ڈاؤن لوڈ کریں (Windows / Linux / macOS Apple Silicon)",
     "roadmap.tag": "پروجیکٹ روڈ میپ",
     "roadmap.title": "کیا شائع ہو چکا ہے",
     "features.tag": "فیچر پختگی میٹرکس",
     "features.title": "کیا مستحکم ہے اور کیا تجرباتی",
     "tools.tag": "ٹول سویٹ اور طریقہ کار",
+    "tools.title": "استعمال کے تین طریقے",
     "footer.rights": "© 2026 Xavier. SouthWest AI Labs."
   }
 };

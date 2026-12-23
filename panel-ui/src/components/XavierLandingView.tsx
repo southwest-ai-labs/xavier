@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import {
-  XAVIER_CLOUD_HOSTNAME,
   XAVIER_CLOUD_APP_URL,
   XAVIER_GITHUB_URL,
 } from "../config/cloud";
@@ -812,7 +811,7 @@ export function XavierLandingView() {
             ¿Quieres una copia en la nube?
           </h2>
           <p className="text-sm text-[var(--foreground)]/80 mb-8 max-w-xl mx-auto">
-            Xavier Cloud (<code className="text-emerald-700 dark:text-emerald-300">{XAVIER_CLOUD_HOSTNAME}</code>)
+            Xavier Cloud (<code className="text-emerald-700 dark:text-emerald-300">{new URL(CLOUD_URL).hostname}</code>)
             guarda una copia cifrada en tu equipo antes de subirla. Es opcional.
           </p>
 
