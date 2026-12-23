@@ -274,7 +274,7 @@ Purpose: let an agent escalate a finding without spamming a tracker.
 | `fingerprint` | string | no | derived | Override for the dedupe key. |
 | `backend` | string | no | `maloca` | `github` · `maloca`. |
 
-Output (`TicketCreateResult`): `id`, `url`, `deduplicated`, `backend`. Without an explicit `fingerprint`, one is computed as the SHA-256 of trimmed `title` + `severity`. A fingerprint already present in `~/.xavier/state/tickets.json` returns the recorded `id` with `deduplicated: true` and an empty `url`. `github` shells out to `gh issue create` and falls back to the Maloca store when `gh` is missing or fails.
+Output (`TicketCreateResult`): `id`, `url`, `deduplicated`, `backend`. Without an explicit `fingerprint`, one is computed as the SHA-256 of trimmed `title` + `severity`. A fingerprint already present in `<data dir>/state/tickets.json` returns the recorded `id` with `deduplicated: true` and an empty `url`. `github` shells out to `gh issue create` and falls back to the Maloca store when `gh` is missing or fails.
 
 A `GITHUB_TOKEN` lease is taken for the duration of the call via the `KeyLendingEngine` and revoked afterwards.
 
@@ -337,6 +337,8 @@ Over-fetches `limit * 10` candidates (clamped to 50–200), then filters them: g
 Output: `symbol`, `direction` (`callers` when `reverse` is true, `dependencies` otherwise) and `edges` — each `CodeEdge` carries `from_symbol`, `to_symbol`, `edge_type`, `file_path`, `line`, `confidence` and optional `metadata`. An unrecognized `edge_type` string is ignored rather than rejected. `isError` is always `false`; a missing `symbol` is a validation error.
 
 ### Espacio Channel Tools
+
+`tools/list` offers the `espacio_*` tools only to a caller with the root credential on a node with spaces enabled; the local stdio transport never has it. `memoryfragment_delete` is not listed either: it only answers with the HTTP endpoint to use.
 
 | Tool | Description | Required Params |
 |------|-------------|-----------------|

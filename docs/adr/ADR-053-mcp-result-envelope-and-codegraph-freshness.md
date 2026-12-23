@@ -61,6 +61,15 @@ database. The delta to make it usable: switch `sync_codegraph_from_git` to
 watcher under the same flag. File events already cover edits, checkouts and
 pulls inside the repo; HEAD polling would only add the indexed-commit marker.
 
+**Amendment (2026-12-23).** `sync_codegraph_from_git` now opens
+`code_graph_db_path_for_root(repo_root)`, so the reason above no longer holds.
+`xavier mcp` (stdio) starts `GitHeadWatcher` for the repository it is launched
+in, every 30 s, and creates the index when it is missing. An agent that only
+speaks stdio had no other way to get one. A per-repo lock keeps a single
+indexer when several MCP servers share a checkout. A repository rooted at the
+home directory is skipped, and `XAVIER_MCP_CODEGRAPH_SYNC=0` disables the sync.
+The HTTP daemon keeps the opt-in described above.
+
 ## Consequences
 
 - Strict 2026-07-28 clients (Hermes) can list and call tools.

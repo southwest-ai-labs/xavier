@@ -46,6 +46,10 @@ Add to your MCP settings file:
 }
 ```
 
+The same `command` and `args` work on Windows, macOS and Linux, and no daemon has to be running.
+
+`xavier mcp` indexes the Git repository it is started in: the first index runs in the background, and later commits are applied within 30 seconds. It writes to `<repo>/.xavier/`, which ignores its own files in Git. Uncommitted edits are not picked up until they are committed. A repository rooted at the home directory is skipped. Set `XAVIER_MCP_CODEGRAPH_SYNC=0` to turn this off and use `xavier code scan .` instead.
+
 ### 2. Restart Claude Desktop
 
 After saving the configuration, restart Claude Desktop.
