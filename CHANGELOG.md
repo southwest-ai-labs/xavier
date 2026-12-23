@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added / In Progress (`v1.4.0`)
+- **Remediation & Quarantine (`xavier-remediation`, `v1-audit` promoted to `release-safe`):** Added `xavier remediate` CLI (`status`, `semantic-audit`, `quarantine-scan`, `apply`, `link-code-graph`, `restore-quarantine`) and 4 read-only MCP audit tools.
+- **Effective Quarantine & Verified `BackupGate`:** Excluded `embedding_status = 'quarantined'` rows from hybrid search, graph hops, filtered queries, `load_workspace_state`, backfill, and reindex workers; added `BackupGate::verify_on_disk` (<=24h receipt freshness, streaming SHA-256 verification, and read-only `PRAGMA quick_check`).
+- **Docs alignment:** Reconciled `docs/FEATURE_STATUS.md`, `README.md`, `docs/MCP_CONTRACT.md`, `docs/ARCHITECTURE.md`, `docs/KNOWN_ISSUES.md`, `docs/PUBLIC_LAUNCH_CHECKLIST.md`.
+
 ### Changed
 - **New workspaces are no longer seeded with internal SWAL project notes.** The `system/swal` memory now only says who develops Xavier. Existing workspaces are not modified.
 - **Download links point to 1.3.0.** The README, the Windows guide and the downloads page still linked to 0.2.25.
@@ -9,6 +14,15 @@
 ### Removed
 - **Benchmark reports that did not support their claims**, together with result files and training scripts containing internal data. `docs/benchmark/README.md` lists what a published score needs.
 - Real names in tests, examples and docs are now fictional.
+
+## [1.3.0] — 2026-12-19
+
+Cycle 1 milestone cut on `main` (`14517b012`, PR `#4343`); `release/0.2.x` remains frozen at `v0.2.32` (`468ca1998`).
+
+### Added
+- **Core v1 Rust workspace (14 additive crates behind `v1-*` opt-in feature flags):** `xavier-v1-contracts`, `xavier-audit`, `xavier-audit-bridge`, `xavier-audit-semantic`, `xavier-spaces`, `xavier-net-router`, `xavier-transport-iroh`, `xavier-social-vault`, `xavier-decision-engine`, `xavier-decision-ondevice`, `xavier-cortex`, `xavier-v1-runtime`, `xavier-ffi`, and `xavier-training-exporter` (aligned with `ADR-055`, `RFC-001`, `SPEC-002`, `SPEC-003`).
+- **Unified version sync:** Synchronized 19 workspace and desktop manifests (`Cargo.toml`, `panel-ui/package.json`, `panel-ui/src-tauri/Cargo.toml`, `tauri.conf.json`, and member crates) to `1.3.0` (`rust-version = "1.95"`).
+- **Multi-platform signed release:** Published `v1.3.0` with 17/17 CI checks green, `minisign`-signed multi-platform artifacts, and GHCR Docker image (`ghcr.io/southwest-ai-labs/xavier:1.3.0`).
 
 ## [0.2.32] — 2026-12-15
 
