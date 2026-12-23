@@ -401,7 +401,7 @@ mod tests {
                 finding_id: "AUD-0002".into(),
                 kind: FindingKind::TemporalStaleness,
                 severity: Severity::Medium,
-                subject: "task::tripro".into(),
+                subject: "task::acme".into(),
                 summary: "Medium staleness requires review".into(),
                 record_ids: vec!["m3".into()],
                 evidence_refs: vec![],

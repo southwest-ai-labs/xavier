@@ -606,7 +606,7 @@ mod tests {
         let mut em = EpisodicMemory::new();
 
         let mut session1 = SessionSummary::new("session-1");
-        session1.mark_summarized("User asked about pricing for ManteniApp");
+        session1.mark_summarized("User asked about pricing for DemoApp");
         em.add_session(session1);
 
         let mut session2 = SessionSummary::new("session-2");
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(results2.len(), 1);
         assert_eq!(results2[0].session_id, "session-2");
 
-        let results3 = em.search_sessions("ManteniApp", 10);
+        let results3 = em.search_sessions("DemoApp", 10);
         assert_eq!(results3.len(), 1);
     }
 

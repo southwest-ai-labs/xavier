@@ -21,7 +21,7 @@
 1. `crates/xavier-v1-contracts` — `SynapticPacket` (cortafuegos `FrontierExternal => trainable = false`), `DecisionPort`, `TrustRing`, `ProtocolId`, `BilateralReceipt`, `ShamirThresholdPolicy`.
 2. `crates/xavier-audit` — Motor Core de Auditoría de la Información e Investigación con Datos (`SPEC-003`).
 3. `crates/xavier-audit-bridge` — Puente SQLite read-only (`sqlite` feature) + detección estructural + 4 tools MCP.
-4. `crates/xavier-spaces` — Espacios Cifrados 1-a-N (Piloto Tripro), Braid CRDT, E2EE calls, `CognitiveBoundaryGuard`.
+4. `crates/xavier-spaces` — Espacios Cifrados 1-a-N (Piloto Acme), Braid CRDT, E2EE calls, `CognitiveBoundaryGuard`.
 5. `crates/xavier-net-router` — `MultiTransportRouter` por Anillo + `BlindMailboxQueue` store-and-forward anti-DoS.
 6. `crates/xavier-social-vault` — Bóveda Social M-de-N real sobre Shamir GF(256), verificación SAS y revocación de equipo robado.
 7. `crates/xavier-decision-engine` — Sistema 1 calibrado (`Brier Score` / `ECE`), bandas `0.90/0.50`, regla anti-GGUF y `OnDeviceDecisionDriver`.

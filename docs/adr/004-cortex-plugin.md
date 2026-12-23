@@ -89,7 +89,7 @@ CORTEX_AUTO_SYNC=true                             # enable sync
 Este ADR está en estado **PROPOSED** — necesita validación técnica con el equipo de Cortex antes de implementación.
 
 Acciones:
-- [ ] Confirmar con Leonardo si Cortex Enterprise tiene API documented
+- [ ] Confirmar con Alex si Cortex Enterprise tiene API documented
 - [ ] Diseñar formato de sync payload
 - [ ] Definir estrategia de conflict resolution
 - [ ] Crear issue en GitHub para trackear

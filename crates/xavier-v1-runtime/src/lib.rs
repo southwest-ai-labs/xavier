@@ -233,7 +233,7 @@ mod tests {
                 timestamp_ms: now,
                 origin_node: "did:xavier:belal_cali".into(),
                 ring: TrustRing::Organization,
-                space_id: "space_tripro".into(),
+                space_id: "space_acme".into(),
                 memory_tier: MemoryTier::Working,
                 ttl_ms: Some(3_600_000),
             },
@@ -287,7 +287,7 @@ mod tests {
         let queued = kernel.process_outgoing_packet(
             &safe_pkt,
             "Resumen tecnico de arquitectura aprobado",
-            "did:xavier:leonardo_chile",
+            "did:xavier:alex_remote",
             EgressDestination::SameOrganizationSpace,
             false,
             now,
@@ -296,15 +296,15 @@ mod tests {
         assert!(queued.training_eligible);
         assert_eq!(queued.disposition, KernelDisposition::StoredInBlindMailbox);
 
-        // 2. Cortex Organization + Tripro Space + Live Enterprise Information Audit + MCP Query
+        // 2. Cortex Organization + Acme Space + Live Enterprise Information Audit + MCP Query
         let (mut org, root_cap) = CortexOrganization::new(
-            "tripro",
-            "Tripro SpA",
-            "did:xavier:leonardo_chile",
+            "acme",
+            "Acme SpA",
+            "did:xavier:alex_remote",
             now,
             30 * 86_400_000,
         );
-        org.register_space("space_tripro", "ingenieria");
+        org.register_space("space_acme", "ingenieria");
         let _lead_cap = org
             .delegate_capability(
                 &root_cap.cap_id,
@@ -312,7 +312,7 @@ mod tests {
                     new_cap_id: "cap_belal".into(),
                     target_node: "did:xavier:belal_cali".into(),
                     target_role: CortexRole::AreaAdmin,
-                    target_scope_prefix: "org/tripro/area/ingenieria".into(),
+                    target_scope_prefix: "org/acme/area/ingenieria".into(),
                     ttl_ms: 14 * 86_400_000,
                     now_ms: now,
                     sig_dual: "sig_leo".into(),
@@ -321,8 +321,8 @@ mod tests {
             .unwrap();
 
         let mut space = EncryptedSpace::new(
-            "space_tripro",
-            "Proyecto Tripro Cali-Chile",
+            "space_acme",
+            "Proyecto Acme North-South",
             TrustRing::Organization,
             "did:xavier:belal_cali",
             "Belal",
@@ -331,8 +331,8 @@ mod tests {
             .add_member(
                 "did:xavier:belal_cali",
                 SpaceMember {
-                    node_id: "did:xavier:leonardo_chile".into(),
-                    display_name: "Leonardo".into(),
+                    node_id: "did:xavier:alex_remote".into(),
+                    display_name: "Alex".into(),
                     role: SpaceRole::Lead,
                     joined_epoch: 1,
                     active: true,
@@ -343,7 +343,7 @@ mod tests {
         space
             .apply_op(SpaceOp {
                 op_id: "op_1".into(),
-                space_id: "space_tripro".into(),
+                space_id: "space_acme".into(),
                 key_epoch: 1,
                 lamport_ts: 1,
                 timestamp_ms: now,
@@ -387,7 +387,7 @@ mod tests {
         };
 
         let bundle = kernel.run_enterprise_v1_audit(
-            "SWAL-Tripro-v1.0.0",
+            "SWAL-Acme-v1.0.0",
             AuditMode::EnterpriseInternal,
             &metrics,
             &[&space],
@@ -417,7 +417,7 @@ mod tests {
         let guardians = vec![
             ("did:xavier:pc".into(), "PC".into()),
             ("did:xavier:sammy".into(), "Sammy".into()),
-            ("did:xavier:leo".into(), "Leonardo".into()),
+            ("did:xavier:alex".into(), "Alex".into()),
         ];
         let shares = split_master_key(
             "vault_v1",

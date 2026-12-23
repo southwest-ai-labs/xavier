@@ -840,7 +840,7 @@ mod tests {
 
         let entities = sem
             .extract_entities_from_text(
-                "BELA works at SWAL and knows Leonardo in Bogota.",
+                "BELA works at SWAL and knows Alex in Bogota.",
                 Some("memory-1".to_string()),
             )
             .await;

@@ -543,7 +543,7 @@ mod tests {
             .entity_graph
             .upsert_memory(
                 "mem-1",
-                "BELA works at SWAL and knows Leonardo in Bogota.",
+                "BELA works at SWAL and knows Alex in Bogota.",
                 None,
             )
             .await
@@ -563,7 +563,7 @@ mod tests {
 
         // 2. View projection test (limit truncates and sets truncated flag)
         let view_query = GraphViewQuery {
-            limit_nodes: Some(2), // We extracted Bela, SWAL, Leonardo, Bogota (4 entities)
+            limit_nodes: Some(2), // We extracted Bela, SWAL, Alex, Bogota (4 entities)
             min_weight: Some(0.0),
             entity_id: None,
             max_depth: None,

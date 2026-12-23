@@ -2,7 +2,7 @@
 
 - **Paquete:** `xavier-v1.3-fase8-system1-jepa-exporter-bundle.zip`
 - **Hito SemVer:** `v1.3.0` (Sprint 3 de 3 — Cierre de la Hoja de Ruta de Producción 100%)
-- **Alineado con:** `ADR-055`, `RFC-001`, `SPEC-002`, `SPEC-003`, `V1.1-ROADMAP-PRODUCTION-100.md`
+- **Alineado con:** `ADR-055`, `RFC-001`, `SPEC-002`, `SPEC-003`
 - **Base esperada:** `main` en `v1.2.0` (tras merge de `integrate/v1.2-fase7-iroh-ffi`), `release/0.2.x` intacta en `468ca1998`.
 
 ---
@@ -21,7 +21,7 @@
 1. `crates/xavier-v1-contracts` — Contratos sans-IO (`SynapticPacket`, `DecisionPort`, `TrustRing`, `BilateralReceipt`).
 2. `crates/xavier-audit` — Motor Core de Auditoría de la Información e Investigación con Datos.
 3. `crates/xavier-audit-bridge` — Puente SQLite read-only + 4 tools MCP.
-4. `crates/xavier-spaces` — Espacios Cifrados 1-a-N (Piloto Tripro), Braid CRDT y `CognitiveBoundaryGuard`.
+4. `crates/xavier-spaces` — Espacios Cifrados 1-a-N (Piloto Acme), Braid CRDT y `CognitiveBoundaryGuard`.
 5. `crates/xavier-net-router` — `MultiTransportRouter` multiprotocolo + `BlindMailboxQueue` anti-DoS.
 6. `crates/xavier-social-vault` — Bóveda Social M-de-N real sobre Shamir GF(256), SAS y revocación.
 7. `crates/xavier-decision-engine` — Calibración `Brier Score`/`ECE`, bandas `0.90/0.50` y triaje de auditoría.

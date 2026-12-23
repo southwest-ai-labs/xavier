@@ -5,7 +5,7 @@
 //! [`crate::codebase::repo_identity::derive_project_id`] derives a
 //! `project_id` from the **repository directory name**. That is stable for a
 //! single-product repo, but it collapses every product inside a monorepo onto
-//! one identity: `apps/duque-mvp` and `apps/tripro-web` inside the same
+//! one identity: `apps/demo-mvp` and `apps/acme-web` inside the same
 //! checkout both resolve to `<monorepo-dir>` as `project_id`, so they cannot
 //! have separate memory instances. This module lets the repo *declare* its
 //! identity (and its privacy / retention parameters) instead of having it
@@ -26,8 +26,8 @@
 //!
 //! ```toml
 //! # <repo>/.xavier/config.toml — every key is optional.
-//! project_id = "duque-mvp"        # overrides the directory-derived id (monorepo)
-//! name       = "Duque MVP"       # human-readable label
+//! project_id = "demo-mvp"        # overrides the directory-derived id (monorepo)
+//! name       = "Demo MVP"       # human-readable label
 //!
 //! [privacy]
 //! default_clearance = "confidential"   # unclassified|internal|restricted|confidential|secret|top_secret
@@ -41,8 +41,8 @@
 //! ```
 //!
 //! Declaring `project_id` in a sub-product is what makes two products in one
-//! repo distinct: each product ships its own `config.toml`, so `duque-mvp` and
-//! `tripro-web` get separate memory instances while sharing one checkout.
+//! repo distinct: each product ships its own `config.toml`, so `demo-mvp` and
+//! `acme-web` get separate memory instances while sharing one checkout.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -681,8 +681,8 @@ mod tests {
     fn repo_config_valid_file_overrides_derived_project_id() {
         let (_tmp, repo) = repo_with_config(
             r#"
-project_id = "duque-mvp"
-name = "Duque MVP"
+project_id = "demo-mvp"
+name = "Demo MVP"
 
 [privacy]
 default_clearance = "confidential"
@@ -698,10 +698,10 @@ retention_days = 90
         );
 
         let cfg = RepoConfig::load(&repo).expect("valid config loads");
-        assert_eq!(cfg.project_id, "duque-mvp");
+        assert_eq!(cfg.project_id, "demo-mvp");
         assert_eq!(cfg.project_id_origin, ProjectIdOrigin::ConfigFile);
         assert!(cfg.project_id_origin.is_override());
-        assert_eq!(cfg.name, "Duque MVP");
+        assert_eq!(cfg.name, "Demo MVP");
         assert_eq!(cfg.default_clearance, ClearanceLevel::Confidential);
         assert!(cfg.sync_codegraph);
         assert_eq!(cfg.embedding_dimensions, Some(1024));
@@ -709,13 +709,13 @@ retention_days = 90
         assert_eq!(cfg.source_path, Some(repo_config_path(&repo)));
 
         // The integration point: derive_project_id still says the directory
-        // name, the config says "duque-mvp", and the config wins.
+        // name, the config says "demo-mvp", and the config wins.
         assert_eq!(
             repo_identity::derive_project_id(&repo),
             "swal-monorepo-xavrepo"
         );
         let (pid, origin, err) = RepoConfig::resolve_project_id(&repo);
-        assert_eq!(pid, "duque-mvp");
+        assert_eq!(pid, "demo-mvp");
         assert_eq!(origin, ProjectIdOrigin::ConfigFile);
         assert!(err.is_none());
     }
@@ -726,9 +726,9 @@ retention_days = 90
     fn repo_config_two_products_in_one_repo_get_distinct_project_ids() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let repo = tmp.path().join("swal");
-        let duque = repo.join("apps").join("duque-mvp");
-        let tripro = repo.join("apps").join("tripro-web");
-        for d in [&duque, &tripro] {
+        let demo = repo.join("apps").join("demo-mvp");
+        let acme = repo.join("apps").join("acme-web");
+        for d in [&demo, &acme] {
             std::fs::create_dir_all(d).expect("mkdir product");
         }
         // ONE checkout, ONE git root.
@@ -736,36 +736,36 @@ retention_days = 90
 
         // Precondition: without a config, both products collapse to one id.
         assert_eq!(
-            repo_identity::derive_repo_identity(&duque).project_id,
-            repo_identity::derive_repo_identity(&tripro).project_id,
+            repo_identity::derive_repo_identity(&demo).project_id,
+            repo_identity::derive_repo_identity(&acme).project_id,
             "precondition: the directory-derived id cannot separate them"
         );
 
         // Each product ships its own config declaring its own identity. A repo
         // with several products uses one config per product subtree.
-        for (dir, pid) in [(&duque, "duque-mvp"), (&tripro, "tripro-web")] {
+        for (dir, pid) in [(&demo, "demo-mvp"), (&acme, "acme-web")] {
             std::fs::create_dir_all(dir.join(REPO_PACKAGE_DIR)).expect("mkdir .xavier");
             std::fs::write(repo_config_path(dir), format!("project_id = \"{pid}\"\n"))
                 .expect("write product config");
         }
 
-        let duque_root = repo_identity::find_repo_root(&duque).expect("root duque");
-        let tripro_root = repo_identity::find_repo_root(&tripro).expect("root tripro");
+        let demo_root = repo_identity::find_repo_root(&demo).expect("root demo");
+        let acme_root = repo_identity::find_repo_root(&acme).expect("root acme");
         assert_eq!(
-            duque_root, tripro_root,
+            demo_root, acme_root,
             "both products are inside the same checkout"
         );
 
-        let (duque_pid, duque_origin, duque_err) = RepoConfig::resolve_project_id(&duque);
-        let (tripro_pid, tripro_origin, tripro_err) = RepoConfig::resolve_project_id(&tripro);
+        let (demo_pid, demo_origin, demo_err) = RepoConfig::resolve_project_id(&demo);
+        let (acme_pid, acme_origin, acme_err) = RepoConfig::resolve_project_id(&acme);
 
-        assert!(duque_err.is_none() && tripro_err.is_none());
-        assert_eq!(duque_origin, ProjectIdOrigin::ConfigFile);
-        assert_eq!(tripro_origin, ProjectIdOrigin::ConfigFile);
-        assert_eq!(duque_pid, "duque-mvp");
-        assert_eq!(tripro_pid, "tripro-web");
+        assert!(demo_err.is_none() && acme_err.is_none());
+        assert_eq!(demo_origin, ProjectIdOrigin::ConfigFile);
+        assert_eq!(acme_origin, ProjectIdOrigin::ConfigFile);
+        assert_eq!(demo_pid, "demo-mvp");
+        assert_eq!(acme_pid, "acme-web");
         assert_ne!(
-            duque_pid, tripro_pid,
+            demo_pid, acme_pid,
             "GAP CLOSED: two products in ONE repo must have distinct project_ids"
         );
     }
@@ -829,19 +829,19 @@ retention_days = 90
     #[test]
     fn repo_config_project_id_is_sanitized_exactly_like_derive_project_id() {
         let (_tmp, repo) =
-            repo_with_config("project_id = \"duque mvp.prod/2026\"\n", "weird-chars-repo");
+            repo_with_config("project_id = \"demo mvp.prod/2026\"\n", "weird-chars-repo");
         let cfg = RepoConfig::load(&repo).expect("odd chars must sanitize, not fail");
-        assert_eq!(cfg.project_id, "duque_mvp_prod_2026");
+        assert_eq!(cfg.project_id, "demo_mvp_prod_2026");
         assert_eq!(
             cfg.project_id,
-            repo_identity::sanitize_project_id("duque mvp.prod/2026"),
+            repo_identity::sanitize_project_id("demo mvp.prod/2026"),
             "the same sanitizer as derive_project_id must be used"
         );
         // And the same result as the directory route for the same raw input.
-        let dir = PathBuf::from("/tmp/duque mvp.prod-2026");
+        let dir = PathBuf::from("/tmp/demo mvp.prod-2026");
         assert_eq!(
             repo_identity::derive_project_id(&dir),
-            repo_identity::sanitize_project_id("duque mvp.prod-2026")
+            repo_identity::sanitize_project_id("demo mvp.prod-2026")
         );
         assert!(
             validate_project_id(&cfg.project_id).is_ok(),
@@ -877,8 +877,8 @@ retention_days = 90
         let repo = tmp.path().join("set-repo");
         std::fs::create_dir_all(repo.join(".git")).expect("mkdir .git");
 
-        let cfg = set_key(&repo, "project_id", "tripro.web").expect("set project_id");
-        assert_eq!(cfg.project_id, "tripro_web", "sanitized on write");
+        let cfg = set_key(&repo, "project_id", "acme.web").expect("set project_id");
+        assert_eq!(cfg.project_id, "acme_web", "sanitized on write");
         let cfg = set_key(&repo, "privacy.default_clearance", "SECRET").expect("set clearance");
         assert_eq!(cfg.default_clearance, ClearanceLevel::Secret);
         let cfg = set_key(&repo, "sync_codegraph", "yes").expect("set sync");
@@ -887,7 +887,7 @@ retention_days = 90
         assert_eq!(cfg.retention_days, None, "0 means keep forever");
 
         let reloaded = RepoConfig::load(&repo).expect("what set wrote, load must accept");
-        assert_eq!(reloaded.project_id, "tripro_web");
+        assert_eq!(reloaded.project_id, "acme_web");
         assert_eq!(reloaded.default_clearance, ClearanceLevel::Secret);
         assert!(reloaded.sync_codegraph);
         assert_eq!(reloaded.retention_days, None);

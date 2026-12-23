@@ -11,7 +11,7 @@
 //! Usage:
 //! ```ignore
 //! let result = VerificationCycle::new(client, xavier_url, auth_token)
-//!     .verify_save("projects/manteniapp/overview", "test content")
+//!     .verify_save("projects/demoapp/overview", "test content")
 //!     .await?;
 //! assert!(result.is_healthy());
 //! ```

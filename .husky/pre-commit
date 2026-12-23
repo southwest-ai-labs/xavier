@@ -87,9 +87,15 @@ fi
 # and works (grep fallback) even where gitleaks is not installed.
 if [ -f "scripts/check-secrets.sh" ]; then
     note "🔐  [SWAL] check-secrets"
-    bash scripts/check-secrets.sh >/dev/null 2>&1 || {
-        fail "check-secrets: posibles secretos en ficheros trackeados (ejecuta scripts/check-secrets.sh)"
-    }
+    # Same range as CI: the commits this branch adds. The staged content is scanned
+    # above; without a range gitleaks walks the history of every local branch.
+    if SECRETS_BASE="$(git merge-base HEAD origin/main 2>/dev/null)"; then
+        bash scripts/check-secrets.sh --log-opts="$SECRETS_BASE..HEAD --diff-merges=first-parent" >/dev/null 2>&1 || {
+            fail "check-secrets: posibles secretos en los commits de esta rama (ejecuta scripts/check-secrets.sh --log-opts=origin/main..HEAD)"
+        }
+    else
+        fail "check-secrets: no se encuentra origin/main para calcular el rango (git fetch origin main)"
+    fi
 else
     fail "scripts/check-secrets.sh no existe: el escaneo de secretos es obligatorio"
 fi
