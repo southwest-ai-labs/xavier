@@ -6,7 +6,7 @@ use crate::memory::schema::MemoryQueryFilters;
 use crate::memory::sqlite_store::TABLE_MEMORIES;
 use crate::memory::store::{
     record_matches_filters, GraphHopPath, GraphHopResult, HybridSearchMode, HybridSearchResult,
-    MemoryStore,
+    MemoryRecord, MemoryStore,
 };
 use anyhow::{Context, Result};
 use rusqlite::params;
@@ -415,6 +415,59 @@ impl VecSqliteMemoryStore {
         Ok(results)
     }
 
+    /// Attach to every path the newest memories that mention its entity.
+    ///
+    /// Encrypted rows cannot be matched in SQL, so candidates are decrypted
+    /// here. One pass serves all paths: each row is decrypted at most once,
+    /// and the scan stops when every entity has its hits.
+    fn fill_graph_memory_hits(
+        conn: &rusqlite::Connection,
+        workspace_id: &str,
+        source_id: &str,
+        paths: &mut [GraphHopPath],
+        crypto: Option<&super::at_rest::SpaceCrypto>,
+        record_key: Option<&[u8; 32]>,
+    ) -> Result<()> {
+        const HITS_PER_ENTITY: usize = 3;
+        let mut wanted: HashMap<String, Vec<MemoryRecord>> = paths
+            .iter()
+            .map(|p| (p.entity_name.to_lowercase(), Vec::new()))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv
+             FROM {TABLE_MEMORIES}
+             WHERE workspace_id = ? AND id <> ?
+               AND embedding_status IS NOT 'quarantined'
+             ORDER BY updated_at DESC"
+        ))?;
+        let mut rows = stmt.query(params![workspace_id, source_id])?;
+        while let Some(row) = rows.next()? {
+            let Ok(mut record) = Self::deserialize_record(row) else {
+                continue;
+            };
+            let _ = super::at_rest::decrypt_for(crypto, &mut record, record_key);
+            let content = record.content.to_lowercase();
+            for (name, hits) in wanted.iter_mut() {
+                if hits.len() < HITS_PER_ENTITY && content.contains(name.as_str()) {
+                    hits.push(record.clone());
+                }
+            }
+            if wanted.values().all(|hits| hits.len() >= HITS_PER_ENTITY) {
+                break;
+            }
+        }
+        for path in paths {
+            if let Some(hits) = wanted.get(&path.entity_name.to_lowercase()) {
+                path.memory_hits.clone_from(hits);
+            }
+        }
+        Ok(())
+    }
+
     /// Perform graph hops.
     pub(crate) async fn perform_graph_hops(
         &self,
@@ -432,7 +485,7 @@ impl VecSqliteMemoryStore {
         let query_c = query.to_string();
         let source_c = source.clone();
         let crypto = self.crypto.clone();
-        let record_key = self.record_key;
+        let record_key = self.read_record_key();
 
         let paths = self.conn_provider.with_conn(&self.project_id, move |conn| {
             let seed_ids = graph::resolve_graph_seed_entities(conn, &workspace_id_c, &source_c, &query_c)?;
@@ -496,38 +549,24 @@ impl VecSqliteMemoryStore {
                 let entity_path: String = row.get(3)?;
                 let relation_path: String = row.get(4)?;
 
-                let mut hit_stmt = conn.prepare(&format!(
-                    "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv
-                     FROM {}
-                     WHERE workspace_id = ?
-                       AND embedding_status IS NOT 'quarantined'
-                       AND content LIKE '%' || ? || '%'
-                     ORDER BY updated_at DESC
-                     LIMIT 3",
-                    TABLE_MEMORIES
-                ))?;
-                let mut hit_rows = hit_stmt
-                    .query(params![workspace_id_c, entity_name.clone()])?;
-                let mut memory_hits = Vec::new();
-                while let Some(hit_row) = hit_rows.next()? {
-                    if let Ok(mut record) = Self::deserialize_record(hit_row) {
-                        // Best effort: hits stay listed even if the node key is missing.
-                        let _ = super::at_rest::decrypt_for(crypto.as_ref(), &mut record, record_key.as_ref());
-                        if record.id != source_c.id {
-                            memory_hits.push(record);
-                        }
-                    }
-                }
-
                 paths.push(GraphHopPath {
                     entity_id,
                     entity_name,
                     depth,
                     entity_path,
                     relation_path,
-                    memory_hits,
+                    memory_hits: Vec::new(),
                 });
             }
+            drop(rows);
+            Self::fill_graph_memory_hits(
+                conn,
+                &workspace_id_c,
+                &source_c.id,
+                &mut paths,
+                crypto.as_ref(),
+                record_key.as_ref(),
+            )?;
             Ok(paths)
         }).await?;
 
