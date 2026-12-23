@@ -1,4 +1,4 @@
-# Guía de Integración — Fase 2 (`v0.4.0`): Auditoría Real SQLite/MCP, Espacios Tripro y Router Multiprotocolo
+# Guía de Integración — Fase 2 (`v0.4.0`): Auditoría Real SQLite/MCP, Espacios Acme y Router Multiprotocolo
 
 - **Paquete:** `xavier-v1-fase2-ola2-bundle.zip`
 - **Fecha:** 2026-12-18
@@ -22,8 +22,8 @@ El diagnóstico baseline sobre `apps/xavier/data` y `apps/xavier/.xavier/code_gr
 
 | Crate | Destino | `wasm32` | Responsabilidad |
 | :--- | :--- | :--- | :--- |
-| `xavier-spaces` | `apps/xavier/crates/xavier-spaces` | Sí (`EXIT=0`) | Espacios Cifrados 1-a-N (piloto Tripro), tablero Braid CRDT, señalización E2EE, `CognitiveBoundaryGuard`, emisión de Recibos Bilaterales y proyección directa a `xavier-audit`. |
-| `xavier-net-router` | `apps/xavier/crates/xavier-net-router` | Sí (`EXIT=0`) | `MultiTransportRouter` multiprotocolo por Anillo (`LanMdns`, `IrohQuic`, `WebRtcData`, `HttpsRelay`, `TorOnion`), `BlindMailboxQueue` store-and-forward anti-DoS y simulación E2E Cali–Chile. |
+| `xavier-spaces` | `apps/xavier/crates/xavier-spaces` | Sí (`EXIT=0`) | Espacios Cifrados 1-a-N (piloto Acme), tablero Braid CRDT, señalización E2EE, `CognitiveBoundaryGuard`, emisión de Recibos Bilaterales y proyección directa a `xavier-audit`. |
+| `xavier-net-router` | `apps/xavier/crates/xavier-net-router` | Sí (`EXIT=0`) | `MultiTransportRouter` multiprotocolo por Anillo (`LanMdns`, `IrohQuic`, `WebRtcData`, `HttpsRelay`, `TorOnion`), `BlindMailboxQueue` store-and-forward anti-DoS y simulación E2E entre dos sedes. |
 | `xavier-audit-bridge` | `apps/xavier/crates/xavier-audit-bridge` | Core sí / `sqlite` nativo | Puente real de solo lectura (`SQLITE_OPEN_READ_ONLY`) hacia `vec-store.sqlite3`, `pageindex.sqlite3` y `.xavier/code_graph.db`, más el contrato JSON-RPC de los 4 nuevos tools MCP (`audit_information_synthesis`, `audit_list_contradictions`, `audit_topology_map`, `audit_research_evidence_chain`). |
 
 ---

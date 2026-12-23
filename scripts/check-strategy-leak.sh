@@ -35,7 +35,7 @@ hits_name=$(printf '%s\n' "$files" | grep -E "$DOC_SCOPE" | grep -iE "$NAME_RE" 
 
 # 2. PII: rutas de máquina y emails personales (en repo público esto es fuga siempre).
 PII_RE='(/home/belal|C:\\\\Users\\\\belal|E:\\\\proyectosSWAL|/mnt/ssd-2tb|beri22@gmail\.com|belal@swal\.dev|@gmail\.com)'
-PII_ALLOW='^(\.gitcore/MANIFEST\.json|benches/results/)'
+PII_ALLOW='^(\.gitcore/MANIFEST\.json)'
 hits_pii=$(printf '%s\n' "$files" | grep -E "$DOC_SCOPE" | grep -vE "$PII_ALLOW" \
   | grep -avE "$is_bin" | xargs -r grep -aInE "$PII_RE" 2>/dev/null || true)
 

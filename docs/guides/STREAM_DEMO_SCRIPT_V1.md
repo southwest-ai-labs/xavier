@@ -1,4 +1,8 @@
-# Guion de Stream en Vivo — Xavier `v1.0.0-rc1` (10 Minutos, Cero Humo)
+# Guion de Stream en Vivo — Xavier `v1.3.0` (10 minutos)
+
+> **Frase de apertura (igual que en swal.network):** SWAL construye sistemas de información local-first para personas y agentes de IA: aplicaciones de negocio que funcionan sin conexión y una memoria que ejecutas en tu propia máquina. Hoy vemos esa memoria: Xavier.
+>
+> La lista de "En vivo hoy" se escribió para `v1.0.0-rc1`. Compruébala con la versión instalada antes de emitir.
 
 ## Regla Editorial del Stream (Honestidad Técnica)
 Mostrar **solo código real, pruebas en vivo y métricas medidas**. Distinguir siempre:
@@ -9,8 +13,8 @@ Mostrar **solo código real, pruebas en vivo y métricas medidas**. Distinguir s
 
 ## Escaleta en 4 Actos (10 min)
 
-1. **Min 0:00–2:30 — El Problema y el Ahorro >90% de Tokens (Demo Live):**
-   - Muestra un agente de código buscando contexto con `xavier search` / MCP (`PR #4302` + `PR #4303`: `-90.85%` en payload y `CodeGraph` unificado).
+1. **Min 0:00–2:30 — El Problema y el Tamaño de las Respuestas (Demo Live):**
+   - Muestra un agente de código buscando contexto con `xavier search` / MCP (`PR #4302` + `PR #4303`: respuestas sin embeddings por defecto y `CodeGraph` unificado). Mide el antes y el después en pantalla; no cites un porcentaje de memoria.
    - Ejecuta el dashboard de demostración:
      ```bash
      python3 apps/xavier/scripts/demo/xavier_viral_stream_demo.py --out-html stream_demo_report.html

@@ -119,7 +119,7 @@ function Check-ProjectUpdates {
     $projects = @(
         "E:\scripts-python\xavier",
         "E:\scripts-python\gestalt-rust",
-        "E:\scripts-python\manteniapp"
+        "E:\scripts-python\demoapp"
     )
 
     foreach ($proj in $projects) {

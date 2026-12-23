@@ -316,7 +316,7 @@ mod tests {
                 TrustRing::Organization,
                 ProvenanceSource::SystemVerified,
                 vec!["compiler_ok".into()],
-                "Dato interno de Tripro.",
+                "Dato interno de Acme.",
             ),
             // 5. Unverified trace -> REJECTED (missing verification)
             mk_candidate(

@@ -269,8 +269,7 @@ xavier/
 │   │   ├── cortex_architecture_flow.png
 │   │   └── ui/
 │   ├── benchmark/
-│   │   ├── BENCHMARK_COMPARISON.md
-│   │   └── REPORT.md
+│   │   └── README.md
 │   ├── design/
 │   │   ├── F12-PRESERVACION-MINI-EXPERTOS.md
 │   ├── devlog/
@@ -496,7 +495,6 @@ xavier/
 │   ├── benchmark_cortex_engram.py
 │   ├── benchmark_memory_systems.py
 │   ├── benchmark_multi_cli.py
-│   ├── benchmark_tri_memory.py
 │   ├── benchmark_xavier_memory.cjs
 │   ├── benchmark_xavier_memory.ps1
 │   ├── benchmarks/
@@ -517,7 +515,6 @@ xavier/
 │   ├── build-tauri.ps1
 │   ├── build-tauri.sh
 │   ├── build-windows-installer.ps1
-│   ├── build_synapse_dataset.py
 │   ├── check-cortex.ps1
 │   ├── check-env.ps1
 │   ├── check-secrets.sh
@@ -538,8 +535,6 @@ xavier/
 │   │   ├── reports/
 │   │   └── xavier_brain_eval.py
 │   ├── export-session.ps1
-│   ├── export_training_data.py
-│   ├── extract_comprehensive_training.py
 │   ├── feedback_usage_report.cjs
 │   ├── feedback_usage_report.ps1
 │   ├── final_benchmark.ps1
@@ -601,8 +596,6 @@ xavier/
 │   ├── run-sync.ps1
 │   ├── run-task.ps1
 │   ├── run_codex.ps1
-│   ├── run_export.py
-│   ├── run_extract.py
 │   ├── run_gemini.ps1
 │   ├── run_termux_docker_smoke.ps1
 │   ├── save_cycle.ps1
@@ -635,7 +628,6 @@ xavier/
 │   ├── super_benchmark_v2.ps1
 │   ├── sync-all-to-cortex.js
 │   ├── sync-operations-to-cortex.js
-│   ├── sync_and_benchmark.py
 │   ├── sync_run.ps1
 │   ├── systemd/
 │   │   ├── xavier-reindex.service

@@ -11,6 +11,9 @@ overrides:
   defu: '^6.1.5'
   'picomatch@^4': '^4.0.7'
   postcss-selector-parser: '^7.1.6'
+  # GHSA-67qx-9g9r-35qr: svgo still asks for css-select 6, which needs domutils 3.
+  'svgo>css-select': '^7.0.0'
+  es-toolkit: '^1.53.1'
 
 # pnpm 11 blocks dependency build scripts unless listed in allowBuilds
 # (ERR_PNPM_IGNORED_BUILDS broke the Windows release job).

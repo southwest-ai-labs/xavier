@@ -4,9 +4,8 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 // Global Static Properties (easy to update via CI/CD tags or scripts)
 const siteConfig = {
-	version: "0.1.+",
-	repoUrl: "https://github.com/iberi22/xavier",
-	recallLatency: "< 1ms",
+	version: "1.3.0",
+	repoUrl: "https://github.com/southwest-ai-labs/xavier",
 	astLanguages: "6+",
 	coreInterfaces: "3",
 	protocolVersion: "3.8.0",
@@ -18,8 +17,8 @@ const siteConfig = {
 <head>
   <meta charset="utf-8" />
   <meta content="width=device-width, initial-scale=1.0" name="viewport" />
-  <title>Xavier | The Cognitive Memory Brain for AI Agents</title>
-  <meta name="description" content="High-performance vector memory runtime for AI agents written in Rust. Sub-millisecond contextual recall, local-first, native HTTP, CLI, and MCP interfaces." />
+  <title>Xavier | Local-first memory for AI agents</title>
+  <meta name="description" content="Local-first memory for AI agents, written in Rust. It runs on your own machine and answers over HTTP, CLI, and MCP." />
   <link rel="icon" type="image/svg+xml" href={`${baseUrl}/favicon.svg`} />
 
   <!-- Fonts & Icons -->
@@ -226,14 +225,14 @@ const siteConfig = {
         </div>
 
         <h1 class="font-display text-[26px] xs:text-3xl sm:text-5xl lg:text-[72px] font-extrabold glitch-text-hero pb-1 leading-[1.18] sm:leading-[1.08] tracking-tight">
-          High-Performance<br class="hidden xs:inline sm:hidden" /> Cognitive Architecture
+          Local-first memory<br class="hidden xs:inline sm:hidden" /> for AI agents
         </h1>
         <p class="font-display text-base sm:text-xl font-bold text-primary-light leading-snug">
-          The Cognitive Memory Brain for AI Agents
+          A memory core you run on your own machine
         </p>
 
         <p class="font-body text-sm sm:text-lg text-on-surface-variant max-w-xl leading-relaxed">
-          High-performance vector memory runtime written in Rust. Sub-millisecond contextual recall, local-first privacy, and native HTTP, CLI, and MCP interfaces.
+          Xavier stores what your agents learn in SQLite on your computer and finds it again by meaning, keyword, or code symbol. Written in Rust, with HTTP, CLI, and MCP interfaces.
         </p>
 
         <div class="flex flex-row flex-wrap sm:flex-nowrap gap-3 pt-2">
@@ -303,7 +302,7 @@ const siteConfig = {
     <section id="how-it-works" class="reveal w-full max-w-container-max px-6 mb-section-gap flex flex-col gap-12">
       <div class="text-center max-w-2xl mx-auto">
         <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">How Xavier Works</h2>
-        <p class="font-body text-base text-on-surface-variant mt-3">From raw unstructured developer context to sub-millisecond agent decision routing.</p>
+        <p class="font-body text-base text-on-surface-variant mt-3">From raw notes, decisions, and code to context an agent can use.</p>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-8 relative">
@@ -483,7 +482,7 @@ const siteConfig = {
     <section id="architecture" class="reveal w-full max-w-container-max px-6 mb-section-gap flex flex-col gap-10">
       <div class="text-center max-w-2xl mx-auto">
         <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Modular. Composable. Extensible.</h2>
-        <p class="font-body text-base text-on-surface-variant mt-3">Layered architecture ensuring sub-millisecond memory performance without blocking Tokio event workers.</p>
+        <p class="font-body text-base text-on-surface-variant mt-3">A layered architecture that keeps storage work off the Tokio event workers.</p>
       </div>
 
       <div class="glass-panel p-8 rounded-2xl max-w-4xl mx-auto w-full flex flex-col gap-6">
@@ -604,14 +603,14 @@ const siteConfig = {
     <!-- SECTION 7: METRICS & BENCHMARKS -->
     <section class="reveal w-full max-w-container-max px-6 mb-section-gap flex flex-col gap-10">
       <div class="text-center max-w-2xl mx-auto">
-        <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Performance That Speaks for Itself</h2>
-        <p class="font-body text-base text-on-surface-variant mt-3">Engineered in bare-metal Rust with zero garbage collection pauses and zero external network overhead.</p>
+        <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Small, local, and written in Rust</h2>
+        <p class="font-body text-base text-on-surface-variant mt-3">These are configuration values, not benchmark results. We publish a performance figure only when anyone can repeat the measurement.</p>
       </div>
 
       <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
         <div class="glass-panel p-6 rounded-2xl flex flex-col text-center">
-          <span class="font-display text-4xl lg:text-5xl font-extrabold text-tertiary">&lt; 1ms</span>
-          <span class="font-code text-xs text-text-muted mt-2 uppercase tracking-wider">Recall Latency</span>
+          <span class="font-display text-4xl lg:text-5xl font-extrabold text-tertiary">SQLite</span>
+          <span class="font-code text-xs text-text-muted mt-2 uppercase tracking-wider">Embedded Storage</span>
         </div>
         <div class="glass-panel p-6 rounded-2xl flex flex-col text-center">
           <span class="font-display text-4xl lg:text-5xl font-extrabold text-secondary">256MB</span>
@@ -639,7 +638,7 @@ const siteConfig = {
         <div class="flex flex-col gap-4 font-code text-sm">
           <div class="flex items-center gap-3 text-on-surface">
             <span class="w-6 h-6 rounded-full bg-tertiary/20 text-tertiary flex items-center justify-center font-bold text-xs">✓</span>
-            <span>1. Install Rust 1.80+ Toolchain</span>
+            <span>1. Install the Rust 1.95+ toolchain</span>
           </div>
           <div class="flex items-center gap-3 text-on-surface">
             <span class="w-6 h-6 rounded-full bg-tertiary/20 text-tertiary flex items-center justify-center font-bold text-xs">✓</span>

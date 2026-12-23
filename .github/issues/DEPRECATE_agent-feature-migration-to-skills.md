@@ -32,7 +32,7 @@ The `.github/agents` directory contained `.agent.md` files that defined personas
 ## Next Steps
 
 - [ ] Update documentation in `docs/site/` to reflect the skills-based architecture.
-- [ ] Ensure all active agents (Bela, Leonardo, etc.) are compatible with the new skill loading mechanism.
+- [ ] Ensure all active agents (Bela, Alex, etc.) are compatible with the new skill loading mechanism.
 - [ ] Remove any remaining legacy scripts that reference the old agent directories.
 
 ---
