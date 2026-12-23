@@ -64,6 +64,8 @@ pub enum RemediateCommand {
         data_dir: PathBuf,
         #[arg(long, default_value = ".xavier/code_graph.db")]
         code_graph: PathBuf,
+        #[arg(long, default_value_t = 5)]
+        max_links_per_memory: usize,
         #[arg(long)]
         apply: bool,
         #[arg(long)]
@@ -75,8 +77,20 @@ pub enum RemediateCommand {
         data_dir: PathBuf,
         #[arg(long, default_value = ".xavier/code_graph.db")]
         code_graph: PathBuf,
-        #[arg(long, default_value_t = 16)]
+        #[arg(long, default_value_t = 5)]
         max_links_per_memory: usize,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        backup_receipt: Option<PathBuf>,
+    },
+    /// Restores quarantined memory IDs back to pending and removes them from `memory_quarantine`.
+    /// Defaults to dry-run; passing `--apply` requires a verified `BACKUP_RECEIPT.json`.
+    RestoreQuarantine {
+        #[arg(long = "id", required = true)]
+        ids: Vec<String>,
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
         #[arg(long)]
         apply: bool,
         #[arg(long)]
@@ -172,13 +186,17 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
         apply_quarantine_entries, apply_rem001_fts_sync, apply_rem002_embedding_reconcile,
         apply_rem003_entity_links, apply_rem004_code_graph_links,
         apply_rem005_archive_empty_stores, inspect_pre_remediation, load_quarantine_filter,
-        open_readonly, open_readwrite,
+        open_readonly, open_readwrite, restore_quarantine_entries,
     };
     use xavier_remediation::{
         BackupGate, BackupReceipt, LiveSemanticAuditor, LiveSemanticConfig, RawMemoryRow,
     };
 
-    fn load_receipt(path: &Option<PathBuf>, apply: bool) -> Result<BackupReceipt> {
+    fn load_receipt(
+        path: &Option<PathBuf>,
+        apply: bool,
+        expected_source: &std::path::Path,
+    ) -> Result<BackupReceipt> {
         if !apply {
             return Ok(BackupReceipt {
                 created_at_utc: "dry-run".to_string(),
@@ -197,7 +215,8 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
             .with_context(|| format!("reading backup receipt {}", receipt_path.display()))?;
         let receipt: BackupReceipt =
             serde_json::from_str(&raw).context("parsing BACKUP_RECEIPT.json")?;
-        BackupGate::validate(&receipt).map_err(|e| anyhow::anyhow!(e))?;
+        BackupGate::verify_on_disk(&receipt, expected_source, jiff::Timestamp::now())
+            .map_err(|e| anyhow::anyhow!(e))?;
         Ok(receipt)
     }
 
@@ -302,8 +321,8 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
             apply,
             backup_receipt,
         } => {
-            let receipt = load_receipt(&backup_receipt, apply)?;
             let vec_store = data_dir.join("vec-store.sqlite3");
+            let receipt = load_receipt(&backup_receipt, apply, &vec_store)?;
             let mut conn = if apply {
                 open_readwrite(&vec_store).map_err(|e| anyhow::anyhow!(e))?
             } else {
@@ -331,8 +350,8 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
                 collected
             };
             let auditor = LiveSemanticAuditor::new(LiveSemanticConfig::default());
-            let (report, newly_q) =
-                auditor.audit_rows(&rows, &decryptor, &q_filter, "2026-12-20T00:00:00Z");
+            let now_utc = jiff::Timestamp::now().to_string();
+            let (report, newly_q) = auditor.audit_rows(&rows, &decryptor, &q_filter, &now_utc);
             let written = apply_quarantine_entries(&mut conn, &newly_q, &receipt, !apply)
                 .map_err(|e| anyhow::anyhow!(e))?;
             println!(
@@ -348,12 +367,24 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
             step,
             data_dir,
             code_graph,
+            max_links_per_memory,
             apply,
             backup_receipt,
         } => {
-            let receipt = load_receipt(&backup_receipt, apply)?;
+            if step == RemediationStepArg::Rem004 && !code_graph.exists() {
+                anyhow::bail!(
+                    "code_graph database does not exist: {}",
+                    code_graph.display()
+                );
+            }
             let vec_store = data_dir.join("vec-store.sqlite3");
-            let mut vec_conn = if apply {
+            let expected_source = if step == RemediationStepArg::Rem004 {
+                code_graph.as_path()
+            } else {
+                vec_store.as_path()
+            };
+            let receipt = load_receipt(&backup_receipt, apply, expected_source)?;
+            let mut vec_conn = if apply && step != RemediationStepArg::Rem004 {
                 open_readwrite(&vec_store).map_err(|e| anyhow::anyhow!(e))?
             } else {
                 open_readonly(&vec_store).map_err(|e| anyhow::anyhow!(e))?
@@ -383,7 +414,7 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
             }
             // REM-004 is excluded from `--step all` pending an anti-noise threshold;
             // it only runs when requested explicitly with `--step rem004`.
-            if step == RemediationStepArg::Rem004 && code_graph.exists() {
+            if step == RemediationStepArg::Rem004 {
                 let mut cg_conn = if apply {
                     open_readwrite(&code_graph).map_err(|e| anyhow::anyhow!(e))?
                 } else {
@@ -396,7 +427,7 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
                         &decryptor,
                         &receipt,
                         dry_run,
-                        16,
+                        max_links_per_memory,
                     )
                     .map_err(|e| anyhow::anyhow!(e))?,
                 );
@@ -419,7 +450,13 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
             apply,
             backup_receipt,
         } => {
-            let receipt = load_receipt(&backup_receipt, apply)?;
+            if !code_graph.exists() {
+                anyhow::bail!(
+                    "code_graph database does not exist: {}",
+                    code_graph.display()
+                );
+            }
+            let receipt = load_receipt(&backup_receipt, apply, &code_graph)?;
             let vec_store = data_dir.join("vec-store.sqlite3");
             let vec_conn = open_readonly(&vec_store).map_err(|e| anyhow::anyhow!(e))?;
             let decryptor = AtRestRecordDecryptor::open(&vec_store)?;
@@ -440,5 +477,54 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&res)?);
             Ok(())
         }
+        RemediateCommand::RestoreQuarantine {
+            ids,
+            data_dir,
+            apply,
+            backup_receipt,
+        } => {
+            let vec_store = data_dir.join("vec-store.sqlite3");
+            let receipt = load_receipt(&backup_receipt, apply, &vec_store)?;
+            let mut conn = if apply {
+                open_readwrite(&vec_store).map_err(|e| anyhow::anyhow!(e))?
+            } else {
+                open_readonly(&vec_store).map_err(|e| anyhow::anyhow!(e))?
+            };
+            let count = restore_quarantine_entries(&mut conn, &ids, &receipt, !apply)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!(
+                "Restore quarantine complete: requested={} applied={} rows_affected={}",
+                ids.len(),
+                apply,
+                count
+            );
+            Ok(())
+        }
+    }
+}
+
+#[cfg(all(test, feature = "v1-audit"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remediate_rem004_missing_code_graph_returns_error() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing_cg = temp.path().join("missing_code_graph.db");
+        let err = handle_remediate(RemediateArgs {
+            command: RemediateCommand::Apply {
+                step: RemediationStepArg::Rem004,
+                data_dir: temp.path().to_path_buf(),
+                code_graph: missing_cg.clone(),
+                max_links_per_memory: 5,
+                apply: false,
+                backup_receipt: None,
+            },
+        })
+        .expect_err("expected error when code_graph is missing");
+        assert!(
+            err.to_string().contains(&missing_cg.display().to_string()),
+            "error should include missing path, got: {err}"
+        );
     }
 }
