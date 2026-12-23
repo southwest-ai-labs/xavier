@@ -107,10 +107,10 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `wiki_search_graph` | No | Yes | Hybrid search across living wiki nodes combining lexical and structural graph signals |
 | `wiki_vram_search` | No | Yes | Ultra-low-latency CSR Graph-RAG traversal directly in GPU/VRAM memory |
 | `wiki_vram_status` | No | Yes | Report VRAM in-memory Graph-RAG topology, CSR edge counts, and memory footprint |
-| `audit_information_synthesis` | No | Yes (`v1-audit`) | Read-only deterministic Information Audit report (inventory, organic classification, topology, findings) |
-| `audit_list_contradictions` | No | Yes (`v1-audit`) | Read-only listing of audit findings, direct contradictions, staleness, and integrity gaps |
-| `audit_topology_map` | No | Yes (`v1-audit`) | Read-only map of connected sources (SQLite, PageIndex, CodeGraph) and Xavier nodes by Ring |
-| `audit_research_evidence_chain` | No | Yes (`v1-audit`) | Read-only multi-source corroboration matrix and Claim -> Evidence chain |
+| `audit_information_synthesis` | No | Yes | Read-only deterministic Information Audit report (inventory, organic classification, topology, findings) |
+| `audit_list_contradictions` | No | Yes | Read-only listing of audit findings, direct contradictions, staleness, and integrity gaps |
+| `audit_topology_map` | No | Yes | Read-only map of connected sources (SQLite, PageIndex, CodeGraph) and Xavier nodes by Ring |
+| `audit_research_evidence_chain` | No | Yes | Read-only multi-source corroboration matrix and Claim -> Evidence chain |
 
 The smaller subset on `:8006` is a deprecated legacy REST endpoint retained for backward compatibility with older clients. Agents and modern clients must use the JSON-RPC interface on `:8100`, assembled dynamically in `src/server/mcp/server.rs` (`get_xavier_tools`) — `pageindex_*` tools require `pageindex`, `audit_*` tools require `v1-audit` (included in `release-safe`), and `telecom_*` tools require `experimental-telecom` with an initialized telecom backend. Shell and secret tools (`xavier_run_command`, `secret_lend`, `secret_exec`) are restricted to local Stdio IPC (`STDIO_LOCAL_SUBJECT`) with admin clearance.
 
