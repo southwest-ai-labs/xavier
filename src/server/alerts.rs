@@ -300,9 +300,11 @@ mod tests {
 
     #[test]
     fn test_mode_derivation() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::remove_var("XAVIER_MODEL_PROVIDER");
         let store = SystemAlertStore::new();
 
-        // Default should be LocalHealthy (assuming no env var overrides in test)
+        // Default should be LocalHealthy
         std::env::set_var("XAVIER_PROVIDER", "local");
         assert_eq!(store.get_mode(), OperationalMode::LocalHealthy);
 
