@@ -118,6 +118,13 @@ pub struct BackupReceipt {
 /// Hard safety gate that blocks every write remediation without a valid backup receipt.
 pub struct BackupGate;
 
+#[cfg(feature = "sqlite")]
+const MAX_RECEIPT_AGE_SECS: i64 = 24 * 60 * 60;
+#[cfg(feature = "sqlite")]
+const MAX_RECEIPT_FUTURE_SKEW_SECS: i64 = 5 * 60;
+#[cfg(feature = "sqlite")]
+const HASH_CHUNK_BYTES: usize = 1024 * 1024;
+
 impl BackupGate {
     pub fn validate(receipt: &BackupReceipt) -> Result<(), String> {
         if !receipt.quick_check_ok {
@@ -137,6 +144,152 @@ impl BackupGate {
         if receipt.bytes == 0 {
             return Err("BackupGate rejected: backup file size is 0 bytes".to_string());
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub fn verify_on_disk(
+        receipt: &BackupReceipt,
+        expected_source: &std::path::Path,
+        now: jiff::Timestamp,
+    ) -> Result<(), String> {
+        Self::validate(receipt)?;
+
+        // 1. Receipt timestamp freshness (pure in-memory).
+        let created_at: jiff::Timestamp = receipt.created_at_utc.trim().parse().map_err(|e| {
+            format!(
+                "BackupGate rejected: invalid created_at_utc '{}': {e}",
+                receipt.created_at_utc
+            )
+        })?;
+        let age = now.duration_since(created_at);
+        if age < jiff::SignedDuration::from_secs(-MAX_RECEIPT_FUTURE_SKEW_SECS) {
+            return Err(format!(
+                "BackupGate rejected: created_at_utc '{}' is more than 5 minutes in the future",
+                receipt.created_at_utc
+            ));
+        }
+        if age > jiff::SignedDuration::from_secs(MAX_RECEIPT_AGE_SECS) {
+            return Err(format!(
+                "BackupGate rejected: created_at_utc '{}' is older than 24 hours",
+                receipt.created_at_utc
+            ));
+        }
+
+        // 2. Backup file existence, regular file check, and byte size.
+        let backup_path = std::path::Path::new(receipt.backup_path.trim());
+        let meta = std::fs::metadata(backup_path).map_err(|e| {
+            format!(
+                "BackupGate rejected: backup_path '{}' is not accessible: {e}",
+                backup_path.display()
+            )
+        })?;
+        if !meta.is_file() {
+            return Err(format!(
+                "BackupGate rejected: backup_path '{}' is not a regular file",
+                backup_path.display()
+            ));
+        }
+        if meta.len() != receipt.bytes {
+            return Err(format!(
+                "BackupGate rejected: backup size mismatch (expected {} bytes, found {} bytes)",
+                receipt.bytes,
+                meta.len()
+            ));
+        }
+
+        // 3. Canonicalized source match and backup != source.
+        if receipt.source_path.trim().is_empty() {
+            return Err("BackupGate rejected: source_path is empty".to_string());
+        }
+        let receipt_source = std::path::Path::new(receipt.source_path.trim());
+        let canon_source = std::fs::canonicalize(receipt_source).map_err(|e| {
+            format!(
+                "BackupGate rejected: cannot canonicalize receipt source_path '{}': {e}",
+                receipt_source.display()
+            )
+        })?;
+        let canon_expected = std::fs::canonicalize(expected_source).map_err(|e| {
+            format!(
+                "BackupGate rejected: cannot canonicalize expected source '{}': {e}",
+                expected_source.display()
+            )
+        })?;
+        if canon_source != canon_expected {
+            return Err(format!(
+                "BackupGate rejected: receipt source '{}' does not match expected source '{}'",
+                canon_source.display(),
+                canon_expected.display()
+            ));
+        }
+        let canon_backup = std::fs::canonicalize(backup_path).map_err(|e| {
+            format!(
+                "BackupGate rejected: cannot canonicalize backup_path '{}': {e}",
+                backup_path.display()
+            )
+        })?;
+        if canon_backup == canon_source {
+            return Err(format!(
+                "BackupGate rejected: backup_path '{}' must not be the same file as source",
+                canon_backup.display()
+            ));
+        }
+
+        // 4. Streaming SHA-256 verification in 1 MiB chunks.
+        {
+            use sha2::{Digest, Sha256};
+            use std::fmt::Write as _;
+            use std::io::Read as _;
+
+            let mut file = std::fs::File::open(&canon_backup).map_err(|e| {
+                format!(
+                    "BackupGate rejected: failed to open backup '{}' for hashing: {e}",
+                    canon_backup.display()
+                )
+            })?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; HASH_CHUNK_BYTES];
+            loop {
+                let n = file.read(&mut buf).map_err(|e| {
+                    format!(
+                        "BackupGate rejected: failed reading backup '{}' for hashing: {e}",
+                        canon_backup.display()
+                    )
+                })?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            let digest = hasher.finalize();
+            let mut actual_hex = String::with_capacity(64);
+            for &byte in &digest[..] {
+                let _ = write!(&mut actual_hex, "{byte:02x}");
+            }
+            if !actual_hex.eq_ignore_ascii_case(receipt.sha256.trim()) {
+                return Err(format!(
+                    "BackupGate rejected: SHA-256 mismatch (expected {}, computed {})",
+                    receipt.sha256.trim(),
+                    actual_hex
+                ));
+            }
+        }
+
+        // 5. SQLite read-only PRAGMA quick_check.
+        {
+            let conn = sqlite_exec::open_readonly(&canon_backup).map_err(|e| {
+                format!("BackupGate rejected: backup is not a readable SQLite DB: {e}")
+            })?;
+            let check: String = conn
+                .query_row("PRAGMA quick_check", [], |r| r.get(0))
+                .map_err(|e| format!("BackupGate rejected: PRAGMA quick_check failed: {e}"))?;
+            if !check.eq_ignore_ascii_case("ok") {
+                return Err(format!(
+                    "BackupGate rejected: PRAGMA quick_check returned '{check}'"
+                ));
+            }
+        }
+
         Ok(())
     }
 }
@@ -645,20 +798,23 @@ pub fn match_memory_to_symbols(
     let mut matches = Vec::new();
 
     for token in plaintext.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        if token.len() < 4 || token.len() > 80 {
+        // Require >= 6 chars (or >= 5 with an underscore / camelCase boundary) to avoid prose noise.
+        let looks_code_ident = token.contains('_')
+            || (token.bytes().any(|b| b.is_ascii_uppercase())
+                && token.bytes().any(|b| b.is_ascii_lowercase()));
+        if token.len() > 80 || (token.len() < 6 && !(token.len() >= 5 && looks_code_ident)) {
             continue;
         }
         if matches!(
-            token,
+            token.to_ascii_lowercase().as_str(),
             "true"
                 | "false"
                 | "self"
-                | "Self"
-                | "None"
-                | "Some"
-                | "Result"
-                | "Option"
-                | "String"
+                | "none"
+                | "some"
+                | "result"
+                | "option"
+                | "string"
                 | "from"
                 | "into"
                 | "with"
@@ -668,17 +824,39 @@ pub fn match_memory_to_symbols(
                 | "file"
                 | "test"
                 | "main"
+                | "config"
+                | "status"
+                | "error"
+                | "errors"
+                | "index"
+                | "state"
+                | "value"
+                | "values"
+                | "default"
+                | "handle"
+                | "client"
+                | "server"
+                | "memory"
+                | "record"
+                | "update"
+                | "create"
+                | "delete"
+                | "search"
+                | "report"
+                | "output"
+                | "format"
+                | "system"
         ) {
             continue;
         }
         if let Some(candidates) = symbol_index.get(token) {
-            // Avoid ultra-generic symbol names appearing in > 5 files.
-            if candidates.len() > 5 {
+            // Avoid generic symbol names appearing in > 2 files.
+            if candidates.len() > 2 {
                 continue;
             }
             for cand in candidates {
                 if seen_symbols.insert(cand.symbol_id.clone()) {
-                    let confidence_bps = if candidates.len() == 1 { 9200 } else { 7800 };
+                    let confidence_bps = if candidates.len() == 1 { 9200 } else { 8200 };
                     matches.push(MemorySymbolLinkCandidate {
                         memory_id: memory_id.to_string(),
                         symbol_id: cand.symbol_id.clone(),
@@ -784,6 +962,9 @@ pub mod sqlite_exec {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(|e| format!("prepare insert quarantine: {e}"))?;
+            let mut status_stmt = tx
+                .prepare("UPDATE memory_records SET embedding_status = 'quarantined' WHERE id = ?1")
+                .map_err(|e| format!("prepare quarantine status update: {e}"))?;
             for entry in entries {
                 stmt.execute(params![
                     entry.memory_id,
@@ -795,12 +976,91 @@ pub mod sqlite_exec {
                     if entry.restorable { 1 } else { 0 }
                 ])
                 .map_err(|e| format!("insert quarantine {}: {e}", entry.memory_id))?;
+                status_stmt
+                    .execute(params![entry.memory_id])
+                    .map_err(|e| format!("mark quarantined {}: {e}", entry.memory_id))?;
                 inserted += 1;
             }
         }
         tx.commit()
             .map_err(|e| format!("commit quarantine tx: {e}"))?;
         Ok(inserted)
+    }
+
+    /// Restores quarantined memory IDs back to `embedding_status = 'pending'` and removes
+    /// them from `memory_quarantine` in a single transaction under `BackupGate`.
+    pub fn restore_quarantine_entries(
+        conn: &mut Connection,
+        ids: &[String],
+        receipt: &BackupReceipt,
+        dry_run: bool,
+    ) -> Result<usize, String> {
+        let unique_ids: Vec<&str> = {
+            let mut seen = BTreeSet::new();
+            ids.iter()
+                .map(String::as_str)
+                .filter(|id| seen.insert(*id))
+                .collect()
+        };
+        if unique_ids.is_empty() {
+            return Ok(0);
+        }
+        let q_exists = table_exists(conn, "memory_quarantine")?;
+        if dry_run {
+            let mut count = 0usize;
+            for id in &unique_ids {
+                let in_table = if q_exists {
+                    conn.query_row(
+                        "SELECT 1 FROM memory_quarantine WHERE memory_id = ?1",
+                        params![id],
+                        |_| Ok(()),
+                    )
+                    .is_ok()
+                } else {
+                    false
+                };
+                let has_status = conn
+                    .query_row(
+                        "SELECT 1 FROM memory_records WHERE id = ?1 AND embedding_status = 'quarantined'",
+                        params![id],
+                        |_| Ok(()),
+                    )
+                    .is_ok();
+                if in_table || has_status {
+                    count += 1;
+                }
+            }
+            return Ok(count);
+        }
+
+        BackupGate::validate(receipt)?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin restore quarantine tx: {e}"))?;
+        let mut restored = 0usize;
+        for id in &unique_ids {
+            let deleted = if q_exists {
+                tx.execute(
+                    "DELETE FROM memory_quarantine WHERE memory_id = ?1",
+                    params![id],
+                )
+                .map_err(|e| format!("delete quarantine {id}: {e}"))?
+            } else {
+                0
+            };
+            let updated = tx
+                .execute(
+                    "UPDATE memory_records SET embedding_status = 'pending' WHERE id = ?1 AND embedding_status = 'quarantined'",
+                    params![id],
+                )
+                .map_err(|e| format!("restore memory_records {id}: {e}"))?;
+            if deleted > 0 || updated > 0 {
+                restored += 1;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("commit restore quarantine tx: {e}"))?;
+        Ok(restored)
     }
 
     /// Strictly read-only inspection of `vec-store.sqlite3` and `.xavier/code_graph.db`.
@@ -820,26 +1080,43 @@ pub mod sqlite_exec {
         };
 
         let mut missing_fts_ids = Vec::new();
+        let mut missing_fts_count = 0usize;
         if table_exists(&conn, "memory_records")? && table_exists(&conn, "memory_fts")? {
-            let query = if quarantine_table_exists {
-                "SELECT m.id FROM memory_records m \
-                 WHERE m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
-                 AND m.id NOT IN (SELECT id FROM memory_fts) \
-                 LIMIT 64"
+            let (ids_query, count_query) = if quarantine_table_exists {
+                (
+                    "SELECT m.id FROM memory_records m \
+                     WHERE m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
+                     AND m.embedding_status IS NOT 'quarantined' \
+                     AND m.id NOT IN (SELECT id FROM memory_fts) \
+                     LIMIT 64",
+                    "SELECT COUNT(*) FROM memory_records m \
+                     WHERE m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
+                     AND m.embedding_status IS NOT 'quarantined' \
+                     AND m.id NOT IN (SELECT id FROM memory_fts)",
+                )
             } else {
-                "SELECT m.id FROM memory_records m \
-                 WHERE m.id NOT IN (SELECT id FROM memory_fts) \
-                 LIMIT 64"
+                (
+                    "SELECT m.id FROM memory_records m \
+                     WHERE m.embedding_status IS NOT 'quarantined' \
+                     AND m.id NOT IN (SELECT id FROM memory_fts) \
+                     LIMIT 64",
+                    "SELECT COUNT(*) FROM memory_records m \
+                     WHERE m.embedding_status IS NOT 'quarantined' \
+                     AND m.id NOT IN (SELECT id FROM memory_fts)",
+                )
             };
-            if let Ok(mut stmt) = conn.prepare(query) {
+            if let Ok(mut stmt) = conn.prepare(ids_query) {
                 if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
                     for id in rows.flatten() {
                         missing_fts_ids.push(id);
                     }
                 }
             }
+            missing_fts_count = conn
+                .query_row(count_query, [], |r| r.get::<_, i64>(0))
+                .unwrap_or(0)
+                .max(0) as usize;
         }
-        let missing_fts_count = memory_records_total.saturating_sub(memory_fts_total);
 
         let embedded_768 = count_table(&conn, "memory_embeddings_768")?;
         let embedded_legacy = count_table(&conn, "memory_embeddings")?;
@@ -854,19 +1131,32 @@ pub mod sqlite_exec {
             .max(0) as usize
         };
         let status_completed = count_status("completed");
-        let status_pending = count_status("pending");
-        let status_retry = count_status("retry");
-
-        let reconcilable_to_completed = if table_exists(&conn, "memory_embeddings_768")? {
-            conn.query_row(
-                "SELECT COUNT(*) FROM memory_records m \
-                 WHERE COALESCE(m.embedding_status, '') != 'completed' \
-                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)",
+        let status_pending = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_records WHERE embedding_status = 'pending' OR embedding_status IS NULL",
                 [],
                 |r| r.get::<_, i64>(0),
             )
             .unwrap_or(0)
-            .max(0) as usize
+            .max(0) as usize;
+        let status_retry = count_status("retry");
+
+        let reconcilable_to_completed = if table_exists(&conn, "memory_embeddings_768")? {
+            let sql = if quarantine_table_exists {
+                "SELECT COUNT(*) FROM memory_records m \
+                 WHERE COALESCE(m.embedding_status, '') != 'completed' \
+                 AND m.embedding_status IS NOT 'quarantined' \
+                 AND m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)"
+            } else {
+                "SELECT COUNT(*) FROM memory_records m \
+                 WHERE COALESCE(m.embedding_status, '') != 'completed' \
+                 AND m.embedding_status IS NOT 'quarantined' \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)"
+            };
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap_or(0)
+                .max(0) as usize
         } else {
             0
         };
@@ -1056,15 +1346,21 @@ pub mod sqlite_exec {
         let has_768 = table_exists(conn, "memory_embeddings_768")?;
 
         let reconcilable: usize = if has_768 {
-            conn.query_row(
+            let sql = if q_exists {
                 "SELECT COUNT(*) FROM memory_records m \
                  WHERE COALESCE(m.embedding_status, '') != 'completed' \
-                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            .max(0) as usize
+                 AND m.embedding_status IS NOT 'quarantined' \
+                 AND m.id NOT IN (SELECT memory_id FROM memory_quarantine) \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)"
+            } else {
+                "SELECT COUNT(*) FROM memory_records m \
+                 WHERE COALESCE(m.embedding_status, '') != 'completed' \
+                 AND m.embedding_status IS NOT 'quarantined' \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = m.id)"
+            };
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap_or(0)
+                .max(0) as usize
         } else {
             0
         };
@@ -1088,13 +1384,20 @@ pub mod sqlite_exec {
             .map_err(|e| format!("REM-002 begin tx: {e}"))?;
         let mut mutated = 0usize;
         if has_768 {
+            let update_sql = if q_exists {
+                "UPDATE memory_records SET embedding_status = 'completed' \
+                 WHERE COALESCE(embedding_status, '') != 'completed' \
+                 AND embedding_status IS NOT 'quarantined' \
+                 AND id NOT IN (SELECT memory_id FROM memory_quarantine) \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = memory_records.id)"
+            } else {
+                "UPDATE memory_records SET embedding_status = 'completed' \
+                 WHERE COALESCE(embedding_status, '') != 'completed' \
+                 AND embedding_status IS NOT 'quarantined' \
+                 AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = memory_records.id)"
+            };
             mutated += tx
-                .execute(
-                    "UPDATE memory_records SET embedding_status = 'completed' \
-                     WHERE COALESCE(embedding_status, '') != 'completed' \
-                     AND EXISTS (SELECT 1 FROM memory_embeddings_768 e WHERE e.id = memory_records.id)",
-                    [],
-                )
+                .execute(update_sql, [])
                 .map_err(|e| format!("REM-002 update completed: {e}"))?;
         }
         if q_exists {
@@ -1537,9 +1840,17 @@ mod tests {
                 file_path: "src/memory/sqlite_vec_store/at_rest.rs".to_string(),
             }],
         );
+        index.insert(
+            "config".to_string(),
+            vec![SymbolCandidate {
+                symbol_id: "sym-noise".to_string(),
+                name: "config".to_string(),
+                file_path: "src/config.rs".to_string(),
+            }],
+        );
         let links = match_memory_to_symbols(
             "m-42",
-            "Usar decrypt_with_resolved_key para auditar en RAM (true, self, data)",
+            "Usar decrypt_with_resolved_key para auditar config en RAM (true, self, data)",
             &index,
             8,
         );
@@ -1657,13 +1968,21 @@ mod tests {
         let q_ins = apply_quarantine_entries(&mut vec_conn, &q_entries, &receipt, false)
             .expect("apply quarantine");
         assert_eq!(q_ins, 1);
+        let m3_status: String = vec_conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'm3'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("m3 status");
+        assert_eq!(m3_status, "quarantined");
 
         let r1 = apply_rem001_fts_sync(&mut vec_conn, &receipt, false).expect("REM-001");
         assert_eq!(r1.rows_mutated, 1);
         assert_eq!(r1.rows_skipped_quarantined, 1);
 
         let r2 = apply_rem002_embedding_reconcile(&mut vec_conn, &receipt, false).expect("REM-002");
-        assert_eq!(r2.rows_mutated, 2);
+        assert_eq!(r2.rows_mutated, 1);
 
         let r3 = apply_rem003_entity_links(&mut vec_conn, &PlaintextDecryptor, &receipt, false, 16)
             .expect("REM-003");
@@ -1681,5 +2000,310 @@ mod tests {
         .expect("REM-004");
         assert_eq!(r4.rows_mutated, 1);
         assert_eq!(r4.rows_skipped_quarantined, 1);
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn sha256_file_hex(path: &std::path::Path) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+        let bytes = std::fs::read(path).expect("read file for sha256");
+        let digest = Sha256::digest(&bytes);
+        let mut out = String::with_capacity(64);
+        for &b in &digest[..] {
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn make_valid_backup_fixture(
+        dir: &std::path::Path,
+        now: jiff::Timestamp,
+    ) -> (std::path::PathBuf, BackupReceipt) {
+        let source = dir.join("vec-store.sqlite3");
+        let backup = dir.join("vec-store.backup.sqlite3");
+        for p in [&source, &backup] {
+            let conn = rusqlite::Connection::open(p).expect("create sqlite fixture");
+            conn.execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);",
+            )
+            .expect("seed sqlite fixture");
+        }
+        let bytes = std::fs::metadata(&backup).expect("backup meta").len();
+        let sha256 = sha256_file_hex(&backup);
+        let receipt = BackupReceipt {
+            created_at_utc: now.to_string(),
+            source_path: source.to_string_lossy().into_owned(),
+            backup_path: backup.to_string_lossy().into_owned(),
+            sha256,
+            bytes,
+            quick_check_ok: true,
+            mode: "vacuum_into".to_string(),
+        };
+        (source, receipt)
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_valid_receipt_passes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, receipt) = make_valid_backup_fixture(dir.path(), now);
+        assert!(BackupGate::verify_on_disk(&receipt, &source, now).is_ok());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_missing_backup_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, receipt) = make_valid_backup_fixture(dir.path(), now);
+        std::fs::remove_file(&receipt.backup_path).expect("remove backup");
+        let err = BackupGate::verify_on_disk(&receipt, &source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_sha256_mismatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, mut receipt) = make_valid_backup_fixture(dir.path(), now);
+        let flipped = if receipt.sha256.starts_with('0') {
+            '1'
+        } else {
+            '0'
+        };
+        receipt.sha256.replace_range(0..1, &flipped.to_string());
+        let err = BackupGate::verify_on_disk(&receipt, &source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_size_mismatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, mut receipt) = make_valid_backup_fixture(dir.path(), now);
+        receipt.bytes += 1;
+        let err = BackupGate::verify_on_disk(&receipt, &source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_wrong_source_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (_source, receipt) = make_valid_backup_fixture(dir.path(), now);
+        let other_source = dir.path().join("other.sqlite3");
+        rusqlite::Connection::open(&other_source).expect("create other source");
+        let err = BackupGate::verify_on_disk(&receipt, &other_source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_backup_same_as_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, mut receipt) = make_valid_backup_fixture(dir.path(), now);
+        receipt.backup_path = source.to_string_lossy().into_owned();
+        receipt.bytes = std::fs::metadata(&source).expect("source meta").len();
+        receipt.sha256 = sha256_file_hex(&source);
+        let err = BackupGate::verify_on_disk(&receipt, &source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_stale_receipt_over_24h() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, mut receipt) = make_valid_backup_fixture(dir.path(), now);
+        let stale = jiff::Timestamp::from_second(now.as_second() - 25 * 60 * 60).unwrap();
+        receipt.created_at_utc = stale.to_string();
+        let err = BackupGate::verify_on_disk(&receipt, &source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_future_timestamp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, mut receipt) = make_valid_backup_fixture(dir.path(), now);
+        let future = jiff::Timestamp::from_second(now.as_second() + 10 * 60).unwrap();
+        receipt.created_at_utc = future.to_string();
+        let err = BackupGate::verify_on_disk(&receipt, &source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn backup_gate_rejects_non_sqlite_file_with_valid_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = jiff::Timestamp::now();
+        let (source, mut receipt) = make_valid_backup_fixture(dir.path(), now);
+        let fake_backup = dir.path().join("not_sqlite.bin");
+        std::fs::write(
+            &fake_backup,
+            b"plain text, definitely not a sqlite database",
+        )
+        .unwrap();
+        receipt.backup_path = fake_backup.to_string_lossy().into_owned();
+        receipt.bytes = std::fs::metadata(&fake_backup).unwrap().len();
+        receipt.sha256 = sha256_file_hex(&fake_backup);
+        let err = BackupGate::verify_on_disk(&receipt, &source, now).unwrap_err();
+        assert!(err.starts_with("BackupGate rejected:"), "{err}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn remediate_missing_fts_count_excludes_quarantined() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("vec-store.sqlite3");
+        let conn = rusqlite::Connection::open(&db_path).expect("open db");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE memory_records (id TEXT PRIMARY KEY, workspace_id TEXT, content TEXT, embedding_status TEXT, path TEXT);
+            CREATE TABLE memory_fts (id TEXT, path TEXT, content TEXT, code_tokens TEXT);
+            CREATE TABLE memory_quarantine (memory_id TEXT PRIMARY KEY, space_id TEXT, reason TEXT, detected_at_utc TEXT);
+            INSERT INTO memory_records VALUES ('m1', 'ws', 'indexed', 'completed', 'p1');
+            INSERT INTO memory_records VALUES ('m2', 'ws', 'missing readable', 'pending', 'p2');
+            INSERT INTO memory_records VALUES ('m3', 'ws', 'LOCKED', 'quarantined', 'p3');
+            INSERT INTO memory_fts VALUES ('m1', 'p1', 'indexed', '');
+            INSERT INTO memory_quarantine VALUES ('m3', 'ws', 'dek_unwrap_failed', '2026-12-22T00:00:00Z');
+            "#,
+        )
+        .expect("seed");
+        drop(conn);
+
+        let snap = sqlite_exec::inspect_pre_remediation(&db_path, None, None).expect("inspect");
+        assert_eq!(snap.missing_fts_count, 1);
+        assert_eq!(snap.missing_fts_ids, vec!["m2".to_string()]);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn remediate_status_pending_counts_null() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("vec-store.sqlite3");
+        let conn = rusqlite::Connection::open(&db_path).expect("open db");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE memory_records (id TEXT PRIMARY KEY, workspace_id TEXT, content TEXT, embedding_status TEXT, path TEXT);
+            INSERT INTO memory_records VALUES ('m1', 'ws', 'a', 'pending', 'p1');
+            INSERT INTO memory_records VALUES ('m2', 'ws', 'b', NULL, 'p2');
+            INSERT INTO memory_records VALUES ('m3', 'ws', 'c', 'completed', 'p3');
+            INSERT INTO memory_records VALUES ('m4', 'ws', 'd', 'quarantined', 'p4');
+            "#,
+        )
+        .expect("seed");
+        drop(conn);
+
+        let snap = sqlite_exec::inspect_pre_remediation(&db_path, None, None).expect("inspect");
+        assert_eq!(snap.embedding_summary.status_pending, 2);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn remediate_rem002_excludes_quarantined_from_reconcilable_and_update() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("vec-store.sqlite3");
+        let mut conn = rusqlite::Connection::open(&db_path).expect("open db");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE memory_records (id TEXT PRIMARY KEY, workspace_id TEXT, content TEXT, embedding_status TEXT, path TEXT);
+            CREATE TABLE memory_embeddings_768 (id TEXT PRIMARY KEY);
+            CREATE TABLE memory_quarantine (memory_id TEXT PRIMARY KEY, space_id TEXT, reason TEXT, detected_at_utc TEXT);
+            INSERT INTO memory_records VALUES ('m1', 'ws', 'readable', 'pending', 'p1');
+            INSERT INTO memory_records VALUES ('m2', 'ws', 'locked', 'quarantined', 'p2');
+            INSERT INTO memory_embeddings_768 VALUES ('m1');
+            INSERT INTO memory_embeddings_768 VALUES ('m2');
+            INSERT INTO memory_quarantine VALUES ('m2', 'ws', 'dek_unwrap_failed', '2026-12-22T00:00:00Z');
+            "#,
+        )
+        .expect("seed");
+
+        let snap = sqlite_exec::inspect_pre_remediation(&db_path, None, None).expect("inspect");
+        assert_eq!(snap.embedding_summary.reconcilable_to_completed, 1);
+
+        let dry = sqlite_exec::apply_rem002_embedding_reconcile(&mut conn, &valid_receipt(), true)
+            .expect("dry-run");
+        assert_eq!(dry.rows_inspected, 2);
+        assert!(dry.notes.contains("1 rows already have 768d vectors"));
+
+        let applied =
+            sqlite_exec::apply_rem002_embedding_reconcile(&mut conn, &valid_receipt(), false)
+                .expect("apply");
+        assert_eq!(applied.rows_mutated, 1);
+        let m1_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'm1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let m2_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'm2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(m1_status, "completed");
+        assert_eq!(m2_status, "quarantined");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn remediate_restore_quarantine_entries_dry_run_and_apply() {
+        let mut conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE memory_records (id TEXT PRIMARY KEY, embedding_status TEXT, embedding_attempts INTEGER);
+            CREATE TABLE memory_quarantine (memory_id TEXT PRIMARY KEY, space_id TEXT, reason TEXT, detected_at_utc TEXT);
+            INSERT INTO memory_records VALUES ('m1', 'quarantined', 3);
+            INSERT INTO memory_records VALUES ('m2', 'completed', 0);
+            INSERT INTO memory_quarantine VALUES ('m1', 'ws', 'dek_unwrap_failed', '2026-12-22T00:00:00Z');
+            "#,
+        )
+        .expect("seed");
+
+        let ids = vec!["m1".to_string(), "m2".to_string()];
+        let dry = sqlite_exec::restore_quarantine_entries(&mut conn, &ids, &valid_receipt(), true)
+            .expect("dry-run");
+        assert_eq!(dry, 1);
+        let still_q: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_quarantine WHERE memory_id = 'm1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(still_q, 1, "dry-run must not mutate memory_quarantine");
+
+        let applied =
+            sqlite_exec::restore_quarantine_entries(&mut conn, &ids, &valid_receipt(), false)
+                .expect("apply");
+        assert_eq!(applied, 1);
+        let q_after: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_quarantine WHERE memory_id = 'm1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(q_after, 0);
+        let (status, attempts): (String, i64) = conn
+            .query_row(
+                "SELECT embedding_status, embedding_attempts FROM memory_records WHERE id = 'm1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "pending");
+        assert_eq!(attempts, 3, "embedding_attempts must remain untouched");
     }
 }
