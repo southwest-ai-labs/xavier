@@ -13,6 +13,9 @@ use xavier::embedding::ollama::OllamaEmbedder;
 use xavier::embedding::Embedder;
 use xavier::memory::sqlite_vec_store::vector;
 
+const BACKFILL_UPDATE_SQL: &str =
+    "UPDATE memory_records SET embedding = ?1, embedding_status = 'completed', updated_at = CURRENT_TIMESTAMP WHERE id = ?2 AND embedding_status IS NOT 'quarantined'";
+
 #[derive(Parser, Debug)]
 #[command(
     author,
@@ -128,7 +131,7 @@ async fn main() -> Result<()> {
     // 4. Get total remaining records count
     let total_remaining: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM memory_records WHERE (embedding IS NULL OR length(embedding) < 100) AND rowid > ?",
+            "SELECT COUNT(*) FROM memory_records WHERE (embedding IS NULL OR length(embedding) < 100) AND COALESCE(embedding_status, '') != 'quarantined' AND rowid > ?",
             params![start_rowid],
             |row| row.get(0),
         )
@@ -156,7 +159,7 @@ async fn main() -> Result<()> {
         // Fetch next batch
         let records = {
             let mut stmt = conn.prepare(
-                "SELECT rowid, id, workspace_id, content FROM memory_records WHERE (embedding IS NULL OR length(embedding) < 100) AND rowid > ? ORDER BY rowid ASC LIMIT ?"
+                "SELECT rowid, id, workspace_id, content FROM memory_records WHERE (embedding IS NULL OR length(embedding) < 100) AND COALESCE(embedding_status, '') != 'quarantined' AND rowid > ? ORDER BY rowid ASC LIMIT ?"
             )?;
 
             let rows = stmt
@@ -212,16 +215,14 @@ async fn main() -> Result<()> {
         if !args.dry_run && !updates.is_empty() {
             let tx = conn.unchecked_transaction()?;
             for (id, workspace_id, vector, blob) in &updates {
-                let json_vec = serde_json::to_string(vector).unwrap_or_default();
-                tx.execute(
-                    "INSERT OR REPLACE INTO memory_embeddings_768 (id, workspace_id, embedding) VALUES (?1, ?2, vec_f32(?3))",
-                    params![id, workspace_id, json_vec],
-                )?;
-
-                tx.execute(
-                    "UPDATE memory_records SET embedding = ?1, embedding_status = 'completed', updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                    params![blob, id],
-                )?;
+                let updated = tx.execute(BACKFILL_UPDATE_SQL, params![blob, id])?;
+                if updated == 1 {
+                    let json_vec = serde_json::to_string(vector).unwrap_or_default();
+                    tx.execute(
+                        "INSERT OR REPLACE INTO memory_embeddings_768 (id, workspace_id, embedding) VALUES (?1, ?2, vec_f32(?3))",
+                        params![id, workspace_id, json_vec],
+                    )?;
+                }
             }
 
             // Save checkpoint
@@ -269,4 +270,52 @@ async fn main() -> Result<()> {
         processed_count
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quarantine_writer_backfill_sql_skips_quarantined() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memory_records (
+                id TEXT PRIMARY KEY,
+                embedding BLOB,
+                embedding_status TEXT,
+                updated_at TEXT
+            );
+            INSERT INTO memory_records VALUES ('q1', NULL, 'quarantined', '2026-01-01');
+            INSERT INTO memory_records VALUES ('ok1', NULL, 'pending', '2026-01-01');",
+        )
+        .unwrap();
+
+        let blob = vec![1u8, 2, 3, 4];
+        let q_rows = conn
+            .execute(BACKFILL_UPDATE_SQL, params![blob, "q1"])
+            .unwrap();
+        assert_eq!(q_rows, 0);
+        let q_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'q1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(q_status, "quarantined");
+
+        let ok_rows = conn
+            .execute(BACKFILL_UPDATE_SQL, params![blob, "ok1"])
+            .unwrap();
+        assert_eq!(ok_rows, 1);
+        let ok_status: String = conn
+            .query_row(
+                "SELECT embedding_status FROM memory_records WHERE id = 'ok1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ok_status, "completed");
+    }
 }

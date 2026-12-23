@@ -1,52 +1,45 @@
 # Xavier Architecture
 
-> **GitCore Protocol v3.8** | Feature tracking: `.gitcore/features.json` (52/52 stable 100% 2026-09-01)
-> **Status:** Canonical v2.0 — 2026-09-02 (New Web Spaces aligned)
-> **Stack:** Rust + SQLite_vec + BM25 + Iroh QUIC + Loro CRDT + ML-DSA-65
+- **Last updated:** `2026-12-22`
+- **Current workspace version:** `1.3.0` (`v1.4.0` in progress on `integrate/v1.4-fase9-live-semantic`)
+- **Architectural references:** [`docs/SWAL/v1-plan/ADR-055-XAVIER-OS-V1-KERNEL.md`](SWAL/v1-plan/ADR-055-XAVIER-OS-V1-KERNEL.md), [`RFC-001`](SWAL/v1-plan/RFC-001-MULTIPROTOCOL-RUST-WORKSPACE.md), [`SPEC-002`](SWAL/v1-plan/SPEC-002-BOVEDA-ESPACIOS-CORTEX.md), [`SPEC-003`](SWAL/v1-plan/SPEC-003-AUDITORIA-DE-LA-INFORMACION.md).
+- **Implementation status:** [`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md).
+- **Stack:** Rust (`1.95+`, edition `2021`) · SQLite + `sqlite-vec` + FTS5 · Tree-sitter AST · Axum HTTP/WS + MCP `2026-07-28` · React 19 + Tailwind v4 + Tauri v2 (`panel-ui/`).
 
-## Core Modules (canonical, English)
+## 1. Runtime Modules (`src/`)
 
-```
+```text
 src/
-├── memory/        — RAG engine (SQLite_vec + BM25 + semantic + belief graph + dedup 0.92)
-├── retrieval/     — Search, scoring, gating, navigation policies (RRF, HyDE, rerank)
-├── embedding/     — GLLM / OpenAI pipeline (1536d) + local nomic 768d fallback
-├── codebase/      — Code graph (Tree-sitter AST, call chains, blast radius)
-├── mesh/          — P2P mesh (Iroh QUIC primary -> WebRTC -> Tor -> BYO CF Relay, PrivateMeshRegistry, NetworkAcl)
-├── espacio/       — Spaces (NEW 2026-09-02): isolated WorkspaceState per Space, PrivateMesh + channel Loro CRDT
-├── pack/          — .swalpack export/import (CBOR zstd: memories.jsonl + vectors.sqlite + code_graph.jsonl) (NEW)
-├── data_commons/  — Marketplace DataMarketplace {list/query/revoke} + pricing + reputation (shared with Spaces)
-├── security/      — Clearance 6 levels + RedactionEngine + groups ACL + audit trail
-├── clavis/        — KeyLeaseManager + vault hardening anti-exfil + Shamir DEK
-├── server/        — Axum REST :8006 + MCP :8100 + Maloca bridge
-├── storage/       — SQLite WAL, multi_db per Space, migrations v1-v5
-└── health/        — Heartbeat, mesh telemetry, readiness
+├── adapters/      — Inbound HTTP handlers (including Clavis) & outbound adapters
+├── auth2/         — Authentication, sessions, WebAuthn/TOTP, OAuth2
+├── billing/       — Plan catalog v1 and billing CLI client
+├── codebase/      — Code-graph integration (Tree-sitter AST, call chains, blast radius)
+├── clavis/        — Provider-key vault (`~/.xavier/vaults/xavier-clavis/`)
+├── cli/           — CLI subcommands (`http`, `mcp`, `audit`, `remediate`, `wiki`, `node`, etc.)
+├── context/       — Progressive disclosure, checkpoints, skill controller
+├── embedding/     — Local Ollama (default), OpenAI, optional ONNX/GLLM providers
+├── enterprise/    — Multi-tenant core, RBAC, audit, rate limits, API keys
+├── health/        — `/health`, `/ready`, WAL checks, subsystem capability reporting
+├── memory/        — `VecSqliteMemoryStore`, encrypted-at-rest (`XRK1`), quarantine, hybrid search
+├── mesh/          — Node identity, P2P mesh registry, replay store, Iroh transport glue
+├── pageindex_glue/— Integration layer for `xavier-pageindex`
+├── retrieval/     — `HybridRetrievalPipeline`, RRF, `LexicalWindowReranker`, HyDE
+├── security/      — Clearance levels, prompt-injection guard, secret redaction
+├── server/        — Axum REST (`:8006`), MCP Streamable HTTP (`:8100`) & Stdio, Panel assets
+├── storage/       — SQLite WAL pragmas, connection manager, migrations
+└── wiki/          — Living wiki graph, linting, and optional VRAM prototype
 ```
 
-- **memory + retrieval**: hybrid BM25+vector RRF, zone booster, belief decay, entity graph, snippet 100 chars + page-in.
-- **mesh + espacio**: PrivateMeshRegistry wallet_id=SHA256(pubkey), MeshNetwork N members, CrossGrant resource->node expiry, Loro CRDT channel per Space, Iroh QUIC fan-out 3, OfflineQueue.
-- **pack + data_commons**: .swalpack CBOR, DataMarketplace 500 rows test, pricing tier, reputation, OfferBlock gossip, SDC hash anchor.
-- **security + clavis**: clearance, redaction, Shamir 2-of-3, HardwareVault.
+## 2. Multi-Crate Workspace (`crates/` + `code-graph/`)
 
-## Feature Maturity (2026-09-02 aligned)
+Xavier is organized as a multi-crate Cargo workspace (29 crates in `crates/` plus `code-graph` and 7 language parsers):
 
-| Feature | Status | Notes |
-|---------|--------|-------|
-| Hybrid Search + RRF + HyDE | Stable 100% | automated |
-| Spaces core (T-01) | Planned P0 | WorkspaceRegistry per Space, isolation test |
-| Pack RAG .swalpack (T-04) | Planned P1 | CBOR + dedup + ML-DSA verify |
-| Marketplace folders (T-08) | Planned P1 | extend existing DataMarketplace |
-| Graph navigable (T-06) | Planned P1 | ACL-checked |
-| Closed P2P E2E (T-07) | Planned P1 | Iroh->Tor->CF Relay |
-| Wraps virtual + vault (T-11/12) | Planned P2 | council 50%+1 |
-| Karma hybrid + oracle 2/3 (T-13) | Planned P2 | tier_lock OK |
-| SDC Directory Chain (T-14) | Planned P2 | gara-chain skeleton + PoUW-E |
-| Existing 52/52 | Stable 100% | keep |
+- **Core Runtime Crates (always linked):** `xavier-crypto`, `xavier-core-logic`, `xavier-retrieval`, `xavier-auth-guard`, `xavier-ports`, `code-graph`.
+- **Optional Core / Retrieval Crates:** `xavier-pageindex` (`pageindex` in `default`/`release-safe`), `xavier-embed-ort` (`embed-native`), `xavier-vpack` (`data-commons`/`post-quantum`), `xavier-market`, `xavier-adapter-chain`, `xavier-adapter-remote`, `xavier-training-studio`.
+- **Core v1 Additive Crates (15 crates behind `v1-*` feature flags):**
+  - **Wired end-to-end (`v1-audit`, in `release-safe`):** `xavier-audit`, `xavier-audit-bridge`, `xavier-remediation`. `xavier-audit-semantic` is linked by the flag but not used from `src/` yet.
+  - **Crate logic implemented, runtime wiring scheduled for `v1.5.0`–`v1.6.0`:** `xavier-spaces` (`v1-spaces`), `xavier-net-router` + `xavier-transport-iroh` (`v1-mesh`), `xavier-social-vault` (`v1-vault`), `xavier-ffi` (`v1-ffi`), `xavier-v1-contracts` + `xavier-decision-engine` + `xavier-decision-ondevice` (`v1-decision`), `xavier-cortex` (`v1-cortex`), `xavier-training-exporter` (`v1-cognitive`), `xavier-v1-runtime` (`v1-runtime`). Spaces, Iroh QUIC and 2-of-3 Shamir already run through `src/espacio/`, `src/mesh/iroh_transport.rs` and `src/node_identity/shamir.rs`; these crates are not connected to them yet.
 
-Legacy/archived docs were removed on 2026-09-24 (recoverable from git history). Single source of truth is this file + SRC.md + FEATURE_STATUS.md.
+## 3. Feature Maturity
 
-## New Web Spaces — Integration
-
-Spaces are isolated WorkspaceState per `xavier://{space_id}/{appId}/{instanceId}` (namespace.rs). Share creates PrivateMesh + Loro channel + marketplace OfferBlock. Search is hybrid BM25+vector with karma ranking. Sibling nodes per wallet (no parent, GOAL #11) keep mesh always online.
-
-See `docs/SWAL/NUEVA_WEB_SPACES_XAVIER_2026-09-02_EN.md` for HU-01..08 and `TASKS_NEW_WEB_2026-09-02_EN.md` for 14 tasks.
+See [Runtime wiring by layer](FEATURE_STATUS.md#runtime-wiring-by-layer).

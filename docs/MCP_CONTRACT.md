@@ -1,7 +1,7 @@
-# Xavier 1.0 MCP Contract
+# Xavier MCP Contract (`v1.3.0+`)
 
-**Last Updated:** 2026-10-23
-**Protocol Version:** 2025-03-26
+**Last Updated:** 2026-12-22
+**Protocol Version:** `2026-07-28` (`src/server/mcp/session.rs:22`, `tools_core.rs:440` — includes result envelope `resultType`/`ttlMs`/`cacheScope` and strict `Origin` header validation)
 **Server Name:** `xavier-memory`
 
 ## Overview
@@ -10,11 +10,11 @@ Xavier exposes a unified MCP (Model Context Protocol) interface. Prefer the **JS
 
 | Transport | How to start | Endpoint / port |
 |-----------|--------------|-----------------|
-| **JSON-RPC MCP (canonical)** | `xavier mcp` or `xavier serve` / `xavier http --mcp-port 8100` | HTTP+SSE on **:8100** (`POST /mcp`, `GET /mcp`) |
+| **JSON-RPC MCP (canonical)** | `xavier mcp` or `xavier serve` / `xavier http --mcp-port 8100` | Streamable HTTP+SSE on **:8100** (`POST /mcp`, `GET /mcp`) |
 | **STDIO MCP** | `xavier mcp` (stdio mode for clients) | Line-delimited JSON-RPC |
 | **Legacy REST (deprecated)** | Main HTTP API | `GET /mcp/tools` on **:8006** — `deprecated: true`; prefer JSON-RPC on :8100 |
 
-Both JSON-RPC transports use the same `dispatch_mcp_value` dispatcher and expose the identical tool set: **42 tools** — 16 core (`get_xavier_core_tools`), 18 memory (`get_xavier_memory_tools`) and 8 context (`get_xavier_context_tools`), including aliases for compatibility. `health_check` reports this same total as `toolsCount`.
+Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mcp/server.rs` (`get_xavier_tools`) across modular registries: `tools_core`, `tools_secrets`, `tools_memory`, `tools_context`, `tools_expert`, `tools_wiki`, plus optional compile-time groups `tools_pageindex` (`#[cfg(feature = "pageindex")]`), `tools_audit` (`#[cfg(feature = "v1-audit")]`, 4 read-only audit tools), and `telecom_tools` (`#[cfg(feature = "experimental-telecom")]`). `health_check` reports the active runtime total as `toolsCount`.
 
 ### Transport Details
 
@@ -107,8 +107,12 @@ Both JSON-RPC transports use the same `dispatch_mcp_value` dispatcher and expose
 | `wiki_search_graph` | No | Yes | Hybrid search across living wiki nodes combining lexical and structural graph signals |
 | `wiki_vram_search` | No | Yes | Ultra-low-latency CSR Graph-RAG traversal directly in GPU/VRAM memory |
 | `wiki_vram_status` | No | Yes | Report VRAM in-memory Graph-RAG topology, CSR edge counts, and memory footprint |
+| `audit_information_synthesis` | No | Yes | Read-only deterministic Information Audit report (inventory, organic classification, topology, findings) |
+| `audit_list_contradictions` | No | Yes | Read-only listing of audit findings, direct contradictions, staleness, and integrity gaps |
+| `audit_topology_map` | No | Yes | Read-only map of connected sources (SQLite, PageIndex, CodeGraph) and Xavier nodes by Ring |
+| `audit_research_evidence_chain` | No | Yes | Read-only multi-source corroboration matrix and Claim -> Evidence chain |
 
-The smaller subset on `:8006` is a deprecated legacy REST endpoint retained for backward compatibility with older clients. Agents and modern clients must use the JSON-RPC interface on `:8100`, which contains the full, canonical 65-tool surface (the six `pageindex_*` tools require the `pageindex` feature, and the telecom tools require an initialized telecom backend). The `:8100` tool list is assembled dynamically in `src/server/mcp/server.rs` (`get_xavier_tools`), whereas the `:8006` list is hardcoded in `src/cli/handlers/workspace.rs` (`mcp_tools_handler`).
+The smaller subset on `:8006` is a deprecated legacy REST endpoint retained for backward compatibility with older clients. Agents and modern clients must use the JSON-RPC interface on `:8100`, assembled dynamically in `src/server/mcp/server.rs` (`get_xavier_tools`) — `pageindex_*` tools require `pageindex`, `audit_*` tools require `v1-audit` (included in `release-safe`), and `telecom_*` tools require `experimental-telecom` with an initialized telecom backend. Shell and secret tools (`xavier_run_command`, `secret_lend`, `secret_exec`) are restricted to local Stdio IPC (`STDIO_LOCAL_SUBJECT`) with admin clearance.
 
 
 ## Canonical agent loop
