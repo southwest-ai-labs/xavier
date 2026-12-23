@@ -548,7 +548,15 @@ fn resolve_db_path_with_test_store(
     } else if project_id == "vec_store" {
         PathBuf::from(project_root).join("vec-store.sqlite3")
     } else if project_id == "metrics" {
-        PathBuf::from(project_root).join("metrics.db")
+        let in_root = PathBuf::from(project_root).join("metrics.db");
+        if project_root == "." {
+            unrooted_metrics_path(
+                in_root,
+                &crate::settings::XavierSettings::resolve_data_dir(),
+            )
+        } else {
+            in_root
+        }
     } else if project_id == "security" {
         PathBuf::from(project_root)
             .join(".xavier")
@@ -572,6 +580,17 @@ fn resolve_db_path_with_test_store(
             .join("codebase.db")
     };
     Ok(db_path)
+}
+
+/// Metrics database when the caller gave no project root: the data dir, not
+/// whatever directory the process runs from. A file already in the working
+/// directory keeps being used.
+fn unrooted_metrics_path(in_cwd: PathBuf, data_dir: &Path) -> PathBuf {
+    if in_cwd.exists() {
+        in_cwd
+    } else {
+        data_dir.join("metrics.db")
+    }
 }
 
 fn is_sqlite_lock_error(err: &rusqlite::Error) -> bool {
@@ -2378,6 +2397,19 @@ mod tests {
         );
 
         cm.shutdown();
+    }
+
+    #[test]
+    fn unrooted_metrics_do_not_land_in_the_working_directory() {
+        let cwd = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let in_cwd = cwd.path().join("metrics.db");
+        assert_eq!(
+            unrooted_metrics_path(in_cwd.clone(), data.path()),
+            data.path().join("metrics.db")
+        );
+        std::fs::write(&in_cwd, b"").unwrap();
+        assert_eq!(unrooted_metrics_path(in_cwd.clone(), data.path()), in_cwd);
     }
 
     /// #4146: with no test configuration and no [`TEST_STORE_ENV`], there is no
