@@ -2306,4 +2306,101 @@ mod tests {
         assert_eq!(status, "pending");
         assert_eq!(attempts, 3, "embedding_attempts must remain untouched");
     }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn remediate_restore_rejects_invalid_receipt_without_mutating() {
+        let mut conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE memory_records (id TEXT PRIMARY KEY, embedding_status TEXT);
+            CREATE TABLE memory_quarantine (memory_id TEXT PRIMARY KEY);
+            INSERT INTO memory_records VALUES ('m1', 'quarantined');
+            INSERT INTO memory_quarantine VALUES ('m1');
+            "#,
+        )
+        .expect("seed");
+        let mut receipt = valid_receipt();
+        receipt.quick_check_ok = false;
+
+        let res = sqlite_exec::restore_quarantine_entries(
+            &mut conn,
+            &["m1".to_string()],
+            &receipt,
+            false,
+        );
+        assert!(res.is_err());
+        let (status, entries): (String, i64) = conn
+            .query_row(
+                "SELECT embedding_status, (SELECT COUNT(*) FROM memory_quarantine) \
+                 FROM memory_records WHERE id = 'm1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((status.as_str(), entries), ("quarantined", 1));
+    }
+
+    /// One readable row plus `m2`, which has a 768d vector and the given quarantine signals.
+    #[cfg(feature = "sqlite")]
+    fn rem002_fixture(m2_status: &str, m2_in_table: bool) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE memory_records (id TEXT PRIMARY KEY, embedding_status TEXT);
+            CREATE TABLE memory_embeddings_768 (id TEXT PRIMARY KEY);
+            CREATE TABLE memory_quarantine (memory_id TEXT PRIMARY KEY);
+            INSERT INTO memory_records VALUES ('m1', 'pending');
+            INSERT INTO memory_embeddings_768 VALUES ('m1'), ('m2');
+            "#,
+        )
+        .expect("seed");
+        conn.execute("INSERT INTO memory_records VALUES ('m2', ?1)", [m2_status])
+            .expect("seed m2");
+        if m2_in_table {
+            conn.execute("INSERT INTO memory_quarantine VALUES ('m2')", [])
+                .expect("seed quarantine");
+        }
+        conn
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn status_of(conn: &rusqlite::Connection, id: &str) -> String {
+        conn.query_row(
+            "SELECT embedding_status FROM memory_records WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .expect("status")
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn remediate_rem002_skips_row_quarantined_by_status_only() {
+        let mut conn = rem002_fixture("quarantined", false);
+        let dry = sqlite_exec::apply_rem002_embedding_reconcile(&mut conn, &valid_receipt(), true)
+            .expect("dry-run");
+        assert_eq!(dry.rows_inspected, 1);
+        let res = sqlite_exec::apply_rem002_embedding_reconcile(&mut conn, &valid_receipt(), false)
+            .expect("apply");
+        assert_eq!(res.rows_mutated, 1);
+        assert_eq!(status_of(&conn, "m1"), "completed");
+        assert_eq!(status_of(&conn, "m2"), "quarantined");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn remediate_rem002_marks_row_quarantined_by_table_only() {
+        let mut conn = rem002_fixture("pending", true);
+        let dry = sqlite_exec::apply_rem002_embedding_reconcile(&mut conn, &valid_receipt(), true)
+            .expect("dry-run");
+        // One reconcilable row plus the quarantined one, never counted twice.
+        assert_eq!(dry.rows_inspected, 2);
+        // m1 -> completed, m2 -> quarantined; m2 must not pass through completed.
+        let res = sqlite_exec::apply_rem002_embedding_reconcile(&mut conn, &valid_receipt(), false)
+            .expect("apply");
+        assert_eq!(res.rows_mutated, 2);
+        assert_eq!(status_of(&conn, "m1"), "completed");
+        assert_eq!(status_of(&conn, "m2"), "quarantined");
+    }
 }

@@ -179,6 +179,22 @@ impl xavier_remediation::RecordDecryptor for AtRestRecordDecryptor {
     }
 }
 
+/// `affected` is what `apply_quarantine_entries` returns: rows written with `apply`,
+/// rows that would be written without it.
+#[cfg(feature = "v1-audit")]
+fn quarantine_scan_summary(
+    scanned: usize,
+    newly_quarantined: usize,
+    affected: usize,
+    apply: bool,
+) -> String {
+    let (written, planned) = if apply { (affected, 0) } else { (0, affected) };
+    format!(
+        "Quarantine scan complete: scanned={scanned} newly_quarantined={newly_quarantined} \
+         applied={apply} rows_written={written} rows_planned={planned}"
+    )
+}
+
 #[cfg(feature = "v1-audit")]
 pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
     use anyhow::Context;
@@ -355,11 +371,8 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
             let written = apply_quarantine_entries(&mut conn, &newly_q, &receipt, !apply)
                 .map_err(|e| anyhow::anyhow!(e))?;
             println!(
-                "Quarantine scan complete: scanned={} newly_quarantined={} applied={} rows_written={}",
-                report.total_records_seen,
-                newly_q.len(),
-                apply,
-                written
+                "{}",
+                quarantine_scan_summary(report.total_records_seen, newly_q.len(), written, apply)
             );
             Ok(())
         }
@@ -506,6 +519,14 @@ pub fn handle_remediate(args: RemediateArgs) -> Result<()> {
 #[cfg(all(test, feature = "v1-audit"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remediate_quarantine_scan_summary_reports_no_writes_on_dry_run() {
+        let dry = quarantine_scan_summary(10, 3, 3, false);
+        assert!(dry.contains("applied=false rows_written=0 rows_planned=3"));
+        let applied = quarantine_scan_summary(10, 3, 3, true);
+        assert!(applied.contains("applied=true rows_written=3 rows_planned=0"));
+    }
 
     #[test]
     fn remediate_rem004_missing_code_graph_returns_error() {
