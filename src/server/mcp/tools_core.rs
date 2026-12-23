@@ -389,7 +389,7 @@ fn sqlite_integrity(health: &crate::health::HealthResponse) -> Option<bool> {
 
 /// Tool count from the same registry `tools/list` serves.
 fn served_tools_count(has_telecom: bool) -> usize {
-    super::server::get_xavier_tools(has_telecom).len()
+    super::server::advertised_tools(has_telecom).len()
 }
 
 /// Run the blocking health collection off the async workers.
@@ -500,6 +500,10 @@ pub(crate) fn allowed_project_roots(workspace: &WorkspaceContext) -> Vec<std::pa
 
     for extra in crate::codebase::repo_identity::extra_code_roots() {
         roots.push(extra);
+    }
+
+    if let Some(root) = crate::server::mcp_stdio::stdio_project_root() {
+        roots.push(root.to_path_buf());
     }
 
     if let Ok(val) = std::env::var("XAVIER_SWAL_WORKSPACE") {
@@ -688,7 +692,7 @@ fn resolve_gitcore_project_path(
 
 /// Actionable message every CodeGraph tool returns when the graph is empty.
 pub const CODEGRAPH_EMPTY_HINT: &str =
-    "CodeGraph is empty. Run 'xavier code scan .' to index this workspace";
+    "CodeGraph is empty: a first index may still be running (retry shortly). Otherwise run 'xavier code scan .' to index this workspace";
 
 /// Tools that answer from the live CodeGraph and cannot do anything useful
 /// with an empty one.
@@ -2206,7 +2210,7 @@ pub(crate) mod tests {
     fn health_check_tools_count_matches_tools_list() {
         assert_eq!(
             served_tools_count(false),
-            super::super::server::get_xavier_tools(false).len()
+            super::super::server::advertised_tools(false).len()
         );
         let partial = get_xavier_core_tools().len()
             + crate::server::mcp::tools_memory::get_xavier_memory_tools().len()

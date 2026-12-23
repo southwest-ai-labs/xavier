@@ -2526,7 +2526,7 @@ async fn espacio_channel_mcp_tools_schema_and_dispatch() {
     let (state, workspace) = test_state().await;
     let router = test_router(state, workspace);
 
-    // 1. Verify tools present in tools/list
+    // 1. Verify what tools/list offers this caller
     let response = post_json(
         router.clone(),
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
@@ -2536,8 +2536,13 @@ async fn espacio_channel_mcp_tools_schema_and_dispatch() {
     let body = get_json_body(response).await;
     let tools = body["result"]["tools"].as_array().expect("tools array");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"espacio_channel_list"));
-    assert!(names.contains(&"espacio_channel_create"));
+    // Without the root credential these can only fail, so they are not offered.
+    assert!(
+        !names.iter().any(|n| n.starts_with("espacio_")),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"memoryfragment_delete"));
+    assert!(names.contains(&"memory_prune"));
 
     // 2. The tools used to answer from a throwaway in-memory manager. They now
     // need the root identity and the node's shared manager, so an anonymous

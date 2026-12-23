@@ -126,7 +126,7 @@ pub async fn handle_code_command(cmd: CodeCommand) -> Result<()> {
             let outcome = ensure_codegraph_sidecar(&workspace, opts);
             eprintln!("[codegraph] {}", outcome.message);
 
-            client
+            let sent = client
                 .post(format!("{}/code/scan", base_url))
                 .header("X-Xavier-Token", &token)
                 .json(&serde_json::json!({
@@ -135,18 +135,26 @@ pub async fn handle_code_command(cmd: CodeCommand) -> Result<()> {
                     "codegraph_bin": outcome.bin_path.as_ref().map(|p| p.display().to_string()),
                 }))
                 .send()
-                .await?
+                .await;
+            match sent {
+                Err(e) if e.is_connect() => return index_without_daemon(&path, false).await,
+                sent => sent?,
+            }
         }
         CodeCommand::Reindex { path } => {
             let p = path.as_deref().unwrap_or(".");
-            client
+            let sent = client
                 .post(format!("{}/code/reindex", base_url))
                 .header("X-Xavier-Token", &token)
                 .json(&serde_json::json!({
                     "path": abs_target(p),
                 }))
                 .send()
-                .await?
+                .await;
+            match sent {
+                Err(e) if e.is_connect() => return index_without_daemon(p, true).await,
+                sent => sent?,
+            }
         }
         CodeCommand::IndexSelf => {
             client
@@ -307,6 +315,14 @@ pub async fn handle_code_command(cmd: CodeCommand) -> Result<()> {
             eprintln!("[warn] Soft-dump failed: {}", err);
         }
     }
+    Ok(())
+}
+
+/// No daemon is listening: index in this process and print the same summary.
+async fn index_without_daemon(path: &str, incremental: bool) -> Result<()> {
+    eprintln!("[codegraph] No Xavier daemon is running; indexing in this process");
+    let body = crate::cli::handlers::code::index_locally(&abs_target(path), incremental).await?;
+    println!("{}", serde_json::to_string_pretty(&body)?);
     Ok(())
 }
 
