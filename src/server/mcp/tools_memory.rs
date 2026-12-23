@@ -3227,7 +3227,7 @@ mod tests {
         let payload = &out["structuredContent"];
         assert_eq!(payload["reranker_adapter"], "lexical-window-deterministic");
         assert_eq!(payload["mode"], "lexical");
-        assert_eq!(payload["degraded"], false);
+        assert_eq!(payload["degraded"], false, "payload: {payload}");
         assert!(
             payload["count"].as_u64().unwrap_or(0) > 0,
             "payload: {payload}"
