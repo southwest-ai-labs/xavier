@@ -64,35 +64,38 @@ export interface MarketListing {
   terms_version: string;
   created_at_ms: number;
   revoked_at_ms?: number | null;
+  /** Set on packs sold through the test network. */
+  on_chain_dataset_id?: string | null;
 }
 
-export interface CreateListingBody {
+/** Pack trading on this node with test tokens. Amounts are micro-tokens. */
+export interface TradeStatus {
+  network_ready: boolean;
   seller_id: string;
+  seller_balance_micro: number | null;
+  buyer_balance_micro: number | null;
+  can_fund: boolean;
+  purchases: {
+    listing_id: string;
+    title: string;
+    price_micro: number;
+    created_at_ms: number;
+    delivered: boolean;
+  }[];
+}
+
+export interface PublishPackBody {
   title: string;
-  description?: string;
-  price_credits: number;
-  license?: string;
-  terms_version?: string;
+  license: string;
+  price_micro: number;
+  pack_hex: string;
+  consent: boolean;
 }
 
-export interface UpdateListingBody {
-  title?: string;
-  license?: string;
-  price_credits?: number;
-}
-
-export interface MarketReceipt {
-  id: string;
+export interface OpenedPack {
   listing_id: string;
-  buyer_id: string;
-  amount_credits: number;
-  currency: string;
-  created_at_ms: number;
-}
-
-export interface RecordReceiptBody {
-  listing_id: string;
-  buyer_id: string;
+  content_hash: string;
+  jsonl: string;
 }
 
 export interface MarketConsentRecord {
@@ -101,13 +104,6 @@ export interface MarketConsentRecord {
   terms_version: string;
   consent_version: string;
   updated_at_ms: number;
-}
-
-export interface SetConsentBody {
-  node_id: string;
-  state: "off" | "local" | "shared" | "shared_sensitive";
-  terms_version: string;
-  consent_version: string;
 }
 
 export interface MalocaPack {
@@ -552,70 +548,38 @@ export const malocaApi = {
       MALOCA_V1_PREFIX,
     ),
 
+  // --- Pack trading (the node signs; the browser holds no keys) ---
+  getTradeStatus: () => fetchMaloca<TradeStatus>("/trade", undefined, "/v2/marketplace"),
+  fundTrade: () => fetchMaloca<unknown>("/trade/fund", { method: "POST" }, "/v2/marketplace"),
+  publishPack: (body: PublishPackBody) =>
+    fetchMaloca<MarketListing>(
+      "/trade/packs",
+      { method: "POST", body: JSON.stringify(body) },
+      "/v2/marketplace",
+    ),
+  buyPack: (id: string, price_micro: number) =>
+    fetchMaloca<{ charged_micro: number }>(
+      `/trade/${encodeURIComponent(id)}/buy`,
+      { method: "POST", body: JSON.stringify({ price_micro }) },
+      "/v2/marketplace",
+    ),
+  openPack: (id: string) =>
+    fetchMaloca<OpenedPack>(`/trade/${encodeURIComponent(id)}/open`, undefined, "/v2/marketplace"),
+  withdrawPack: (id: string) =>
+    fetchMaloca<MarketListing>(
+      `/trade/${encodeURIComponent(id)}/withdraw`,
+      { method: "POST" },
+      "/v2/marketplace",
+    ),
+
   // --- Marketplace v2 (v2 tree) ---
   getMarketplaceListings: () =>
     fetchMaloca<MarketListing[]>("/listings", undefined, "/v2/marketplace"),
-  getMarketplaceListing: (id: string) =>
-    fetchMaloca<MarketListing>(`/listings/${encodeURIComponent(id)}`, undefined, "/v2/marketplace"),
-  createMarketplaceListing: (body: CreateListingBody, headers?: Record<string, string>) =>
-    fetchMaloca<MarketListing>(
-      "/listings",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-        headers,
-      },
-      "/v2/marketplace",
-    ),
-  updateMarketplaceListing: (id: string, body: UpdateListingBody, headers?: Record<string, string>) =>
-    fetchMaloca<MarketListing>(
-      `/listings/${encodeURIComponent(id)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(body),
-        headers,
-      },
-      "/v2/marketplace",
-    ),
-  revokeMarketplaceListing: (id: string, headers?: Record<string, string>) =>
-    fetchMaloca<MarketListing>(
-      `/listings/${encodeURIComponent(id)}/revoke`,
-      {
-        method: "POST",
-        headers,
-      },
-      "/v2/marketplace",
-    ),
-  buyMarketplaceListing: (body: RecordReceiptBody) =>
-    fetchMaloca<MarketReceipt>(
-      "/receipts",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      "/v2/marketplace",
-    ),
-  getMarketplaceReceipts: (buyerId: string) =>
-    fetchMaloca<MarketReceipt[]>(
-      `/receipts?buyer_id=${encodeURIComponent(buyerId)}`,
-      undefined,
-      "/v2/marketplace",
-    ),
   // The server requires a node_id (no unscoped read of every node's consent).
   getMarketplaceConsent: (nodeId: string) =>
     fetchMaloca<MarketConsentRecord>(
       `/consent?node_id=${encodeURIComponent(nodeId)}`,
       undefined,
-      "/v2/marketplace",
-    ),
-  setMarketplaceConsent: (body: SetConsentBody, headers?: Record<string, string>) =>
-    fetchMaloca<MarketConsentRecord>(
-      "/consent",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-        headers,
-      },
       "/v2/marketplace",
     ),
 };

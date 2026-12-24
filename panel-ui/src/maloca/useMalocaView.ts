@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { obtainDeviceKeyViaWebAuthn } from "./webauthn";
 import { MalocaTabId } from "./tabs";
 import { probeMarketplaceAvailable } from "./api";
+import { subscribeMalocaAuth } from "./authPrompt";
 
 export function useMalocaView() {
   const [activeTab, setActiveTab] = useState<MalocaTabId>("overview");
@@ -19,8 +20,14 @@ export function useMalocaView() {
       }
     }
     void checkMarketplace();
+    // The first check may run before there is a token: repeat it once the token
+    // prompt closes.
+    const unsubscribe = subscribeMalocaAuth((pendingOrigin) => {
+      if (pendingOrigin === null) void checkMarketplace();
+    });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, []);
 

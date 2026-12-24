@@ -46,98 +46,172 @@ describe("MarketplaceView and MarketplaceStatusCard", () => {
     updated_at_ms: 2000,
   };
 
-  it("renders buyer catalogue and executes buy flow", async () => {
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes("/v2/marketplace/listings") && (!init || init.method === "GET" || !init.method)) {
-        return json([mockListing]);
-      }
-      if (url.includes("/v2/marketplace/consent")) {
-        return json(mockConsent);
-      }
-      if (url.includes("/v2/marketplace/receipts") && (!init || init.method === "GET" || !init.method)) {
-        return json([]);
-      }
-      if (url.includes("/v2/marketplace/receipts") && init?.method === "POST") {
-        return json(
-          {
-            id: "rcpt_999",
-            listing_id: "list_bio_1",
-            buyer_id: "local-node",
-            amount_credits: 25,
-            currency: "internal_credits",
-            created_at_ms: 3000,
-          },
-          201,
-        );
-      }
-      return json({}, 404);
+  const packListing = {
+    ...mockListing,
+    id: "pack_1",
+    seller_id: "me",
+    title: "Mantenimiento de motos",
+    price_credits: 5_000_000,
+    license: "CC-BY-4.0",
+    on_chain_dataset_id: "ab",
+  };
+  const purchase = {
+    listing_id: "pack_1",
+    title: packListing.title,
+    price_micro: 5_000_000,
+    created_at_ms: 1,
+    delivered: true,
+  };
+  const status = {
+    network_ready: true,
+    seller_id: "me",
+    seller_balance_micro: 0,
+    buyer_balance_micro: 9_000_000,
+    can_fund: true,
+    purchases: [] as unknown[],
+  };
+
+  /** Node stub: `actions` answers the POST and open calls, by path suffix. */
+  function stubNode(actions: Record<string, () => Response> = {}, trade: () => object = () => status) {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      const action = Object.entries(actions).find(([suffix]) => url.endsWith(suffix));
+      if (action) return action[1]();
+      if (url.endsWith("/v2/marketplace/trade")) return json(trade());
+      if (url.includes("/v2/marketplace/listings")) return json([packListing, mockListing]);
+      if (url.includes("/v2/marketplace/consent")) return json(mockConsent);
+      return json({ error: "Not Found" }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
 
+  /** The format of `crates/xavier-market/src/pack.rs`. */
+  function packFile(jsonl: string) {
+    const enc = new TextEncoder();
+    const body = enc.encode(jsonl);
+    const manifest = enc.encode(
+      JSON.stringify({ version: 1, entries: [{ name: "memories.jsonl", sha256: "", len: body.length }] }),
+    );
+    const head = new Uint8Array(18);
+    head.set(enc.encode("SWALPACK1\n"));
+    new DataView(head.buffer).setBigUint64(10, BigInt(manifest.length));
+    const bytes = new Uint8Array([...head, ...manifest, ...body]);
+    const file = new File([bytes], "datos.swalpack");
+    file.arrayBuffer = async () => bytes.buffer;
+    return file;
+  }
+
+  it("charges only after the buyer confirms the price, then opens the pack", async () => {
+    let bought = false;
+    const fetchMock = stubNode(
+      {
+        "/trade/pack_1/buy": () => {
+          bought = true;
+          return json({ listing_id: "pack_1", charged_micro: 5_000_000 });
+        },
+        "/trade/pack_1/open": () =>
+          json({ listing_id: "pack_1", content_hash: "c".repeat(64), jsonl: '{"content":"Cambio de aceite"}\n' }),
+      },
+      () => ({ ...status, purchases: bought ? [purchase] : [] }),
+    );
     render(<MarketplaceView />);
 
-    expect(await screen.findByText("Biology Exam Questions")).toBeTruthy();
-    expect(screen.getByText("25 CREDITS")).toBeTruthy();
+    expect(await screen.findByText("Mantenimiento de motos")).toBeTruthy();
+    // A listing without a pack on the test network cannot be bought.
+    expect(screen.queryByText("Biology Exam Questions")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Comprar" })[1]);
+    expect(screen.getByText(/Vas a pagar 5 tokens de prueba/)).toBeTruthy();
+    expect(bought).toBe(false);
 
-    const buyButton = screen.getByRole("button", { name: /Buy for 25 credits/i });
-    fireEvent.click(buyButton);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar compra" }));
+    expect(await screen.findByText(/Compra lista. Pagaste 5 tokens/)).toBeTruthy();
+    const call = fetchMock.mock.calls.find(([url]) => url.endsWith("/buy"));
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({ price_micro: 5_000_000 });
 
-    expect(await screen.findByText(/Purchase successful/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Abrir" }));
+    expect(await screen.findByText("Cambio de aceite")).toBeTruthy();
   });
 
-  it("switches to seller console and verifies signing disabled state", async () => {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes("/v2/marketplace/listings")) return json([mockListing]);
-      if (url.includes("/v2/marketplace/consent")) return json(mockConsent);
-      if (url.includes("/v2/marketplace/receipts")) return json([]);
-      return json({});
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
+  it("offers to finish a purchase whose delivery failed", async () => {
+    let failed = false;
+    stubNode(
+      {
+        "/trade/pack_1/buy": () => {
+          failed = true;
+          return json({ error: "the test network did not answer" }, 503);
+        },
+      },
+      () => ({ ...status, purchases: failed ? [{ ...purchase, delivered: false }] : [] }),
+    );
     render(<MarketplaceView />);
-
-    // Switch to seller console
-    const sellerTabBtn = await screen.findByRole("button", { name: /Seller Console/i });
-    fireEvent.click(sellerTabBtn);
-    expect(await screen.findByText("Publish New Dataset / Package")).toBeTruthy();
-
-    // Verify Publish button and Revoke button are disabled due to signing required
-    const publishBtn = screen.getByRole("button", { name: /Publish Listing/i });
-    expect(publishBtn).toBeDisabled();
-    expect(screen.getByText(/Signing required \(client-side Ed25519 signature\)/i)).toBeTruthy();
-
-    const revokeBtn = screen.getByRole("button", { name: /Revoke/i });
-    expect(revokeBtn).toBeDisabled();
+    await screen.findByText("Mantenimiento de motos");
+    fireEvent.click(screen.getAllByRole("button", { name: "Comprar" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar compra" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Revisa tus compras/);
+    expect(await screen.findByRole("button", { name: "Terminar compra" })).toBeTruthy();
+    expect(screen.queryByText(/Compra lista/)).toBeNull();
   });
 
-  it("disables Apply Node Consent while signing is unavailable and never posts unsigned consent", async () => {
-    let consentPosts = 0;
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes("/v2/marketplace/listings")) return json([mockListing]);
-      if (url.includes("/v2/marketplace/consent") && init?.method === "POST") {
-        consentPosts += 1;
-        return json({ error: "signed request required" }, 401);
-      }
-      if (url.includes("/v2/marketplace/consent")) return json(mockConsent);
-      if (url.includes("/v2/marketplace/receipts")) return json([]);
-      return json({});
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
+  it("does not sell or buy while the test network is down", async () => {
+    stubNode({}, () => ({ ...status, network_ready: false, buyer_balance_micro: null }));
     render(<MarketplaceView />);
+    expect(await screen.findByText(/red de prueba no está disponible/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Comprar" })[1]).toBeDisabled();
+  });
 
-    const consentTabBtn = await screen.findByRole("button", { name: /Consent Screen/i });
-    fireEvent.click(consentTabBtn);
-    expect(await screen.findByText("Data Node Participation Consent")).toBeTruthy();
+  it("sells the last file chosen even when an earlier one finishes loading later", async () => {
+    stubNode();
+    render(<MarketplaceView />);
+    fireEvent.click(await screen.findByRole("button", { name: "Vender" }));
+    const input = screen.getByLabelText("Archivo .swalpack");
+    const slow = packFile('{"content":"Archivo viejo"}\n');
+    const bytes = await slow.arrayBuffer();
+    let release = () => {};
+    slow.arrayBuffer = () => new Promise((resolve) => { release = () => resolve(bytes); });
+    fireEvent.change(input, { target: { files: [slow] } });
+    fireEvent.change(input, { target: { files: [packFile('{"content":"Archivo nuevo","taller":"Norte"}\n')] } });
+    expect(await screen.findByText("Archivo nuevo")).toBeTruthy();
+    // Fields other than the content are sold too, so they are shown.
+    expect(screen.getByText('{"taller":"Norte"}')).toBeTruthy();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("Archivo viejo")).toBeNull();
+  });
 
-    const applyBtn = screen.getByRole("button", { name: /Apply Node Consent/i });
-    expect(applyBtn).toBeDisabled();
-    expect(screen.getByText(/Signing required \(client-side Ed25519 signature\)/i)).toBeTruthy();
+  it("says so when the trade state cannot be read", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url.endsWith("/trade") ? json({ error: "x" }, 500) : json(url.includes("consent") ? mockConsent : [packListing])));
+    render(<MarketplaceView />);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/No se pudo actualizar/);
+  });
 
-    // Submitting the form directly is refused before any request is sent.
-    fireEvent.submit(applyBtn.closest("form") as HTMLFormElement);
-    expect(await screen.findByText("Signing required to update consent.")).toBeTruthy();
-    expect(consentPosts).toBe(0);
+  it("publishes only a readable pack that the seller previewed and authorised", async () => {
+    const fetchMock = stubNode({ "/trade/packs": () => json(packListing, 201) });
+    render(<MarketplaceView />);
+    fireEvent.click(await screen.findByRole("button", { name: "Vender" }));
+    await screen.findByText("Tus paquetes");
+    const file = screen.getByLabelText("Archivo .swalpack");
+    const publish = screen.getByRole("button", { name: "Cifrar y publicar" });
+
+    fireEvent.change(file, { target: { files: [new File(["hola, esto no es un paquete"], "x.swalpack")] } });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    fireEvent.change(file, { target: { files: [packFile('{"content":"Cambio de llantas"}\n')] } });
+    expect(await screen.findByText("Cambio de llantas")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Título/), { target: { value: "Llantas" } });
+    expect(publish).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText(/Precio/), { target: { value: "0,0000015" } });
+    expect(publish).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Precio/), { target: { value: "2,5" } });
+    fireEvent.click(publish);
+
+    expect(await screen.findByText("Paquete cifrado y publicado.")).toBeTruthy();
+    const call = fetchMock.mock.calls.find(([url]) => url.endsWith("/trade/packs"));
+    const body = JSON.parse(call?.[1]?.body as string);
+    expect(body).toMatchObject({ title: "Llantas", price_micro: 2_500_000, consent: true });
+    expect(body.license).toBe("SWAL Data License v0");
+    expect(body.pack_hex.startsWith("5357414c5041434b310a")).toBe(true);
   });
 
   it("renders read-only status card in panel-ui with active listings and consent", async () => {
@@ -190,6 +264,22 @@ describe("MarketplaceView and MarketplaceStatusCard", () => {
     support_open: 1,
     inbox_open: 0,
   };
+
+  it("shows the Marketplace tab once the access token is given, without reloading", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/maloca/pack")) return json(mockPack);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (headers["X-Xavier-Token"] !== "tok_late") return json({ error: "Unauthorized" }, 401);
+      return json(url.includes("/v2/marketplace/listings") ? [mockListing] : []);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<MalocaView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Support Desk/i }));
+    fireEvent.change(await screen.findByLabelText("Access token"), { target: { value: "tok_late" } });
+    expect(screen.queryByRole("button", { name: /Marketplace/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save and retry" }));
+    expect(await screen.findByRole("button", { name: /Marketplace/i })).toBeTruthy();
+  });
 
   it("hides Marketplace tab in MalocaView when v2 routes return 404", async () => {
     const fetchMock = vi.fn(async (url: string) => {
