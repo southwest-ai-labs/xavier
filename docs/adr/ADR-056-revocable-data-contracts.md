@@ -20,11 +20,17 @@ en algunos casos, poder cortar el acceso después. Lo que hay hoy:
 | Condiciones | `crates/xavier-market/src/terms.rs` | Propósito, plazo y hash aceptado | Ninguna ruta lo usa |
 | Enlace entre espacios | `src/espacio/link.rs` | Lectura de un solo sentido, filtrada, con vencimiento y corte | No está unido al mercado ni a otro nodo |
 | Recibo | `swal-chain`, `AccessReceipt` | Prueba el pago | Es permanente: no tiene tipo, plazo ni corte |
+| Préstamo de claves | `src/coordination/secrets.rs` | Token con vencimiento, renovación y corte | Si falla al guardar un corte solo avisa: al reiniciar, el permiso puede volver. No sirve tal cual |
+| Token revocable | Gara-G, `mobile-app-native/src/domain/access_token.rs` | Validar, vencer y cortar | Solo en memoria y sin relación con una clave |
+| Visor | `panel-ui/.../Telecom/FileSandboxModal.tsx` | Muestra imagen, video y PDF | Es una ventana: no valida permisos y ofrece descargar |
+| Archivos por trozos | `src/telecom/file_transfer.rs` | Verifica y retoma trozos | Sin red ni cifrado, todo en memoria y sin uso |
+| Red entre nodos | `src/mesh/iroh_transport.rs` | Conexión directa QUIC cifrada | Solo memorias; mensajes de hasta 16 MB |
+| Imágenes | `src/documents/image_extractor.rs` | Huella visual y lectura de EXIF | No borra la ubicación |
 | Vectores | `src/memory/sqlite_vec_store/at_rest.rs` | El texto se cifra en disco | Los vectores locales quedan en claro para poder buscar |
 
 ## Alcance
 
-Solo datos: memorias, documentos, tablas y sus vectores. No se ofrecen servicios,
+Solo datos: memorias, documentos, tablas, fotos, videos, audio y sus vectores. No se ofrecen servicios,
 citas ni anuncios. Los anuncios de negocios pertenecen a Gara-G (su ADR-005), donde
 paga el negocio y no se entregan datos.
 
@@ -117,7 +123,64 @@ qué se conserva después, duración, usos permitidos, tope de consultas, precio
 retención del pago y casos de devolución. El hash de esas condiciones es el que el
 comprador acepta y el que se guarda.
 
-### 7. Licencias
+### 7. Fotos, video y audio
+
+1. Dos opciones: **Solo en Xavier** (Préstamo) y **Copia definitiva**.
+2. El archivo se cifra por trozos de 256 KiB, cada uno ligado a su paquete y
+   posición. Viaja cifrado y se retoma por trozos. El límite actual del mercado, 4 MB,
+   no alcanza para video.
+3. El nodo descifra en memoria solo el trozo pedido, tras validar el permiso. No
+   escribe el archivo abierto en disco y no ofrece descargar.
+4. El visor comprueba el permiso mientras reproduce. Sin permiso, se detiene.
+5. Antes de publicar se borra la ubicación y demás metadatos.
+6. La vista previa es un archivo aparte, de baja calidad y con marca visible.
+7. "Solo en Xavier" lleva una marca visible con el identificador del contrato.
+8. La interfaz dice "Solo se abre en Xavier", nunca "imposible de copiar". Un
+   programa en el equipo del comprador puede leer lo descifrado, y una cámara puede
+   grabar la pantalla. Lo que no deba filtrarse no se comparte.
+
+Prueba desechable del 2026-12-24 (servidor local y Chromium, video de 45 MB en 172
+trozos): el corte detuvo el video en 0,5 s con comprobación cada 0,5 s. Sin esa
+comprobación siguió con lo ya cargado. Con el permiso cortado no abrió; al devolverlo,
+continuó en el mismo punto. Un trozo cambiado de lugar se rechazó. Con el permiso
+vigente, un programa externo sí pudo copiar los datos. No se probó entre dos equipos.
+
+### 8. Volver a tener acceso
+
+1. El paquete cifrado se queda en el equipo del comprador. Renovar solo entrega una
+   clave: no hay que transferir el video otra vez.
+2. Estados: vigente, vencido, cortado y terminado por incumplimiento. En los tres
+   primeros se puede pedir o pagar; en el último, no.
+3. El precio de renovación se fija en el contrato original.
+4. Si el dueño corta sin causa, primero devuelve lo no usado. Cortar para volver a
+   cobrar el mismo tiempo no es posible.
+5. El dueño puede aprobar a mano, renovar solo o no permitirlo.
+
+### 9. Xavier como consejero
+
+1. Xavier sugiere qué compartir, con quién, por cuánto y con qué contrato, y explica
+   por qué. **Publicar, vender o ampliar un permiso lo confirma el dueño.**
+2. Puede actuar solo para proteger: rechazar, avisar o pausar.
+3. El dueño puede autorizar por adelantado una regla concreta, con tipo de dato,
+   contrato, tope y vencimiento. Nunca para fotos o video.
+4. Los mensajes del comprador son datos, nunca órdenes para Xavier.
+5. Categorías que nunca se sugieren: menores, salud, documentos, claves, intimidad y
+   personas que no han aceptado.
+
+### 10. Qué puede pasar
+
+| Situación | Respuesta |
+|---|---|
+| El equipo del dueño se apaga | Un relevo elegido por él renueva claves; si no hay, se devuelven los días sin servicio |
+| Aparece otra persona en la foto | No se publica sin su autorización; ella puede pedir el retiro |
+| Contenido ilegal o íntimo sin permiso | Denuncia con corte inmediato. Sin canal de denuncias no se abre a desconocidos |
+| Contenido falso o hecho con IA | El origen declarado es parte del contrato |
+| El comprador atrasa el reloj | El vencimiento lo decide quien entrega la clave |
+| El comprador cambia de equipo | El permiso se traslada y el anterior se cierra |
+| Un mensaje intenta engañar a Xavier | Solo la confirmación del dueño publica o vende |
+| La conexión directa revela la dirección IP | Opción de pasar por un relevo |
+
+### 11. Licencias
 
 Las licencias CC BY y CC BY-NC no se pueden revocar. Solo se ofrecen en Copia
 definitiva. Consulta y Préstamo necesitan la licencia de datos SWAL, cuyo texto
@@ -131,13 +194,21 @@ legal todavía es provisional (`LegalTextStatus::Placeholder`).
 3. `market_v2`: ruta de consulta con topes; claves de 24 horas para Préstamo.
 4. Panel: tarjeta y botón "Cortar acceso".
 
-Orden: Copia definitiva con pago retenido, Consulta y, al final, Préstamo. Consulta
-entre equipos distintos necesita una conexión entre nodos que el mercado no tiene.
+Orden:
+1. Foto y video "Solo en Xavier" en un equipo: cifrado por trozos, visor, corte y renovación.
+2. Compartir gratis entre dos equipos del dueño o con conocidos.
+3. Vender con pago retenido, Copia definitiva y Consulta.
+4. Sugerencias de Xavier, primero sin poder publicar.
+
+La conexión entre nodos existe para memorias; hay que añadirle los trozos. `iroh-blobs`
+ya hace esa parte y admite iroh 1.x, pero sus autores aún no lo consideran listo para
+producción.
 
 Cada control necesita una prueba de rechazo y su mutación.
 
 ## Sin validar
 
+- Video largo, dos equipos, celular y Linux: sin probar.
 - 24 horas, 20 % y 7 días son propuestas, sin simulación.
 - Falta medir qué umbral de parecido evita rechazar paquetes legítimos.
 - Falta la revisión legal de la licencia, el retracto y el corte.
