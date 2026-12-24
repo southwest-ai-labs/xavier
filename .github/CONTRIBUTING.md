@@ -19,7 +19,7 @@ Xavier is an open-source core application of the SWAL ecosystem.
 
 ### Prerequisites
 
-- **Rust 1.91+** (MSRV, with `cargo` and `rustup`)
+- **Rust 1.95+** (MSRV, with `cargo` and `rustup`)
 - **cargo-nextest** (for faster, parallel test execution)
 - **SQLite** (bundled via `rusqlite`, no system install needed)
 - **OpenSSL** development headers (for `git2` vendored-openssl)
@@ -100,7 +100,8 @@ key at runtime. The only required secret is `XAVIER_TOKEN`.
 
 Xavier maintains a strict Minimum Supported Rust Version policy:
 
-- **Current Pin**: Rust **1.91** (specified via `rust-version = "1.91"` in `Cargo.toml`).
+- **Current Pin**: Rust **1.95** (specified via `rust-version = "1.95"` in `Cargo.toml`).
+- **CI toolchain**: workflows pin an exact Rust version instead of `stable`, so a new Rust release cannot break unrelated pull requests. Bump it in its own pull request, together with the fixes its new lints need.
 - **Bump Policy**: Bumping MSRV requires an explicit policy decision adhering to `stable-minus-2`. MSRV bumps are documented in `CHANGELOG.md` and announced in the corresponding patch release.
 - **Scope**: The MSRV guarantee covers core crate dependencies, library compilation, and CLI binary builds. Development sidecars or optional features may require a newer toolchain.
 
