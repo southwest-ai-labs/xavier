@@ -214,7 +214,7 @@ Cada control necesita una prueba de rechazo y su mutación.
 
 ## Sin validar
 
-- Video largo, dos nodos y Linux: sin probar. En un Samsung por USB se probó reproducir y adelantar; falta el corte.
+- Video largo, dos nodos y Linux: sin probar. En un Samsung por USB se probó ver, cortar (0,4 s) y renovar con archivos de prueba; falta uno grabado con el teléfono.
 - 24 horas, 20 % y 7 días son propuestas, sin simulación.
 - Falta medir qué umbral de parecido evita rechazar paquetes legítimos.
 - Falta la revisión legal de la licencia, el retracto y el corte.

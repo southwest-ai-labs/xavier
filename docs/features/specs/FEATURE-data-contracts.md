@@ -145,7 +145,7 @@ PC = dueño. Tablet = otra persona, con otra identidad. Samsung = segundo dispos
 | Fecha | Equipo | Prueba | Resultado |
 |---|---|---|---|
 | 2026-12-24 | Samsung SM-S906E, Android 16, Chrome 159, USB | D1, video de 45 MB | Enlaza, reproduce y adelanta |
-| 2026-12-24 | El mismo | D3, D4 | Sin completar: la prueba encontró un error al cortar, ya corregido, y el teléfono se desconectó antes de repetirla |
+| 2026-12-24 | El mismo | D3, D4, foto, HEVC y retirar el equipo | Pasa. Corte en 0,4 s; después responde 403; al renovar siguió en el mismo punto. La primera corrida encontró un error al cortar, ya corregido |
 | 2026-12-24 | PC, Chromium 159 | D1, D3, D4, foto y HEVC | Pasa. Corte en 0,18 s; al renovar siguió en el mismo punto |
 
 D2 sigue pendiente: los archivos usados eran de prueba, no grabados con el teléfono.

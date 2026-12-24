@@ -5609,7 +5609,7 @@
         "feat-media-viewer"
       ],
       "steps": [
-        "Etapa A: visor en el teléfono por USB con adb reverse, sin exponer la red (código escrito; prueba en el Samsung a medias)",
+        "Etapa A: visor en el teléfono por USB con adb reverse, sin exponer la red (código escrito y probado en el Samsung)",
         "Etapa B: app Android desde panel-ui/src-tauri/gen/android como cliente del PC, con enlace por QR (pendiente)",
         "Etapa B: bloquear capturas en Android con FLAG_SECURE (pendiente)",
         "Etapa C: nodo propio en Android que guarda el paquete cifrado (pendiente)",
@@ -5674,7 +5674,7 @@
         "src-tauri/src/lib.rs arranca un programa auxiliar de escritorio: hay que separarlo para Android",
         "El script de inicio pide 0.0.0.0 con HTTP sin cifrar; al 2026-12-24 el puerto escuchaba solo en 127.0.0.1",
         "xavier-ffi no expone medios ni permisos",
-        "Samsung SM-S906E, Android 16, Chrome 159: enlace, lista, reproducción y adelantar funcionan. Falta repetir allí corte, renovación, foto y HEVC: el teléfono se desconectó",
+        "Falta la fila D2: una foto y un video grabados con el teléfono, con ubicación",
         "Tablet sin probar"
       ],
       "tests": [
@@ -5687,7 +5687,7 @@
       "implemented_in": "src/media_share/mod.rs, src/media_share/store.rs",
       "github_issue": null,
       "last_tested": null,
-      "notes": "Solo etapa A. B y C no están empezadas. Sigue en planned: AGENTS.md prohíbe subir el estado a mano. Rama feat/media-share, sin publicar."
+      "notes": "Solo etapa A. B y C no están empezadas. Probado el 2026-12-24 por USB en un Samsung SM-S906E, Android 16, Chrome 159: enlazar, ver, adelantar, corte en 0,4 s, renovar, foto, HEVC y retirar el equipo. Sigue en planned: AGENTS.md prohíbe subir el estado a mano. Rama feat/media-share, sin publicar."
     },
     "feat-media-p2p": {
       "id": "feat-media-p2p",
