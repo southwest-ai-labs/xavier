@@ -51,6 +51,7 @@ pub mod client;
 pub mod ivn;
 pub mod listing_policy;
 mod swal_chain_gate;
+pub mod trade;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
@@ -110,13 +111,17 @@ where
     if !is_enabled() {
         return router;
     }
-    let opened =
-        open_store_from_env().and_then(|store| issuer_key_from_env().map(|issuer| (store, issuer)));
+    let opened = open_store_from_env().and_then(|store| {
+        let issuer = issuer_key_from_env()?;
+        let path = db_path_from_env();
+        let desk = trade::TradeDesk::open(path.parent().unwrap_or(Path::new("")))?;
+        Ok((store, issuer, desk))
+    });
     match opened {
-        Ok((store, issuer)) => {
+        Ok((store, issuer, desk)) => {
             let store_arc = Arc::new(store);
             spawn_anchor_job_from_env(Arc::clone(&store_arc));
-            router.merge(routes(store_arc, issuer))
+            router.merge(routes(store_arc, issuer, Some(Arc::new(desk))))
         }
         Err(err) => {
             tracing::error!(error = %err, "market-v2 is enabled but its store or issuer key did not load; routes not mounted");
@@ -177,7 +182,11 @@ fn db_path_from_env() -> PathBuf {
 }
 
 /// The `/v2/marketplace/*` routes over a shared store.
-pub fn routes<S>(store: Arc<MarketStore>, issuer: SigningKey) -> Router<S>
+pub fn routes<S>(
+    store: Arc<MarketStore>,
+    issuer: SigningKey,
+    desk: Option<Arc<trade::TradeDesk>>,
+) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
@@ -232,6 +241,7 @@ where
             post(gossip_offers_handler).get(get_offers_handler),
         )
         .merge(ivn::routes())
+        .merge(desk.map(trade::routes).unwrap_or_default())
         .layer(Extension(store))
         .layer(Extension(Arc::new(issuer)))
         .layer(Extension(gate))
@@ -1454,6 +1464,7 @@ mod tests {
                 "XAVIER_MARKET_IVN_QUORUM_RATIO",
                 "XAVIER_MARKET_IVN_VALIDATORS_PER_REQUEST",
                 ISSUER_SEED_ENV,
+                trade::FAUCET_SEED_ENV,
                 swal_chain_gate::RPC_ENV,
                 swal_chain_gate::TIMEOUT_ENV,
                 swal_chain_gate::ALLOW_PLAINTEXT_REMOTE_ENV,
@@ -1491,6 +1502,7 @@ mod tests {
     mod client_pilot_tests;
     mod ephemeral_devnet_tests;
     mod swal_chain_gate_tests;
+    mod trade_tests;
 
     /// The publisher who owns the listings in these tests.
     fn owner() -> Signer {
@@ -3181,14 +3193,14 @@ mod tests {
         let issuer_a = SigningKey::generate(&mut OsRng);
         let id_a = Arc::new(crate::mesh::NodeIdentity::generate());
         let transport_a = crate::mesh::MeshTransport::new(Arc::clone(&id_a));
-        let router_a = routes(Arc::clone(&store_a), issuer_a);
+        let router_a = routes(Arc::clone(&store_a), issuer_a, None);
 
         // Node B setup
         let store_b = Arc::new(MarketStore::open_in_memory(MarketConfig::default()).unwrap());
         let issuer_b = SigningKey::generate(&mut OsRng);
         let id_b = Arc::new(crate::mesh::NodeIdentity::generate());
         let transport_b = crate::mesh::MeshTransport::new(Arc::clone(&id_b));
-        let router_b = routes(Arc::clone(&store_b), issuer_b);
+        let router_b = routes(Arc::clone(&store_b), issuer_b, None);
 
         // Create Listing on Node A
         let signer_a = Signer::from_seed([41; 32]);

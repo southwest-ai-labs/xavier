@@ -1705,6 +1705,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_MARKET_V2_FAUCET_SEED"
+type = "string"
+default = ""
+description = "Hex ed25519 seed of a test-network account that gives test tokens to the panel buyer. Unset: the panel offers none."
+category = "Uncategorized"
+secret = true
+
+[[variables]]
 name = "XAVIER_MARKET_V2_ISSUER_SEED"
 type = "string"
 default = ""

@@ -370,6 +370,7 @@
 | `XAVIER_MARKET_SETTLEMENT` | `string` |  | Internal | ❌ |
 | `XAVIER_MARKET_V2` | `string` |  | Internal | ❌ |
 | `XAVIER_MARKET_V2_DB_PATH` | `string` |  | Internal | ❌ |
+| `XAVIER_MARKET_V2_FAUCET_SEED` | `string` |  | Hex ed25519 seed of a test-network account that gives test tokens to the panel buyer. Unset: the panel offers none. | ✅ |
 | `XAVIER_MARKET_V2_ISSUER_SEED` | `string` |  | Internal | ❌ |
 | `XAVIER_MASTER_KEY_NAME` | `string` |  | Internal | ✅ |
 | `XAVIER_MAX_CONTEXT_TOKENS` | `string` |  | Internal | ✅ |

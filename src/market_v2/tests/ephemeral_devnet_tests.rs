@@ -109,14 +109,14 @@ fn hex32(hex: &str) -> [u8; 32] {
 
 /// A spawned devnet node. SIGTERM on drop (its own child only), SIGKILL if it
 /// does not exit promptly; the temp data dir is removed with the guard.
-struct EphemeralNode {
+pub(super) struct EphemeralNode {
     child: Option<Child>,
-    base_url: String,
+    pub(super) base_url: String,
     _data_dir: tempfile::TempDir,
 }
 
 impl EphemeralNode {
-    async fn spawn() -> Self {
+    pub(super) async fn spawn() -> Self {
         let binary = swal_node_binary();
         assert!(
             binary.is_file(),
@@ -171,7 +171,7 @@ impl EphemeralNode {
         }
     }
 
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         let Some(mut child) = self.child.take() else {
             return;
         };
@@ -288,7 +288,7 @@ async fn get_json(url: &str) -> (u16, Value) {
     (status, body)
 }
 
-fn set_gate(url: Option<&str>) {
+pub(super) fn set_gate(url: Option<&str>) {
     match url {
         Some(url) => std::env::set_var(swal_chain_gate::RPC_ENV, url),
         None => std::env::remove_var(swal_chain_gate::RPC_ENV),
