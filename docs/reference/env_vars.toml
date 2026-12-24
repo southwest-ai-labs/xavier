@@ -1697,6 +1697,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_MEDIA_SHARE"
+type = "string"
+default = ""
+description = "Only the exact value beta mounts /v2/media (owner) and /media (paired devices, loopback only). Needs the media-share build feature."
+category = "Uncategorized"
+secret = false
+
+[[variables]]
 name = "XAVIER_MARKET_V2_DB_PATH"
 type = "string"
 default = ""

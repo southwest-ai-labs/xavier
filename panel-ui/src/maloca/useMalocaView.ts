@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { obtainDeviceKeyViaWebAuthn } from "./webauthn";
 import { MalocaTabId } from "./tabs";
-import { probeMarketplaceAvailable } from "./api";
+import { probeMarketplaceAvailable, probeMediaAvailable } from "./api";
 import { subscribeMalocaAuth } from "./authPrompt";
 
 export function useMalocaView() {
@@ -10,13 +10,18 @@ export function useMalocaView() {
   const [deviceKey, setDeviceKey] = useState<string | null>(null);
   const [isWebAuthnLoading, setIsWebAuthnLoading] = useState(false);
   const [marketplaceAvailable, setMarketplaceAvailable] = useState(false);
+  const [mediaAvailable, setMediaAvailable] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    let latest = 0;
     async function checkMarketplace() {
-      const available = await probeMarketplaceAvailable();
-      if (!cancelled) {
-        setMarketplaceAvailable(available);
+      // A slow answer from before the token must not hide the tabs again.
+      const run = ++latest;
+      const [market, media] = await Promise.all([probeMarketplaceAvailable(), probeMediaAvailable()]);
+      if (!cancelled && run === latest) {
+        setMarketplaceAvailable(market);
+        setMediaAvailable(media);
       }
     }
     void checkMarketplace();
@@ -52,6 +57,7 @@ export function useMalocaView() {
     deviceKey,
     isWebAuthnLoading,
     marketplaceAvailable,
+    mediaAvailable,
     handleObtainWebAuthnKey,
   };
 }

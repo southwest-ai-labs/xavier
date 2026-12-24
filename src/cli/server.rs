@@ -690,6 +690,8 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         no_ui,
     } = deps;
 
+    #[cfg(feature = "media-share")]
+    let media_store = xavier::media_share::open_from_env();
     let protected_routes = Router::new().route(
         "/admin/recovery/key",
         get(crate::cli::commands::recovery::record_key_identity_handler),
@@ -865,6 +867,19 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
                 xavier::market_v2::mount(Router::new())
             }
             #[cfg(not(feature = "market-v2"))]
+            {
+                Router::new()
+            }
+        })
+        .merge({
+            #[cfg(feature = "media-share")]
+            {
+                media_store
+                    .clone()
+                    .map(xavier::media_share::owner_routes)
+                    .unwrap_or_default()
+            }
+            #[cfg(not(feature = "media-share"))]
             {
                 Router::new()
             }
@@ -1657,6 +1672,13 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         ));
 
     let app = app.merge(maloca_router).merge(extra_mesh_routes);
+
+    // Has its own login: a paired device never holds a node credential.
+    #[cfg(feature = "media-share")]
+    let app = match media_store {
+        Some(store) => app.merge(xavier::media_share::device_routes(store)),
+        None => app,
+    };
 
     #[cfg(feature = "enterprise")]
     let app = {

@@ -374,6 +374,7 @@
 | `XAVIER_MARKET_V2_ISSUER_SEED` | `string` |  | Internal | ❌ |
 | `XAVIER_MASTER_KEY_NAME` | `string` |  | Internal | ✅ |
 | `XAVIER_MAX_CONTEXT_TOKENS` | `string` |  | Internal | ✅ |
+| `XAVIER_MEDIA_SHARE` | `string` |  | Only the exact value beta mounts /v2/media (owner) and /media (paired devices, loopback only). Needs the media-share build feature. | ❌ |
 | `XAVIER_MEMORY_EAGER_LOAD` | `string` |  | Internal | ❌ |
 | `XAVIER_MEMORY_FALLBACK` | `string` |  | Internal | ❌ |
 | `XAVIER_MEMORY_WRITE_RPM` | `string` |  | Internal | ❌ |

@@ -212,6 +212,9 @@ pageindex-pdfium = ["pageindex-pdf", "xavier-pageindex/pdf-layout"]
 # Marketplace v2 beta (persistent listings and receipts). Off by default; the
 # routes are mounted only when XAVIER_MARKET_V2=beta is also set at runtime.
 market-v2 = ["dep:xavier-market", "dep:xavier-adapter-chain"]
+# Photos and videos that only open inside Xavier (ADR-056). Off by default; the
+# routes are mounted only when XAVIER_MEDIA_SHARE=beta is also set at runtime.
+media-share = []
 self-manage = []
 # NOTE (build-speed Phase 0): the dead gpu-search feature was removed —
 # nothing in src/tests/benches/crates referenced it. Re-add only with a caller.

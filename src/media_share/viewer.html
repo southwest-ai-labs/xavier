@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Compartido contigo · Xavier</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/media/viewer.css">
+</head>
+<body>
+<header>
+  <h1 id="title" tabindex="-1">Compartido contigo</h1>
+  <p id="device"></p>
+</header>
+<main>
+  <p id="message" role="status">Cargando…</p>
+  <form id="pair" hidden>
+    <label for="code">Código para enlazar este equipo</label>
+    <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+    <p>Lo crea el dueño en Xavier. Sirve una vez y vence en una hora.</p>
+    <button>Enlazar</button>
+  </form>
+  <ul id="list" hidden></ul>
+  <section id="viewer" aria-labelledby="title" hidden>
+    <button id="back" type="button">← Volver</button>
+    <div id="stage">
+      <div id="mark" aria-hidden="true"></div>
+      <div id="controls">
+        <button id="play" type="button">Reproducir</button>
+        <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Posición">
+        <span id="time">0:00</span>
+        <button id="full" type="button">Ampliar</button>
+      </div>
+    </div>
+    <div id="closed" hidden>
+      <p id="reason" role="alert"></p>
+      <button id="ask" type="button">Pedir acceso</button>
+      <button id="retry" type="button">Reintentar</button>
+    </div>
+    <p id="until"></p>
+    <p>Solo se abre en Xavier. El dueño puede cortar el acceso cuando quiera.</p>
+  </section>
+</main>
+<script src="/media/viewer.js"></script>
+</body>
+</html>

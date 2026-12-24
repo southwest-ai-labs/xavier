@@ -9,6 +9,7 @@ import { IntrospectionTab } from "./components/IntrospectionTab";
 import { RoadmapTab } from "./components/RoadmapTab";
 import { ExplainTab } from "./components/ExplainTab";
 import { MarketplaceView } from "./components/MarketplaceView";
+import { MediaShareView } from "./components/MediaShareView";
 import { MalocaAuthPrompt } from "./components/MalocaAuthPrompt";
 import { TABS, TabConfig } from "./tabs";
 import { useMalocaView } from "./useMalocaView";
@@ -25,15 +26,19 @@ export default function MalocaView({ onClose }: Props) {
     deviceKey,
     isWebAuthnLoading,
     marketplaceAvailable,
+    mediaAvailable,
     handleObtainWebAuthnKey,
   } = useMalocaView();
 
-  const visibleTabs = TABS.filter((t) => t.id !== "marketplace" || marketplaceAvailable);
+  const visibleTabs = TABS.filter(
+    (t) => (t.id !== "marketplace" || marketplaceAvailable) && (t.id !== "media" || mediaAvailable),
+  );
 
   const renderActiveTab = () => {
     switch (activeTab) {
       case "overview": return <OverviewTab />;
       case "marketplace": return <MarketplaceView />;
+      case "media": return <MediaShareView />;
       case "registry": return <RegistryTab />;
       case "governance": return <GovernanceTab />;
       case "support": return <SupportTab />;

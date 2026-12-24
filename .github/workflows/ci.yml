@@ -717,10 +717,14 @@ jobs:
 
       - name: Run Marketplace V2 Integrations Tests
         run: |
+          set -o pipefail
           cargo test -p xavier-market
           source scripts/xavier-test-target.sh
           xavier_cargo_test ci-safe,market-v2 market_v2_router_restart
-          cargo test -p xavier --features ci-safe,market-v2 --lib market_v2 -- --test-threads=1
+          # One feature set for both filters, so the library is compiled once.
+          cargo test -p xavier --features ci-safe,market-v2,media-share --lib market_v2 -- --test-threads=1
+          cargo test -p xavier --features ci-safe,market-v2,media-share --lib media_share -- --test-threads=1 | tee media_share.log
+          grep -qE 'test result: ok\. [1-9][0-9]* passed' media_share.log
 
   # Job 3b: Espacios (per-space keys, stores, tokens, links, routing)
   #

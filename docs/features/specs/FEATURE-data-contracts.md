@@ -1,6 +1,6 @@
 # FEATURE: contratos de datos, fotos y videos
 
-**Estado:** `planned` (fases 0 a 2) y `deferred` (fases 3 a 5). Nada de lo descrito como fase 1 o posterior está implementado.
+**Estado:** `planned` (fases 0 a 2) y `deferred` (fases 3 a 5). La fase 1 tiene código y pruebas en la rama `feat/media-share`, apagado por defecto. Lo posterior no está implementado.
 **Decisión:** [ADR-056](../../adr/ADR-056-revocable-data-contracts.md), [ADR-055](../../adr/ADR-055-node-signed-pack-trading.md)
 **Registro:** `.gitcore/features.json`. Allí están los pasos, los criterios de aceptación, las pruebas, los huecos y las decisiones pendientes de cada ficha. Este documento solo fija lo que comparten.
 
@@ -19,6 +19,28 @@ Manda `depends_on` de cada ficha: no empieza hasta cerrar sus dependencias. La f
 
 ### Quién manda en un contrato
 Gratis (fases 1 y 2): el nodo del dueño. Pagado (fase 3 en adelante): la cadena, y además el nodo del dueño para cortar al instante. Las fases 1 y 2 no usan la cadena.
+
+## Fase 1: qué quedó construido y qué cambió
+
+Código en `src/media_share/`. Panel: Maloca → Compartir. Todo ocurre en el equipo del dueño; el teléfono solo muestra.
+
+| Diseño de abajo | Fase 1 | Dónde sigue |
+|---|---|---|
+| Manifiesto firmado con hash por trozo | Solo trozos autenticados: ningún paquete sale del equipo | `feat-media-p2p` |
+| Una clave por contrato | Una por archivo; cada permiso la envuelve para un dispositivo | `feat-media-p2p` |
+| Pase de 60 s en la URL | No hace falta: cookie `HttpOnly` y permiso comprobado en cada trozo | — |
+| Marca de "abierto" al arrancar | La reemplazan dos registros que deben coincidir: base de datos y archivo de permiso | — |
+| Vista previa y marca oculta | No | `feat-media-sale` |
+| Cambio de dispositivo | No | `feat-media-p2p` |
+
+Rutas reales:
+
+| Ruta | Quién |
+|---|---|
+| `GET /v2/media`, `POST /v2/media/files`, `PUT …/files/{id}/parts/{n}`, `POST …/files/{id}/finish` | dueño |
+| `POST /v2/media/contracts`, `POST …/contracts/{id}/cut`, `/renew`, `/end` | dueño |
+| `POST /v2/media/devices/code`, `DELETE …/devices/{id}` | dueño |
+| `/media`, `/media/items` y `/media/items/{id}/stream` | dispositivo enlazado |
 
 ## Diseño compartido (propuesto)
 
@@ -95,7 +117,7 @@ Compilación con `media-share` y variable `XAVIER_MEDIA_SHARE=beta`, apagada por
 
 | Etapa | Cómo | Qué protege |
 |---|---|---|
-| A. USB | `adb reverse tcp:8006 tcp:8006` y abrir `http://127.0.0.1:8006` en el teléfono | Nada nuevo queda expuesto a la red. Es un navegador: no bloquea capturas |
+| A. USB | `adb reverse tcp:8006 tcp:8006` y abrir en el teléfono el enlace que crea el panel | Nada nuevo queda expuesto a la red. Es un navegador: no bloquea capturas |
 | B. App cliente | Proyecto Android de Tauri que ya existe, enlazada con QR | Canal cifrado y capturas bloqueadas. El video sigue en el PC |
 | C. App con nodo | La app guarda el paquete cifrado | Funciona sin el PC hasta que vence la clave |
 
@@ -117,6 +139,16 @@ PC = dueño. Tablet = otra persona, con otra identidad. Samsung = segundo dispos
 | D9 | Apagar el PC a mitad del envío | C | Al volver, pide solo lo que falta |
 | D10 | Buscar el archivo abierto en el almacenamiento | B, C | No aparece |
 | D11 | Redes distintas, Wi-Fi y datos | C | Conecta directo o por relevo; se anota cuál |
+
+### Resultados
+
+| Fecha | Equipo | Prueba | Resultado |
+|---|---|---|---|
+| 2026-12-24 | Samsung SM-S906E, Android 16, Chrome 159, USB | D1, video de 45 MB | Enlaza, reproduce y adelanta |
+| 2026-12-24 | El mismo | D3, D4 | Sin completar: la prueba encontró un error al cortar, ya corregido, y el teléfono se desconectó antes de repetirla |
+| 2026-12-24 | PC, Chromium 159 | D1, D3, D4, foto y HEVC | Pasa. Corte en 0,18 s; al renovar siguió en el mismo punto |
+
+D2 sigue pendiente: los archivos usados eran de prueba, no grabados con el teléfono.
 
 ## Terminado significa
 1. Todos los criterios de la ficha con prueba, y cada rechazo con su mutación: se quita el control, la prueba falla, se restaura.

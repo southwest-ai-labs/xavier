@@ -264,6 +264,8 @@ PY
     case "$1" in
       src/market_v2/*)
         INV_LABEL="xavier market_v2"; INV_ARGS=(test -p xavier --features ci-safe,market-v2 --lib) ;;
+      src/media_share/*)
+        INV_LABEL="xavier media_share"; INV_ARGS=(test -p xavier --features ci-safe,media-share --lib) ;;
       src/telegram/*)
         INV_LABEL="xavier telegram"; INV_ARGS=(test -p xavier --features telegram --lib) ;;
       tests/mesh_integration.rs)

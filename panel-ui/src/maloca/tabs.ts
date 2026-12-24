@@ -1,9 +1,10 @@
-import { LayoutDashboard, Globe, ListTodo, Landmark, MessageSquare, Brain, ShoppingBag, Map, FileCode } from "lucide-react";
+import { LayoutDashboard, Globe, ListTodo, Landmark, MessageSquare, Brain, ShoppingBag, Images, Map, FileCode } from "lucide-react";
 import React from "react";
 
 export type MalocaTabId =
   | "overview"
   | "marketplace"
+  | "media"
   | "registry"
   | "governance"
   | "support"
@@ -33,6 +34,12 @@ export const TABS: TabConfig[] = [
     label: "Marketplace",
     icon: ShoppingBag,
     description: "Data catalogue, seller console, receipts and node consent.",
+  },
+  {
+    id: "media",
+    label: "Compartir",
+    icon: Images,
+    description: "Fotos y videos que solo se abren en Xavier.",
   },
   {
     id: "registry",

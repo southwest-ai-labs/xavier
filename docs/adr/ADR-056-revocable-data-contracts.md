@@ -3,7 +3,7 @@
 | Campo | Valor |
 |-------|--------|
 | **ID** | ADR-056 |
-| **Estado** | Propuesto. Nada de esto está implementado |
+| **Estado** | Propuesto. Hay código de la fase 1 (sección 7, en un solo equipo), apagado por defecto. El resto no está implementado |
 | **Fecha** | 2026-12-24 |
 | **Autores** | Xavier architecture contributors |
 | **Relacionados** | ADR-046 (licencias), ADR-054 (entrega de la clave), ADR-055 (compra y venta) |
@@ -214,7 +214,7 @@ Cada control necesita una prueba de rechazo y su mutación.
 
 ## Sin validar
 
-- Video largo, dos equipos, celular y Linux: sin probar.
+- Video largo, dos nodos y Linux: sin probar. En un Samsung por USB se probó reproducir y adelantar; falta el corte.
 - 24 horas, 20 % y 7 días son propuestas, sin simulación.
 - Falta medir qué umbral de parecido evita rechazar paquetes legítimos.
 - Falta la revisión legal de la licencia, el retracto y el corte.

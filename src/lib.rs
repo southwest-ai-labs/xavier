@@ -50,6 +50,8 @@ pub mod maloca;
 #[cfg(feature = "market-v2")]
 pub mod market_v2;
 pub mod maturity;
+#[cfg(feature = "media-share")]
+pub mod media_share;
 pub mod memory;
 pub mod mesh;
 pub mod messaging;

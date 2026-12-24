@@ -2,6 +2,8 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useMalocaView } from "./useMalocaView";
 import { obtainDeviceKeyViaWebAuthn } from "./webauthn";
+import { probeMarketplaceAvailable } from "./api";
+import { subscribeMalocaAuth } from "./authPrompt";
 
 vi.mock("./webauthn", () => ({
   obtainDeviceKeyViaWebAuthn: vi.fn(),
@@ -9,6 +11,11 @@ vi.mock("./webauthn", () => ({
 
 vi.mock("./api", () => ({
   probeMarketplaceAvailable: vi.fn(async () => false),
+  probeMediaAvailable: vi.fn(async () => false),
+}));
+
+vi.mock("./authPrompt", () => ({
+  subscribeMalocaAuth: vi.fn(() => () => {}),
 }));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,5 +61,30 @@ describe("useMalocaView WebAuthn key acquisition", () => {
 
     expect(result.current.deviceKey).toBe(realKey);
     expect(result.current.error).toBeNull();
+  });
+});
+
+describe("useMalocaView optional tabs", () => {
+  afterEach(() => {
+    vi.mocked(probeMarketplaceAvailable).mockReset().mockResolvedValue(false);
+    vi.mocked(subscribeMalocaAuth).mockReset().mockReturnValue(() => {});
+  });
+
+  it("ignores a slow answer from before the token was given", async () => {
+    let answerFirst: (value: boolean) => void = () => {};
+    vi.mocked(probeMarketplaceAvailable)
+      .mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }))
+      .mockResolvedValueOnce(true);
+    let tokenGiven: (pending: string | null) => void = () => {};
+    vi.mocked(subscribeMalocaAuth).mockImplementation((listener) => {
+      tokenGiven = listener;
+      return () => {};
+    });
+
+    const { result } = renderHook(() => useMalocaView());
+    await act(async () => tokenGiven(null));
+    expect(result.current.marketplaceAvailable).toBe(true);
+    await act(async () => answerFirst(false));
+    expect(result.current.marketplaceAvailable).toBe(true);
   });
 });

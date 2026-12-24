@@ -106,6 +106,26 @@ export interface MarketConsentRecord {
   updated_at_ms: number;
 }
 
+export interface MediaContract {
+  id: string;
+  file_id: string;
+  device_id: string;
+  name: string;
+  mime: string;
+  size: number;
+  state: "active" | "expired" | "cut" | "ended";
+  expires_ms: number;
+  requested: boolean;
+}
+
+/** GET /v2/media (src/media_share/mod.rs). */
+export interface MediaOverview {
+  files: { id: string; name: string; mime: string; size: number; ready: boolean }[];
+  devices: { id: string; name: string }[];
+  contracts: MediaContract[];
+  part_size: number;
+}
+
 export interface MalocaPack {
   generated_at: string;
   codegraph_indexed_at?: string;
@@ -451,9 +471,14 @@ async function fetchMaloca<T>(
  * prompts for a token: anything other than a 2xx (404, 401, network error) is
  * reported as unavailable.
  */
-export async function probeMarketplaceAvailable(): Promise<boolean> {
+export const probeMarketplaceAvailable = () => probe("/v2/marketplace/listings");
+
+/** Same check for the media share routes. */
+export const probeMediaAvailable = () => probe("/v2/media");
+
+async function probe(path: string): Promise<boolean> {
   try {
-    const response = await fetchMalocaOnce("/v2/marketplace/listings");
+    const response = await fetchMalocaOnce(path);
     if (!response.ok) return false;
     const contentType = response.headers.get("content-type") ?? "";
     return contentType.toLowerCase().includes("application/json");
@@ -549,6 +574,51 @@ export const malocaApi = {
     ),
 
   // --- Pack trading (the node signs; the browser holds no keys) ---
+  getMedia: () => fetchMaloca<MediaOverview>("/media", undefined, "/v2"),
+  mediaViewerUrl: () => new URL("/media", getEffectiveApiOrigin() ?? window.location.origin).href,
+  uploadMedia: async (file: File, onProgress: (done: number) => void) => {
+    const { id, part_size } = await fetchMaloca<{ id: string; part_size: number }>(
+      "/files",
+      { method: "POST", body: JSON.stringify({ name: file.name, size: file.size }) },
+      "/v2/media",
+    );
+    for (let part = 0; part * part_size < file.size; part++) {
+      const start = part * part_size;
+      await fetchMaloca<unknown>(
+        `/files/${id}/parts/${part}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file.slice(start, start + part_size),
+        },
+        "/v2/media",
+      );
+      onProgress(Math.min(1, (start + part_size) / file.size));
+    }
+    await fetchMaloca<unknown>(`/files/${id}/finish`, { method: "POST" }, "/v2/media");
+  },
+  deleteMediaFile: (id: string) =>
+    fetchMaloca<unknown>(`/files/${encodeURIComponent(id)}`, { method: "DELETE" }, "/v2/media"),
+  createMediaCode: (name: string) =>
+    fetchMaloca<{ code: string }>(
+      "/devices/code",
+      { method: "POST", body: JSON.stringify({ name }) },
+      "/v2/media",
+    ),
+  removeMediaDevice: (id: string) =>
+    fetchMaloca<unknown>(`/devices/${encodeURIComponent(id)}`, { method: "DELETE" }, "/v2/media"),
+  shareMedia: (file_id: string, device_id: string, hours: number) =>
+    fetchMaloca<{ id: string }>(
+      "/contracts",
+      { method: "POST", body: JSON.stringify({ file_id, device_id, hours }) },
+      "/v2/media",
+    ),
+  actOnMediaContract: (id: string, action: "cut" | "renew" | "end", hours?: number) =>
+    fetchMaloca<unknown>(
+      `/contracts/${encodeURIComponent(id)}/${action}`,
+      { method: "POST", body: hours ? JSON.stringify({ hours }) : undefined },
+      "/v2/media",
+    ),
   getTradeStatus: () => fetchMaloca<TradeStatus>("/trade", undefined, "/v2/marketplace"),
   fundTrade: () => fetchMaloca<unknown>("/trade/fund", { method: "POST" }, "/v2/marketplace"),
   publishPack: (body: PublishPackBody) =>

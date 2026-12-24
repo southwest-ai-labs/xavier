@@ -28,6 +28,7 @@ SECURITY_PATHS=(
   src/app/proxy_use_case.rs
   src/adapters/inbound/http
   src/market_v2
+  src/media_share
   crates/xavier-market/src
   crates/xavier-crypto/src
 )

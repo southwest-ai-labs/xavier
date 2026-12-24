@@ -5284,12 +5284,12 @@
       ],
       "depends_on": [],
       "steps": [
-        "Formato .swalmedia v1: manifiesto firmado y trozos AES-256-GCM de 256 KiB (pendiente)",
-        "Clave distinta por contrato, envuelta con la clave del espacio aislado (pendiente)",
-        "Lectura por rango: descifra solo los trozos pedidos (pendiente)",
-        "Quitar ubicación y metadatos antes de cifrar; rechazar formatos que no se sepan limpiar (pendiente)",
-        "Vista previa aparte, de baja calidad y con marca (pendiente)",
-        "Subida por partes: el servidor acepta 10 MB por petición (pendiente)"
+        "Formato .swalmedia v1: trozos AES-256-GCM de 256 KiB ligados a su archivo y posición (código escrito)",
+        "Una clave por archivo, envuelta con la clave maestra del nodo (código escrito). Una clave por contrato y manifiesto firmado pasan a feat-media-p2p: aquí el paquete no sale del equipo del dueño",
+        "Lectura por rango: descifra solo los trozos pedidos (código escrito)",
+        "Quitar ubicación y metadatos de JPG, PNG y MP4; rechazar HEIC, WebP, GIF y MP4 fragmentado con un motivo (código escrito)",
+        "Vista previa aparte, de baja calidad y con marca (pendiente: hace falta al vender, no al compartir gratis)",
+        "Subida por partes (código escrito)"
       ],
       "acceptance": [
         {
@@ -5319,7 +5319,7 @@
         {
           "id": "AC-5",
           "kind": "rechazo",
-          "criterion": "Un manifiesto con firma ajena no se importa",
+          "criterion": "Un manifiesto con firma ajena no se importa. Se prueba en feat-media-p2p: en esta fase no se importa ningún paquete",
           "planned_test": "manifest_with_wrong_signature_is_refused"
         },
         {
@@ -5350,17 +5350,26 @@
         "Tamaño máximo por archivo (propuesto: 2 GB)"
       ],
       "open_gaps": [
-        "El límite actual del mercado es 4 MB",
-        "La caja image no lee HEIC, el formato que algunos teléfonos usan para fotos",
-        "Los videos HEVC pueden no reproducirse en Chromium de Windows: probar con un video real del Samsung",
-        "Limpiar metadatos de MP4 exige reescribir cajas udta/meta: sin diseño probado",
+        "El límite actual del mercado es 4 MB; compartir no usa ese camino",
+        "HEIC se rechaza con un motivo: falta una forma probada de limpiarlo",
+        "Un video HEVC de prueba se vio en Chromium de Windows; falta uno grabado con el Samsung",
+        "Datos dentro de mdat que ninguna pista usa no se limpian",
         "La vista previa de video se propone generar en el navegador para no añadir ffmpeg"
       ],
-      "tests": [],
-      "implemented_in": "",
+      "tests": [
+        "seal_then_open_returns_identical_bytes",
+        "range_read_matches_plain_slice",
+        "swapped_foreign_or_tampered_chunk_is_refused",
+        "truncated_pack_is_refused",
+        "gps_is_removed_or_publish_is_refused",
+        "cleaning_never_panics_on_damaged_files",
+        "no_plaintext_left_in_data_dir",
+        "unfinished_upload_cannot_be_shared"
+      ],
+      "implemented_in": "src/media_share/seal.rs, src/media_share/clean.rs, src/media_share/store.rs",
       "github_issue": null,
       "last_tested": null,
-      "notes": ""
+      "notes": "Código y pruebas escritos el 2026-12-24. Sigue en planned: AGENTS.md prohíbe subir el estado a mano. Rama feat/media-share, sin publicar."
     },
     "feat-media-permit": {
       "id": "feat-media-permit",
@@ -5381,14 +5390,14 @@
         "feat-media-seal"
       ],
       "steps": [
-        "Contrato con estados vigente, vencido, cortado y terminado (pendiente)",
-        "Clave prestada 24 horas, envuelta para un dispositivo (pendiente)",
-        "Corte guardado en disco antes de responder (pendiente)",
-        "Renovación: solo viaja la clave (pendiente)",
-        "Reloj monotónico en el receptor (pendiente)",
-        "Traslado a otro dispositivo: activar el nuevo solo con cierre confirmado o clave vencida (pendiente)",
-        "Marca de \"abierto\" al arrancar para detectar un corte sin guardar (pendiente)",
-        "El nodo del dueño es la autoridad de los contratos gratuitos; esta ficha no usa la cadena (pendiente)"
+        "Contrato con estados vigente, vencido, cortado y terminado (código escrito)",
+        "Clave prestada para un dispositivo, contrato, época y vencimiento, en un archivo aparte (código escrito)",
+        "Corte guardado antes de responder; si no se puede guardar responde error y niega (código escrito)",
+        "Renovar vuelve a prestar la clave, sin tocar el paquete (código escrito)",
+        "Marca de hora máxima vista: atrasar el reloj no alarga el permiso (código escrito)",
+        "Un solo contrato por archivo y dispositivo (código escrito)",
+        "Traslado a otro dispositivo: activar el nuevo solo con cierre confirmado o clave vencida (pendiente: pasa a feat-media-p2p, donde la clave sí viaja)",
+        "El nodo del dueño es la autoridad de los contratos gratuitos; esta ficha no usa la cadena (código escrito)"
       ],
       "acceptance": [
         {
@@ -5442,13 +5451,13 @@
         {
           "id": "AC-9",
           "kind": "rechazo",
-          "criterion": "Una política sin renovación rechaza la petición antes de cobrar",
+          "criterion": "Una política sin renovación rechaza la petición antes de cobrar. Se prueba en feat-media-sale: aquí no se cobra y toda renovación la aprueba el dueño",
           "planned_test": "renewal_policy_is_checked_first"
         },
         {
           "id": "AC-10",
           "kind": "rechazo",
-          "criterion": "Con el dispositivo anterior sin conexión, el nuevo espera al vencimiento",
+          "criterion": "Con el dispositivo anterior sin conexión, el nuevo espera al vencimiento. Se prueba en feat-media-p2p",
           "planned_test": "device_move_waits_for_old_lease"
         }
       ],
@@ -5464,15 +5473,27 @@
         "Duración de la clave prestada (propuesto: 24 h)"
       ],
       "open_gaps": [
-        "KeyLendingEngine no sirve tal cual: si falla al guardar un corte solo avisa y el permiso puede volver al reiniciar",
-        "La clave prestada vive en memoria: al reiniciar sin conexión con el dueño no abre. Es intencional",
-        "24 horas es una propuesta"
+        "Si fallan las dos escrituras del corte (base de datos y borrado de la clave) y además se reinicia, el permiso puede volver hasta que venza. El dueño recibe un error y debe repetir el corte",
+        "El plazo lo elige el dueño al compartir; 24 horas es una propuesta",
+        "El traslado entre dispositivos no está hecho"
       ],
-      "tests": [],
-      "implemented_in": "",
+      "tests": [
+        "regrant_opens_same_pack_without_transfer",
+        "cut_contract_serves_no_key_and_no_chunk",
+        "cut_stops_an_answer_already_on_its_way",
+        "cut_survives_restart",
+        "failed_cut_then_restart_stays_denied",
+        "cut_that_cannot_be_saved_denies",
+        "unreadable_state_denies",
+        "clock_rollback_does_not_extend_lease",
+        "permit_for_other_contract_or_device_is_refused",
+        "terminated_contract_cannot_renew",
+        "sharing_again_keeps_one_contract_per_device"
+      ],
+      "implemented_in": "src/media_share/store.rs, src/media_share/mod.rs",
       "github_issue": null,
       "last_tested": null,
-      "notes": ""
+      "notes": "Código y pruebas escritos el 2026-12-24. Sigue en planned: AGENTS.md prohíbe subir el estado a mano. Rama feat/media-share, sin publicar."
     },
     "feat-media-viewer": {
       "id": "feat-media-viewer",
@@ -5494,12 +5515,12 @@
         "feat-media-permit"
       ],
       "steps": [
-        "Ruta de reproducción por rangos con Cache-Control: no-store (pendiente)",
-        "Pase corto más cookie HttpOnly para la etiqueta de video, que no puede enviar cabeceras de sesión (pendiente)",
-        "Comprobar el permiso cada 0,5 s contra el nodo local (pendiente)",
-        "Marca visible con el identificador del contrato (pendiente)",
-        "Pantallas de vencido, cortado y terminado, con \"Pedir acceso\" (pendiente)",
-        "Botón \"Cortar acceso\" del dueño (pendiente)"
+        "Ruta de reproducción por rangos con Cache-Control: no-store (código escrito)",
+        "Cookie HttpOnly SameSite=Strict del dispositivo; el permiso se comprueba en cada trozo. No hace falta un pase en la URL (código escrito)",
+        "Comprobar el permiso cada 0,5 s contra el nodo (código escrito)",
+        "Marca visible con el identificador del contrato (código escrito)",
+        "Pantallas de vencido, cortado y terminado, con \"Pedir acceso\" (código escrito)",
+        "Botón \"Cortar acceso\" del dueño (código escrito)"
       ],
       "acceptance": [
         {
@@ -5523,7 +5544,7 @@
         {
           "id": "AC-4",
           "kind": "rechazo",
-          "criterion": "La misma URL desde otra sesión, un pase vencido o de otro contrato responde 403, también en cada rango",
+          "criterion": "La misma dirección desde otro dispositivo o sin su cookie responde 403, también en cada rango",
           "planned_test": "ticket_is_bound_to_session_and_contract"
         },
         {
@@ -5552,16 +5573,22 @@
         "Texto fijo: \"Solo se abre en Xavier\". Nunca \"imposible de copiar\""
       ],
       "open_gaps": [
-        "FileSandboxModal muestra archivos pero no valida permisos y ofrece descargar",
         "La política de contenido de la app de escritorio no declara media-src: hay que añadirla",
         "Con un permiso vigente, otro programa del mismo equipo sí puede copiar lo descifrado",
-        "Una cámara puede grabar la pantalla"
+        "Una cámara puede grabar la pantalla",
+        "Un navegador no distingue puertos en las cookies: otro servicio local en 127.0.0.1 podría recibir la del visor si se visita su ruta /media",
+        "Las pruebas del visor en navegador se corrieron a mano: no están en CI"
       ],
-      "tests": [],
-      "implemented_in": "",
+      "tests": [
+        "stream_answers_ranges_and_never_caches",
+        "ticket_is_bound_to_session_and_contract",
+        "cut_contract_serves_no_key_and_no_chunk",
+        "MediaShareView.test.tsx"
+      ],
+      "implemented_in": "src/media_share/mod.rs, src/media_share/viewer.html, src/media_share/viewer.js, panel-ui/src/maloca/components/MediaShareView.tsx",
       "github_issue": null,
       "last_tested": null,
-      "notes": ""
+      "notes": "Probado a mano el 2026-12-24 en Chromium de Windows contra un Xavier desechable: adelantar, corte en 0,18 s, 403 después del corte, pedir, renovar en el mismo punto, foto y HEVC. Sigue en planned: AGENTS.md prohíbe subir el estado a mano. Rama feat/media-share, sin publicar."
     },
     "feat-device-access": {
       "id": "feat-device-access",
@@ -5582,11 +5609,11 @@
         "feat-media-viewer"
       ],
       "steps": [
-        "Etapa A: abrir el panel por USB con adb reverse, sin exponer la red (pendiente)",
+        "Etapa A: visor en el teléfono por USB con adb reverse, sin exponer la red (código escrito; prueba en el Samsung a medias)",
         "Etapa B: app Android desde panel-ui/src-tauri/gen/android como cliente del PC, con enlace por QR (pendiente)",
         "Etapa B: bloquear capturas en Android con FLAG_SECURE (pendiente)",
         "Etapa C: nodo propio en Android que guarda el paquete cifrado (pendiente)",
-        "Lista de dispositivos con botón para retirar uno (pendiente)",
+        "Lista de dispositivos con botón para retirar uno (código escrito)",
         "Cerrar el puerto 8006 a la red local (pendiente)"
       ],
       "acceptance": [
@@ -5599,14 +5626,14 @@
         {
           "id": "AC-2",
           "kind": "funciona",
-          "criterion": "Enlazar por QR funciona una vez y vence en 1 hora",
+          "criterion": "El enlace funciona una vez y vence en 1 hora. El QR llega con la app de la etapa B",
           "planned_test": "device_code_is_single_use_and_expires"
         },
         {
           "id": "AC-3",
           "kind": "rechazo",
           "criterion": "Un dispositivo retirado pierde el acceso en la siguiente petición",
-          "planned_test": "removed_device_is_refused"
+          "planned_test": "removed_device_or_file_closes_its_contracts"
         },
         {
           "id": "AC-4",
@@ -5646,14 +5673,21 @@
         "Falta instalar los destinos Android de Rust: es una descarga y necesita autorización",
         "src-tauri/src/lib.rs arranca un programa auxiliar de escritorio: hay que separarlo para Android",
         "El script de inicio pide 0.0.0.0 con HTTP sin cifrar; al 2026-12-24 el puerto escuchaba solo en 127.0.0.1",
-        "Sin probar en ningún dispositivo",
-        "xavier-ffi no expone medios ni permisos"
+        "xavier-ffi no expone medios ni permisos",
+        "Samsung SM-S906E, Android 16, Chrome 159: enlace, lista, reproducción y adelantar funcionan. Falta repetir allí corte, renovación, foto y HEVC: el teléfono se desconectó",
+        "Tablet sin probar"
       ],
-      "tests": [],
-      "implemented_in": "",
+      "tests": [
+        "device_code_is_single_use_and_expires",
+        "unpaired_device_gets_nothing",
+        "pairing_sets_a_private_cookie_and_limits_attempts",
+        "removed_device_or_file_closes_its_contracts",
+        "owner_routes_refuse_callers_without_the_config_role"
+      ],
+      "implemented_in": "src/media_share/mod.rs, src/media_share/store.rs",
       "github_issue": null,
       "last_tested": null,
-      "notes": ""
+      "notes": "Solo etapa A. B y C no están empezadas. Sigue en planned: AGENTS.md prohíbe subir el estado a mano. Rama feat/media-share, sin publicar."
     },
     "feat-media-p2p": {
       "id": "feat-media-p2p",
@@ -5682,7 +5716,9 @@
         "Entrega y renovación de clave por el mismo canal (pendiente)",
         "Relevo opcional para no mostrar la dirección IP (pendiente)",
         "Límites de disco y de ancho de banda (pendiente)",
-        "Corte firmado con época y consulta de estado cada 10 s mientras se reproduce; al reconectar, estado primero (pendiente)"
+        "Corte firmado con época y consulta de estado cada 10 s mientras se reproduce; al reconectar, estado primero (pendiente)",
+        "Manifiesto firmado con el hash de cada trozo y una clave distinta por contrato; heredado de feat-media-seal (pendiente)",
+        "Traslado del permiso entre dispositivos; heredado de feat-media-permit (pendiente)"
       ],
       "acceptance": [
         {
@@ -5738,6 +5774,18 @@
           "kind": "rechazo",
           "criterion": "Pedir la clave directamente sin aceptar las condiciones se niega",
           "planned_test": "direct_key_request_without_acceptance_is_refused"
+        },
+        {
+          "id": "AC-10",
+          "kind": "rechazo",
+          "criterion": "Un manifiesto con firma ajena no se importa",
+          "planned_test": "manifest_with_wrong_signature_is_refused"
+        },
+        {
+          "id": "AC-11",
+          "kind": "rechazo",
+          "criterion": "Con el dispositivo anterior sin conexión, el nuevo espera al vencimiento",
+          "planned_test": "device_move_waits_for_old_lease"
         }
       ],
       "reuse": [
