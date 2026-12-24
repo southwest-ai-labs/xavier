@@ -22,6 +22,12 @@ en algunos casos, poder cortar el acceso después. Lo que hay hoy:
 | Recibo | `swal-chain`, `AccessReceipt` | Prueba el pago | Es permanente: no tiene tipo, plazo ni corte |
 | Vectores | `src/memory/sqlite_vec_store/at_rest.rs` | El texto se cifra en disco | Los vectores locales quedan en claro para poder buscar |
 
+## Alcance
+
+Solo datos: memorias, documentos, tablas y sus vectores. No se ofrecen servicios,
+citas ni anuncios. Los anuncios de negocios pertenecen a Gara-G (su ADR-005), donde
+paga el negocio y no se entregan datos.
+
 ## Límite que ninguna regla elimina
 
 Quien ya leyó o copió un dato puede conservarlo. La cadena puede retirar un permiso
@@ -44,6 +50,10 @@ Consulta es el valor por defecto. El contrato de una venta no se cambia después
 
 ### 2. Cifrado y vectores
 
+0. Cada contrato usa un espacio aislado de Xavier, con su propia clave
+   (`src/espacio/keys.rs`) y un enlace de solo lectura (`src/espacio/link.rs`). El
+   resto de la memoria del dueño queda fuera de su alcance. Hoy no hay un sandbox que
+   ejecute código ajeno sobre los datos, y este ADR no lo ofrece.
 1. Los vectores se tratan como el texto original: se puede reconstruir parte del
    texto a partir de ellos (arXiv 2310.06816).
 2. En Consulta nunca salen vectores ni puntajes de similitud: solo fragmentos.
