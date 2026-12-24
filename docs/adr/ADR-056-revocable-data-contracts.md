@@ -64,14 +64,17 @@ Consulta es el valor por defecto. El contrato de una venta no se cambia después
    texto a partir de ellos (arXiv 2310.06816).
 2. En Consulta nunca salen vectores ni puntajes de similitud: solo fragmentos.
 3. En Préstamo y Copia viajan cifrados, con una clave distinta por contrato.
-4. En Préstamo la clave dura 24 horas. Cada renovación comprueba el contrato en la
-   cadena. Si la cadena no responde, no se renueva.
-5. Al cortar, los dos nodos destruyen la clave de ese contrato.
+4. En Préstamo la clave dura 24 horas. Cada renovación comprueba el contrato con su
+   autoridad: el nodo del dueño si es gratis, la cadena si es pagado. Si la autoridad
+   no responde, no se renueva.
+5. Al cortar, el receptor destruye su clave prestada y el dueño deja de entregarla.
+   El dueño conserva la suya, envuelta, para poder renovar. Solo la destruye cuando
+   el contrato termina o borra el paquete.
 
 ### 3. Corte del acceso
 
-1. El corte lo firma el dueño y queda en la cadena. En Consulta, su nodo deja de
-   responder sin esperar a la cadena.
+1. El corte lo firma el dueño y su nodo lo aplica sin esperar a nadie. Si el contrato
+   es pagado, además queda en la cadena.
 2. En la cadena quedan la cuenta, las fechas, el tipo y hashes, nunca el nombre ni
    el contenido. El hash de las condiciones lleva una sal por contrato. Al destruir
    la sal y el índice local, el hash ya no se puede asociar a esas condiciones.
@@ -90,7 +93,8 @@ Consulta es el valor por defecto. El contrato de una venta no se cambia después
 2. Cada Préstamo o Copia lleva una marca por comprador que no altera los datos. El
    comprador lo sabe antes de pagar.
 3. Antes de publicar, el nodo compara el paquete con los que compró. Si es muy
-   parecido, no se publica. La red solo detecta copias idénticas.
+   parecido, no se publica. La red solo detecta el mismo hash publicado: volver a cifrar
+   el mismo archivo lo cambia, así que ahí la defensa es la denuncia.
 4. Publicar primero no prueba autoría. En una denuncia, el vendedor debe mostrar el
    origen de los datos. Mientras se resuelve, no hay ventas nuevas y el pago sigue
    retenido.
@@ -154,7 +158,9 @@ vigente, un programa externo sí pudo copiar los datos. No se probó entre dos e
 3. El precio de renovación se fija en el contrato original.
 4. Si el dueño corta sin causa, primero devuelve lo no usado. Cortar para volver a
    cobrar el mismo tiempo no es posible.
-5. El dueño puede aprobar a mano, renovar solo o no permitirlo.
+5. El contrato fija la política: aprobar a mano, renovar solo o no permitirlo. Pagar
+   no reabre un contrato cortado si la política no lo permite, y no se cobra antes de
+   comprobarlo.
 
 ### 9. Xavier como consejero
 
@@ -176,7 +182,7 @@ vigente, un programa externo sí pudo copiar los datos. No se probó entre dos e
 | Contenido ilegal o íntimo sin permiso | Denuncia con corte inmediato. Sin canal de denuncias no se abre a desconocidos |
 | Contenido falso o hecho con IA | El origen declarado es parte del contrato |
 | El comprador atrasa el reloj | El vencimiento lo decide quien entrega la clave |
-| El comprador cambia de equipo | El permiso se traslada y el anterior se cierra |
+| El comprador cambia de equipo | El nuevo se activa cuando el anterior confirma su cierre o vence su clave |
 | Un mensaje intenta engañar a Xavier | Solo la confirmación del dueño publica o vende |
 | La conexión directa revela la dirección IP | Opción de pasar por un relevo |
 

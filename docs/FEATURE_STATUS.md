@@ -7,7 +7,7 @@
 > **What the ledger covers:** the summary below is generated from `.gitcore/features.json`, which is promoted only by the Ledger Promoter. It does not cover the 15 Core v1 crates or their runtime wiring; see **Runtime wiring by layer** for those.
 
 <!-- ledger:summary:start -->
-Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). Generated from .gitcore/features.json by scripts/ledger-docs-sync.py; do not edit by hand.
+Ledger: 111 stable, 0 beta, 0 in_progress, 8 planned (141 total, 78.7% stable). Generated from .gitcore/features.json by scripts/ledger-docs-sync.py; do not edit by hand.
 
 | category | stable | beta | in_progress | planned | other | total |
 |---|---|---|---|---|---|---|
@@ -15,7 +15,7 @@ Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). 
 | auto-improvement | 1 | 0 | 0 | 0 | 0 | 1 |
 | cli | 3 | 0 | 0 | 0 | 0 | 3 |
 | code-graph | 7 | 0 | 0 | 0 | 0 | 7 |
-| cognitive | 4 | 0 | 0 | 0 | 0 | 4 |
+| cognitive | 4 | 0 | 0 | 0 | 1 | 5 |
 | context | 5 | 0 | 0 | 0 | 0 | 5 |
 | core | 10 | 0 | 0 | 0 | 0 | 10 |
 | cost | 1 | 0 | 0 | 0 | 0 | 1 |
@@ -30,10 +30,10 @@ Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). 
 | integration | 6 | 0 | 0 | 0 | 1 | 7 |
 | local-first | 1 | 0 | 0 | 0 | 0 | 1 |
 | maloca | 0 | 0 | 0 | 0 | 5 | 5 |
-| marketplace | 0 | 0 | 0 | 0 | 1 | 1 |
+| marketplace | 0 | 0 | 0 | 5 | 4 | 9 |
 | mcp | 1 | 0 | 0 | 0 | 0 | 1 |
 | memory | 4 | 0 | 0 | 0 | 0 | 4 |
-| mesh | 1 | 0 | 0 | 0 | 4 | 5 |
+| mesh | 1 | 0 | 0 | 2 | 4 | 7 |
 | observability | 2 | 0 | 0 | 0 | 0 | 2 |
 | packaging | 1 | 0 | 0 | 0 | 0 | 1 |
 | platform | 1 | 0 | 0 | 0 | 0 | 1 |

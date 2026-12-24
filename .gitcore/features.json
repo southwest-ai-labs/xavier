@@ -6,21 +6,21 @@
     "version": "0.2.25",
     "created": "2026-03-05",
     "last_verified": "2026-11-17",
-    "total_features": 130,
+    "total_features": 141,
     "features_complete": 111,
     "features_beta": 0,
     "features_draft": 0,
-    "features_planned": 1,
+    "features_planned": 8,
     "features_designed": 0,
     "features_stable": 111,
-    "overall_progress_pct": 99.11,
+    "overall_progress_pct": 93.28,
     "complete": 6,
     "percent": 90.0,
-    "updated": "2026-11-23",
+    "updated": "2026-12-24",
     "verification_note": "WAVE-31 (2026-10-02) registered 4 E2E test and vault namespace features as stable (WAVE-31.01 feat-e2e-clavis-http, WAVE-31.02 feat-e2e-keygen, WAVE-31.03 feat-e2e-smoke-ci, WAVE-31.04 fix-clavis-vault-namespace). All 19 tests passing green, PRs #2812, #2813, #2814, #2818 merged.",
     "features_implemented": 0,
     "features_in_progress": 0,
-    "features_deferred": 18,
+    "features_deferred": 22,
     "v1_target_milestone": "1.0.0",
     "feature_tiers": {
       "v1_supported_core": {
@@ -5200,6 +5200,965 @@
         "panel-ui/tests/training-studio.test.ts::checks the run, namespace and JSONL digest before approval"
       ],
       "notes": "Pending Rust build, browser OAuth, candidate benchmark and end-to-end validation. No automatic promotion."
+    },
+    "feat-pack-trade": {
+      "id": "feat-pack-trade",
+      "name": "Compra y venta de paquetes de memorias en la red de prueba",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "planned",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "market-v2",
+      "phase": 0,
+      "description": "El nodo firma, cifra, publica, compra y abre paquetes .swalpack desde el panel. Red de prueba, un solo equipo. Ver ADR-055.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [],
+      "steps": [
+        "Mudar las claves de market-trade.sqlite3 a claves cifradas con el espacio (pendiente)",
+        "Unir terms.rs a publicar y comprar (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "Publicar, comprar y abrir contra un nodo real de prueba",
+          "planned_test": "panel_sale_against_real_ephemeral_devnet"
+        },
+        {
+          "id": "AC-2",
+          "kind": "rechazo",
+          "criterion": "Sin el permiso de configuración no se puede operar",
+          "planned_test": "trade_routes_refuse_callers_without_the_config_role"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "Un paquete con datos personales o sin red no publica nada",
+          "planned_test": "publish_refuses_unsafe_packs_and_publishes_nothing_without_a_network"
+        },
+        {
+          "id": "AC-4",
+          "kind": "funciona",
+          "criterion": "Lo vendido es exactamente lo revisado",
+          "planned_test": "what_is_sold_is_exactly_what_was_checked"
+        }
+      ],
+      "reuse": [],
+      "files_planned": [],
+      "owner_decisions": [],
+      "open_gaps": [
+        "La clave del comprador se guarda para siempre: revocar no le impide abrir",
+        "Vendedor y comprador viven en el mismo nodo",
+        "Sin devoluciones ni retención",
+        "Las reglas de la cadena aún permiten cuatro abusos (ver feat-trade-trust)"
+      ],
+      "tests": [
+        "trade_routes_refuse_callers_without_the_config_role",
+        "publish_refuses_unsafe_packs_and_publishes_nothing_without_a_network",
+        "what_is_sold_is_exactly_what_was_checked",
+        "panel_sale_against_real_ephemeral_devnet"
+      ],
+      "implemented_in": "src/market_v2/trade.rs, panel-ui/src/maloca/components/MarketplaceView.tsx, panel-ui/src/maloca/swalPack.ts",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": "Código y pruebas ya escritos en la rama feat/market-pack-trade; entra como planned porque AGENTS.md prohíbe subir el estado a mano. La prueba con nodo real necesita SWAL_NODE_BIN o el binario de swal-chain y está marcada ignored. La fase 1 no depende de esta ficha."
+    },
+    "feat-media-seal": {
+      "id": "feat-media-seal",
+      "name": "Fotos y videos cifrados por trozos",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "planned",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "media-share",
+      "phase": 1,
+      "description": "Convierte una foto, un video o un audio en un paquete cifrado .swalmedia que se puede leer por partes sin escribir nunca el archivo abierto en disco.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [],
+      "steps": [
+        "Formato .swalmedia v1: manifiesto firmado y trozos AES-256-GCM de 256 KiB (pendiente)",
+        "Clave distinta por contrato, envuelta con la clave del espacio aislado (pendiente)",
+        "Lectura por rango: descifra solo los trozos pedidos (pendiente)",
+        "Quitar ubicación y metadatos antes de cifrar; rechazar formatos que no se sepan limpiar (pendiente)",
+        "Vista previa aparte, de baja calidad y con marca (pendiente)",
+        "Subida por partes: el servidor acepta 10 MB por petición (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "Abrir todos los trozos devuelve bytes idénticos al archivo ya limpio de metadatos",
+          "planned_test": "seal_then_open_returns_identical_bytes"
+        },
+        {
+          "id": "AC-2",
+          "kind": "funciona",
+          "criterion": "Un rango que cruza trozos devuelve los bytes exactos",
+          "planned_test": "range_read_matches_plain_slice"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "Un trozo cambiado de lugar, de otro paquete o alterado no abre",
+          "planned_test": "swapped_foreign_or_tampered_chunk_is_refused"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "Un paquete al que le quitaron el final no abre",
+          "planned_test": "truncated_pack_is_refused"
+        },
+        {
+          "id": "AC-5",
+          "kind": "rechazo",
+          "criterion": "Un manifiesto con firma ajena no se importa",
+          "planned_test": "manifest_with_wrong_signature_is_refused"
+        },
+        {
+          "id": "AC-6",
+          "kind": "rechazo",
+          "criterion": "Una foto con GPS queda sin GPS; si no se puede limpiar, no se publica",
+          "planned_test": "gps_is_removed_or_publish_is_refused"
+        },
+        {
+          "id": "AC-7",
+          "kind": "rechazo",
+          "criterion": "Tras sellar y reproducir no queda el archivo abierto en la carpeta de datos",
+          "planned_test": "no_plaintext_left_in_data_dir"
+        }
+      ],
+      "reuse": [
+        "src/espacio/keys.rs",
+        "src/documents/image_extractor.rs",
+        "crates/xavier-market/src/pack.rs (hash)"
+      ],
+      "files_planned": [
+        "src/media_share/mod.rs",
+        "src/media_share/seal.rs",
+        "src/media_share/clean.rs",
+        "src/media_share/preview.rs"
+      ],
+      "owner_decisions": [
+        "Tamaño máximo por archivo (propuesto: 2 GB)"
+      ],
+      "open_gaps": [
+        "El límite actual del mercado es 4 MB",
+        "La caja image no lee HEIC, el formato que algunos teléfonos usan para fotos",
+        "Los videos HEVC pueden no reproducirse en Chromium de Windows: probar con un video real del Samsung",
+        "Limpiar metadatos de MP4 exige reescribir cajas udta/meta: sin diseño probado",
+        "La vista previa de video se propone generar en el navegador para no añadir ffmpeg"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-media-permit": {
+      "id": "feat-media-permit",
+      "name": "Permiso que vence, se renueva y se corta",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "planned",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "media-share",
+      "phase": 1,
+      "description": "El dueño presta la clave por un tiempo. Puede cortarla en cualquier momento y volver a darla sin enviar otra vez el video.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-media-seal"
+      ],
+      "steps": [
+        "Contrato con estados vigente, vencido, cortado y terminado (pendiente)",
+        "Clave prestada 24 horas, envuelta para un dispositivo (pendiente)",
+        "Corte guardado en disco antes de responder (pendiente)",
+        "Renovación: solo viaja la clave (pendiente)",
+        "Reloj monotónico en el receptor (pendiente)",
+        "Traslado a otro dispositivo: activar el nuevo solo con cierre confirmado o clave vencida (pendiente)",
+        "Marca de \"abierto\" al arrancar para detectar un corte sin guardar (pendiente)",
+        "El nodo del dueño es la autoridad de los contratos gratuitos; esta ficha no usa la cadena (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "Cortar y volver a permitir abre el mismo paquete sin transferirlo",
+          "planned_test": "regrant_opens_same_pack_without_transfer"
+        },
+        {
+          "id": "AC-2",
+          "kind": "rechazo",
+          "criterion": "Tras cortar, pedir la clave o un trozo responde 403",
+          "planned_test": "cut_contract_serves_no_key_and_no_chunk"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "El corte sigue vigente al reiniciar",
+          "planned_test": "cut_survives_restart"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "Si falla al guardar el corte y luego se reinicia, sigue negado hasta que el dueño confirme",
+          "planned_test": "failed_cut_then_restart_stays_denied"
+        },
+        {
+          "id": "AC-5",
+          "kind": "rechazo",
+          "criterion": "Si no se puede leer el estado, se niega",
+          "planned_test": "unreadable_state_denies"
+        },
+        {
+          "id": "AC-6",
+          "kind": "rechazo",
+          "criterion": "Una clave vencida no abre aunque el reloj del equipo se atrase",
+          "planned_test": "clock_rollback_does_not_extend_lease"
+        },
+        {
+          "id": "AC-7",
+          "kind": "rechazo",
+          "criterion": "Un permiso de otro contrato o dispositivo no abre",
+          "planned_test": "permit_for_other_contract_or_device_is_refused"
+        },
+        {
+          "id": "AC-8",
+          "kind": "rechazo",
+          "criterion": "Un contrato terminado por incumplimiento no se renueva",
+          "planned_test": "terminated_contract_cannot_renew"
+        },
+        {
+          "id": "AC-9",
+          "kind": "rechazo",
+          "criterion": "Una política sin renovación rechaza la petición antes de cobrar",
+          "planned_test": "renewal_policy_is_checked_first"
+        },
+        {
+          "id": "AC-10",
+          "kind": "rechazo",
+          "criterion": "Con el dispositivo anterior sin conexión, el nuevo espera al vencimiento",
+          "planned_test": "device_move_waits_for_old_lease"
+        }
+      ],
+      "reuse": [
+        "src/coordination/secrets.rs (modelo, no el motor)",
+        "crates/xavier-market/src/grant.rs (wrap_key_for_buyer)"
+      ],
+      "files_planned": [
+        "src/media_share/permit.rs",
+        "src/media_share/store.rs"
+      ],
+      "owner_decisions": [
+        "Duración de la clave prestada (propuesto: 24 h)"
+      ],
+      "open_gaps": [
+        "KeyLendingEngine no sirve tal cual: si falla al guardar un corte solo avisa y el permiso puede volver al reiniciar",
+        "La clave prestada vive en memoria: al reiniciar sin conexión con el dueño no abre. Es intencional",
+        "24 horas es una propuesta"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-media-viewer": {
+      "id": "feat-media-viewer",
+      "name": "Visor \"Solo en Xavier\"",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "planned",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "media-share",
+      "phase": 1,
+      "description": "Reproduce fotos, videos y audio dentro de Xavier. Se detiene al cortar el permiso y permite pedir acceso otra vez.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-media-seal",
+        "feat-media-permit"
+      ],
+      "steps": [
+        "Ruta de reproducción por rangos con Cache-Control: no-store (pendiente)",
+        "Pase corto más cookie HttpOnly para la etiqueta de video, que no puede enviar cabeceras de sesión (pendiente)",
+        "Comprobar el permiso cada 0,5 s contra el nodo local (pendiente)",
+        "Marca visible con el identificador del contrato (pendiente)",
+        "Pantallas de vencido, cortado y terminado, con \"Pedir acceso\" (pendiente)",
+        "Botón \"Cortar acceso\" del dueño (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "Un video se reproduce y permite adelantar",
+          "planned_test": "viewer plays and seeks"
+        },
+        {
+          "id": "AC-2",
+          "kind": "funciona",
+          "criterion": "Al cortar en el mismo equipo se detiene en 1 segundo o menos",
+          "planned_test": "viewer stops within one second after cut"
+        },
+        {
+          "id": "AC-3",
+          "kind": "funciona",
+          "criterion": "Al renovar continúa donde iba",
+          "planned_test": "viewer resumes at same position"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "La misma URL desde otra sesión, un pase vencido o de otro contrato responde 403, también en cada rango",
+          "planned_test": "ticket_is_bound_to_session_and_contract"
+        },
+        {
+          "id": "AC-5",
+          "kind": "rechazo",
+          "criterion": "El visor no ofrece descargar ni guarda copia en caché",
+          "planned_test": "viewer has no download and response is no-store"
+        },
+        {
+          "id": "AC-6",
+          "kind": "rechazo",
+          "criterion": "Si la comprobación falla, el video se detiene",
+          "planned_test": "viewer stops when permit check fails"
+        }
+      ],
+      "reuse": [
+        "panel-ui/src/components/Telecom/FileSandboxModal.tsx",
+        "docs/design/media-viewer-poc.mjs (prueba desechable)"
+      ],
+      "files_planned": [
+        "src/media_share/routes.rs",
+        "panel-ui/src/media/MediaVault.tsx",
+        "panel-ui/src/media/ProtectedPlayer.tsx"
+      ],
+      "owner_decisions": [
+        "Texto fijo: \"Solo se abre en Xavier\". Nunca \"imposible de copiar\""
+      ],
+      "open_gaps": [
+        "FileSandboxModal muestra archivos pero no valida permisos y ofrece descargar",
+        "La política de contenido de la app de escritorio no declara media-src: hay que añadirla",
+        "Con un permiso vigente, otro programa del mismo equipo sí puede copiar lo descifrado",
+        "Una cámara puede grabar la pantalla"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-device-access": {
+      "id": "feat-device-access",
+      "name": "Xavier en PC, tablet y Samsung",
+      "category": "mesh",
+      "tier": "experimental_opt_in",
+      "status": "planned",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "media-share",
+      "phase": 2,
+      "description": "Acceso seguro desde tres dispositivos: primero por USB, luego con una app Android enlazada y al final con un nodo propio en Android.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-media-viewer"
+      ],
+      "steps": [
+        "Etapa A: abrir el panel por USB con adb reverse, sin exponer la red (pendiente)",
+        "Etapa B: app Android desde panel-ui/src-tauri/gen/android como cliente del PC, con enlace por QR (pendiente)",
+        "Etapa B: bloquear capturas en Android con FLAG_SECURE (pendiente)",
+        "Etapa C: nodo propio en Android que guarda el paquete cifrado (pendiente)",
+        "Lista de dispositivos con botón para retirar uno (pendiente)",
+        "Cerrar el puerto 8006 a la red local (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "El Samsung y la tablet reproducen un video del PC por USB",
+          "planned_test": "manual:device-matrix D1-D2"
+        },
+        {
+          "id": "AC-2",
+          "kind": "funciona",
+          "criterion": "Enlazar por QR funciona una vez y vence en 1 hora",
+          "planned_test": "device_code_is_single_use_and_expires"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "Un dispositivo retirado pierde el acceso en la siguiente petición",
+          "planned_test": "removed_device_is_refused"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "Un dispositivo no enlazado no obtiene datos por la red local",
+          "planned_test": "unpaired_device_gets_nothing"
+        },
+        {
+          "id": "AC-5",
+          "kind": "rechazo",
+          "criterion": "El token de administrador nunca viaja en el QR",
+          "planned_test": "qr_never_contains_admin_token"
+        },
+        {
+          "id": "AC-6",
+          "kind": "funciona",
+          "criterion": "Una captura de pantalla de la app sale en negro",
+          "planned_test": "manual:device-matrix D6"
+        }
+      ],
+      "reuse": [
+        "panel-ui/src-tauri/gen/android",
+        "src/mesh/pairing.rs",
+        "src/mesh/pairing_registry.rs",
+        "panel-ui/src/components/QrCodeDisplay.tsx",
+        "crates/xavier-ffi"
+      ],
+      "files_planned": [
+        "src/media_share/devices.rs",
+        "panel-ui/src-tauri/src/lib.rs"
+      ],
+      "owner_decisions": [
+        "Autorizar la descarga para compilar Android",
+        "Tauri (recomendado, ya existe el proyecto) o la app Flutter swal-agent-mobile"
+      ],
+      "open_gaps": [
+        "Falta instalar los destinos Android de Rust: es una descarga y necesita autorización",
+        "src-tauri/src/lib.rs arranca un programa auxiliar de escritorio: hay que separarlo para Android",
+        "El script de inicio pide 0.0.0.0 con HTTP sin cifrar; al 2026-12-24 el puerto escuchaba solo en 127.0.0.1",
+        "Sin probar en ningún dispositivo",
+        "xavier-ffi no expone medios ni permisos"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-media-p2p": {
+      "id": "feat-media-p2p",
+      "name": "Enviar el paquete directo entre equipos",
+      "category": "mesh",
+      "tier": "experimental_opt_in",
+      "status": "planned",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "media-share",
+      "phase": 2,
+      "description": "Transfiere los trozos cifrados por la conexión iroh existente, retoma lo que falte y entrega la clave aparte.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-media-permit",
+        "feat-device-access",
+        "feat-contract-card"
+      ],
+      "steps": [
+        "Mensajes FetchMediaManifest y FetchMediaChunks en MeshRequest (pendiente)",
+        "Verificar cada trozo por hash antes de guardarlo (pendiente)",
+        "Retomar tras un corte de red (pendiente)",
+        "Entrega y renovación de clave por el mismo canal (pendiente)",
+        "Relevo opcional para no mostrar la dirección IP (pendiente)",
+        "Límites de disco y de ancho de banda (pendiente)",
+        "Corte firmado con época y consulta de estado cada 10 s mientras se reproduce; al reconectar, estado primero (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "El archivo llega completo entre dos procesos y luego entre dos equipos",
+          "planned_test": "media_transfer_between_two_nodes"
+        },
+        {
+          "id": "AC-2",
+          "kind": "funciona",
+          "criterion": "Tras interrumpir, solo pide los trozos que faltan",
+          "planned_test": "interrupted_transfer_requests_only_missing_chunks"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "Un trozo que no coincide con su hash se descarta",
+          "planned_test": "bad_chunk_hash_is_discarded"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "Un nodo sin contrato no recibe manifiesto ni trozos",
+          "planned_test": "peer_without_contract_gets_nothing"
+        },
+        {
+          "id": "AC-5",
+          "kind": "rechazo",
+          "criterion": "Sin espacio en disco se detiene sin dañar lo recibido",
+          "planned_test": "full_disk_stops_cleanly"
+        },
+        {
+          "id": "AC-6",
+          "kind": "funciona",
+          "criterion": "Al cortar con ambos conectados, el visor remoto se detiene en 15 s o menos",
+          "planned_test": "remote_viewer_stops_after_cut"
+        },
+        {
+          "id": "AC-7",
+          "kind": "rechazo",
+          "criterion": "Si se pierde el aviso de corte, la siguiente consulta lo detecta",
+          "planned_test": "lost_cut_notice_is_caught_by_poll"
+        },
+        {
+          "id": "AC-8",
+          "kind": "rechazo",
+          "criterion": "Un estado con época menor o firma ajena se ignora",
+          "planned_test": "stale_or_forged_state_is_ignored"
+        },
+        {
+          "id": "AC-9",
+          "kind": "rechazo",
+          "criterion": "Pedir la clave directamente sin aceptar las condiciones se niega",
+          "planned_test": "direct_key_request_without_acceptance_is_refused"
+        }
+      ],
+      "reuse": [
+        "src/mesh/iroh_transport.rs",
+        "src/telecom/file_transfer.rs (lógica de retomar)"
+      ],
+      "files_planned": [
+        "src/media_share/transfer.rs"
+      ],
+      "owner_decisions": [
+        "Quién opera el relevo"
+      ],
+      "open_gaps": [
+        "iroh_transport solo mueve memorias y sus mensajes tienen un máximo de 16 MB: agrupar trozos por debajo",
+        "iroh-blobs 0.105 admite iroh 1.x, pero sus autores no lo consideran listo para producción: se propone no usarlo aún",
+        "15 s es una meta sin medir; sin conexión el máximo es la duración de la clave",
+        "Quien bloquee los avisos de su red puede seguir viendo hasta que venza la clave prestada"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-contract-card": {
+      "id": "feat-contract-card",
+      "name": "Tarjeta y condiciones del contrato",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "planned",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "media-share",
+      "phase": 2,
+      "description": "Muestra qué se comparte, con qué contrato y qué pasa al cortar, antes de aceptar. El hash de esas condiciones queda guardado por ambas partes.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-media-permit"
+      ],
+      "steps": [
+        "Extender LicenseTerms con tipo de contrato, corte, renovación, usos y topes (pendiente)",
+        "Hash con sal por contrato (pendiente)",
+        "Tarjeta en publicar, recibir y \"Mis contratos\" (pendiente)",
+        "Aceptación obligatoria del hash mostrado (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "La tarjeta muestra los 13 campos del ADR-056 §6",
+          "planned_test": "contract card shows every required field"
+        },
+        {
+          "id": "AC-2",
+          "kind": "rechazo",
+          "criterion": "Sin aceptar el hash exacto no se entrega la clave",
+          "planned_test": "key_is_refused_without_exact_acceptance"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "Cambiar una condición invalida la aceptación",
+          "planned_test": "any_changed_term_changes_hash"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "Una licencia CC no se puede combinar con un contrato que se corta",
+          "planned_test": "cc_license_is_refused_for_revocable_contract"
+        }
+      ],
+      "reuse": [
+        "crates/xavier-market/src/terms.rs"
+      ],
+      "files_planned": [
+        "panel-ui/src/media/ContractCard.tsx"
+      ],
+      "owner_decisions": [
+        "Revisión legal del texto antes de cobrar dinero real"
+      ],
+      "open_gaps": [
+        "terms.rs no tiene ningún uso en producción",
+        "El texto legal de la licencia SWAL es provisional",
+        "El valor por defecto del ADR es Consulta; mientras no exista, la primera entrega ofrece solo \"Solo en Xavier\""
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-trade-trust": {
+      "id": "feat-trade-trust",
+      "name": "Comercio solo para cuentas confiables",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "deferred",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "market-v2",
+      "phase": 3,
+      "description": "Vender exige reserva bloqueada, o verificación con karma alto. El pago se retiene y las disputas comprobables se resuelven solas.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-pack-trade",
+        "feat-contract-card"
+      ],
+      "steps": [
+        "Puerta de entrada en publicar y comprar (pendiente)",
+        "Reserva bloqueada y retiro con espera (pendiente)",
+        "Pago retenido y devolución (pendiente)",
+        "Disputas: objetivas, apelación y tres operadores (pendiente)",
+        "Canal de denuncias con corte inmediato (pendiente)",
+        "Autorización de las personas que aparecen en la foto (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "rechazo",
+          "criterion": "Una cuenta sin reserva ni verificación no publica",
+          "planned_test": "seller_without_reserve_or_verification_is_refused"
+        },
+        {
+          "id": "AC-2",
+          "kind": "rechazo",
+          "criterion": "Una cuenta sancionada no publica ni vende lo ya publicado",
+          "planned_test": "slashed_seller_cannot_sell"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "Nadie se compra a sí mismo",
+          "planned_test": "self_purchase_is_refused"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "El mismo hash de contenido no se publica dos veces",
+          "planned_test": "duplicate_content_is_refused"
+        },
+        {
+          "id": "AC-5",
+          "kind": "funciona",
+          "criterion": "Si no abre o no coincide, el dinero vuelve sin juez",
+          "planned_test": "undelivered_or_mismatched_sale_refunds"
+        },
+        {
+          "id": "AC-6",
+          "kind": "rechazo",
+          "criterion": "Nadie decide sobre sus propias ventas",
+          "planned_test": "operator_cannot_judge_own_sale"
+        },
+        {
+          "id": "AC-7",
+          "kind": "rechazo",
+          "criterion": "El karma no se puede subir desde el propio nodo",
+          "planned_test": "node_cannot_raise_own_karma"
+        }
+      ],
+      "reuse": [
+        "gara-g packages/mobile-app-native/src/marketplace (MultiEscrow)"
+      ],
+      "files_planned": [],
+      "owner_decisions": [
+        "Reserva: 500 tokens de prueba",
+        "Karma: 2.000 para vender, 10.000 máximo del sistema",
+        "Sin reserva: hasta 100 tokens de ventas sin liquidar",
+        "Retiro de la reserva: 30 días",
+        "Retención: 8 días",
+        "Apelación: 7 días"
+      ],
+      "open_gaps": [
+        "Los cuatro primeros abusos funcionan hoy en swal-chain, comprobado con pruebas",
+        "maloca/store.rs permite que un nodo suba su propio karma",
+        "reputation.rs firma karma con una clave fija si no hay configuración",
+        "Exige cambios en swal-chain: ver su .gitcore/features.json",
+        "Sin cinco operadores independientes o un árbitro externo no hay dinero real",
+        "Volver a cifrar el mismo archivo cambia el hash: esa copia solo se detecta por denuncia o por el nodo que la compró"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-media-sale": {
+      "id": "feat-media-sale",
+      "name": "Vender acceso, renovar pagando y copia definitiva",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "deferred",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "market-v2",
+      "phase": 3,
+      "description": "Añade precio a los contratos de fotos y videos. El reparto aprobado es 90 % vendedor, 8 % quema y 2 % fondo.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-trade-trust",
+        "feat-media-p2p"
+      ],
+      "steps": [
+        "Precio y precio de renovación en el contrato (pendiente)",
+        "Pago liberado por día (pendiente)",
+        "Copia definitiva: entregar la clave al pagar y retener el pago durante la ventana de comprobación (pendiente)",
+        "Devolver el tiempo no usado al cortar sin causa (pendiente)",
+        "Marca por comprador (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "Pagar una renovación reabre el paquete guardado",
+          "planned_test": "paid_renewal_reopens_stored_pack"
+        },
+        {
+          "id": "AC-2",
+          "kind": "funciona",
+          "criterion": "Cortar sin causa devuelve lo no usado",
+          "planned_test": "cut_without_cause_refunds_unused_days"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "El precio de renovación no cambia después de vender",
+          "planned_test": "renewal_price_is_fixed_at_sale"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "No se cobra dos veces el mismo tiempo",
+          "planned_test": "same_period_is_never_charged_twice"
+        },
+        {
+          "id": "AC-5",
+          "kind": "rechazo",
+          "criterion": "Sin confirmación del dueño no se publica una venta",
+          "planned_test": "sale_requires_owner_confirmation"
+        },
+        {
+          "id": "AC-6",
+          "kind": "funciona",
+          "criterion": "Una clave que no coincide con el hash del contrato devuelve el pago sin juez",
+          "planned_test": "wrong_key_refunds_automatically"
+        },
+        {
+          "id": "AC-7",
+          "kind": "rechazo",
+          "criterion": "Pagar un contrato cortado sin renovación permitida se rechaza y no cobra",
+          "planned_test": "payment_for_nonrenewable_contract_is_refused"
+        }
+      ],
+      "reuse": [],
+      "files_planned": [],
+      "owner_decisions": [
+        "Precio mínimo",
+        "Quién asume la comisión en una devolución"
+      ],
+      "open_gaps": [
+        "swal-chain paga al vendedor al instante y su recibo es permanente",
+        "El retracto en Colombia puede exigir devolver una venta digital: falta concepto legal",
+        "Quien recibe una copia y alega un fallo falso ya la tiene: solo se devuelve con prueba objetiva"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-contract-query": {
+      "id": "feat-contract-query",
+      "name": "Consulta: los datos no salen del equipo",
+      "category": "marketplace",
+      "tier": "experimental_opt_in",
+      "status": "deferred",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "market-v2",
+      "phase": 4,
+      "description": "El comprador pregunta y recibe fragmentos. Los datos y los vectores quedan en el nodo del dueño. Cortar es inmediato.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-contract-card",
+        "feat-trade-trust"
+      ],
+      "steps": [
+        "Espacio aislado por contrato con enlace de solo lectura (pendiente)",
+        "Topes por día y de fragmentos distintos (pendiente)",
+        "Respuestas sin vectores ni puntajes (pendiente)",
+        "Pago liberado por día de servicio (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "funciona",
+          "criterion": "Una consulta permitida devuelve fragmentos del paquete",
+          "planned_test": "query_returns_only_contract_fragments"
+        },
+        {
+          "id": "AC-2",
+          "kind": "rechazo",
+          "criterion": "Una consulta nunca ve memorias de fuera del contrato",
+          "planned_test": "query_cannot_reach_other_spaces"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "La respuesta no contiene vectores ni puntajes",
+          "planned_test": "query_response_has_no_vectors_or_scores"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "Al superar el tope se niega, también si el contador no se puede leer",
+          "planned_test": "query_cap_denies_even_when_counter_unreadable"
+        },
+        {
+          "id": "AC-5",
+          "kind": "rechazo",
+          "criterion": "Tras cortar, la siguiente consulta se niega",
+          "planned_test": "query_after_cut_is_refused"
+        }
+      ],
+      "reuse": [
+        "src/espacio/link.rs",
+        "src/espacio/keys.rs"
+      ],
+      "files_planned": [],
+      "owner_decisions": [
+        "Tope de fragmentos distintos (propuesto: 20 %)"
+      ],
+      "open_gaps": [
+        "Los vectores locales están en claro en disco",
+        "El 20 % de fragmentos es una propuesta sin medir"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
+    },
+    "feat-share-adviser": {
+      "id": "feat-share-adviser",
+      "name": "Xavier sugiere qué compartir",
+      "category": "cognitive",
+      "tier": "experimental_opt_in",
+      "status": "deferred",
+      "progress_pct": 0,
+      "passes": false,
+      "cargo_feature": "market-v2",
+      "phase": 5,
+      "description": "Xavier propone qué compartir, con quién, por cuánto y con qué contrato, y explica por qué. El dueño confirma siempre.",
+      "spec": "docs/features/specs/FEATURE-data-contracts.md",
+      "decision_ids": [
+        "ADR-056"
+      ],
+      "depends_on": [
+        "feat-contract-card"
+      ],
+      "steps": [
+        "Sugerencias en modo lectura (pendiente)",
+        "Lista de categorías que nunca se sugieren (pendiente)",
+        "Reglas autorizadas por adelantado con tope y vencimiento (pendiente)",
+        "Avisos y pausa automática para proteger (pendiente)"
+      ],
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "kind": "rechazo",
+          "criterion": "Una sugerencia no puede publicar ni vender sin confirmación",
+          "planned_test": "suggestion_cannot_publish"
+        },
+        {
+          "id": "AC-2",
+          "kind": "rechazo",
+          "criterion": "Un mensaje del comprador con órdenes no cambia permisos",
+          "planned_test": "buyer_message_is_never_an_instruction"
+        },
+        {
+          "id": "AC-3",
+          "kind": "rechazo",
+          "criterion": "Nunca sugiere menores, salud, documentos, claves ni intimidad",
+          "planned_test": "sensitive_categories_are_never_suggested"
+        },
+        {
+          "id": "AC-4",
+          "kind": "rechazo",
+          "criterion": "Las reglas por adelantado no aceptan fotos ni video",
+          "planned_test": "standing_rule_refuses_media"
+        },
+        {
+          "id": "AC-5",
+          "kind": "funciona",
+          "criterion": "Cada sugerencia muestra su motivo",
+          "planned_test": "suggestion_explains_reason"
+        }
+      ],
+      "reuse": [],
+      "files_planned": [],
+      "owner_decisions": [],
+      "open_gaps": [
+        "Falta medir cuántas sugerencias acepta el dueño",
+        "La detección de categorías sensibles tendrá errores: ante la duda, no sugerir"
+      ],
+      "tests": [],
+      "implemented_in": "",
+      "github_issue": null,
+      "last_tested": null,
+      "notes": ""
     }
   },
   "verification_commands": {
