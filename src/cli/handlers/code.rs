@@ -1007,6 +1007,43 @@ pub async fn code_scan_handler(
     }
 }
 
+/// Index `path` in this process, for a CLI scan when no daemon is running.
+/// Writes the same `<root>/.xavier/code_graph.db` the daemon and the MCP server
+/// read; a target outside any Git repo gets its own graph in its directory.
+pub(crate) async fn index_locally(
+    path: &str,
+    incremental: bool,
+) -> anyhow::Result<serde_json::Value> {
+    let target = std::path::Path::new(path);
+    anyhow::ensure!(target.exists(), "path does not exist: {path}");
+    let repo_root = xavier::codebase::repo_identity::find_repo_root(target)
+        .map(|root| root.canonicalize().unwrap_or(root))
+        .filter(|root| root.join(".git").exists());
+    let graph_root = match (&repo_root, target.is_dir()) {
+        (Some(root), _) => root.as_path(),
+        (None, true) => target,
+        (None, false) => anyhow::bail!("not a directory or a file in a Git repository: {path}"),
+    };
+    let graph = open_repo_code_graph(graph_root)?;
+    let scan = index_and_record(&graph, path, incremental, repo_root.as_deref(), None)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    Ok(serde_json::json!({
+        "status": "ok",
+        "mode": "local",
+        "indexed_files": scan.stats.total_files,
+        "indexed_symbols": scan.stats.total_symbols,
+        "indexed_imports": scan.stats.total_imports,
+        "duration_ms": scan.stats.duration_ms,
+        "paths": [path],
+        "languages": scan.stats.languages,
+        "codegraph_db": xavier::codebase::repo_identity::code_graph_db_path_for_root(graph_root),
+        "codegraph_dump_path": scan.dump_path,
+        "codegraph_dump_success": scan.dump_success,
+        "message": format!("Scan complete. {}{}", scan.stats.to_string(), scan.dump_msg),
+    }))
+}
+
 struct ScanOutcome {
     stats: ::code_graph::types::IndexStats,
     dump_msg: String,

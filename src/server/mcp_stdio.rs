@@ -129,6 +129,19 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
+static STDIO_PROJECT_ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Record the repository the local client started `xavier mcp` in. The client
+/// chose that directory, so project tools may read and write inside it.
+pub fn set_stdio_project_root(root: std::path::PathBuf) {
+    let _ = STDIO_PROJECT_ROOT.set(root);
+}
+
+/// Repository of the local stdio client; `None` on network transports.
+pub(crate) fn stdio_project_root() -> Option<&'static std::path::Path> {
+    STDIO_PROJECT_ROOT.get().map(std::path::PathBuf::as_path)
+}
+
 /// Subject of the local stdio identity; it carries no root credential.
 pub(crate) const STDIO_LOCAL_SUBJECT: &str = "stdio_local";
 

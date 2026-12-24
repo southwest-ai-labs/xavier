@@ -47,6 +47,21 @@ pub fn get_xavier_tools(_has_telecom: bool) -> Vec<MCPTool> {
     tools
 }
 
+/// The tools to offer the current caller: those it can actually use.
+///
+/// Space tools need the root credential and a node with spaces enabled, and
+/// `memoryfragment_delete` only points at the HTTP endpoint. Calling a tool
+/// that is not listed still reaches its handler and its own error.
+pub fn advertised_tools(has_telecom: bool) -> Vec<MCPTool> {
+    let spaces_usable = root_credential_present()
+        && crate::adapters::inbound::http::routes::get_space_manager().is_some();
+    let mut tools = get_xavier_tools(has_telecom);
+    tools.retain(|t| {
+        t.name != "memoryfragment_delete" && (spaces_usable || !t.name.starts_with("espacio_"))
+    });
+    tools
+}
+
 /// Get xavier resources.
 pub fn get_xavier_resources() -> Vec<MCPResource> {
     vec![

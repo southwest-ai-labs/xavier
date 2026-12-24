@@ -23,14 +23,15 @@ pub async fn handle_cleanup(dry_run: bool, apply: bool, days: u64) -> Result<()>
     }
 
     // 1. Process Conversations Databases
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let conversations_dir = home.join(".xavier").join("conversations");
+    use xavier::codebase::conversations_db::{conversations_dir, legacy_conversations_dir};
+    let mut conversation_dirs = vec![conversations_dir()];
+    conversation_dirs.extend(legacy_conversations_dir().filter(|d| *d != conversation_dirs[0]));
 
     let mut qualified_for_deletion = Vec::new();
     let mut surviving_dbs = Vec::new();
 
-    if conversations_dir.exists() && conversations_dir.is_dir() {
-        let entries = std::fs::read_dir(&conversations_dir)?;
+    for dir in conversation_dirs.iter().filter(|d| d.is_dir()) {
+        let entries = std::fs::read_dir(dir)?;
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
@@ -59,7 +60,11 @@ pub async fn handle_cleanup(dry_run: bool, apply: bool, days: u64) -> Result<()>
 
     println!(
         "💬 CONVERSATIONS DATABASES (in {}):",
-        conversations_dir.display()
+        conversation_dirs
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     println!(
         "   Total qualified for deletion (empty, <= 4KB): {}",

@@ -20,6 +20,7 @@ use crate::cli::code_dump::{perform_dump, DUMP_SOFT_SKIP_SYMBOLS};
 use crate::cli::state::CodeGraphState;
 
 pub const SYNC_CHECKPOINT_FILE: &str = "codegraph-sync-commit";
+const SYNC_LOCK_FILE: &str = "codegraph-sync.lock";
 
 #[derive(Debug, Clone, Default)]
 pub struct GitSyncOptions {
@@ -121,6 +122,16 @@ pub async fn check_and_sync_if_head_changed(workspace: &Path) -> Result<Option<G
     let last_checkpoint = read_checkpoint(&repo_root);
     if last_checkpoint.as_deref() == Some(&current_head) {
         tracing::debug!(head = %current_head, "CodeGraph already up to date with git HEAD");
+        return Ok(None);
+    }
+
+    // One indexer per repo at a time: several MCP servers may share a checkout.
+    let Some(_lock) = try_sync_lock(&repo_root)? else {
+        tracing::debug!(repo = %repo_root.display(), "Another process is syncing this CodeGraph");
+        return Ok(None);
+    };
+    let last_checkpoint = read_checkpoint(&repo_root);
+    if last_checkpoint.as_deref() == Some(&current_head) {
         return Ok(None);
     }
 
@@ -417,6 +428,23 @@ fn format_sync_message(stats: &IndexStats, was_empty: bool) -> String {
             "Sync git aplicado → {} archivos, {} símbolos en el grafo",
             stats.total_files, stats.total_symbols
         )
+    }
+}
+
+/// Take the per-repo sync lock without waiting. `None` when another process
+/// holds it; the OS releases it when the returned file is dropped.
+fn try_sync_lock(repo_root: &Path) -> Result<Option<std::fs::File>> {
+    let dir = repo_root.join(".xavier");
+    std::fs::create_dir_all(&dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(SYNC_LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
 
