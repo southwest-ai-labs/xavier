@@ -80,6 +80,11 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          # Without it every run downloads all dependencies, and Maven Central answers 429.
+          cache: 'gradle'
+          cache-dependency-path: |
+            panel-ui/src-tauri/gen/android/**/*.gradle*
+            panel-ui/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
