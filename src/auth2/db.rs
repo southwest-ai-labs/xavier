@@ -669,6 +669,54 @@ impl AuthDb {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub email: String,
+    pub password_hash: String,
+    pub name: String,
+    pub role: String,
+    pub totp_secret: Option<String>,
+    pub totp_enabled: bool,
+    pub recovery_seed_hash: Option<String>,
+    pub backup_codes: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Vista publica de una cuenta para administracion: id, email y rol.
+///
+/// No contiene ni el hash de la contrasena ni ningun secreto (TOTP, respaldo),
+/// por construccion: es lo unico que `list_user_summaries` y el CLI `users`
+/// pueden mostrar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserSummary {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RefreshToken {
+    pub id: String,
+    pub user_id: String,
+    pub token_hash: String,
+    pub device_info: Option<String>,
+    pub expires_at: i64,
+    pub created_at: i64,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AuditLog {
+    pub id: String,
+    pub user_id: Option<String>,
+    pub action: String,
+    pub ip_address: Option<String>,
+    pub details: Option<String>,
+    pub created_at: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,52 +1028,4 @@ mod tests {
             );
         }
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct User {
-    pub id: String,
-    pub email: String,
-    pub password_hash: String,
-    pub name: String,
-    pub role: String,
-    pub totp_secret: Option<String>,
-    pub totp_enabled: bool,
-    pub recovery_seed_hash: Option<String>,
-    pub backup_codes: Option<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-/// Vista publica de una cuenta para administracion: id, email y rol.
-///
-/// No contiene ni el hash de la contrasena ni ningun secreto (TOTP, respaldo),
-/// por construccion: es lo unico que `list_user_summaries` y el CLI `users`
-/// pueden mostrar.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct UserSummary {
-    pub id: String,
-    pub email: String,
-    pub role: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RefreshToken {
-    pub id: String,
-    pub user_id: String,
-    pub token_hash: String,
-    pub device_info: Option<String>,
-    pub expires_at: i64,
-    pub created_at: i64,
-    pub revoked: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AuditLog {
-    pub id: String,
-    pub user_id: Option<String>,
-    pub action: String,
-    pub ip_address: Option<String>,
-    pub details: Option<String>,
-    pub created_at: i64,
 }

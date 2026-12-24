@@ -352,12 +352,17 @@ jobs:
         run: cargo nextest run -p xavier --features ci-safe --lib --profile ci
 
       - name: Run Fases 1-5 crate tests + Training Studio route tests
-        # These crates are workspace members but no other job runs their tests,
+        # No other job runs the tests of these crates,
         # and `experimental-training` is not part of ci-safe, so the Studio
         # permission-denial test would otherwise never execute. nextest fails
         # when a filter matches zero tests (no silent green).
         run: |
-          cargo nextest run --profile ci -p xavier-ports -p xavier-retrieval -p xavier-vpack -p xavier-adapter-chain -p xavier-adapter-remote -p xavier-auth-guard -p xavier-training-studio
+          cargo nextest run --profile ci -p xavier-ports -p xavier-retrieval -p xavier-vpack -p xavier-auth-guard
+          # Excluded from the workspace, so `-p` cannot select them. The root lock pins their dependencies.
+          for crate in xavier-adapter-chain xavier-adapter-remote xavier-training-studio xavier-training-exporter; do
+            cp Cargo.lock "crates/$crate/Cargo.lock"
+            CARGO_TARGET_DIR="$PWD/target" cargo test --manifest-path "crates/$crate/Cargo.toml"
+          done
           cargo nextest run --profile ci -p xavier --features ci-safe,experimental-training --lib -E 'test(/training_studio/)'
 
   # Job 3b: Affected Rust Tests Validation (informational batch validation)
@@ -915,6 +920,9 @@ jobs:
 
       - name: Run Check Env Vars
         run: python3 scripts/check-env-vars.py
+
+      - name: Run Strategy Leak Check
+        run: bash scripts/check-strategy-leak.sh
 
   dependency-audit:
     name: Dependency Audit

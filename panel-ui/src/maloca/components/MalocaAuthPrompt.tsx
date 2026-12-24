@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   cancelMalocaToken,
   getPendingMalocaOrigin,
@@ -35,7 +35,8 @@ export function MalocaAuthPrompt() {
       }),
     [],
   );
-  useEffect(() => {
+  // Layout effect: a deferred focus() can run on the first keystroke and drop it.
+  useLayoutEffect(() => {
     if (origin) inputRef.current?.focus();
   }, [origin]);
 

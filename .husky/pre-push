@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# husky launches hooks with `sh`, which is dash on Debian.
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # SWAL · pre-push guard
 #
 # The last gate before a commit leaves the machine. pre-commit protects the working
@@ -216,20 +218,15 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
     skip "árbol con cambios sin commitear (no bloquea el push, pero no va incluido)"
 fi
 
-# ── 4b. Tests the push can affect — only those, never the whole suite ─────────
-# scripts/affected-tests.sh maps the changed .rs files to their module and to the
-# integration targets that import them. Docs/panel-ui push nothing. Bypass for a
-# knowingly-unrelated push: SWAL_SKIP_AFFECTED=1 git push ...
-if [ "${SWAL_SKIP_AFFECTED:-0}" = "1" ]; then
-    skip "tests afectados omitidos (SWAL_SKIP_AFFECTED=1)"
-elif [ -x "$ROOT/scripts/affected-tests.sh" ] && git rev-parse --verify -q origin/main >/dev/null 2>&1; then
-    if [ "${SWAL_PUSH_TESTS:-1}" = "0" ]; then
-        note "🧪  [SWAL] clippy de cambios vs origin/main (tests pospuestos al lote / CI)"
-        "$ROOT/scripts/affected-tests.sh" --quick --base origin/main || fail "clippy de cambios falló"
-    else
-        note "🧪  [SWAL] tests afectados vs origin/main"
-        "$ROOT/scripts/affected-tests.sh" --base origin/main || fail "tests afectados fallaron"
-    fi
+# ── 4b. Tests de push (opt-in; por defecto van en CI para evitar 795+ tests locales) ──
+# pre-commit ya corre `cargo fmt --all -- --check`, secretos staged y tests focalizados
+# por crate modificado. Para forzar la batería afectada en push: SWAL_PUSH_TESTS=1 git push
+if [ "${SWAL_PUSH_TESTS:-0}" = "1" ] && [ "${SWAL_SKIP_AFFECTED:-0}" != "1" ] \
+        && [ -x "$ROOT/scripts/affected-tests.sh" ] && git rev-parse --verify -q origin/main >/dev/null 2>&1; then
+    note "🧪  [SWAL] tests afectados vs origin/main (SWAL_PUSH_TESTS=1)"
+    "$ROOT/scripts/affected-tests.sh" --base origin/main || fail "tests afectados fallaron"
+else
+    skip "batería afectada de push delegada a CI (usa SWAL_PUSH_TESTS=1 para correrla local)"
 fi
 
 # ── 5. Force-push to a shared branch ──────────────────────────────────────────

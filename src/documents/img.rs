@@ -132,42 +132,6 @@ pub fn extract_image_document(path: &Path, bytes: &[u8]) -> Result<ExtractedImag
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_hamming_distance() {
-        assert_eq!(hamming_distance(0x0, 0x0), 0);
-        assert_eq!(hamming_distance(0b0001, 0b0000), 1);
-        assert_eq!(hamming_distance(0b1111, 0b0000), 4);
-    }
-
-    #[test]
-    fn test_synthetic_image_dhash() {
-        // Create an in-memory 16x16 synthetic image
-        let img = ::image::RgbImage::from_fn(16, 16, |x, _y| {
-            if x < 8 {
-                ::image::Rgb([255, 255, 255])
-            } else {
-                ::image::Rgb([0, 0, 0])
-            }
-        });
-
-        let mut buf = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut buf, ::image::ImageFormat::Png)
-            .expect("write png");
-        let png_bytes = buf.into_inner();
-
-        let doc = extract_image_document(Path::new("test.png"), &png_bytes).expect("extract");
-        assert_eq!(doc.width, 16);
-        assert_eq!(doc.height, 16);
-        assert_eq!(doc.aspect_ratio, "1:1");
-        assert!(!doc.dhash.is_empty());
-        assert!(doc.summary_text.contains("[IMAGE DOCUMENT: test.png]"));
-    }
-}
-
 /// Supported image format types based on header inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImageFormat {
@@ -272,5 +236,41 @@ impl ImageDimensions {
             idx += 2 + seg_len;
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hamming_distance() {
+        assert_eq!(hamming_distance(0x0, 0x0), 0);
+        assert_eq!(hamming_distance(0b0001, 0b0000), 1);
+        assert_eq!(hamming_distance(0b1111, 0b0000), 4);
+    }
+
+    #[test]
+    fn test_synthetic_image_dhash() {
+        // Create an in-memory 16x16 synthetic image
+        let img = ::image::RgbImage::from_fn(16, 16, |x, _y| {
+            if x < 8 {
+                ::image::Rgb([255, 255, 255])
+            } else {
+                ::image::Rgb([0, 0, 0])
+            }
+        });
+
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, ::image::ImageFormat::Png)
+            .expect("write png");
+        let png_bytes = buf.into_inner();
+
+        let doc = extract_image_document(Path::new("test.png"), &png_bytes).expect("extract");
+        assert_eq!(doc.width, 16);
+        assert_eq!(doc.height, 16);
+        assert_eq!(doc.aspect_ratio, "1:1");
+        assert!(!doc.dhash.is_empty());
+        assert!(doc.summary_text.contains("[IMAGE DOCUMENT: test.png]"));
     }
 }

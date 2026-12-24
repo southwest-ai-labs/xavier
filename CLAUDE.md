@@ -107,3 +107,12 @@ tocar `features.json`.
   **No** cambiar a `.dump`.
 - `master.key` es material criptográfico: backup verificado y migración
   reversible antes de tocarlo.
+
+## Reglas de Flujo Ágil y Control de Cuota (Obligatorias)
+
+- **Cero watchers de CI** (`Watching pull request` o polling): al abrir un PR, activar `gh pr merge <PR> --auto --squash` y terminar la sesión.
+- **Autorización por política**: si el PR pasa checks locales y no toca `apps/xavier/data/`, `release/0.2.x` ni secretos, activar `--auto --squash` sin pedir confirmación manual por cada PR.
+- **1 sesión = 1 PR (<60k tokens)**: no mezclar auditorías, refactors y fases nuevas en un mismo hilo; cerrar con resumen de máximo 8 líneas.
+- **Compilación siempre en WSL ext4** con `CARGO_TARGET_DIR=$HOME/.cache/xavier-target` (nunca compilar `target/` en `/mnt/e`).
+- **Sin ping-pong humano**: tareas de 1 PR (≤500 líneas) las resuelve completas un solo agente con terminal; fases multi-PR leen su spec en `docs/SWAL/v1-plan/`.
+- **GitCore en modo cero-fricción**: nunca leer `.gitcore/features.json` (296 KB) ni `.gitcore/skill-registry.json` (100 KB) completos en contexto (usar `jq`/`rg` puntual solo si se toca un feature). Omitir specs SDD, chronicles y ceremonia de waves en fixes, refactors y PRs de 1 sesión.

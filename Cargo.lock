@@ -16389,7 +16389,6 @@ dependencies = [
  "ndarray 0.16.1",
  "ort",
  "serde",
- "tempfile",
  "thiserror 2.0.21",
  "tokenizers 0.23.2",
 ]
