@@ -89,6 +89,13 @@ else
     [ "$SECRET_HITS" -eq 0 ] && note "🔐  [Xavier] escaneo grep (staged) · limpio"
 fi
 
+# ── 1b. Control antifugas de documentos estratégicos / PII en archivos staged ─
+if [ -f "$ROOT/scripts/check-strategy-leak.sh" ]; then
+    if ! bash "$ROOT/scripts/check-strategy-leak.sh" --staged; then
+        fail "check-strategy-leak.sh --staged detectó fuga de documentos internos o PII"
+    fi
+fi
+
 # ── 2. (a) Formato Rust y (c) Tests focalizados por crate modificado ─────────
 STAGED_RS="$(printf '%s\n' "$STAGED" | grep -E '\.rs$' || true)"
 

@@ -921,6 +921,9 @@ jobs:
       - name: Run Check Env Vars
         run: python3 scripts/check-env-vars.py
 
+      - name: Run Strategy Leak Check
+        run: bash scripts/check-strategy-leak.sh
+
   dependency-audit:
     name: Dependency Audit
     runs-on: ubuntu-latest
