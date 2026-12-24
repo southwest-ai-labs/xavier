@@ -1,6 +1,6 @@
 //! Private conversations database.
 //!
-//! Stored at `~/.xavier/conversations/{project_id}.db`, this DB holds
+//! Stored at `<data dir>/conversations/{project_id}.db`, this DB holds
 //! AI conversation threads, messages, deductions, agent beliefs, and
 //! session checkpoints. It is never committed to a repository.
 
@@ -151,7 +151,7 @@ pub struct ConversationsDb {
 impl ConversationsDb {
     /// Open (or create) the conversations database for `project_id`.
     ///
-    /// The database is stored at `~/.xavier/conversations/{project_id}.db`.
+    /// The database is stored at `<data dir>/conversations/{project_id}.db`.
     /// The directory is created if it doesn't exist.
     pub async fn open(project_id: &str) -> Result<Self> {
         validate_project_id(project_id)?;
@@ -1211,13 +1211,8 @@ impl ConversationsDb {
     pub fn conversations_db_path(project_id: &str) -> PathBuf {
         validate_project_id(project_id).expect("Invalid project_id");
 
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let mut path = home;
-        path.push(".xavier");
-        path.push(CONVERSATIONS_DIR);
-
-        let mut db_file = path.clone();
-        db_file.push(format!("{}.db", project_id));
+        let db_file = resolve_conversations_path(project_id);
+        let path = conversations_dir();
 
         // Verify that the resolved path is within the expected directory
         if let Ok(canonical_base) = std::fs::canonicalize(&path) {
@@ -2001,6 +1996,94 @@ fn open_snapshot(
     }
 }
 
+/// `<data dir>/conversations`, next to the node key that seals its databases.
+pub fn conversations_dir() -> PathBuf {
+    crate::settings::XavierSettings::resolve_data_dir().join(CONVERSATIONS_DIR)
+}
+
+/// `~/.xavier/conversations`, where databases lived before they followed the
+/// data dir. Every data dir on the machine shared it, whatever its key.
+pub fn legacy_conversations_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".xavier").join(CONVERSATIONS_DIR))
+}
+
+/// Path of a project's conversations database. A database left in the legacy
+/// directory is copied over the first time; the original is never modified.
+pub(crate) fn resolve_conversations_path(project_id: &str) -> PathBuf {
+    let path = conversations_dir().join(format!("{project_id}.db"));
+    let Some(legacy) = legacy_conversations_dir().map(|d| d.join(format!("{project_id}.db")))
+    else {
+        return path;
+    };
+    if path.exists() || legacy == path || !legacy.is_file() {
+        return path;
+    }
+    match import_legacy_database(&legacy, &path, project_id) {
+        Ok(true) => {
+            tracing::info!(from = %legacy.display(), to = %path.display(), "conversations database copied to the data dir");
+            path
+        }
+        Ok(false) => {
+            tracing::warn!(legacy = %legacy.display(), "conversations database is sealed with another data dir's key; starting a new one");
+            path
+        }
+        Err(e) => {
+            tracing::warn!(legacy = %legacy.display(), "could not copy the conversations database, still using it in place: {e:#}");
+            legacy
+        }
+    }
+}
+
+/// Copy `legacy` to `path`. `Ok(false)` when it holds sealed data that this
+/// data dir's node key does not open.
+fn import_legacy_database(legacy: &Path, path: &Path, project_id: &str) -> Result<bool> {
+    use crate::memory::sqlite_vec_store::at_rest;
+    let dir = path.parent().context("conversations path has no parent")?;
+    std::fs::create_dir_all(dir)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".import-")
+        .tempdir_in(dir)?;
+    let copy = staging.path().join("copy.db");
+    {
+        // `VACUUM INTO` also reads what is still in the WAL.
+        let source =
+            Connection::open_with_flags(legacy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        source.busy_timeout(std::time::Duration::from_secs(5))?;
+        source.execute("VACUUM INTO ?1", params![copy.to_string_lossy()])?;
+    }
+    {
+        let conn = Connection::open(&copy)?;
+        let has_schema: bool = conn.query_row(
+            "SELECT COUNT(*) = 5 FROM sqlite_master WHERE type = 'table' AND name IN
+             ('conv_seal_state', 'conversation_threads', 'conversation_messages', 'deductions', 'beliefs')",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_schema && has_sealed_state(&conn)? {
+            match at_rest::peek_record_key_with_source() {
+                (Some(key), _) => {
+                    if let Err(e) = ensure_seal_floor(&conn, &key, project_id) {
+                        tracing::debug!("legacy conversations seal check: {e:#}");
+                        return Ok(false);
+                    }
+                }
+                (None, at_rest::KeySource::Missing(_)) => return Ok(false),
+                // The key exists but cannot be read now: keep failing closed.
+                (None, _) => anyhow::bail!("the node key is unavailable"),
+            }
+        }
+    }
+    // Never replaces a database another process imported or created meanwhile.
+    match std::fs::hard_link(&copy, path) {
+        Ok(()) => Ok(true),
+        Err(_) if path.exists() => Ok(true),
+        Err(_) => {
+            std::fs::rename(&copy, path)?;
+            Ok(true)
+        }
+    }
+}
+
 /// Seal floor for node-tier data, run once per file and node key. It runs in one
 /// `BEGIN IMMEDIATE` transaction, so a concurrent process sees the marker or
 /// nothing. Any error rolls the whole pass back.
@@ -2525,6 +2608,63 @@ mod tests {
                 id
             );
         }
+    }
+
+    /// Legacy databases follow the data dir only when its key opens them, and
+    /// the original file is never touched.
+    #[test]
+    fn legacy_database_is_imported_only_with_a_matching_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("legacy.db");
+        let schema = "CREATE TABLE conversation_threads (id TEXT, project_id TEXT, title TEXT, last_preview TEXT);
+            CREATE TABLE conversation_messages (id TEXT, thread_id TEXT, content TEXT, tool_calls TEXT, openui_lang TEXT, xui_json TEXT, metadata TEXT);
+            CREATE TABLE deductions (id TEXT, project_id TEXT, deduction TEXT);
+            CREATE TABLE beliefs (id TEXT, project_id TEXT, subject TEXT, relation TEXT, object TEXT, proposition TEXT);
+            CREATE TABLE conv_seal_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+            CREATE TABLE checkpoints (id TEXT);
+            INSERT INTO checkpoints VALUES ('kept');";
+        let conn = Connection::open(&legacy).unwrap();
+        conn.execute_batch(schema).unwrap();
+
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::remove_var(crate::memory::sqlite_vec_store::at_rest::RECORD_KEY_ENV);
+        let use_key = |byte: &str| {
+            std::env::set_var(
+                crate::memory::sqlite_vec_store::at_rest::RECORD_KEY_ENV,
+                byte.repeat(32),
+            )
+        };
+        let kept = |p: &Path| -> String {
+            Connection::open(p)
+                .unwrap()
+                .query_row("SELECT id FROM checkpoints", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        // Nothing sealed yet: always imported.
+        let plain = tmp.path().join("a/plain.db");
+        assert!(import_legacy_database(&legacy, &plain, "p").unwrap());
+        assert_eq!(kept(&plain), "kept");
+
+        ensure_seal_floor(&conn, &[0x11; 32], "p").unwrap();
+        drop(conn);
+        let before = std::fs::read(&legacy).unwrap();
+
+        use_key("22");
+        let foreign = tmp.path().join("b/foreign.db");
+        assert!(!import_legacy_database(&legacy, &foreign, "p").unwrap());
+        assert!(!foreign.exists());
+
+        use_key("11");
+        let own = tmp.path().join("c/own.db");
+        assert!(import_legacy_database(&legacy, &own, "p").unwrap());
+        assert_eq!(kept(&own), "kept");
+
+        // An existing database wins over the import.
+        assert!(import_legacy_database(&legacy, &plain, "p").unwrap());
+        assert!(!has_sealed_state(&Connection::open(&plain).unwrap()).unwrap());
+        assert_eq!(std::fs::read(&legacy).unwrap(), before);
+        assert_eq!(std::fs::read_dir(tmp.path().join("c")).unwrap().count(), 1);
     }
 
     #[test]

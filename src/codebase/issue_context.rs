@@ -223,7 +223,8 @@ pub fn calculate_relevance(
 ///
 /// Extraction rules:
 /// - File paths: anything matching `path/to/file.ext` patterns (at least 2 segments)
-/// - Symbol names: backtick-quoted identifiers (e.g. `search_code`, `PreciseChange`)
+/// - Symbol names: backtick-quoted identifiers (e.g. `search_code`, `PreciseChange`),
+///   and unquoted ones whose shape prose does not have (snake_case, camelCase)
 /// - Feature references: `feat-*` or `FEAT-*` patterns
 /// - Module references: `mod name` or `pub mod name` patterns
 pub fn parse_issue_entities(title: &str, body: &str) -> Vec<ExtractedEntity> {
@@ -262,6 +263,27 @@ pub fn parse_issue_entities(title: &str, body: &str) -> Vec<ExtractedEntity> {
         }
     }
 
+    // Extract unquoted identifiers
+    let ident_re = regex::Regex::new(r"[a-zA-Z_][a-zA-Z0-9_]*").unwrap();
+    for mat in ident_re.find_iter(&full_text) {
+        let before = full_text[..mat.start()].chars().next_back();
+        let mut after = full_text[mat.end()..].chars();
+        // Part of a path, a file name or a kebab-case word.
+        let in_larger_token = before.is_some_and(|c| c.is_alphanumeric() || "/.-`@".contains(c))
+            || match after.next() {
+                Some('.') => after.next().is_some_and(char::is_alphanumeric),
+                Some(c) => c.is_alphanumeric() || "/-`".contains(c),
+                None => false,
+            };
+        if !in_larger_token && looks_like_identifier(mat.as_str()) {
+            entities.push(ExtractedEntity {
+                kind: "symbol".to_string(),
+                value: mat.as_str().to_string(),
+                offset: mat.start(),
+            });
+        }
+    }
+
     // Extract feature references
     let feat_re = regex::Regex::new(r"(feat-[a-zA-Z0-9_-]+|FEAT-[A-Z0-9_-]+)").unwrap();
     for mat in feat_re.find_iter(&full_text) {
@@ -277,6 +299,15 @@ pub fn parse_issue_entities(title: &str, body: &str) -> Vec<ExtractedEntity> {
     entities.dedup_by(|a, b| a.kind == b.kind && a.value == b.value);
 
     entities
+}
+
+/// `snake_case`, or a lowercase letter followed by an uppercase one.
+fn looks_like_identifier(token: &str) -> bool {
+    token.trim_matches('_').contains('_')
+        || token
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
 }
 
 /// Resolves `rel` inside `repo_root`, rejecting absolute paths, `..` traversal,
@@ -839,6 +870,22 @@ mod tests {
             symbols.contains(&"build_precise_change"),
             "Should find build_precise_change"
         );
+    }
+
+    #[test]
+    fn unquoted_identifiers_are_symbols_but_prose_is_not() {
+        let entities = parse_issue_entities(
+            "Invoice total wrong",
+            "compute_invoice_total returns a bad value (see InvoiceLedger.total), \
+             but src/tax_rules/old_file.rs and some-kebab_word are fine. Calls parseLine.",
+        );
+        let mut symbols: Vec<&str> = entities
+            .iter()
+            .filter(|e| e.kind == "symbol")
+            .map(|e| e.value.as_str())
+            .collect();
+        symbols.sort_unstable();
+        assert_eq!(symbols, ["compute_invoice_total", "parseLine"]);
     }
 
     #[test]

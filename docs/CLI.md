@@ -308,6 +308,8 @@ Env:
 | `XAVIER_CODE_GRAPH_NATIVE_ONLY` | `1` | *(Stub/Always Active)* Always runs native-only code-graph parsing. |
 | `XAVIER_CODEGRAPH_BIN` | path | *(Stub/Ignored)* Path to Colby launcher. |
 
+When no daemon is running, `code scan` and `code reindex` index in the CLI process and write the same `<repo>/.xavier/code_graph.db` (`"mode": "local"` in the output). The other `code` queries still need the daemon or the MCP server.
+
 ```bash
 xavier code scan .
 ```
@@ -1095,7 +1097,7 @@ xavier skills rollback --manifest skills.toml --tx-id 12345 --apply
 
 ### `xavier cleanup`
 
-Clean up empty conversation databases and the legacy store. Purges empty `.xavier/conversations/*.db` files (4KB or smaller) older than `--days`, reports the legacy sqlite store, and removes it under `--apply`.
+Clean up empty conversation databases and the legacy store. Purges empty `*.db` files (4KB or smaller) older than `--days` in `<data dir>/conversations` and in the former `~/.xavier/conversations`, reports the legacy sqlite store, and removes it under `--apply`.
 
 | Flag | Default | Description |
 |---|---|---|

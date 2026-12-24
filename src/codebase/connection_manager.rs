@@ -548,7 +548,15 @@ fn resolve_db_path_with_test_store(
     } else if project_id == "vec_store" {
         PathBuf::from(project_root).join("vec-store.sqlite3")
     } else if project_id == "metrics" {
-        PathBuf::from(project_root).join("metrics.db")
+        let in_root = PathBuf::from(project_root).join("metrics.db");
+        if project_root == "." {
+            unrooted_metrics_path(
+                in_root,
+                &crate::settings::XavierSettings::resolve_data_dir(),
+            )
+        } else {
+            in_root
+        }
     } else if project_id == "security" {
         PathBuf::from(project_root)
             .join(".xavier")
@@ -559,11 +567,7 @@ fn resolve_db_path_with_test_store(
         let pid = project_id
             .strip_prefix("conv_")
             .ok_or_else(|| anyhow::anyhow!("invalid conversation prefix"))?;
-        dirs::home_dir()
-            .ok_or_else(|| anyhow::anyhow!("could not find home directory"))?
-            .join(".xavier")
-            .join("conversations")
-            .join(format!("{}.db", pid))
+        crate::codebase::conversations_db::resolve_conversations_path(pid)
     } else if is_test_only_id(project_id) {
         // Production, plain `test_*` codebase id: no test-only route exists, so
         // the id keeps its own file directly under the canonical data dir
@@ -576,6 +580,17 @@ fn resolve_db_path_with_test_store(
             .join("codebase.db")
     };
     Ok(db_path)
+}
+
+/// Metrics database when the caller gave no project root: the data dir, not
+/// whatever directory the process runs from. A file already in the working
+/// directory keeps being used.
+fn unrooted_metrics_path(in_cwd: PathBuf, data_dir: &Path) -> PathBuf {
+    if in_cwd.exists() {
+        in_cwd
+    } else {
+        data_dir.join("metrics.db")
+    }
 }
 
 fn is_sqlite_lock_error(err: &rusqlite::Error) -> bool {
@@ -2384,6 +2399,19 @@ mod tests {
         cm.shutdown();
     }
 
+    #[test]
+    fn unrooted_metrics_do_not_land_in_the_working_directory() {
+        let cwd = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let in_cwd = cwd.path().join("metrics.db");
+        assert_eq!(
+            unrooted_metrics_path(in_cwd.clone(), data.path()),
+            data.path().join("metrics.db")
+        );
+        std::fs::write(&in_cwd, b"").unwrap();
+        assert_eq!(unrooted_metrics_path(in_cwd.clone(), data.path()), in_cwd);
+    }
+
     /// #4146: with no test configuration and no [`TEST_STORE_ENV`], there is no
     /// test-only route in production: a plain `test_*` id resolves as a per-id
     /// file directly under the **canonical data dir**, and `conv_test_*` falls
@@ -2454,10 +2482,13 @@ mod tests {
                  working-directory-relative branch #4146 removes",
                 path.display()
             );
-            assert!(
-                !path.starts_with(data_dir.path()),
-                "{id} leaked into the data dir's test diversion {}",
-                path.display()
+            assert_eq!(
+                path,
+                data_dir
+                    .path()
+                    .join("conversations")
+                    .join(format!("{workspace}.db")),
+                "{id} must live next to the data dir's own key"
             );
         }
 

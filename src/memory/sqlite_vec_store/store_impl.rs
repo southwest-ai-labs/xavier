@@ -3347,6 +3347,54 @@ mod tests {
         );
     }
 
+    /// Memories are encrypted at rest by default; hops must still find them.
+    #[tokio::test]
+    async fn graph_hops_match_encrypted_memories() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = quarantine_test_store(&temp).await;
+        for (id, content) in [
+            ("src_enc", "origin memory"),
+            ("hit_enc", "references TargetNodeBeta directly"),
+            ("miss_enc", "unrelated text"),
+        ] {
+            store
+                .put_without_embedding(public_record(id, &format!("hop/{id}"), content))
+                .await
+                .unwrap();
+        }
+        let sealed: i64 = store
+            .conn_provider
+            .with_conn(&store.project_id, |conn| {
+                conn.execute_batch(
+                    "INSERT INTO entities (id, name, entity_type, properties, workspace_id) VALUES
+                       ('e_seed_b', 'seednodebeta', 'topic', '{}', 'ws'),
+                       ('e_target_b', 'targetnodebeta', 'topic', '{}', 'ws');
+                     INSERT INTO relations (id, source_id, target_id, relation_type, properties, confidence_score, provenance_id, workspace_id)
+                       VALUES ('rel_b', 'e_seed_b', 'e_target_b', 'links_to', '{}', 1.0, 'src_enc', 'ws');",
+                )?;
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM memory_records WHERE id = 'hit_enc' AND encrypted_dek IS NOT NULL AND content NOT LIKE '%targetnodebeta%'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(sealed, 1, "the fixture row must be encrypted at rest");
+
+        let hops = store
+            .graph_hops("ws", "src_enc", 2, "seednodebeta")
+            .await
+            .unwrap();
+        let hits: Vec<(&str, &str)> = hops
+            .paths
+            .iter()
+            .flat_map(|p| &p.memory_hits)
+            .map(|m| (m.id.as_str(), m.content.as_str()))
+            .collect();
+        assert_eq!(hits, [("hit_enc", "references TargetNodeBeta directly")]);
+    }
+
     #[tokio::test]
     async fn quarantine_search_search_excludes_quarantined() {
         let temp = tempfile::tempdir().unwrap();

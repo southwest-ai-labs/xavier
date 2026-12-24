@@ -7,9 +7,19 @@
 - **Effective Quarantine & Verified `BackupGate`:** Excluded `embedding_status = 'quarantined'` rows from hybrid search, graph hops, filtered queries, `load_workspace_state`, backfill, and reindex workers; added `BackupGate::verify_on_disk` (<=24h receipt freshness, streaming SHA-256 verification, and read-only `PRAGMA quick_check`).
 - **Docs alignment:** Reconciled `docs/FEATURE_STATUS.md`, `README.md`, `docs/MCP_CONTRACT.md`, `docs/ARCHITECTURE.md`, `docs/KNOWN_ISSUES.md`, `docs/PUBLIC_LAUNCH_CHECKLIST.md`.
 
+- **`xavier mcp` indexes the repository it starts in**, in the background, and follows its commits (`XAVIER_MCP_CODEGRAPH_SYNC=0` disables it). Before, the code graph tools stayed empty until a scan, which needed a running daemon.
+- **`xavier code scan` and `code reindex` work without a daemon.**
+
 ### Changed
+- **Conversations and self-management state follow the data dir** (`<data dir>/conversations`, `<data dir>/state`) instead of the shared `~/.xavier`. Existing files are copied on first use, and the originals are left untouched. A conversations database sealed with another data dir's key is not imported.
+- **`tools/list` offers only the tools the caller can use**: `espacio_*` needs the root credential, and `memoryfragment_delete` is no longer listed.
 - **New workspaces are no longer seeded with internal SWAL project notes.** The `system/swal` memory now only says who develops Xavier. Existing workspaces are not modified.
 - **Download links point to 1.3.0.** The README, the Windows guide and the downloads page still linked to 0.2.25.
+
+### Fixed
+- **Searches no longer wait for Ollama on every query when it is down.** A failed probe is remembered for 30 seconds.
+- **Graph hops find encrypted memories.** The text match ran on the stored ciphertext.
+- **Project tools accept the repository `xavier mcp` was started in** without `XAVIER_CODE_EXTRA_ROOTS`.
 
 ### Removed
 - **Benchmark reports that did not support their claims**, together with result files and training scripts containing internal data. `docs/benchmark/README.md` lists what a published score needs.

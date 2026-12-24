@@ -1001,6 +1001,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_MCP_CODEGRAPH_SYNC"
+type = "bool"
+default = "true"
+description = "`xavier mcp` indexes the Git repository it starts in and follows its commits; set to 0 to disable"
+category = "Maintenance Jobs"
+secret = false
+
+[[variables]]
 name = "XAVIER_CODEGRAPH_WATCH"
 type = "bool"
 default = "—"

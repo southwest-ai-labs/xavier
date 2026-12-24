@@ -813,12 +813,12 @@ async fn handle_mcp_request(
             jsonrpc: "2.0".to_string(),
             id: request.id.unwrap_or(Value::Null),
             result: Some(
-                serde_json::json!({ "tools": super::server::get_xavier_tools(state.has_telecom()) }),
+                serde_json::json!({ "tools": super::server::advertised_tools(state.has_telecom()) }),
             ),
             error: None,
         }),
         "server/discover" => {
-            let tools = super::server::get_xavier_tools(state.has_telecom());
+            let tools = super::server::advertised_tools(state.has_telecom());
             let resources = super::server::get_xavier_resources();
             Some(MCPResponse {
                 jsonrpc: "2.0".to_string(),

@@ -53,11 +53,58 @@ fn resolve_code_db_in(
     }
 }
 
+/// Set to `0`, `false` or `off` to stop `xavier mcp` from indexing its repository.
+const MCP_AUTOSYNC_ENV: &str = "XAVIER_MCP_CODEGRAPH_SYNC";
+
+/// How often `xavier mcp` compares the indexed commit with git HEAD.
+const MCP_AUTOSYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Repository that `xavier mcp` indexes on its own: the one it was started in.
+/// A repository rooted at the home directory or at a filesystem root is not a
+/// project, and indexing it would walk the whole disk.
+fn autosync_root(
+    cwd: &std::path::Path,
+    home: Option<&std::path::Path>,
+    setting: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    if setting.is_some_and(|v| {
+        ["0", "false", "off", "no"].contains(&v.trim().to_ascii_lowercase().as_str())
+    }) {
+        return None;
+    }
+    let canonical = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    // Returned as found: git rejects the `\\?\` form `canonicalize` gives on Windows.
+    let root = find_git_root(cwd)?;
+    let is_home = home.is_some_and(|h| canonical(h).starts_with(canonical(&root)));
+    (!is_home).then_some(root)
+}
+
+/// Create `<root>/.xavier/code_graph.db`. A `.xavier` directory created here
+/// ignores its own generated files, so the repository stays clean.
+fn prepare_repo_graph(root: &std::path::Path) -> Result<std::path::PathBuf> {
+    let db_path = xavier::codebase::repo_identity::code_graph_db_path_for_root(root);
+    let dir = root.join(".xavier");
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join(".gitignore"),
+            ".gitignore\ncode_graph.db*\ncodegraph.json\ncodegraph-sync*\n",
+        )?;
+    }
+    code_graph::db::CodeGraphDB::new(&db_path)?;
+    Ok(db_path)
+}
+
 /// Build the shared MCP application state and authenticated workspace.
 ///
 /// Used by both the stdio and HTTP+SSE transports so they share identical
 /// initialization and core wiring (memory store, security service, workspace).
-pub async fn build_mcp_state() -> Result<(AppState, xavier::workspace::WorkspaceContext)> {
+///
+/// `autosync_root` is the repository this process will keep indexed: its graph
+/// file is created when missing, so the tools read it as it fills up.
+pub async fn build_mcp_state(
+    autosync_root: Option<&std::path::Path>,
+) -> Result<(AppState, xavier::workspace::WorkspaceContext)> {
     let workspace_id = crate::cli::utils::resolve_active_workspace();
 
     // Build the shared application state so the unified MCP dispatcher has
@@ -71,7 +118,12 @@ pub async fn build_mcp_state() -> Result<(AppState, xavier::workspace::Workspace
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(std::path::PathBuf::from);
-    let found_code_db_path = resolve_mcp_code_db(&cwd, env_code_db.as_deref());
+    let found_code_db_path = resolve_mcp_code_db(&cwd, env_code_db.as_deref()).or_else(|| {
+        let root = autosync_root?;
+        prepare_repo_graph(root)
+            .inspect_err(|e| tracing::warn!("cannot create the CodeGraph DB: {e:#}"))
+            .ok()
+    });
 
     let code_db = if let Some(ref code_db_path) = found_code_db_path {
         match code_graph::db::CodeGraphDB::new(code_db_path) {
@@ -158,7 +210,17 @@ pub async fn build_mcp_state() -> Result<(AppState, xavier::workspace::Workspace
 
 /// `xavier mcp` — start the MCP stdio transport (for local/OpenClaw integration).
 pub async fn start_mcp_stdio() -> Result<()> {
-    let (state, workspace) = build_mcp_state().await?;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let setting = std::env::var(MCP_AUTOSYNC_ENV).ok();
+    let root = autosync_root(&cwd, dirs::home_dir().as_deref(), setting.as_deref());
+    if let Some(git_root) = find_git_root(&cwd) {
+        xavier::server::mcp_stdio::set_stdio_project_root(git_root);
+    }
+    let (state, workspace) = build_mcp_state(root.as_deref()).await?;
+    // Indexes in the background: the handshake never waits for it.
+    let _watcher = root.map(|root| {
+        xavier::codebase::sync::GitHeadWatcher::start(root, Some(MCP_AUTOSYNC_INTERVAL))
+    });
     run_stdio_loop(state, workspace).await
 }
 
@@ -167,7 +229,7 @@ pub async fn start_mcp_stdio() -> Result<()> {
 /// Binds to the resolved HTTP host (default `127.0.0.1`). Intended to be
 /// spawned alongside the main HTTP server or run standalone.
 pub async fn start_mcp_http(port: u16) -> Result<()> {
-    let (state, workspace) = build_mcp_state().await?;
+    let (state, workspace) = build_mcp_state(None).await?;
     let bind_host = resolve_http_bind_host();
     let bind_addr = format!("{bind_host}:{port}");
     tracing::info!("Starting Xavier MCP HTTP+SSE server on {}", bind_addr);
@@ -246,7 +308,7 @@ mod tests {
         std::env::set_var("XAVIER_TOKEN", "mcp-token");
         std::env::set_current_dir(temp.path()).expect("set_current_dir");
 
-        let res = build_mcp_state().await;
+        let res = build_mcp_state(None).await;
         assert!(
             res.is_ok(),
             "build_mcp_state should succeed when DB is missing: {:?}",
@@ -277,12 +339,97 @@ mod tests {
         std::env::set_var("XAVIER_TOKEN", "mcp-token");
         std::env::set_current_dir(temp.path()).expect("set_current_dir");
 
-        let res = build_mcp_state().await;
+        let res = build_mcp_state(None).await;
         assert!(
             res.is_ok(),
             "build_mcp_state should load local DB: {:?}",
             res.err()
         );
+    }
+
+    #[test]
+    fn autosync_skips_home_and_honours_the_switch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let repo = home.join("work").join("repo");
+        let sub = repo.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+
+        // A dotfiles repo at the home directory is never indexed.
+        assert_eq!(autosync_root(&sub, Some(&home), None), None);
+
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let expected = Some(repo.clone());
+        assert_eq!(autosync_root(&sub, Some(&home), None), expected);
+        assert_eq!(autosync_root(&sub, Some(&home), Some("1")), expected);
+        assert_eq!(autosync_root(&sub, Some(&home), Some("OFF")), None);
+    }
+
+    /// The path an agent takes: start in a repo that was never scanned and
+    /// query symbols through the same handle the MCP tools use.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn unscanned_repo_becomes_queryable_without_a_scan() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().canonicalize().unwrap();
+        std::fs::write(repo.join("lib.rs"), "pub fn autosync_probe_symbol() {}\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "lib.rs"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--no-verify",
+                "-m",
+                "init",
+            ],
+        ] {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        let _guard = TestEnvGuard::new(&[
+            "XAVIER_CODE_GRAPH_DB_PATH",
+            "XAVIER_EMBEDDER",
+            "XAVIER_TOKEN",
+        ]);
+        let _cwd_guard = CwdGuard::new();
+        std::env::remove_var("XAVIER_CODE_GRAPH_DB_PATH");
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        std::env::set_var("XAVIER_TOKEN", "mcp-token");
+        std::env::set_current_dir(&repo).expect("set_current_dir");
+
+        let (state, _ws) = build_mcp_state(Some(&repo)).await.expect("state");
+        assert_eq!(state.code_db.stats().unwrap().total_symbols, 0);
+
+        let mut watcher = xavier::codebase::sync::GitHeadWatcher::start(
+            repo.clone(),
+            Some(std::time::Duration::from_secs(3600)),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let found = loop {
+            let hits = state.code_query.search("autosync_probe_symbol", 5).unwrap();
+            if !hits.symbols.is_empty() || std::time::Instant::now() > deadline {
+                break hits.symbols.len();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        watcher.stop().await;
+        assert!(found > 0, "the background index never became visible");
+        assert!(repo.join(".xavier/.gitignore").exists());
     }
 
     #[test]
