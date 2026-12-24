@@ -313,6 +313,25 @@ mod tests {
         assert_eq!(hash1, hash2);
     }
 
+    /// GARA-G writes this container in TypeScript
+    /// (`packages/app-pwa/src/garage/dataPack/swalPack.ts`) and pins the same
+    /// hash there. If it changes, packs made by that app stop matching.
+    #[test]
+    fn gara_g_pack_hash_is_stable() {
+        let bytes = write_pack_with_namespace(
+            &[PackEntry {
+                name: "memories.jsonl".into(),
+                bytes: "{\"content\":\"Batería\"}\n".as_bytes().to_vec(),
+            }],
+            Some("gara-g/vehicle-maintenance"),
+        )
+        .expect("write pack");
+        assert_eq!(
+            pack_hash(&bytes),
+            "36397133e6f7e54465af0f84c674a0650c3609587484c9608fde4d7060358fdf"
+        );
+    }
+
     #[test]
     fn test_namespace_export_empty_namespace_rejected() {
         let bad = NamespacePack {
