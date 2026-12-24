@@ -78,21 +78,26 @@ path = "src/lib.rs"
 # headless, VPS y CI. El frontend Tauri se compila desde su propio directorio.
 exclude = [
     "panel-ui/src-tauri",
+    # Optional product crates: still usable as path dependencies through their features.
+    "crates/xavier-adapter-chain",
+    "crates/xavier-adapter-remote",
+    "crates/xavier-training-studio",
+    "crates/xavier-training-exporter",
+    "crates/xavier-embed-ort",
 ]
+# NOTE (flujo ágil): evita que `cargo check/test/build` sin `-p` compile todos los crates
+# del workspace en local. CI sigue usando `--workspace` o `-p <crate>` explícito.
+default-members = ["."]
 members = [
     "crates/xavier-crypto",
-    "crates/xavier-embed-ort",
     "crates/xavier-plugin-protocol",
     "code-graph",
     "crates/xavier-core-logic",
     "crates/xavier-market",
-    "crates/xavier-training-studio",
     "crates/xavier-pageindex",
     "crates/xavier-wasm",
     "crates/xavier-ports",
     "crates/xavier-vpack",
-    "crates/xavier-adapter-chain",
-    "crates/xavier-adapter-remote",
     "crates/xavier-auth-guard",
     "crates/xavier-retrieval",
     "crates/xavier-v1-contracts",
@@ -108,7 +113,6 @@ members = [
     "crates/xavier-transport-iroh",
     "crates/xavier-ffi",
     "crates/xavier-decision-ondevice",
-    "crates/xavier-training-exporter",
     "crates/xavier-remediation",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
@@ -174,7 +178,7 @@ v1-ffi = ["dep:xavier-ffi"]
 v1-cognitive = ["dep:xavier-training-exporter"]
 v1-all = ["v1-decision", "v1-audit", "v1-spaces", "v1-mesh", "v1-vault", "v1-cortex", "v1-runtime", "v1-ffi", "v1-cognitive"]
 # V1.0 Core (Lean, Audited, Cross-Platform)
-default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "cli-interactive", "notification-in-app", "notification-webhook", "notification-email", "telegram"]
+default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "notification-in-app", "notification-webhook", "notification-email"]
 
 # Core feature aliases
 sqlite-vec = []

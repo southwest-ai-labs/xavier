@@ -610,56 +610,6 @@ where
     .into_response()
 }
 
-#[cfg(test)]
-mod register_validation_tests {
-    use super::validate_registration;
-
-    const OK_PASS: &str = "ContrasenaLarga2026!";
-
-    #[test]
-    fn acepta_un_alta_valida() {
-        assert!(validate_registration("ana@ejemplo.com", OK_PASS, "Ana").is_ok());
-    }
-
-    #[test]
-    fn rechaza_correos_mal_formados() {
-        for malo in [
-            "",
-            "ana",
-            "ana@",
-            "@ejemplo.com",
-            "ana@ejemplo",
-            "a b@ejemplo.com",
-            "ana@@x.com",
-        ] {
-            assert!(
-                validate_registration(malo, OK_PASS, "Ana").is_err(),
-                "deberia rechazar {malo:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn rechaza_contrasenas_cortas() {
-        let err = validate_registration("ana@ejemplo.com", "corta1", "Ana").unwrap_err();
-        assert_eq!(err.0, "weak_password");
-        // 12 caracteres exactos ya valen
-        assert!(validate_registration("ana@ejemplo.com", "docecaracter", "Ana").is_ok());
-    }
-
-    #[test]
-    fn rechaza_nombres_vacios_o_larguisimos() {
-        assert!(validate_registration("ana@ejemplo.com", OK_PASS, "   ").is_err());
-        let largo = "x".repeat(121);
-        assert!(validate_registration("ana@ejemplo.com", OK_PASS, &largo).is_err());
-    }
-
-    #[test]
-    fn acepta_correos_con_subdominio_y_mas() {
-        assert!(validate_registration("a.b+tag@sub.ejemplo.co", OK_PASS, "A B").is_ok());
-    }
-}
-
 async fn login_handler<S>(
     State(state): State<S>,
     axum::Extension(base_path): axum::Extension<std::sync::Arc<String>>,
@@ -1823,4 +1773,54 @@ where
         "email_verified": identidad.email_verified,
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod register_validation_tests {
+    use super::validate_registration;
+
+    const OK_PASS: &str = "ContrasenaLarga2026!";
+
+    #[test]
+    fn acepta_un_alta_valida() {
+        assert!(validate_registration("ana@ejemplo.com", OK_PASS, "Ana").is_ok());
+    }
+
+    #[test]
+    fn rechaza_correos_mal_formados() {
+        for malo in [
+            "",
+            "ana",
+            "ana@",
+            "@ejemplo.com",
+            "ana@ejemplo",
+            "a b@ejemplo.com",
+            "ana@@x.com",
+        ] {
+            assert!(
+                validate_registration(malo, OK_PASS, "Ana").is_err(),
+                "deberia rechazar {malo:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rechaza_contrasenas_cortas() {
+        let err = validate_registration("ana@ejemplo.com", "corta1", "Ana").unwrap_err();
+        assert_eq!(err.0, "weak_password");
+        // 12 caracteres exactos ya valen
+        assert!(validate_registration("ana@ejemplo.com", "docecaracter", "Ana").is_ok());
+    }
+
+    #[test]
+    fn rechaza_nombres_vacios_o_larguisimos() {
+        assert!(validate_registration("ana@ejemplo.com", OK_PASS, "   ").is_err());
+        let largo = "x".repeat(121);
+        assert!(validate_registration("ana@ejemplo.com", OK_PASS, &largo).is_err());
+    }
+
+    #[test]
+    fn acepta_correos_con_subdominio_y_mas() {
+        assert!(validate_registration("a.b+tag@sub.ejemplo.co", OK_PASS, "A B").is_ok());
+    }
 }
