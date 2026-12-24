@@ -282,14 +282,14 @@ PY
         INV_LABEL="xavier-wasm"; INV_ARGS=(test -p xavier-wasm --lib) ;;
       crates/*/tests/*.rs)
         local crate base; crate="$(echo "$1" | cut -d/ -f2)"; base="$(basename "$1" .rs)"
-        INV_LABEL="crate $crate --test $base"; INV_ARGS=(test -p "$crate" --all-features --test "$base") ;;
+        INV_LABEL="crate $crate --test $base"; INV_ARGS=(test --manifest-path "crates/$crate/Cargo.toml" --all-features --test "$base") ;;
       crates/*)
         local crate; crate="$(echo "$1" | cut -d/ -f2)"
         # Crates with cargo features run with all of them so gated tests execute.
         if [ -f "$ROOT/crates/$crate/Cargo.toml" ] && grep -q '^\[features\]' "$ROOT/crates/$crate/Cargo.toml"; then
-          INV_LABEL="crate $crate (all features)"; INV_ARGS=(test -p "$crate" --all-features --lib)
+          INV_LABEL="crate $crate (all features)"; INV_ARGS=(test --manifest-path "crates/$crate/Cargo.toml" --all-features --lib)
         else
-          INV_LABEL="crate $crate"; INV_ARGS=(test -p "$crate" --lib)
+          INV_LABEL="crate $crate"; INV_ARGS=(test --manifest-path "crates/$crate/Cargo.toml" --lib)
         fi ;;
       tests/integration/*.rs)
         # Modules of tests/integration.rs run in the `integration` suite (function filter
