@@ -82,7 +82,6 @@ exclude = [
     "crates/xavier-adapter-chain",
     "crates/xavier-adapter-remote",
     "crates/xavier-training-studio",
-    "crates/xavier-training-exporter",
     "crates/xavier-embed-ort",
 ]
 # NOTE (flujo ágil): evita que `cargo check/test/build` sin `-p` compile todos los crates
@@ -100,19 +99,8 @@ members = [
     "crates/xavier-vpack",
     "crates/xavier-auth-guard",
     "crates/xavier-retrieval",
-    "crates/xavier-v1-contracts",
     "crates/xavier-audit",
-    "crates/xavier-spaces",
-    "crates/xavier-net-router",
     "crates/xavier-audit-bridge",
-    "crates/xavier-social-vault",
-    "crates/xavier-decision-engine",
-    "crates/xavier-cortex",
-    "crates/xavier-v1-runtime",
-    "crates/xavier-audit-semantic",
-    "crates/xavier-transport-iroh",
-    "crates/xavier-ffi",
-    "crates/xavier-decision-ondevice",
     "crates/xavier-remediation",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
@@ -166,17 +154,8 @@ undocumented_unsafe_blocks = "warn"
 [features]
 chain-bridge = ["dep:xavier-adapter-chain"]
 byo-remote = ["dep:xavier-adapter-remote"]
-# Xavier 1.0.0 — Fase 1-4 (Olas 1-4): additive opt-in flags, NOT in `default`.
-v1-decision = ["dep:xavier-v1-contracts", "dep:xavier-decision-engine", "dep:xavier-decision-ondevice"]
-v1-audit = ["dep:xavier-audit", "dep:xavier-audit-bridge", "xavier-audit-bridge/sqlite", "dep:xavier-audit-semantic", "dep:xavier-remediation", "xavier-remediation/sqlite"]
-v1-spaces = ["dep:xavier-spaces"]
-v1-mesh = ["dep:xavier-net-router", "dep:xavier-transport-iroh"]
-v1-vault = ["dep:xavier-social-vault"]
-v1-cortex = ["dep:xavier-cortex"]
-v1-runtime = ["dep:xavier-v1-runtime"]
-v1-ffi = ["dep:xavier-ffi"]
-v1-cognitive = ["dep:xavier-training-exporter"]
-v1-all = ["v1-decision", "v1-audit", "v1-spaces", "v1-mesh", "v1-vault", "v1-cortex", "v1-runtime", "v1-ffi", "v1-cognitive"]
+# Information audit & remediation: additive opt-in flag, NOT in `default`.
+v1-audit = ["dep:xavier-audit", "dep:xavier-audit-bridge", "xavier-audit-bridge/sqlite", "dep:xavier-remediation", "xavier-remediation/sqlite"]
 # V1.0 Core (Lean, Audited, Cross-Platform)
 default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "notification-in-app", "notification-webhook", "notification-email"]
 
@@ -288,20 +267,8 @@ xavier-retrieval = { path = "crates/xavier-retrieval" }
 xavier-auth-guard = { path = "crates/xavier-auth-guard" }
 xavier-adapter-remote = { path = "crates/xavier-adapter-remote", optional = true }
 xavier-adapter-chain = { path = "crates/xavier-adapter-chain", optional = true }
-xavier-v1-contracts = { path = "crates/xavier-v1-contracts", optional = true }
 xavier-audit = { path = "crates/xavier-audit", optional = true }
-xavier-spaces = { path = "crates/xavier-spaces", optional = true }
-xavier-net-router = { path = "crates/xavier-net-router", optional = true }
 xavier-audit-bridge = { path = "crates/xavier-audit-bridge", optional = true }
-xavier-social-vault = { path = "crates/xavier-social-vault", optional = true }
-xavier-decision-engine = { path = "crates/xavier-decision-engine", optional = true }
-xavier-cortex = { path = "crates/xavier-cortex", optional = true }
-xavier-v1-runtime = { path = "crates/xavier-v1-runtime", optional = true }
-xavier-audit-semantic = { path = "crates/xavier-audit-semantic", optional = true }
-xavier-transport-iroh = { path = "crates/xavier-transport-iroh", optional = true }
-xavier-ffi = { path = "crates/xavier-ffi", optional = true }
-xavier-decision-ondevice = { path = "crates/xavier-decision-ondevice", optional = true }
-xavier-training-exporter = { path = "crates/xavier-training-exporter", optional = true }
 xavier-remediation = { path = "crates/xavier-remediation", optional = true }
 xavier-ports = { path = "crates/xavier-ports" }
 xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }

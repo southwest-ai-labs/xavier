@@ -4,7 +4,7 @@
 - **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.3.0` (`main` published `2026-12-19`; `v1.4.0` Fase 9 + Fase A1 in progress on `integrate/v1.4-fase9-live-semantic`; `release/0.2.x` frozen at `0.2.32`)
 - **Historical baseline:** [`docs/plans/IMPLEMENTATION-AUDIT_2026-10-28.md`](plans/IMPLEMENTATION-AUDIT_2026-10-28.md)
 
-> **What the ledger covers:** the summary below is generated from `.gitcore/features.json`, which is promoted only by the Ledger Promoter. It does not cover the 15 Core v1 crates or their runtime wiring; see **Runtime wiring by layer** for those.
+> **What the ledger covers:** the summary below is generated from `.gitcore/features.json`, which is promoted only by the Ledger Promoter. See **Runtime wiring by layer** for how the remaining opt-in crates and features are wired.
 
 <!-- ledger:summary:start -->
 Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). Generated from .gitcore/features.json by scripts/ledger-docs-sync.py; do not edit by hand.
@@ -57,12 +57,8 @@ Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). 
 
 | Layer | Wiring in `src/` | Remaining gap |
 |---|---|---|
-| **Production Core** (`default` / `release-safe`) | HTTP, CLI, MCP and panel | Quarantine and on-disk backup verification are implemented for `v1.4.0`; the 3/3 release matrix is pending. Graph hops do not match encrypted memories. |
-| `v1-audit` (in `release-safe`) | CLI `audit` / `remediate` and 4 read-only MCP tools | `xavier-audit-semantic` is linked by the flag but not used from `src/`. |
-| `v1-mesh` | Not connected | `xavier-transport-iroh` mocks peers in memory. The real QUIC transport is `src/mesh/iroh_transport.rs`, under the `mesh` feature. |
-| `v1-spaces` | Not connected | `xavier space` exists and runs on `src/espacio/`, not on this crate. |
-| `v1-vault` | Not connected | 2-of-3 Shamir exists in `src/node_identity/shamir.rs`; the crate adds M-of-N. |
-| `v1-ffi`, `v1-decision`, `v1-cortex`, `v1-cognitive`, `v1-runtime` | Not connected | Crates with unit tests only. |
+| **Production Core** (`default` / `release-safe`) | HTTP, CLI, MCP and panel | Quarantine and on-disk backup verification are implemented for `v1.4.0`; the 3/3 release matrix is pending. |
+| `v1-audit` (in `release-safe`) | CLI `audit` / `remediate` and 4 read-only MCP tools | Wired via `xavier-audit`, `xavier-audit-bridge`, and `xavier-remediation`. |
 | **Opt-in / experimental** (`market-v2`, `chain-bridge`, `byo-remote`, `embed-native`, `local-gllm`, `post-quantum`, `data-commons`, `dao-evm`, `experimental-*`) | Behind their own flags | Not part of `default` or `release-safe`. |
 
 ## Current Surface Status (`v1.3.0` / `v1.4.0-dev`)

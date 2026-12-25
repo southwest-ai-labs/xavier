@@ -299,6 +299,6 @@ pub fn run_audit_command(
     _workspace_dir: Option<&Path>,
 ) -> anyhow::Result<()> {
     anyhow::bail!(
-        "El módulo core `xavier audit` no fue habilitado en este binario. Compila con `--features v1-audit` o `--features v1-all`."
+        "El módulo core `xavier audit` no fue habilitado en este binario. Compila con `--features v1-audit`."
     )
 }
