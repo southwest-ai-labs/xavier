@@ -377,6 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_alerts_dedupe_window_with_sealed_titles() {
+        let _guard = crate::notifications::db::lock_memory_db_for_test().await;
         use crate::espacio::keys::{KeyRing, StaticNodeKek, UnlockMode};
         let dir = tempfile::tempdir().unwrap();
         let keys_dir = tempfile::tempdir().unwrap();
@@ -406,6 +407,7 @@ mod tests {
             let dek = dek.clone();
             let now_str = now_str.clone();
             move |conn| {
+                crate::notifications::db::init_notifications_schema_conn(conn)?;
                 crate::notifications::db::insert_notification_sealed(
                     conn,
                     Some(&dek),

@@ -39,6 +39,15 @@ pub const NOTIFICATION_COLUMNS: &[(&str, &str)] = &[
 #[cfg(test)]
 static INJECTED_KEY: RwLock<Option<KeyHandle>> = RwLock::new(None);
 
+#[cfg(test)]
+static MEMORY_DB_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Serialize tests that replace the process-global `"memory"` connection or `INJECTED_KEY`.
+#[cfg(test)]
+pub async fn lock_memory_db_for_test() -> tokio::sync::MutexGuard<'static, ()> {
+    MEMORY_DB_TEST_LOCK.lock().await
+}
+
 /// Set or clear process-wide injected key for tests.
 #[cfg(test)]
 pub fn set_injected_key_for_test(key: Option<KeyHandle>) {
