@@ -32,13 +32,12 @@ src/
 
 ## 2. Multi-Crate Workspace (`crates/` + `code-graph/`)
 
-Xavier is organized as a multi-crate Cargo workspace (29 crates in `crates/` plus `code-graph` and 7 language parsers):
+Xavier is organized as a multi-crate Cargo workspace (21 workspace members: 13 crates in `crates/` plus `code-graph` and 7 language parsers; 4 additional optional crates live in `crates/` under `[workspace].exclude` as path dependencies):
 
 - **Core Runtime Crates (always linked):** `xavier-crypto`, `xavier-core-logic`, `xavier-retrieval`, `xavier-auth-guard`, `xavier-ports`, `code-graph`.
-- **Optional Core / Retrieval Crates:** `xavier-pageindex` (`pageindex` in `default`/`release-safe`), `xavier-embed-ort` (`embed-native`), `xavier-vpack` (`data-commons`/`post-quantum`), `xavier-market`, `xavier-adapter-chain`, `xavier-adapter-remote`, `xavier-training-studio`.
-- **Core v1 Additive Crates (15 crates behind `v1-*` feature flags):**
-  - **Wired end-to-end (`v1-audit`, in `release-safe`):** `xavier-audit`, `xavier-audit-bridge`, `xavier-remediation`. `xavier-audit-semantic` is linked by the flag but not used from `src/` yet.
-  - **Crate logic implemented, runtime wiring scheduled for `v1.5.0`–`v1.6.0`:** `xavier-spaces` (`v1-spaces`), `xavier-net-router` + `xavier-transport-iroh` (`v1-mesh`), `xavier-social-vault` (`v1-vault`), `xavier-ffi` (`v1-ffi`), `xavier-v1-contracts` + `xavier-decision-engine` + `xavier-decision-ondevice` (`v1-decision`), `xavier-cortex` (`v1-cortex`), `xavier-training-exporter` (`v1-cognitive`), `xavier-v1-runtime` (`v1-runtime`). Spaces, Iroh QUIC and 2-of-3 Shamir already run through `src/espacio/`, `src/mesh/iroh_transport.rs` and `src/node_identity/shamir.rs`; these crates are not connected to them yet.
+- **Optional / Supporting Workspace Crates:** `xavier-pageindex` (`pageindex` in `default`/`release-safe`), `xavier-plugin-protocol`, `xavier-wasm`, `xavier-vpack`, `xavier-market` (`market-v2`).
+- **Excluded Optional Product Crates (path dependencies via feature flags):** `xavier-embed-ort` (`embed-native`), `xavier-adapter-chain` (`chain-bridge`/`market-v2`), `xavier-adapter-remote` (`byo-remote`), `xavier-training-studio` (`experimental-training`).
+- **Audit & Remediation Crates (`v1-audit`, in `ci-safe`/`release-safe`):** `xavier-audit`, `xavier-audit-bridge`, `xavier-remediation`.
 
 ## 3. Feature Maturity
 

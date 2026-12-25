@@ -304,23 +304,15 @@ As of **v1.3.0** (with `v1.4.0` in progress), Xavier separates **Production Core
 | `panel` / `panel-ui` | `default` | `panel-ui/`, `src/server/panel.rs` | React 19 + Tailwind v4 web dashboard and Tauri v2 desktop integration. |
 | `v1-audit` | `release-safe`, `ci-safe` | `crates/xavier-audit*`, `crates/xavier-remediation`, `src/cli/commands/{audit,remediate}.rs` | Information audit, semantic contradiction check, quarantine remediation (`xavier remediate`), and 4 read-only MCP audit tools. |
 
-*Core builds also include:* `headless` (Axum REST daemon + `self-manage`), `cli-interactive` (`xavier-tui`), `telegram`, and `notification-*` (in-app, webhook, email).
+*Core builds also include:* `headless` (Axum REST daemon + `self-manage`), `pageindex`, `mcp`, `panel`, and `notification-*` (in-app, webhook, email). `cli-interactive` (`xavier-tui`) and `telegram` are opt-in features (`release-safe` enables `telegram`).
 
-### 2. Core v1 Opt-In Crates (`v1-all`)
+### 2. Opt-In Audit & Remediation Crates (`v1-audit`)
 
-All 15 Core v1 crates live in `crates/` with unit-tested core logic; **`v1-audit`** is wired end-to-end today, while the remaining 8 flags are rolling out in Runtime Wiring phases (`v1.5.0`–`v1.6.0`):
+The `v1-audit` opt-in feature bundles Xavier's information audit and remediation crates (enabled in `ci-safe` and `release-safe`, disabled in `default`):
 
 | Cargo Feature Flag | Crates | Current Runtime Wiring |
 |---|---|---|
-| `v1-audit` | `xavier-audit`, `xavier-audit-bridge`, `xavier-audit-semantic`, `xavier-remediation` | **Wired** (CLI `audit`/`remediate` + MCP tools; in `release-safe`), except `xavier-audit-semantic`, which `src/` does not use yet |
-| `v1-mesh` | `xavier-net-router`, `xavier-transport-iroh` | Crates not connected yet. `xavier node`/`mesh` and the Iroh QUIC transport ship separately under the `mesh` feature |
-| `v1-spaces` | `xavier-spaces` | Crate not connected yet (`v1.5.0`). `xavier space` already exists and runs on `src/espacio/` |
-| `v1-vault` | `xavier-social-vault` | Crate ready (M-of-N Shamir); CLI `xavier vault` planned for `v1.5.0`. 2-of-3 Shamir recovery shares already exist in `src/node_identity/` |
-| `v1-ffi` | `xavier-ffi` | Crate ready; `flutter_rust_bridge` v2 PC/Android bindings planned for `v1.5.0` |
-| `v1-decision` | `xavier-v1-contracts`, `xavier-decision-engine`, `xavier-decision-ondevice` | Crate ready; ONNX System 1 wiring planned for `v1.6.0` |
-| `v1-cortex` | `xavier-cortex` | Crate ready (UCAN/BeeKEM/DLP); HTTP/MCP/mesh middleware planned for `v1.6.0` |
-| `v1-cognitive` | `xavier-training-exporter` | Crate ready (anti-distillation JSONL); CLI `xavier train export` planned for `v1.6.0` |
-| `v1-runtime` | `xavier-v1-runtime` | Crate ready (`XavierV1Kernel`); daemon orchestration planned for `v1.6.0` |
+| `v1-audit` | `xavier-audit`, `xavier-audit-bridge`, `xavier-remediation` | **Wired** (CLI `audit`/`remediate` + 4 read-only MCP audit tools; in `ci-safe` and `release-safe`) |
 
 ### 3. Opt-In Market, Native Embeddings & Experimental Flags
 
@@ -346,9 +338,6 @@ cargo build --release --features release-safe
 
 # Ultra-lean headless server build (HTTP + MCP + CLI only)
 cargo build --release --no-default-features --features headless,mcp,sqlite-vec,code-graph,pageindex
-
-# Enable all Core v1 additive crates
-cargo build --release --features v1-all
 
 # Enable specific experimental opt-in flags
 cargo build --release --features experimental-telecom,experimental-training
