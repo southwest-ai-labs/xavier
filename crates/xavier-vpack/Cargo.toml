@@ -27,4 +27,4 @@ base64 = "0.22"
 
 # Optional post-quantum crates (aligned with apps/swal-vault/native/crypto-pq)
 ml-kem = { version = "0.2", optional = true }
-ml-dsa = { version = "=0.1.1", optional = true }
+ml-dsa = { version = "=0.1.3", optional = true }
