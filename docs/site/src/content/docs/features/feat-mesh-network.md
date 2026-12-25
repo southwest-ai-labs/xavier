@@ -13,13 +13,13 @@ Nodes utilize Ed25519 keys for identity and establish secure sessions via base64
 
 ## Implementation Paths
 - `src/mesh/` (P2P networking, SWAL authentication, data consent management, and context bridge registry)
-- `src/data_commons/` (tokenomics, reputation engines, and governance wrappers)
+- `src/data_commons/` (reputation engines and consent governance wrappers)
 - `tests/mesh_integration.rs` (end-to-end multi-node query verification)
 
 ## Sub-features
 - **mesh-mvp-http-libp2p-acl:** Standard HTTP routing overlay + libp2p network backbone + namespace and segment-wise folder path ACL matching.
 - **mesh-maturity-status:** Integrated `MeshMaturityReport` tracing operational percentages across http_transport (100%), libp2p (10%), acl (90%), tokenomics (40%), and onchain_gov (0%).
-- **mesh-phase2-iroh-tor-onchain:** Research track for advanced NAT traversal via Iroh/QUIC, Tor onion routing, and blockchain-based token rewards (EPIC #115).
+- **mesh-phase2-iroh-tor:** Research track for advanced NAT traversal via Iroh/QUIC and Tor onion routing.
 
 ## Test References
 - `tests/mesh_integration.rs` (joins, query fan-outs, and parallel queries).

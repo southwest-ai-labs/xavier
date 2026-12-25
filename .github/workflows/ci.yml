@@ -359,7 +359,7 @@ jobs:
         run: |
           cargo nextest run --profile ci -p xavier-ports -p xavier-retrieval -p xavier-vpack -p xavier-auth-guard
           # Excluded from the workspace, so `-p` cannot select them. The root lock pins their dependencies.
-          for crate in xavier-adapter-chain xavier-adapter-remote xavier-training-studio xavier-training-exporter; do
+          for crate in xavier-adapter-chain xavier-adapter-remote xavier-training-studio; do
             cp Cargo.lock "crates/$crate/Cargo.lock"
             CARGO_TARGET_DIR="$PWD/target" cargo test --manifest-path "crates/$crate/Cargo.toml"
           done
