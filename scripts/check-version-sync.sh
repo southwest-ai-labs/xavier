@@ -77,10 +77,14 @@ if [ -n "$CARGO_VER" ] && [ -f "$TAURI_CARGO" ]; then
     fi
 fi
 
-# Verify CHANGELOG.md has [Unreleased]
+# Verify CHANGELOG.md has [Unreleased] and an entry for the current Cargo.toml version
 if [ -f "$CWD/CHANGELOG.md" ]; then
     if ! grep -qi "\[Unreleased\]" "$CWD/CHANGELOG.md"; then
         echo "ERROR: CHANGELOG.md is missing required [Unreleased] section!" >&2
+        exit 1
+    fi
+    if [ -n "$CARGO_VER" ] && ! grep -qF "## [$CARGO_VER]" "$CWD/CHANGELOG.md"; then
+        echo "ERROR: CHANGELOG.md is missing release section ## [$CARGO_VER]!" >&2
         exit 1
     fi
 else

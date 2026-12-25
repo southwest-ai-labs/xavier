@@ -5,6 +5,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::rrf::ScoredResult;
 use crate::domain::cycle_breaks::w30_11::MemoryQueryFilters;
@@ -119,21 +120,170 @@ impl Reranker for HttpReranker {
     }
 }
 
-/// RAG pipeline search hook combining RagHybridConfig + reranker
+/// Generator for Hypothetical Document Embeddings (HyDE) query expansion.
+#[async_trait]
+pub trait HydeGenerator: Send + Sync {
+    async fn generate(&self, query: &str) -> anyhow::Result<String>;
+}
+
+/// Deterministic offline fallback for HyDE when no LLM endpoint is configured or reachable.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DeterministicHydeGenerator;
+
+#[async_trait]
+impl HydeGenerator for DeterministicHydeGenerator {
+    async fn generate(&self, query: &str) -> anyhow::Result<String> {
+        Ok(hyde_hypothetical_doc(query))
+    }
+}
+
+/// OpenAI/Ollama-compatible `/v1/chat/completions` HyDE generator.
+pub struct HttpHydeGenerator {
+    endpoint: String,
+    model: String,
+    api_key: Option<String>,
+    timeout: Duration,
+}
+
+#[derive(Debug, Serialize)]
+struct HydeChatRequest<'a> {
+    model: &'a str,
+    messages: [HydeChatMessage<'a>; 2],
+    temperature: f32,
+    max_tokens: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct HydeChatMessage<'a> {
+    role: &'a str,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HydeChatResponse {
+    choices: Vec<HydeChatChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HydeChatChoice {
+    message: HydeChatChoiceMessage,
+}
+
+#[derive(Debug, Deserialize)]
+struct HydeChatChoiceMessage {
+    content: String,
+}
+
+impl HttpHydeGenerator {
+    pub fn new(endpoint: String, model: String, api_key: Option<String>) -> Self {
+        Self {
+            endpoint,
+            model,
+            api_key,
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Reads configuration from `XAVIER_HYDE_ENABLED`, `XAVIER_HYDE_ENDPOINT`,
+    /// `XAVIER_HYDE_MODEL`, and `XAVIER_HYDE_API_KEY`.
+    pub fn from_env() -> Option<Self> {
+        let enabled = std::env::var("XAVIER_HYDE_ENABLED")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !enabled {
+            return None;
+        }
+        let endpoint = std::env::var("XAVIER_HYDE_ENDPOINT")
+            .unwrap_or_else(|_| "http://127.0.0.1:11434/v1/chat/completions".to_string());
+        let model =
+            std::env::var("XAVIER_HYDE_MODEL").unwrap_or_else(|_| "llama3.2:1b".to_string());
+        let api_key = std::env::var("XAVIER_HYDE_API_KEY").ok();
+        Some(Self::new(endpoint, model, api_key))
+    }
+}
+
+#[async_trait]
+impl HydeGenerator for HttpHydeGenerator {
+    async fn generate(&self, query: &str) -> anyhow::Result<String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(String::new());
+        }
+
+        let request = HydeChatRequest {
+            model: &self.model,
+            messages: [
+                HydeChatMessage {
+                    role: "system",
+                    content: "Write a concise factual passage (2-4 sentences) that directly answers the user's query for semantic retrieval. Return only the passage.".to_string(),
+                },
+                HydeChatMessage {
+                    role: "user",
+                    content: trimmed.to_string(),
+                },
+            ],
+            temperature: 0.2,
+            max_tokens: 180,
+        };
+
+        let client = &crate::utils::http::DEFAULT_HTTP_CLIENT;
+        let mut req = client
+            .post(&self.endpoint)
+            .timeout(self.timeout)
+            .json(&request);
+        if let Some(key) = &self.api_key {
+            req = req.header("Authorization", format!("Bearer {key}"));
+        }
+
+        let resp = req.send().await?.error_for_status()?;
+        let parsed: HydeChatResponse = resp.json().await?;
+        let text = parsed
+            .choices
+            .into_iter()
+            .next()
+            .map(|c| c.message.content.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("HyDE endpoint returned an empty completion"))?;
+        Ok(text)
+    }
+}
+
+/// RAG pipeline search hook combining RagHybridConfig + HyDE + reranker
 pub struct RagHook {
     config: RagHybridConfig,
     reranker: Option<Arc<dyn Reranker>>,
+    hyde_generator: Option<Arc<dyn HydeGenerator>>,
 }
 
 impl RagHook {
     pub fn new(config: RagHybridConfig, reranker: Option<Arc<dyn Reranker>>) -> Self {
-        Self { config, reranker }
+        Self {
+            config,
+            reranker,
+            hyde_generator: None,
+        }
+    }
+
+    pub fn with_hyde_generator(mut self, generator: Arc<dyn HydeGenerator>) -> Self {
+        self.hyde_generator = Some(generator);
+        self
     }
 
     pub fn from_env() -> Self {
         let config = RagHybridConfig::from_env();
         let reranker = HttpReranker::from_env().map(|r| Arc::new(r) as Arc<dyn Reranker>);
-        Self::new(config, reranker)
+        let hyde_generator =
+            HttpHydeGenerator::from_env().map(|g| Arc::new(g) as Arc<dyn HydeGenerator>);
+        Self {
+            config,
+            reranker,
+            hyde_generator,
+        }
     }
 }
 
@@ -149,9 +299,21 @@ impl SearchHook for RagHook {
         _filters: &mut Option<MemoryQueryFilters>,
     ) -> anyhow::Result<()> {
         if self.config.enable_hyde {
-            let hypo = hyde_hypothetical_doc(query);
-            query.push(' ');
-            query.push_str(&hypo);
+            let hypo = match &self.hyde_generator {
+                Some(generator) => match generator.generate(query).await {
+                    Ok(doc) if !doc.trim().is_empty() => doc,
+                    Ok(_) => hyde_hypothetical_doc(query),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "HyDE HTTP generation failed; using deterministic fallback");
+                        hyde_hypothetical_doc(query)
+                    }
+                },
+                None => hyde_hypothetical_doc(query),
+            };
+            if !hypo.trim().is_empty() {
+                query.push(' ');
+                query.push_str(hypo.trim());
+            }
         }
         Ok(())
     }
@@ -530,5 +692,105 @@ mod tests {
         assert!(ids.contains(&"doc_a"));
         assert!(ids.contains(&"doc_b"));
         assert!(ids.contains(&"doc_c"));
+    }
+
+    #[tokio::test]
+    async fn test_http_hyde_generator_expands_via_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(req_text.contains("POST /v1/chat/completions"));
+            assert!(
+                req_text.contains("Authorization: Bearer test-hyde-key")
+                    || req_text
+                        .to_lowercase()
+                        .contains("authorization: bearer test-hyde-key")
+            );
+            assert!(req_text.contains("\"model\":\"test-model\""));
+
+            let body = r#"{"choices":[{"message":{"content":"SQLite-vec enables local vector similarity search alongside BM25 FTS5."}}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let gen = HttpHydeGenerator::new(
+            format!("http://{addr}/v1/chat/completions"),
+            "test-model".to_string(),
+            Some("test-hyde-key".to_string()),
+        );
+        let cfg = RagHybridConfig {
+            enable_hyde: true,
+            hyde_model: Some("test-model".to_string()),
+            ..Default::default()
+        };
+        let hook = RagHook::new(cfg, None).with_hyde_generator(Arc::new(gen));
+        let mut query = "how does hybrid search work".to_string();
+        let mut filters = None;
+        hook.pre_query(&mut query, &mut filters).await.unwrap();
+        server.await.unwrap();
+
+        assert!(query.starts_with("how does hybrid search work "));
+        assert!(query.contains("SQLite-vec enables local vector similarity search"));
+    }
+
+    #[tokio::test]
+    async fn test_rag_hook_hyde_falls_back_on_http_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\nConnection: close\r\n\r\nerror";
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let gen = HttpHydeGenerator::new(
+            format!("http://{addr}/v1/chat/completions"),
+            "test-model".to_string(),
+            None,
+        )
+        .with_timeout(Duration::from_secs(2));
+        let cfg = RagHybridConfig {
+            enable_hyde: true,
+            ..Default::default()
+        };
+        let hook = RagHook::new(cfg, None).with_hyde_generator(Arc::new(gen));
+        let mut query = "vector recall fallback".to_string();
+        let mut filters = None;
+        hook.pre_query(&mut query, &mut filters).await.unwrap();
+        server.await.unwrap();
+
+        assert!(query.contains("Hypothetical answer for: vector recall fallback"));
+    }
+
+    #[tokio::test]
+    async fn test_rag_hook_skips_hyde_when_disabled() {
+        let cfg = RagHybridConfig {
+            enable_hyde: false,
+            ..Default::default()
+        };
+        let hook =
+            RagHook::new(cfg, None).with_hyde_generator(Arc::new(DeterministicHydeGenerator));
+        let mut query = "exact query".to_string();
+        let mut filters = None;
+        hook.pre_query(&mut query, &mut filters).await.unwrap();
+        assert_eq!(query, "exact query");
     }
 }
