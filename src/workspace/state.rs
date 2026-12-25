@@ -25,7 +25,6 @@ use crate::memory::{
     belief_graph::{BeliefGraph, SharedBeliefGraph},
     entity_graph::{EntityGraph, SharedEntityGraph},
     fallback_store::FallbackMemoryStore,
-    postgres_store::PostgresMemoryStore,
     qmd_memory::{estimate_document_bytes, MemoryUsage, QmdMemory},
     schema::MemoryQueryFilters,
     semantic::SemanticMemory,
@@ -54,20 +53,29 @@ async fn detect_cloud_backend() -> MemoryBackend {
         .ok()
         .or_else(|| settings.memory.postgres_url.clone());
 
-    if let Some(url) = pg_url {
-        tracing::debug!("testing postgres connection for auto-backend...");
-        let options = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(std::time::Duration::from_secs(2));
+    if let Some(_url) = pg_url {
+        #[cfg(feature = "postgres")]
+        {
+            tracing::debug!("testing postgres connection for auto-backend...");
+            let options = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(std::time::Duration::from_secs(2));
 
-        match options.connect(&url).await {
-            Ok(_) => {
-                tracing::info!("auto-detected postgres backend");
-                return MemoryBackend::Postgres;
+            match options.connect(&_url).await {
+                Ok(_) => {
+                    tracing::info!("auto-detected postgres backend");
+                    return MemoryBackend::Postgres;
+                }
+                Err(e) => {
+                    tracing::debug!("postgres auto-detection failed: {}", e);
+                }
             }
-            Err(e) => {
-                tracing::debug!("postgres auto-detection failed: {}", e);
-            }
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            tracing::warn!(
+                "Postgres URL configured, but binary was built without `--features postgres`; falling back"
+            );
         }
     }
 
@@ -332,10 +340,18 @@ impl WorkspaceState {
                     .await?;
                     (store, migration.migrated, migration.detail)
                 }
+                #[cfg(feature = "postgres")]
                 MemoryBackend::Postgres => {
-                    let store: Arc<dyn MemoryStore> =
-                        Arc::new(PostgresMemoryStore::from_env().await?);
+                    let store: Arc<dyn MemoryStore> = Arc::new(
+                        crate::memory::postgres_store::PostgresMemoryStore::from_env().await?,
+                    );
                     (store, false, "postgres backend".to_string())
+                }
+                #[cfg(not(feature = "postgres"))]
+                MemoryBackend::Postgres => {
+                    anyhow::bail!(
+                        "Postgres memory backend requires compiling with --features postgres"
+                    );
                 }
                 MemoryBackend::Supabase => {
                     let store: Arc<dyn MemoryStore> =
