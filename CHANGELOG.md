@@ -22,6 +22,7 @@
 - **Project tools accept the repository `xavier mcp` was started in** without `XAVIER_CODE_EXTRA_ROOTS`.
 
 ### Removed
+- **12 unused workspace crates and 9 opt-in `v1-*` feature flags (`ADR-056`):** Removed `xavier-audit-semantic`, `xavier-cortex`, `xavier-decision-engine`, `xavier-decision-ondevice`, `xavier-ffi`, `xavier-net-router`, `xavier-social-vault`, `xavier-spaces`, `xavier-training-exporter`, `xavier-transport-iroh`, `xavier-v1-contracts`, and `xavier-v1-runtime`, along with feature flags `v1-decision`, `v1-spaces`, `v1-mesh`, `v1-vault`, `v1-cortex`, `v1-runtime`, `v1-ffi`, `v1-cognitive`, and `v1-all`. `v1-audit` remains with `xavier-audit`, `xavier-audit-bridge`, and `xavier-remediation`.
 - **Benchmark reports that did not support their claims**, together with result files and training scripts containing internal data. `docs/benchmark/README.md` lists what a published score needs.
 - Real names in tests, examples and docs are now fictional.
 

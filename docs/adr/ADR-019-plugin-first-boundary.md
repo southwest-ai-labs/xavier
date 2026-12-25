@@ -12,6 +12,7 @@
 ## Status
 
 Accepted. Non-negotiable architectural mandate by the Owner, verified 2026-09-16.
+Amended by [ADR-056](ADR-056-core-scope.md) regarding `code-graph` (Xavier's own in-process Rust indexer remains linked in the core).
 
 This ADR is canonical for the `main` branch of the repository.
 It defines the hard boundary between the Xavier core and all out-of-core
