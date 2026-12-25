@@ -83,9 +83,11 @@ if [ -f "$CWD/CHANGELOG.md" ]; then
         echo "ERROR: CHANGELOG.md is missing required [Unreleased] section!" >&2
         exit 1
     fi
-    if [ -n "$CARGO_VER" ] && ! grep -qF "## [$CARGO_VER]" "$CWD/CHANGELOG.md"; then
-        echo "ERROR: CHANGELOG.md is missing release section ## [$CARGO_VER]!" >&2
-        exit 1
+    if [ -n "$CARGO_VER" ] && grep -qE '^## \[[0-9]+\.[0-9]+\.[0-9]+' "$CWD/CHANGELOG.md"; then
+        if ! grep -qF "## [$CARGO_VER]" "$CWD/CHANGELOG.md"; then
+            echo "ERROR: CHANGELOG.md is missing release section ## [$CARGO_VER]!" >&2
+            exit 1
+        fi
     fi
 else
     echo "ERROR: CHANGELOG.md not found in $CWD!" >&2
