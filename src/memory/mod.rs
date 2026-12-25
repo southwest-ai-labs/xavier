@@ -34,6 +34,7 @@ pub mod openclaw_indexer;
 pub mod openclaw_scanner;
 pub mod opencode_importer;
 pub mod pack;
+#[cfg(feature = "postgres")]
 pub mod postgres_store;
 pub mod qmd;
 pub mod qmd_memory;

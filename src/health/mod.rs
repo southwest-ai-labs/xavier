@@ -664,21 +664,31 @@ pub async fn check_cloud_health(settings: &XavierSettings) -> CloudHealthRespons
         std::env::var("XAVIER_POSTGRES_URL").is_ok() || settings.memory.postgres_url.is_some();
 
     if has_postgres {
-        match crate::memory::postgres_store::PostgresMemoryStore::from_env().await {
-            Ok(store) => match store.health_check().await {
-                Ok(_) => {
-                    postgres_status.status = "healthy".to_string();
-                    postgres_status.detail = "Connected to Postgres".to_string();
-                }
+        #[cfg(feature = "postgres")]
+        {
+            match crate::memory::postgres_store::PostgresMemoryStore::from_env().await {
+                Ok(store) => match store.health_check().await {
+                    Ok(_) => {
+                        postgres_status.status = "healthy".to_string();
+                        postgres_status.detail = "Connected to Postgres".to_string();
+                    }
+                    Err(e) => {
+                        postgres_status.status = "unhealthy".to_string();
+                        postgres_status.detail = e.to_string();
+                    }
+                },
                 Err(e) => {
                     postgres_status.status = "unhealthy".to_string();
-                    postgres_status.detail = e.to_string();
+                    postgres_status.detail = format!("Failed to initialize Postgres store: {}", e);
                 }
-            },
-            Err(e) => {
-                postgres_status.status = "unhealthy".to_string();
-                postgres_status.detail = format!("Failed to initialize Postgres store: {}", e);
             }
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            postgres_status.status = "unavailable".to_string();
+            postgres_status.detail =
+                "Postgres backend not enabled in this build (compile with --features postgres)"
+                    .to_string();
         }
     }
 
