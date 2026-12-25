@@ -46,6 +46,7 @@ mod polygon_merkle_rollup_e2e;
 mod production_router_smoke;
 
 #[path = "profile_vault_e2e.rs"]
+#[cfg(feature = "postgres")]
 mod profile_vault_e2e;
 
 #[path = "proxy_integration.rs"]

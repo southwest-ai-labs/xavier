@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use crate::checkpoint::Checkpoint;
 use crate::domain::memory::belief::BeliefEdge;
 use crate::memory::hierarchy::MemoryHierarchyNode;
+#[cfg(feature = "postgres")]
 use crate::memory::postgres_store::PostgresMemoryStore;
 use crate::memory::schema::MemoryQueryFilters;
 use crate::memory::sqlite_store::SqliteMemoryStore;
@@ -76,6 +77,7 @@ impl FallbackMemoryStore {
                         e
                     ),
                 },
+                #[cfg(feature = "postgres")]
                 MemoryBackend::Postgres => match PostgresMemoryStore::from_env().await {
                     Ok(store) => stores.push(Arc::new(store)),
                     Err(e) => tracing::warn!(
@@ -83,6 +85,12 @@ impl FallbackMemoryStore {
                         e
                     ),
                 },
+                #[cfg(not(feature = "postgres"))]
+                MemoryBackend::Postgres => {
+                    tracing::warn!(
+                        "FallbackMemoryStore: Postgres backend requires compiling with --features postgres"
+                    );
+                }
                 MemoryBackend::File => {
                     let file_path = std::env::var("XAVIER_FILE_STORE_PATH")
                         .unwrap_or_else(|_| "data/file_store.json".to_string());
