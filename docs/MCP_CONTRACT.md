@@ -1,6 +1,6 @@
 # Xavier MCP Contract (`v1.3.0+`)
 
-**Last Updated:** 2026-12-22
+**Last Updated:** 2026-12-25
 **Protocol Version:** `2026-07-28` (`src/server/mcp/session.rs:22`, `tools_core.rs:440` — includes result envelope `resultType`/`ttlMs`/`cacheScope` and strict `Origin` header validation)
 **Server Name:** `xavier-memory`
 
@@ -141,7 +141,7 @@ Aliases (compat, same handlers):
   "id": 1,
   "method": "initialize",
   "params": {
-    "protocolVersion": "2025-03-26",
+    "protocolVersion": "2026-07-28",
     "capabilities": {},
     "clientInfo": { "name": "...", "version": "..." }
   }
