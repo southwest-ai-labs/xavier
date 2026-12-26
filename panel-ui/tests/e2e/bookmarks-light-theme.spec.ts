@@ -131,24 +131,8 @@ test.describe("BookmarksView Light Theme Compatibility", () => {
 		const htmlElement = page.locator("html");
 		await expect(htmlElement).toHaveAttribute("data-theme", "studio-bone");
 
-		// 2. Open Config Modal then Bookmarks tab
-		const brainButton = page
-			.locator(
-				'button[aria-label="Open Control Node"], button[title="Control Node"]',
-			)
-			.first();
-		await expect(brainButton).toBeVisible();
-		await brainButton.click();
-
-		// Wait for ConfigModal to appear
-		const modal = page.locator(
-			'button[aria-label="Cerrar ventana de configuración"]',
-		);
-		await expect(modal).toBeVisible();
-
-		const savedArtifactsBtn = page.locator(
-			'button:has-text("Saved Artifacts")',
-		);
+		// 2. Navigate to Saved Artifacts from the left sidebar
+		const savedArtifactsBtn = page.getByTestId("nav-artifacts");
 		await expect(savedArtifactsBtn).toBeVisible();
 		await savedArtifactsBtn.click();
 

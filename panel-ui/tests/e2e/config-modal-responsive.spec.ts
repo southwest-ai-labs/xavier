@@ -94,9 +94,18 @@ for (const vp of VIEWPORTS) {
         await loginButton.click();
       }
 
-      // Open Settings Modal
-      await expect(settingsButton.first()).toBeVisible();
-      await settingsButton.first().click();
+      // Open Settings Modal (open mobile sidebar drawer first on < 768px)
+      if (vp.width < 768) {
+        const mobileMenuBtn = page.getByTestId("mobile-menu-trigger");
+        await expect(mobileMenuBtn).toBeVisible();
+        await mobileMenuBtn.click();
+        const mobileSettingsBtn = page.getByTestId("mobile-sidebar-settings-btn");
+        await expect(mobileSettingsBtn).toBeVisible();
+        await mobileSettingsBtn.click();
+      } else {
+        await expect(settingsButton.first()).toBeVisible();
+        await settingsButton.first().click();
+      }
 
       // Ensure modal is opened
       const closeButton = page.locator('button[aria-label="Cerrar ventana de configuración"]');

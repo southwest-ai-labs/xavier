@@ -129,10 +129,14 @@ test.describe("TopStatusBar End-to-End Smoke Tests", () => {
       await loginButton.click();
     }
 
-    // Verify top status bar version identifier is present
-    await expect(page.locator("span", { hasText: /^Xavier/ })).toBeVisible();
+    // Verify top status bar slim header is visible
+    await expect(page.getByTestId("top-status-bar")).toBeVisible();
 
-    // Verify resources pill displays CPU and RAM metrics from /health
+    // Open System Health popover to inspect live CPU & RAM metrics from /health
+    const healthBtn = page.getByRole("button", { name: "System Health" });
+    await expect(healthBtn).toBeVisible();
+    await healthBtn.click();
+
     const cpuMetric = page.locator('div[title*="CPU:"]');
     await expect(cpuMetric).toBeVisible();
 

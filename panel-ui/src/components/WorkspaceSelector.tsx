@@ -1,6 +1,7 @@
-import { Check, ChevronDown, Folder, Plus } from "lucide-react";
+import { Check, ChevronDown, ChevronsUpDown, Folder, Layers, Plus } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import React, { useEffect, useRef, useState } from "react";
+import type React from "react";
+import { useEffect, useRef, useState } from "react";
 
 const STORAGE_KEY_ACTIVE = "xavier_active_workspace";
 const STORAGE_KEY_LIST = "xavier_workspaces";
@@ -24,7 +25,15 @@ export function getWorkspaceList(): string[] {
   return DEFAULT_WORKSPACES;
 }
 
-export default function WorkspaceSelector() {
+export interface WorkspaceSelectorProps {
+  variant?: "pill" | "sidebar";
+  collapsed?: boolean;
+}
+
+export default function WorkspaceSelector({
+  variant = "pill",
+  collapsed = false,
+}: WorkspaceSelectorProps) {
   const [activeWorkspace, setActiveWorkspace] = useState<string>(
     getActiveWorkspaceId(),
   );
@@ -33,6 +42,17 @@ export default function WorkspaceSelector() {
   const [showAddInput, setShowAddInput] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncWorkspaces = () => {
+      setWorkspaces(getWorkspaceList());
+      setActiveWorkspace(getActiveWorkspaceId());
+    };
+    window.addEventListener("xavier:workspace-changed", syncWorkspaces);
+    return () => {
+      window.removeEventListener("xavier:workspace-changed", syncWorkspaces);
+    };
+  }, []);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -86,32 +106,64 @@ export default function WorkspaceSelector() {
     switchWorkspace(name);
   };
 
+  const isSidebar = variant === "sidebar";
+
   return (
     <div className="relative" ref={dropdownRef}>
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="bg-[var(--surface-card)]/80 dark:bg-[#0a0a0a]/80 backdrop-blur-md border border-[var(--border-subtle)] dark:border-white/10 shadow-lg rounded-full px-3 py-1 flex items-center gap-2 h-7 text-[var(--foreground)]/80 dark:text-white/80 shrink-0 hover:bg-[var(--foreground)]/5 dark:hover:bg-white/5 hover:border-[var(--foreground)]/20 dark:hover:border-white/20 transition-all text-xs font-mono group"
+        data-testid={isSidebar ? "sidebar-workspace-switcher" : undefined}
+        className={
+          isSidebar
+            ? `flex items-center ${
+                collapsed ? "justify-center px-2" : "justify-between px-2.5"
+              } w-full py-1.5 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--foreground)] hover:bg-[var(--surface-hover)] text-[13px] font-medium transition-colors duration-150 cursor-pointer`
+            : "bg-[var(--surface-card)]/80 dark:bg-[#0a0a0a]/80 backdrop-blur-md border border-[var(--border-subtle)] dark:border-white/10 shadow-lg rounded-full px-3 py-1 flex items-center gap-2 h-7 text-[var(--foreground)]/80 dark:text-white/80 shrink-0 hover:bg-[var(--foreground)]/5 dark:hover:bg-white/5 hover:border-[var(--foreground)]/20 dark:hover:border-white/20 transition-all text-xs font-mono group"
+        }
         title={`Active Workspace: ${activeWorkspace}`}
         aria-label={`Select workspace. Active: ${activeWorkspace}`}
       >
-        <Folder className="w-3 h-3 text-emerald-500 dark:text-emerald-400 group-hover:scale-110 transition-transform" />
-        <span className="font-semibold text-[10px] uppercase tracking-wider text-[var(--foreground)]/90 dark:text-white/90">
-          {activeWorkspace}
-        </span>
-        <ChevronDown
-          className={`w-3 h-3 text-[var(--foreground)]/40 dark:text-white/40 transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}
-        />
+        {isSidebar ? (
+          <>
+            <span className="flex items-center gap-2.5 truncate">
+              <Layers className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              {!collapsed && (
+                <span className="truncate">
+                  {activeWorkspace === "default" ? "Default Workspace" : activeWorkspace}
+                </span>
+              )}
+            </span>
+            {!collapsed && (
+              <ChevronsUpDown
+                className="w-3.5 h-3.5 text-[var(--foreground-muted)] shrink-0"
+                aria-hidden="true"
+              />
+            )}
+          </>
+        ) : (
+          <>
+            <Folder className="w-3 h-3 text-emerald-500 dark:text-emerald-400 group-hover:scale-110 transition-transform" />
+            <span className="font-semibold text-[10px] uppercase tracking-wider text-[var(--foreground)]/90 dark:text-white/90">
+              {activeWorkspace}
+            </span>
+            <ChevronDown
+              className={`w-3 h-3 text-[var(--foreground)]/40 dark:text-white/40 transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}
+            />
+          </>
+        )}
       </button>
 
       <AnimatePresence>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 8, scale: 0.95 }}
+            initial={{ opacity: 0, y: isSidebar ? -8 : 8, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.95 }}
+            exit={{ opacity: 0, y: isSidebar ? -8 : 8, scale: 0.95 }}
             transition={{ duration: 0.15 }}
-            className="absolute left-0 top-full mt-2 w-52 bg-[var(--surface-card)]/95 dark:bg-[#0a0a0a]/95 backdrop-blur-xl border border-[var(--border-subtle)] dark:border-white/10 rounded-xl p-2 shadow-2xl z-[70] flex flex-col gap-1 text-xs"
+            className={`absolute left-0 ${
+              isSidebar ? "bottom-full mb-2 w-56" : "top-full mt-2 w-52"
+            } bg-[var(--surface-card)]/95 dark:bg-[#0a0a0a]/95 backdrop-blur-xl border border-[var(--border-subtle)] dark:border-white/10 rounded-xl p-2 shadow-2xl z-[70] flex flex-col gap-1 text-xs`}
           >
             <div className="flex items-center justify-between px-2 py-1 border-b border-[var(--border-subtle)] dark:border-white/5 mb-1">
               <span className="text-[9px] uppercase tracking-widest text-[var(--foreground)]/40 dark:text-white/40 font-mono font-semibold">

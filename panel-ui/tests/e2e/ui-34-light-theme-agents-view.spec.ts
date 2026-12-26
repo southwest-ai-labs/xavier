@@ -88,16 +88,8 @@ test.describe("AgentsView Theme Compliance", () => {
       await loginButton.click();
     }
 
-    // Now wait for settings button to be ready and click
-    await expect(settingsButton.first()).toBeVisible();
-    await settingsButton.first().click();
-
-    // Wait for ConfigModal to appear
-    const modal = page.locator('button[aria-label="Cerrar ventana de configuración"]');
-    await expect(modal).toBeVisible();
-
-    // Switch to Agents tab
-    const agentsTab = page.locator('[data-testid="settings-tab-agents"], [data-testid="mobile-settings-tab-agents"]').first();
+    // Navigate to Agents view from the left sidebar
+    const agentsTab = page.getByTestId("nav-agents");
     await expect(agentsTab).toBeVisible();
     await agentsTab.click();
 
@@ -130,16 +122,19 @@ test.describe("AgentsView Theme Compliance", () => {
     // Ensure it's a light background (luminance > 0.7)
     expect(bgLuminance).toBeGreaterThan(0.7);
 
-    // Switch to Dark Mode via appearance settings
-    const appearanceSidebarBtn = page.locator('button:has-text("Appearance")').first();
+    // Switch to Dark Mode via Settings modal -> Appearance
+    await expect(settingsButton.first()).toBeVisible();
+    await settingsButton.first().click();
+
+    const appearanceSidebarBtn = page.getByTestId("settings-tab-appearance");
     await appearanceSidebarBtn.click();
 
     const moonBtn = page.locator('button[aria-label="Dark theme"]');
     await expect(moonBtn).toBeVisible();
     await moonBtn.click();
 
-    // Go back to Agents tab
-    await agentsTab.click();
+    // Close Settings modal to return to Agents view
+    await page.locator('button[aria-label="Cerrar ventana de configuración"]').click();
 
     // Verify Dark Mode
     await expect(htmlElement).toHaveAttribute("data-theme", "studio-dark");

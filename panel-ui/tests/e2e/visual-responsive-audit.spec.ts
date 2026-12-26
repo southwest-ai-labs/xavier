@@ -404,9 +404,18 @@ for (const vp of VIEWPORTS) {
       }
 
       // 7. Open Config / Settings Modal
-      const settingsBtn = page.locator('button[data-testid="topbar-settings-btn"]');
-      await expect(settingsBtn).toBeVisible();
-      await settingsBtn.click();
+      if (vp.width < 768) {
+        const mobileMenuBtn = page.getByTestId("mobile-menu-trigger");
+        await expect(mobileMenuBtn).toBeVisible();
+        await mobileMenuBtn.click();
+        const mobileSettingsBtn = page.getByTestId("mobile-sidebar-settings-btn");
+        await expect(mobileSettingsBtn).toBeVisible();
+        await mobileSettingsBtn.click();
+      } else {
+        const settingsBtn = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
+        await expect(settingsBtn).toBeVisible();
+        await settingsBtn.click();
+      }
 
       const modalClose = page.locator('button[aria-label="Cerrar ventana de configuración"]');
       await expect(modalClose).toBeVisible();
