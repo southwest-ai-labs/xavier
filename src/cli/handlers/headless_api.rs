@@ -484,7 +484,30 @@ pub async fn headless_memory_export() -> impl IntoResponse {
 
 /// Headless system update check.
 pub async fn headless_system_update_check() -> impl IntoResponse {
+    use xavier::mesh::auto_update::UpdateStatus;
     let service = xavier::mesh::auto_update::AutoUpdateService::new();
+    if service.should_use_release_mode() {
+        return match service.check_for_updates().await {
+            Ok(status) => {
+                let available = matches!(status, UpdateStatus::UpdateAvailable { .. });
+                AxumJson(json!({
+                    "ok": true,
+                    "update_available": available,
+                    "release": status,
+                    "version": env!("CARGO_PKG_VERSION"),
+                }))
+                .into_response()
+            }
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                AxumJson(json!({
+                    "ok": false,
+                    "error": format!("Update check failed: {e}")
+                })),
+            )
+                .into_response(),
+        };
+    }
     match service.check_main_branch().await {
         Ok(maybe_commit) => {
             let last_sha = xavier::mesh::auto_update::get_last_known_sha();

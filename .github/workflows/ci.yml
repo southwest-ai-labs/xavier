@@ -855,7 +855,7 @@ jobs:
         run: cargo check --workspace --features ci-safe
 
       - name: Run Smoke Tests (Cross-Platform)
-        run: "cargo test --package xavier --lib --features ci-safe -- cli::commands::login settings"
+        run: "cargo test --package xavier --lib --features ci-safe -- cli::commands::login settings mesh::auto_update"
 
       - name: Report Cross-Platform Failure Incident
         if: failure()
