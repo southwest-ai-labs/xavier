@@ -507,6 +507,29 @@ pub async fn index_remove(memory: &QmdMemory, path_or_id: &str) -> Result<Option
     Ok(removed)
 }
 
+/// Drop every document deleted from the store, and its children, from the
+/// in-memory index. For callers that already removed the rows themselves: the
+/// store cascades to child records, so the index has to follow.
+pub async fn index_remove_deleted(memory: &QmdMemory, ids: &[String]) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    memory.ensure_loaded().await?;
+    let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let removed = {
+        let mut docs = memory.docs.write().await;
+        let before = docs.len();
+        docs.retain(|doc| {
+            let parent = doc.metadata.get("parent_id").and_then(Value::as_str);
+            !doc.id.as_deref().is_some_and(|id| ids.contains(id))
+                && !parent.is_some_and(|id| ids.contains(id))
+        });
+        before - docs.len()
+    };
+    memory.invalidate_cache().await;
+    Ok(removed)
+}
+
 /// Delete.
 ///
 /// BUG FIX: on a lazily-loaded `QmdMemory` (the production default —

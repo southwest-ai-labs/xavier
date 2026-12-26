@@ -597,6 +597,11 @@ impl QmdMemory {
         writer::index_remove(self, path_or_id).await
     }
 
+    /// Index-only removal of deleted ids; see [`writer::index_remove_deleted`].
+    pub async fn index_remove_deleted(&self, ids: &[String]) -> Result<usize> {
+        writer::index_remove_deleted(self, ids).await
+    }
+
     /// Delete.
     pub async fn delete(&self, path_or_id: &str) -> Result<Option<MemoryDocument>> {
         writer::delete(self, path_or_id).await
