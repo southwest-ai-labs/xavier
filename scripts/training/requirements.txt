@@ -1,6 +1,6 @@
 # Xavier mini-expert training (MX-05). Pinned to current stable (checked 2026-10-02).
 # torch is NOT pinned here: install the build matching your hardware first, see README.md.
-transformers==5.18.0
+transformers==5.25.0
 peft==0.21.2
 trl==1.14.1
 datasets==5.0.1
