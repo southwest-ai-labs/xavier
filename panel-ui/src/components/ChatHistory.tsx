@@ -70,25 +70,25 @@ function CollapsibleThoughtProcess({
 	}, [verboseChat]);
 
 	return (
-		<div className="mb-2.5 rounded-lg border border-[#39ff14]/20 bg-[#39ff14]/[0.03] overflow-hidden text-xs">
+		<div className="mb-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] overflow-hidden text-xs">
 			<button
 				type="button"
 				onClick={() => setIsOpen(!isOpen)}
 				aria-expanded={isOpen}
 				aria-label="Toggle agent thinking process"
-				className="flex items-center justify-between w-full px-3 py-1.5 text-left font-mono text-[11px] text-[#39ff14]/80 hover:bg-[#39ff14]/[0.08] transition-colors cursor-pointer"
+				className="flex items-center justify-between w-full px-3 py-1.5 text-left font-mono text-[11px] text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
 			>
 				<span className="flex items-center gap-1.5 font-semibold">
 					<span>{isOpen ? "▼" : "▶"}</span>
 					<span>Proceso de Pensamiento</span>
 				</span>
-				<span className="text-[10px] opacity-60 uppercase font-mono">
+				<span className="text-[10px] text-[var(--foreground-muted)] uppercase font-mono">
 					{isOpen ? "Ocultar" : "Mostrar"}
 				</span>
 			</button>
 			{isOpen && (
 				<div
-					className="px-3 py-2 border-t border-[#39ff14]/15 font-mono text-[11px] leading-relaxed text-[#39ff14]/70 whitespace-pre-wrap bg-black/20"
+					className="px-3 py-2 border-t border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed text-[var(--foreground-muted)] whitespace-pre-wrap bg-[var(--surface-card)]/60"
 					data-testid="agent-thought-process"
 				>
 					{thinkingText}
@@ -159,7 +159,7 @@ function StreamingMessageRenderer({
 				{isStreaming && (
 					<span className="inline-flex items-center gap-1.5 ml-1">
 						<span className="animate-pulse opacity-70">▊</span>
-						<LoadingSpinner size={12} className="text-[#39ff14]" />
+						<LoadingSpinner size={12} className="text-[var(--accent)]" />
 					</span>
 				)}
 			</p>
@@ -227,11 +227,11 @@ const ChatMessageItem = memo(function ChatMessageItem({
 		>
 			{/* Avatar */}
 			{msg.role === "assistant" ? (
-				<div className="flex-shrink-0 w-7 h-7 rounded-full bg-[#39ff14]/10 border border-[#39ff14]/20 flex items-center justify-center mt-1">
-					<div className="w-1.5 h-1.5 rounded-full bg-[#39ff14] msg-active-dot" />
+				<div className="flex-shrink-0 w-7 h-7 rounded-full bg-[var(--accent)] border border-[var(--accent)]/30 flex items-center justify-center mt-1">
+					<div className="w-1.5 h-1.5 rounded-full bg-[var(--accent-foreground)] msg-active-dot" />
 				</div>
 			) : (
-				<div className="flex-shrink-0 w-7 h-7 rounded-full bg-white/10 border border-white/[0.12] flex items-center justify-center mt-1 text-[9px] font-bold text-white/50 uppercase">
+				<div className="flex-shrink-0 w-7 h-7 rounded-full bg-[var(--surface)] border border-[var(--border-subtle)] flex items-center justify-center mt-1 text-[9px] font-bold text-[var(--foreground-muted)] uppercase">
 					U
 				</div>
 			)}
@@ -243,22 +243,22 @@ const ChatMessageItem = memo(function ChatMessageItem({
 				<div
 					className={`px-4 py-3 rounded-2xl backdrop-blur-md ${
 						msg.role === "user"
-							? "bg-white/[0.05] border border-white/[0.07] text-white/80 shadow-sm rounded-tr-sm"
-							: "bg-[#39ff14]/[0.025] border border-[#39ff14]/[0.09] text-[#39ff14] neon-glow-subtle w-full rounded-tl-sm"
+							? "bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] shadow-sm rounded-tr-sm"
+							: "bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--foreground)] neon-glow-subtle w-full rounded-tl-sm"
 					}`}
 				>
 					{msg.role === "assistant" && (
-						<div className="flex items-center justify-between mb-2.5 border-b border-[#39ff14]/[0.08] pb-2">
-							<div className="flex items-center gap-2 opacity-50">
+						<div className="flex items-center justify-between mb-2.5 border-b border-[var(--border-subtle)] pb-2">
+							<div className="flex items-center gap-2 text-[var(--foreground-muted)]">
 								<span className="text-[9px] uppercase tracking-[0.15em] font-bold">
 									Xavier Agent
 								</span>
-								<span className="text-[9px] opacity-60">
+								<span className="text-[9px]">
 									{new Date(msg.created_at).toLocaleTimeString()}
 								</span>
 							</div>
 							{parsedMetadata && (
-								<div className="flex gap-3 text-[9px] uppercase tracking-widest font-mono opacity-40">
+								<div className="flex gap-3 text-[9px] uppercase tracking-widest font-mono text-[var(--foreground-muted)]">
 									<span>
 										Conf: {formatConfidence(parsedMetadata.confidence)}
 									</span>
@@ -274,7 +274,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
 							<div
 								role="note"
 								aria-label="Respondiendo desde memoria (LLM no disponible)"
-								className="flex items-center gap-2 px-3 py-1.5 mb-3 text-xs rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400 select-none"
+								className="flex items-center gap-2 px-3 py-1.5 mb-3 text-xs rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-400 select-none"
 							>
 								<span aria-hidden="true">💾</span>
 								<span className="font-medium">
@@ -310,7 +310,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
 								<div className="flex flex-col gap-2 w-full">
 									<RenderSurface nodes={openUiNodes} />
 									<div
-										className="plain-text text-xs text-white/50 border-t border-[#39ff14]/10 pt-2 font-mono"
+										className="plain-text text-xs text-[var(--foreground-muted)] border-t border-[var(--border-subtle)] pt-2 font-mono"
 										data-testid="assistant-plain-text"
 									>
 										{mainText}
@@ -342,7 +342,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
 
 				{/* Timestamp below bubble for user messages */}
 				{msg.role === "user" && (
-					<span className="text-[9px] text-white/20 mt-1 mr-1">
+					<span className="text-[9px] text-[var(--foreground-muted)] mt-1 mr-1">
 						{new Date(msg.created_at).toLocaleTimeString()}
 					</span>
 				)}
@@ -457,10 +457,10 @@ export default memo(function ChatHistory({
 							initial={{ opacity: 0, y: 12 }}
 							animate={{ opacity: 1, y: 0 }}
 							exit={{ opacity: 0, y: -12 }}
-							className="flex items-center gap-3 p-3 rounded-xl bg-[#39ff14]/[0.025] border border-[#39ff14]/[0.09] text-[#39ff14] text-xs font-mono"
+							className="flex items-center gap-3 p-3 rounded-xl bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--foreground)] text-xs font-mono"
 							data-testid="chat-loading-indicator"
 						>
-							<LoadingSpinner size={16} className="text-[#39ff14]" />
+							<LoadingSpinner size={16} className="text-[var(--accent)]" />
 							<span>Xavier is thinking...</span>
 						</motion.div>
 					)}

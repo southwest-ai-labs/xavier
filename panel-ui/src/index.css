@@ -64,6 +64,7 @@
   --color-border-subtle: var(--border-subtle);
   --color-border-focus: var(--border-focus);
   --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
 }
 
 body {
@@ -109,8 +110,8 @@ body {
 }
 
 .central-btn {
-  background: radial-gradient(circle, #1a1a1a 0%, #050505 100%);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: radial-gradient(circle, var(--surface-card) 0%, var(--surface) 100%);
+  border: 1px solid var(--border-subtle);
 }
 
 .active-tab {

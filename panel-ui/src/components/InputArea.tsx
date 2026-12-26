@@ -75,18 +75,18 @@ export default React.memo(function InputArea({
 		<div
 			className={`absolute bottom-8 left-1/2 -translate-x-1/2 w-full ${widthClass} px-4 pointer-events-auto z-10`}
 		>
-			<div className="glass rounded-[24px] p-2 flex items-center gap-2 relative overflow-hidden transition-all duration-300 focus-within:shadow-[0_0_20px_rgba(57,255,20,0.15)] focus-within:border-white/20">
+			<div className="glass rounded-[24px] p-2 flex items-center gap-2 relative overflow-hidden transition-all duration-300 focus-within:border-[var(--border-focus)] focus-within:shadow-md">
 				<button
 					type="button"
 					onClick={onOpenConfig}
 					disabled={isLoading}
 					aria-label="Open Control Node"
-					className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-white/5 text-[#39ff14] hover:scale-105 active:scale-95 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:scale-100 disabled:active:scale-100"
+					className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-[var(--surface-hover)] text-[var(--accent)] hover:scale-105 active:scale-95 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:scale-100 disabled:active:scale-100"
 					title="Open Control Node"
 				>
-					<div className="absolute inset-1 rounded-full border border-transparent group-hover:border-[#39ff14]/40 group-hover:shadow-[inset_0_0_10px_rgba(57,255,20,0.2)] transition-all duration-300" />
+					<div className="absolute inset-1 rounded-full border border-transparent group-hover:border-[var(--accent)]/40 transition-all duration-300" />
 					<BrainCircuit
-						className="w-6 h-6 group-hover:drop-shadow-[0_0_10px_rgba(57,255,20,0.8)] transition-all duration-300"
+						className="w-6 h-6 transition-all duration-300"
 						strokeWidth={1.5}
 						aria-hidden="true"
 					/>
@@ -99,14 +99,14 @@ export default React.memo(function InputArea({
 							onClick={handleFolderClick}
 							disabled={isLoading}
 							aria-label="Add project codebase"
-							className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-white/5 text-white/60 hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-white/60"
+							className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-[var(--surface-hover)] text-[var(--foreground-muted)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--foreground-muted)]"
 							title="Agregar Codebase (Proyecto Git)"
 						>
 							<FolderPlus className="w-5 h-5" aria-hidden="true" />
 						</button>
 
 						<div
-							className="w-px h-8 bg-white/10 relative z-10 mx-1"
+							className="w-px h-8 bg-[var(--border-subtle)] relative z-10 mx-1"
 							aria-hidden="true"
 						/>
 					</>
@@ -121,7 +121,7 @@ export default React.memo(function InputArea({
 						placeholder={isLoading ? "Processing..." : "Ask Xavier anything"}
 						aria-label="Command input"
 						data-testid="command-input"
-						className="w-full bg-transparent border-none outline-none text-white px-2 placeholder:text-white/40 text-sm font-mono focus-visible:ring-0"
+						className="w-full bg-transparent border-none outline-none text-[var(--foreground)] px-2 placeholder:text-[var(--foreground-muted)] text-sm font-mono focus-visible:ring-0"
 						disabled={isLoading}
 					/>
 				</div>
@@ -131,15 +131,15 @@ export default React.memo(function InputArea({
 					onClick={handleSend}
 					disabled={!inputText.trim() || isLoading}
 					aria-label={isLoading ? "Sending command" : "Send command"}
-					className={`relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 ${
+					className={`relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 ${
 						inputText.trim() && !isLoading
-							? "bg-[#39ff14] text-[#050505] hover:brightness-110 shadow-[0_0_15px_rgba(57,255,20,0.3)]"
-							: "bg-white/5 text-white/30 cursor-not-allowed"
+							? "bg-[var(--accent)] text-[var(--accent-foreground)] hover:brightness-110 shadow-sm"
+							: "bg-[var(--surface)] text-[var(--foreground-muted)] cursor-not-allowed"
 					}`}
 					title={isLoading ? "Sending command" : "Send command"}
 				>
 					{isLoading ? (
-						<LoadingSpinner size={20} className="text-white/50" />
+						<LoadingSpinner size={20} className="text-[var(--foreground-muted)]" />
 					) : (
 						<Send className="w-5 h-5 ml-1" aria-hidden="true" />
 					)}
