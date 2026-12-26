@@ -1,6 +1,6 @@
 # Xavier CLI Reference
 
-Version: `0.2.17 (2026-09-29)`
+Version: `1.4.0` (`AGPL-3.0`)
 
 ```bash
 xavier [COMMAND]
@@ -26,6 +26,25 @@ Important environment variables:
 | `XAVIER_BASE_URL` | Base URL used by HTTP-backed CLI commands, usually `http://localhost:8006`. |
 | `XAVIER_PORT` | HTTP server port. |
 | `XAVIER_WORKSPACE_DIR` | Workspace data directory. |
+| `XAVIER_ENV_FILE` | Explicit path to shared `KEY=VALUE` env contract (otherwise discovers `~/.config/xavier/env` or `$XDG_CONFIG_HOME/xavier/env`). |
+
+### Shared Daemon Configuration
+
+The CLI reads `XAVIER_ENV_FILE`, or discovers `~/.config/xavier/env` (`$XDG_CONFIG_HOME/xavier/env` when set), before loading settings. Point both `xavier http` and CLI invocations at the same contract (for systemd, use that file as `EnvironmentFile`). Only `XAVIER_*` keys are loaded; existing process variables win. Values are literal (no shell execution, interpolation, or inline comments). An explicitly selected missing or malformed contract fails startup with exit `2`; an absent discovered file is allowed.
+
+Precedence: process environment > env contract > runtime state > config defaults > compiled defaults. Relative `memory.data_dir` / `XAVIER_DATA_DIR` resolves relative to `$HOME`; other relative storage paths resolve relative to the effective data directory (with a leading `data/` stripped for compatibility).
+
+### Standard Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (or `doctor` overall `Ok`/`Warn`). |
+| `1` | Operation, validation, or protocol failure. |
+| `2` | Invalid CLI usage or missing required flags. |
+| `3` | Authentication or authorization failure (HTTP `401`/`403`). |
+| `4` | Unreachable daemon or provider connection timeout. |
+| `5` | Command exists but is not supported on this version (e.g., `xavier space lock`). |
+| `124` | Bounded cycle deadline exceeded (e.g., `xavier improve run`). |
 
 ## Core Commands
 
@@ -109,11 +128,14 @@ Flags:
 | Flag | Default | Description |
 |---|---|---|
 | `--format <format>` | `table` | `table`, `json`, or `markdown`. |
+| `--json` | `false` | Shorthand to emit the diagnostic report as JSON on stdout. |
 | `--verbose` | `false` | Include soft/warning checks in the output. |
+
+Doctor's JSON object has `checks` (each with `name`, `status`, `detail`, `hint`, `timed_out`) and `overall`. The `CLI/daemon config agreement` check compares resolved `data_dir` and `code_graph_db_path` against `GET /v1/system/health`; an unreachable daemon is `Skip`, disagreement is `Fail`, and HTTP `401`/`403` exits `3`.
 
 Every probe is individually bounded, so no single hanging check can stall the run: each database, embedding, memory, mesh, HTTP, security and scheduler probe gets its own timeout (`5s` per check), the system scan is separately bounded (`5s`), and the whole diagnostic is wrapped in an overall safety-net deadline (`25s`). Blocking probes run on `spawn_blocking` so the timeout can actually fire.
 
-A timed-out probe is not silence: it is recorded as a check with `timed_out` set and status `Warn`, so a hung check surfaces as a warning rather than vanishing. Exceeding the overall deadline yields a single `Fail` check instead. The report is therefore **always** printed, even when the total deadline is exceeded. Exit code is `1` only when some check is `Fail`; `Ok` and `Warn` both exit `0`.
+A timed-out probe is not silence: it is recorded as a check with `timed_out` set and status `Warn`, so a hung check surfaces as a warning rather than vanishing. Exceeding the overall deadline yields a single `Fail` check instead. The report is therefore **always** printed, even when the total deadline is exceeded. Exit code is `1` when some check is `Fail`, `3` on HTTP `401`/`403` during the agreement probe, and `0` when overall is `Ok` or `Warn`.
 
 ```bash
 xavier doctor
@@ -276,7 +298,9 @@ Flags:
 |---|---|---|
 | `--from-source` | off | Build/install from the local source repository instead of the pre-built release binary. |
 | `--force` | off | Force re-installation even when already present and up to date. |
-| `--json` | off | Emit progress and status as JSON (`status`, `installed_path`, `version`, `verified`, `message`). |
+| `--json` | off | Emit progress and status as JSON (`status`, `installed_path`, `chosen_binary`, `version`, `verified`, `message`, `invalid_candidates`). |
+
+`code install` builds from local source when `code-graph/Cargo.toml` is present or `--from-source` is specified; otherwise it downloads the precompiled sidecar and verifies its `.sha256` checksum. Before installation, the binary must be a regular executable file (with an ELF header on Linux) and return success from `--version` within three seconds; it is staged to a private temporary file and atomically renamed to `~/.local/bin/codegraph` (`0755`). Existing installed files are preserved on failure.
 
 ```bash
 xavier code install
@@ -870,6 +894,26 @@ Generate a signed HMAC token for a user. Requires `XAVIER_TOKEN_SECRET`.
 xavier token gen user_admin
 ```
 
+### `xavier token issue`
+
+Issue an expiring scoped REST token through `/security/tokens`.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--agent <name>` | required | Target agent identifier. |
+| `--scope <scope>` | required | `read` (read/search) or `write` (mutations; does not implicitly grant `read`). Neither grants root-only operations. |
+| `--ttl <duration>` | required | Positive integer with `s`, `m`, `h`, `d`, or `w` suffix (bare integer = seconds). |
+| `--out-file <path>` | none | Creates a new `0600` file (never overwrites or follows symlinks); required with `--json`. |
+| `--json` | off | Emit metadata (`schema_version`, `status`, `metadata`, `out_file`) on stdout. |
+| `--i-understand-output-is-not-a-tty` | off | Required when printing a token to non-terminal stdout without `--out-file`. |
+
+Without `--name`, `xavier keys list --json` lists persistent scoped REST token metadata from the server (never token values or hashes). With `--name`, it inspects the local hardware vault entry.
+
+```bash
+xavier token issue --agent indexer --scope write --ttl 2h --out-file ./indexer.key --json
+xavier keys list --json
+```
+
 ## Usage
 
 ### `xavier usage status`
@@ -1192,6 +1236,27 @@ xavier airgap inspect --capsule ./backup.db.swal_capsule --json
 
 ## Recovery
 
+### `xavier recovery status`
+
+Report the local recovery directory, key source, resolved key path, key fingerprint, KCV, seals, and recovery gaps without creating a record key or contacting the daemon.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--json` | off | Emit schema version 1 status object (`schema_version`, `recovery_dir`, `key_source`, `key_path`, `key_fingerprint`, `manifest`, `kcv`, `mnemonic_seal`, `passphrase_seal`, `seals`, `crypt_passphrase_backed_up`, `recoverable`, `warnings`). |
+| `--crypt-passphrase-backed-up` | off | Operator assertion that the crypt passphrase is backed up. |
+
+### `xavier recovery seal`
+
+Seal the local record key using a mnemonic (`--mnemonic --words-out <path>`) or passphrase (`--passphrase --passphrase-file <path>`). Before sealing, Xavier verifies the key fingerprint against the running daemon (`GET /admin/recovery/key`); a mismatch aborts. If the daemon is unreachable, pass `--offline-i-know-the-key-is-live` after independently verifying the live key. Existing `--rekey`, `--replace-mnemonic`, and `--replace-passphrase` flows are supported. Keys, passphrases, and recovery words are never accepted as argv values.
+
+Exit codes: `0` success; `1` failed operation or key mismatch; `2` missing non-interactive file flags or invalid CLI syntax; `3` daemon HTTP `401`/`403`; `4` unreachable daemon without offline acknowledgement.
+
+```bash
+xavier recovery status --json
+xavier recovery seal --mnemonic --words-out /secure/recovery-words.txt
+xavier recovery seal --passphrase --passphrase-file /secure/passphrase.txt
+```
+
 ### `xavier recovery disconnect`
 
 Disconnect the local Google Drive credential.
@@ -1271,7 +1336,7 @@ xavier users totp-enroll --email admin@example.com
 
 | Command | Description |
 |---|---|
-| `xavier setup` | Run interactive system detection and setup. `--local` runs the 100% local guided flow (Ollama). |
+| `xavier setup` | Run interactive system detection and setup. Supports `--local` (Ollama), `--model <id>`, `--yes`, and `--json` for unattended local setup without prompts or `.env` edits. |
 | `xavier quota` | Show provider quotas and limits. |
 | `xavier chronicle <subcommand>` | Manage Chronicle docs/devlog workflows. |
 | `xavier chat [prompt]` / `xavier ask <prompt>` | Conversational chat with memory retrieval. `-a, --agent`, `-i, --interactive`, `--json`, `-l, --limit` (default `5`), `-m, --model`. |
@@ -1283,7 +1348,7 @@ xavier users totp-enroll --email admin@example.com
 | `xavier sync <subcommand>` | `status`, `now` (`-m, --mode`, default `bidirectional`), `check`. |
 | `xavier scan <subcommand>` | `system` (`-f, --format`, `-d, --detailed`) and `security` (`-f, --format`). |
 | `xavier task <subcommand>` | `list` (`-p`, `-s`, `--search`, `-f`), `create <title>` (`-p`, `-d`), `run <id>`, `move <id> <status>`. |
-| `xavier agent <subcommand>` | `scan`, `index`, `push`, `pull`, `chat`, `converse` — IDE agent session import. `index` also takes `--codex`, `--jules`, `--antigravity`, `--opencode`. |
+| `xavier agent <subcommand>` | `scan`, `index`, `push`, `pull`, `chat`, `converse`, and `onboard` (`--client claude\|codex\|opencode\|generic`, `--json`, `--reveal --i-understand-output-is-not-a-tty` for non-TTY token export). `index` also takes `--codex`, `--jules`, `--antigravity`, `--opencode`. |
 | `xavier cloud <subcommand>` | `status`, `set-backend <backend>`, `backup` (alias `sync`: client-side encrypted upload of every memory to Xavier Cloud, needs `PGHEART_URL`/`PGHEART_TOKEN` and `XAVIER_CLOUD_BACKUP_PASSPHRASE`), `restore [--instance]`, `verify [--deep]` (manifest, packs present, tenant usage) — each with `--json`. |
 | `xavier plugin <subcommand>` | `install <name>`, `list`. |
 | `xavier mini-expert <subcommand>` | `add` (`--name`, `--segment`, `--domain`, `--language`, `--clearance`, `--source-dataset`, `--model-gguf-path`, `--provider`, `--endpoint`, `--version`, `--metrics-file`, `--candidate`; all stored in the SQLite registry), `list`, `activate <name> <version>`, `retire <name> [--version]`, `serve` (`--name`; makes sure active experts exist in Ollama, whose address comes from `XAVIER_LOCAL_LLM_URL`; `--port` is rejected). Only `local`/`ollama` providers are served by the expert router and `ask_expert`; other providers are honoured only by the legacy HTTP invoke route. `XAVIER_EXPERT_THRESHOLD` is clamped to [-1, 1] (NaN/inf use the default 0.6). |
@@ -1296,6 +1361,151 @@ xavier users totp-enroll --email admin@example.com
 | `xavier telecom <subcommand>` | Private node-to-node telecom. |
 | `xavier index-self` | Index foundational documentation into the memory store. |
 | `xavier nav telemetry [kind]` | Navigation telemetry; pass `hotspots` for the top-10 visited nodes. |
+
+## Configuration (`xavier config`)
+
+Inspect effective settings and edit runtime overrides without contacting the daemon or loading a vault. Keys use dotted `XavierSettings` paths. Every subcommand accepts `--json` (`schema_version: 1`, `ok`).
+
+- `xavier config list [--json]` — List effective values with `source` (`default`, `config-file`, `runtime-state`, `env`) and `env_var`.
+- `xavier config get <key> [--json]` — Show one key's effective value and source.
+- `xavier config explain <key> [--json]` — Show value, source, config/runtime file paths, and `restart_required: true`.
+- `xavier config path [--json]` — Print config and runtime-state paths.
+- `xavier config set <key> <value> [--json]` — Validate and atomically write (`0600`) a runtime override. Sensitive fields require `--value-file <path>` or `--value-stdin` (never positional argv); vault-managed credentials are rejected with a vault/env hint.
+- `xavier config unset <key> [--json]` — Remove a runtime override.
+- `xavier config validate [--json]` — Check for malformed JSON, unknown keys, type errors, invalid local model config, and relative paths. Exits `1` on problems.
+
+```bash
+xavier config list --json
+xavier config get memory.data_dir --json
+xavier config set server.port 8200 --json
+xavier config validate --json
+```
+
+## Language Models (`xavier llm` & `xavier models`)
+
+### `xavier llm`
+
+Configure and probe the general language model or explanation model (`--scope general|explain`, default `general`). Every subcommand accepts `--json`.
+
+- `xavier llm status [--scope general|explain] [--json]` — Report effective provider, model, base URL, sources, API key presence (`set`/`unset`), and daemon `/health` status.
+- `xavier llm set --provider <local|openai|openrouter|groq|anthropic> --model <id> [--url <url>] [--api-key-file <path> | --api-key-stdin] [--scope general|explain] [--json]` — Save runtime LLM settings and store API keys in the encrypted provider vault (never argv or runtime JSON).
+- `xavier llm list-models [--scope general|explain] [--timeout-secs <1-120>] [--json]` — Query the provider's `/models` endpoint directly.
+- `xavier llm test [--scope general|explain] [--timeout-secs <1-120>] [--json]` — List models and run a one-token completion probe (exit codes: `0` ok, `1` failure, `2` invalid input, `3` HTTP 401/403, `4` connection/timeout).
+
+```bash
+xavier llm status --json
+xavier llm set --provider local --model llama3.2 --url http://127.0.0.1:11434/v1 --json
+xavier llm test --scope explain --json
+```
+
+### `xavier models`
+
+Manage and fetch local/offline embedding models (ADR-042).
+
+- `xavier models fetch --model <name>` — Fetch and verify an embedding model asset (e.g. `embeddinggemma`) into the local model store.
+- `xavier models list [--json]` — List configured local model directories and asset status.
+
+## Cloud Authentication (`xavier login`, `xavier auth`, `xavier logout`)
+
+Authenticate the CLI against Xavier Cloud (SWAL Mesh) via browser/1-click magic link or direct token, saving the session token into the hardware vault.
+
+### `xavier login`
+
+| Flag | Default | Description |
+|---|---|---|
+| `-e, --email <email>` | none | Account email to authenticate with. |
+| `--cloud-url <url>` | `https://xavier-cloud.swal.network` | Xavier Cloud endpoint URL. |
+| `--token <token>` | none | Direct session token login (bypasses browser magic link). |
+| `--totp-code <code>` | `XAVIER_TOTP_CODE` | 6-digit TOTP 2FA code for headless/automated login. |
+| `--no-browser` | `false` | Do not automatically open the default web browser. |
+| `--status` | `false` | Show current authentication status instead of logging in. |
+| `--json` | `false` | Output results in JSON format. |
+
+### `xavier auth`
+
+Grouped authentication subcommands:
+- `xavier auth login [LoginArgs]` — Same flags as `xavier login`.
+- `xavier auth status [--json]` — Show current Xavier Cloud authentication status.
+- `xavier auth logout [--json]` — Log out from Xavier Cloud.
+
+### `xavier logout [--json]`
+
+Top-level alias for `xavier auth logout [--json]`.
+
+## Audit & Remediation (`xavier audit` & `xavier remediate`)
+
+Requires compiling with `--features v1-audit` (included in `ci-safe` and `release-safe`).
+
+### `xavier audit`
+
+Read-only Information Audit & Data Research (SPEC-003).
+
+- `xavier audit run [--scope <scope>] [--mode enterprise|research|personal] [--format md|json|both] [--out <path>] [--data-dir <path>] [--code-graph <path>]` — Run a read-only information audit.
+- `xavier audit contradictions [--severity critical|high|medium|low|all] [--json] [--data-dir <path>] [--code-graph <path>]` — List detected contradictions, staleness, and structural gaps.
+- `xavier audit topology [--json] [--data-dir <path>] [--code-graph <path>]` — Show the topology map of local sources and connected Xavier nodes.
+- `xavier audit verify-claim --subject <subject> [--json] [--data-dir <path>] [--code-graph <path>]` — Query the Claim → Evidence corroboration matrix for a subject.
+
+### `xavier remediate`
+
+Local CLI-admin quarantine and remediation. Intentionally restricted to local CLI administration and never exposed via MCP. Mutating subcommands default to dry-run and require `--apply --backup-receipt <path>`.
+
+- `xavier remediate status [--data-dir <path>] [--code-graph <path>] [--json]` — Read-only pre-remediation snapshot (FTS5, embeddings, quarantine, CodeGraph).
+- `xavier remediate semantic-audit [--data-dir <path>] [--batch-size <n>] [--out <path>]` — Bounded-RAM live semantic audit (read-only) with automatic secret redaction.
+- `xavier remediate quarantine-scan [--data-dir <path>] [--apply] [--backup-receipt <path>]` — Scan unreadable `memory_records` into `memory_quarantine`.
+- `xavier remediate apply --step <rem001|rem002|rem003|rem004|rem005|all> [--data-dir <path>] [--code-graph <path>] [--max-links-per-memory <n>] [--apply] [--backup-receipt <path>]` — Execute controlled remediation steps under `BackupGate` (`all` runs REM-001, REM-002, REM-003, REM-005; REM-004 must be requested explicitly).
+- `xavier remediate link-code-graph [--data-dir <path>] [--code-graph <path>] [--max-links-per-memory <n>] [--apply] [--backup-receipt <path>]` — Dedicated `REM-004` linker populating `memory_symbol_links`.
+- `xavier remediate restore-quarantine --id <id>... [--data-dir <path>] [--apply] [--backup-receipt <path>]` — Restore quarantined memory IDs back to pending.
+
+## Workspaces, Indexing & Repositories (`xavier index`, `xavier projects`, `xavier repo`)
+
+### `xavier index [--json]`
+
+- `xavier index add <path>` — Add a path to the index.
+- `xavier index status` — Show index status.
+
+### `xavier projects`
+
+- `xavier projects list [--json] [--all]` — List Xavier projects (workspaces); `--all` includes scratch/temp workspaces.
+
+### `xavier repo`
+
+Manage the per-repo Xavier memory package (`<repo>/.xavier/config.toml`).
+
+- `xavier repo config init [--force] [-C, --root <path>] [--json]` — Create a commented `config.toml` (refuses to clobber unless `--force`).
+- `xavier repo config show [-C, --root <path>] [--json]` — Show effective repo config and project ID provenance.
+- `xavier repo config set <key> <value> [-C, --root <path>] [--json]` — Set `project_id`, `name`, `clearance`, `sync_codegraph`, `embedding_dimensions`, or `retention_days`.
+- `xavier repo pack [-C, --root <path>] [--memory] [--json]` — Encrypt `code_graph.db` (and optionally memory DB snapshot) into `code_graph.db.enc`.
+- `xavier repo unpack [-C, --root <path>] [--memory] [--json]` — Decrypt `code_graph.db.enc` back into `code_graph.db` and show its header.
+- `xavier repo adopt [-C, --root <path>] [--global-db <path>] --dry-run` — Dry-run adoption of memories from the global DB into the repo store.
+
+## Spaces (`xavier space`)
+
+Manage isolated Xavier spaces.
+
+- `xavier space create <id> [--label <label>...] [--local]` — Create a new space.
+- `xavier space delete <id> [--json] [--local]` — Delete a space.
+- `xavier space use <id> [--json]` — Set the active space.
+- `xavier space list [--json] [--local]` — List all spaces.
+- `xavier space unlock <id> --mode <mode>` — Unlock a space.
+- `xavier space status <id> [--json]` — Check space lock status.
+- `xavier space members <id> [action]` — Manage space members.
+- `xavier space invites <id> [action]` — Manage space invites.
+- `xavier space accept <invite_id> <display>` — Accept a space invite.
+- `xavier space lock [--json]` — Currently unsupported on this version; exits with code `5` (distinct from `1` for a failed operation) and prints an error to stderr (or `{"ok": false, ...}` with `--json`).
+
+## Zero-Handoff Capsules (`xavier capsule`)
+
+Encrypted context capsule storage backed by Cloudflare R2.
+
+- `xavier capsule push <capsule_id> [-f, --file <path>] [-d, --data <payload>] [--json]` — Push an encrypted context capsule to R2.
+- `xavier capsule pull <capsule_id> [-o, --output <path>] [--json]` — Pull and decrypt a context capsule (`<id>` or `swal-capsule://<id>`).
+
+## Living Knowledge Wiki (`xavier wiki`)
+
+- `xavier wiki compile [path] [-f, --force]` — Compile codebase AST and docs into living wiki markdown dossiers.
+- `xavier wiki lint [path] [--json]` — Run integrity linter over the living wiki (detects broken links, orphans, drift).
+- `xavier wiki status [path] [--json]` — Display living wiki health, entity counts, hubs, and status.
+- `xavier wiki export [-o, --out <path>]` — Export wiki from SQLite container to flat Markdown files (defaults to `.xavier/wiki`).
 
 ## `xavier backup`
 

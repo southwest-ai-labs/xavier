@@ -150,7 +150,76 @@ Xavier includes an internal malicious prompt injection detector (`PromptInjectio
 
 ---
 
-## 5. How To Use Provided Tools
+## 5. Core Memory, Health & Entity Graph Examples
+
+All examples below correspond to live Axum routes mounted in `src/cli/server.rs`. Protected endpoints require `X-Xavier-Token: <XAVIER_TOKEN>` or a valid `/auth/*` JWT bearer token.
+
+### Health — `GET /health`
+
+Returns server status, version, and uptime (unauthenticated).
+
+```json
+{
+  "status": "ok",
+  "version": "1.4.0",
+  "uptime_seconds": 3600
+}
+```
+
+### Add Memory — `POST /memory/add` (or `POST /v1/memories`)
+
+```json
+{
+  "content": "The user configured the auth module for JWT + TOTP.",
+  "path": "project/auth",
+  "metadata": {
+    "kind": "episodic",
+    "title": "Auth module config"
+  }
+}
+```
+
+Supported metadata fields include `kind` (`episodic`, `semantic`, `procedural`, `fact`, `decision`, `belief`, etc.), `title`, `evidence_kind`, `namespace`, and `provenance`.
+
+### Search Memories — `POST /memory/search` (or `POST /v1/memories/search`)
+
+```json
+{
+  "query": "JWT TOTP auth module",
+  "limit": 10
+}
+```
+
+### Query Memories — `POST /memory/query`
+
+Contextual hybrid query combining keyword, semantic vector, and knowledge graph signals via Reciprocal Rank Fusion (RRF):
+
+```json
+{
+  "query": "How is authentication configured?",
+  "limit": 10,
+  "search_type": "hybrid"
+}
+```
+
+### Consolidate Memories — `POST /memory/consolidate` (or `POST /v1/memories/consolidate`)
+
+Triggers memory consolidation (deduplication, decay, and archiving).
+
+### Memory Stats — `GET /memory/stats` (or `GET /v1/stats`)
+
+Returns memory counts, entity counts, storage usage, and breakdown by kind.
+
+### Memory Knowledge Graph (`EntityGraph`)
+
+- `GET /memory/graph/entities` — List graph entities.
+- `GET /memory/graph/entities/{entity_id}` — Fetch a single entity and its connections.
+- `GET /memory/graph/relations` — List entity relationships.
+- `GET /memory/graph/view` — Render a graph view projection.
+
+---
+
+## 6. How To Use Provided Tools
 
 ### Using the Postman Collection
 1. Open Postman and import [xavier.postman_collection.json](./xavier.postman_collection.json).
