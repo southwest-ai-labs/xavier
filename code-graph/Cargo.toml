@@ -65,7 +65,7 @@ which = "8"
 jiff = { version = "0.2", features = ["serde"] }
 
 # Database
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 notify = "6.1.1"
 tempfile = "3"
 
@@ -73,7 +73,7 @@ tempfile = "3"
 petgraph = "0.8"
 
 [dev-dependencies]
-rusqlite = { version = "0.42", features = ["trace"] }
+rusqlite = { version = "0.43", features = ["trace"] }
 serial_test = "3.2.0"
 
 [[bin]]
