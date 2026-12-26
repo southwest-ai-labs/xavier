@@ -60,8 +60,8 @@ permissions:
   issues: write
 
 concurrency:
-  group: e2e-${{ github.sha }}
-  cancel-in-progress: false
+  group: e2e-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
