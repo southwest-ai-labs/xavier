@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen } from "@testing-library/react";
 import React from "react";
 import InputArea from "../src/components/InputArea";
 
@@ -12,18 +12,23 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 describe("InputArea accessibility", () => {
-  it("exposes aria-labels on icon-only controls and command input", () => {
+  afterEach(() => {
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
+
+  it("exposes aria-labels on browser composer controls without fake mic or folder picker", () => {
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     render(<InputArea onSendMessage={vi.fn()} onOpenConfig={vi.fn()} />);
 
     expect(
       screen.getByRole("button", { name: "Open Control Node" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Add project codebase" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "Add project codebase" }),
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Record audio" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "Record audio" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Send command" }),
     ).toBeInTheDocument();
@@ -32,15 +37,16 @@ describe("InputArea accessibility", () => {
     ).toBeInTheDocument();
   });
 
-  it("marks mic as pressed while recording", () => {
+  it("exposes Add project codebase aria-label in Tauri desktop mode", () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {},
+      writable: true,
+      configurable: true,
+    });
     render(<InputArea onSendMessage={vi.fn()} onOpenConfig={vi.fn()} />);
 
-    const mic = screen.getByRole("button", { name: "Record audio" });
-    expect(mic).toHaveAttribute("aria-pressed", "false");
-
-    fireEvent.click(mic);
-
-    const stopMic = screen.getByRole("button", { name: "Stop recording" });
-    expect(stopMic).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: "Add project codebase" }),
+    ).toBeInTheDocument();
   });
 });
