@@ -951,6 +951,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_adversary_notification_encrypted_at_rest_and_legacy_clear_readable() {
+        let _guard = crate::notifications::db::lock_memory_db_for_test().await;
         const CANARY: &str = "NOTIF-CANARY-7f3a91c2-SECRET";
         let dir = tempfile::tempdir().expect("tempdir");
         let keys_dir = tempfile::tempdir().expect("tempdir");

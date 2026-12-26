@@ -1506,11 +1506,35 @@ secret = false
 
 [[variables]]
 name = "XAVIER_HYDE_ENABLED"
+type = "bool"
+default = "false"
+description = "Enable HyDE (Hypothetical Document Embedding) query expansion in the rerank stage"
+category = "Retrieval"
+secret = false
+
+[[variables]]
+name = "XAVIER_HYDE_ENDPOINT"
+type = "string"
+default = "http://127.0.0.1:11434/v1/chat/completions"
+description = "OpenAI/Ollama-compatible chat completions endpoint for HyDE document generation"
+category = "Retrieval"
+secret = false
+
+[[variables]]
+name = "XAVIER_HYDE_MODEL"
+type = "string"
+default = "llama3.2:1b"
+description = "Model name sent to XAVIER_HYDE_ENDPOINT for HyDE generation"
+category = "Retrieval"
+secret = false
+
+[[variables]]
+name = "XAVIER_HYDE_API_KEY"
 type = "string"
 default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
+description = "Optional bearer API key for XAVIER_HYDE_ENDPOINT"
+category = "Retrieval"
+secret = true
 
 [[variables]]
 name = "XAVIER_IMPROVE_STAGE_TIMEOUT_SECS"
