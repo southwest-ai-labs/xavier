@@ -139,7 +139,7 @@ field_name: value
 - **I want to learn** → [Tutorials](../tutorials/)
 - **I need to solve a problem** → [How-To](../how-to/)
 - **I want context or background** → [Explanation](../explanation/)
-- **I'm an AI agent** → [Agent Docs](../agent-docs/)
+- **I'm an AI agent** → [AGENTS.md](../../AGENTS.md) & [Agent Index](../../.gitcore/AGENT_INDEX.md)
 
 ---
 

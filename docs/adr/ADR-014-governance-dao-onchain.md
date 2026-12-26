@@ -77,6 +77,6 @@ Para satisfacer la madurez de la red y establecer la infraestructura necesaria d
 ---
 
 ## Referencias
-- [Estrategia de Simplificación XTSP](docs/research/PLAN-DEFINITIVO-XTSP-GPU-LAB.md)
+- Estrategia de Simplificación XTSP (`docs/research/PLAN-DEFINITIVO-XTSP-GPU-LAB.md`, historical reference)
 - [ADR-013: Rediseño de Cómputo Distribuido](./ADR-013-compute-node-market-clavis-v2.md)
 - [Línea Base de Tokens de SWAL](../../AGENTS.md)

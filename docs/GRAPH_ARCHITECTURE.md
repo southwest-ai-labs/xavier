@@ -42,7 +42,7 @@ graph TD
 - **Nodes**: Source files, functions, structs, traits, methods, constants, modules.
 - **Edges**: `calls`, `imports`, `implements`, `defines`, `referenced_by`.
 - **Deduplication**: Hash-based deduplication preventing symbol bloat across multiple file versions.
-- **Integration**: Mapped directly to [`MemoryDocument`](../src/memory/qmd_memory/types.rs) records with `kind: "code_symbol"`.
+- **Integration**: Mapped directly to [`MemoryDocument`](../src/memory/qmd_memory.rs) records with `kind: "code_symbol"`.
 
 ### B. Epistemic Belief & Entity Graphs (`src/workspace/`, `src/memory/`)
 - **Entity Nodes**: Real-world actors, systems, tools, projects, and concepts identified during agent conversations.
