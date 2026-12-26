@@ -113,7 +113,7 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 ## 10. Canonical Directory Protocol & Agent Hygiene
 
 All autonomous agents (Google Antigravity, Hermes, Claude, etc.) MUST strictly respect directory boundaries. **DO NOT invent arbitrary root-level dot-directories or config folders.**
-- **Git Hooks**: The repository strictly uses `.husky/` via Husky 9. Never create or restore `.githooks/`.
+- **Git Hooks**: The repository strictly uses `.husky/` via Husky 9. Never create or restore `.githooks/`. `core.hooksPath` is `.husky`, not `.husky/_`: `_` is generated and untracked, so a new worktree would skip every hook without a warning.
 - **GitCore Ledger**: All wave management, issue definitions, chronicles, and specs live under `.gitcore/`. Do not create competing tracking directories.
 - **Skills**: Global skills reside in `~/.hermes/skills/` (authoritative canonical store until migration completes) and project skills in `skills/` (never commit ephemeral skill files directly to repo root). The canonical store is configurable via `XAVIER_SKILL_STORE` (e.g. `$HOME/.local/share/xavier/skill-store`); Hermes remains authoritative until an approved migration completes (docs/design/skill-controller/05-DECISIONS-AND-SCOPE.md D1, D5).
 - **Runtime databases and caches**: `.xavier/`, `data/`, `*.db`, `*.sqlite*`, `metrics.db*`, `xavier_memory.db*` are strictly runtime caches. Never commit SQLite database files, WAL files, or SHM files. Only static configuration fixtures (such as `.xavier/maturity-anchors.json`) are tracked under `.xavier/`.
