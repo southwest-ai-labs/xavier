@@ -12,45 +12,54 @@ This page describes the broader HTTP surface implemented in the repository. The 
 ## Base URL
 
 ```text
-http://localhost:8003
+http://localhost:8006
 ```
 
 ## Authentication
 
-All endpoints except `GET /health` and `GET /readiness` require the `X-Xavier-Token` header. This is the current minimal auth path implemented by the server.
+Xavier supports two active authentication mechanisms in the live server router (`src/cli/server.rs`):
+
+1. **Server Token (`X-Xavier-Token`)**: Required for direct CLI, script, and agent calls against protected endpoints (all routes except unauthenticated probes such as `GET /health`, `GET /readiness`, and public `/auth/*` login/registration endpoints).
 
 ```bash
 curl -H "X-Xavier-Token: <your-token>" ...
 ```
 
-All responses include an `X-Request-Id` header for operational tracing.
+2. **Session-based JWT + 2FA (`/auth/*`)**: Mounted at `/auth/*` (backed by `.xavier/auth.db` and `src/auth2/`, rate-limited by `XAVIER_AUTH_RATE_LIMIT`, default 20 req/min). Includes `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/2fa/setup`, `POST /auth/2fa/verify`, `POST /auth/recovery`, `GET /auth/check-users`, `GET /auth/status`, and OAuth routes. Root-token session management is available at `POST /v1/auth/session`, `GET /v1/auth/sessions`, and `DELETE /v1/auth/sessions/{id}`.
 
-JWT/RBAC code exists in the repository, but it is not the active production auth path in the current server router.
+All responses include an `X-Request-Id` header for operational tracing.
 
 ## Endpoints Overview
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/health` | Health check |
-| GET | `/readiness` | Runtime and dependency readiness |
-| GET | `/build` | Build and provider metadata, when exposed by the active server surface |
+| GET | `/readiness` | Runtime and dependency readiness (`GET /ready`, `GET /v1/health/ready`) |
+| GET | `/build` | Build and provider metadata |
+| POST | `/auth/register` | Register local user account (Argon2id + 24-word BIP39 recovery phrase) |
+| POST | `/auth/login` | Authenticate user and issue JWT `access_token` + `refresh_token` |
+| POST | `/auth/refresh` | Rotate refresh token and issue a fresh JWT pair |
+| POST | `/auth/logout` | Revoke a refresh token |
+| POST | `/auth/2fa/setup` | Enroll TOTP 2FA (JWT-protected) |
+| POST | `/auth/2fa/verify` | Verify TOTP enrollment code (JWT-protected) |
+| POST | `/auth/recovery` | Recover account with 24-word BIP39 seed phrase |
+| GET | `/auth/status` | Introspect active JWT session |
 | POST | `/memory/add` | Add memory |
 | POST | `/memory/delete` | Delete memory by `id` or `path` |
-| POST | `/memory/reset` | Reset in-memory state |
 | POST | `/memory/search` | Search memories |
 | POST | `/memory/query` | Query through runtime |
-| GET | `/memory/graph` | Get belief graph |
-| POST | `/agents/run` | Run the agent runtime |
-| POST | `/sync` | Report sync count |
+| POST | `/memory/consolidate` | Trigger memory consolidation |
+| GET | `/memory/stats` | Memory statistics (`GET /v1/stats`) |
+| GET | `/memory/graph/entities` | List `EntityGraph` entities |
+| GET | `/memory/graph/entities/{entity_id}` | Fetch one `EntityGraph` entity |
+| GET | `/memory/graph/relations` | List `EntityGraph` relations |
+| GET | `/memory/graph/view` | Graph view projection |
 | GET | `/v1/account/usage` | Authenticated usage, quotas, and optimization counters |
-| GET | `/v1/account/limits` | Workspace limits |
-| GET | `/v1/sync/policies` | Sync policy metadata |
-| GET | `/v1/providers/embeddings/status` | Embedding provider status |
-| GET | `/v1/public/*` | Read-only public dataset files and metadata |
+| POST | `/v1/context/package` | One-shot token-budgeted context packaging |
 | POST | `/code/scan` | Index a source tree |
 | POST | `/code/find` | Search indexed symbols |
 | GET | `/code/stats` | Code index statistics |
-| GET/POST/DELETE | `/mcp` | MCP transport surface |
+| GET/POST/DELETE | `/mcp` | MCP Streamable HTTP / SSE transport (default port `8100`) |
 | GET | `/panel` | Panel shell when frontend assets are built |
 | GET/POST/DELETE | `/panel/api/*` | Panel API when panel support is enabled |
 | GET/POST/PUT/DELETE | `/v1/memories*` | V1 memory API |
@@ -105,13 +114,9 @@ Returns build metadata plus memory-store and provider details when the active se
 
 Delete by `id` or `path`.
 
-### POST /memory/reset
+### GET /memory/graph/entities & /memory/graph/relations
 
-Reset the current in-memory document set for the workspace.
-
-### GET /memory/graph
-
-Returns nodes and relations from the belief graph.
+Returns entities (`GET /memory/graph/entities`, `GET /memory/graph/entities/{entity_id}`), relations (`GET /memory/graph/relations`), and graph view projections (`GET /memory/graph/view`) from `EntityGraph`.
 
 ## Panel
 
@@ -127,26 +132,17 @@ Panel APIs are authenticated with the same Xavier token middleware as the rest o
 
 By default panel thread data is stored under the workspace data directory. Set `XAVIER_PANEL_STORE_DIR` to override the storage path for tests or deployments.
 
-## Beta Notes
+## Release Notes
 
-- The current release line is `0.6 beta usable`, not `1.0`.
-- CLI memory commands still behave as HTTP clients against the running server.
+- The current release line is `1.4.0` (`ADR-056` core scope).
+- CLI memory commands talk to the running HTTP server and fall back to local storage for selected commands.
 - Panel shell availability depends on built frontend assets.
-- Release smoke coverage is still being aligned with the live server contract.
 
 ## Account and Workspace
 
 ### GET /v1/account/usage
 
 Returns workspace usage, request units, and optimization counters.
-
-### GET /v1/account/limits
-
-Returns workspace storage and request limits.
-
-### GET /v1/sync/policies
-
-Returns current and supported sync policy metadata.
 
 ### POST /v1/context/package
 
@@ -203,37 +199,9 @@ Returns the full server capabilities, tool counts, and prompt catalog for standa
 
 Response headers emit `mcp-session-id: <ulid>` for streamable-HTTP protocol compatibility.
 
-## Public Dataset
+## Public Dataset Export
 
-The `/v1/public/*` surface exposes the generated `xavier-dataset/` export as read-only, cacheable project context. These endpoints are intended for agents and public documentation tooling that need repository intelligence without cloning, indexing, or authenticating against the private memory API.
-
-Public dataset endpoints are:
-
-- read-only
-- rate-limited
-- safe for unauthenticated access when explicitly enabled by deployment policy
-- backed by the same files produced by `xavier export --public`
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/v1/public/manifest` | Returns `dataset_manifest.json` with schema versions, export timestamp, and aggregate stats |
-| GET | `/v1/public/memories` | Streams `memories.ndjson` |
-| GET | `/v1/public/entities` | Streams `entities.ndjson` |
-| GET | `/v1/public/entity-edges` | Streams `entity_edges.ndjson` |
-| GET | `/v1/public/timeline-events` | Streams `timeline_events.ndjson` |
-| GET | `/v1/public/git-commits` | Streams `git_commits.ndjson` |
-| GET | `/v1/public/code-symbols` | Streams `code_symbols.ndjson` |
-| GET | `/v1/public/code-relations` | Streams `code_relations.ndjson` |
-| GET | `/v1/public/ck-metrics` | Streams `ck_metrics.ndjson` |
-
-Example:
-
-```bash
-curl http://localhost:8003/v1/public/manifest
-curl http://localhost:8003/v1/public/memories | head -n 20
-```
-
-Deployments may serve these files directly from GitHub raw, object storage, a CDN, or the Xavier HTTP server. The API contract is the same: immutable export files, stable schema versions, and no mutation through `/v1/public/*`.
+Generated `xavier-dataset/` exports (`xavier export --public`) provide immutable, read-only NDJSON snapshots (`dataset_manifest.json`, `memories.ndjson`, `entities.ndjson`, `entity_edges.ndjson`, `timeline_events.ndjson`, `git_commits.ndjson`, `code_symbols.ndjson`, `code_relations.ndjson`, `ck_metrics.ndjson`) that can be served from GitHub raw, object storage, or a CDN. For live mesh peer discovery on the HTTP server, use `GET /mesh/public/nodes` or `GET /v1/mesh/public/nodes`.
 
 ## Code Index
 

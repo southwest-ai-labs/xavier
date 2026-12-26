@@ -34,7 +34,6 @@ xavier/
 │   ├── MANIFEST.json
 │   ├── docs/
 │   │   └── SWAL_GOAL.md
-│   ├── features-detailed.json
 │   └── features.json
 ├── AGENTS.md
 ├── CLA.md

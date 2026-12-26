@@ -7,7 +7,16 @@ Xavier supports the Model Context Protocol (MCP) for seamless integration with A
 - **Claude Desktop** (Windows, macOS, Linux)
 - **Cursor**
 - **Windsurf**
+- **OpenCode**
+- **Hermes Agent**
+- **VSCode** (via Claude / Cline extensions)
 - **Other MCP-compatible clients**
+
+## Transport Modes
+
+Xavier supports two MCP transport modes:
+- **Stdio Transport:** Started via `xavier mcp`. Reads standard input/output using JSON-RPC 2.0 (recommended for local IDE integrations; no running HTTP daemon required).
+- **Streamable HTTP / SSE Transport:** Served via `xavier http` on `:8100` (`POST /mcp`, `GET /mcp`, Protocol `2026-07-28`).
 
 ## RAG Capabilities
 
@@ -39,20 +48,53 @@ Add to your MCP settings file:
       "command": "xavier",
       "args": ["mcp"],
       "env": {
-        "XAVIER_TOKEN": "your-secret-token"
+        "XAVIER_TOKEN": "your-secret-token",
+        "XAVIER_DATA_DIR": "~/.local/share/xavier"
       }
     }
   }
 }
 ```
 
-The same `command` and `args` work on Windows, macOS and Linux, and no daemon has to be running.
+The same `command` and `args` work on Windows, macOS and Linux, and no daemon has to be running (`XAVIER_DATA_DIR` is optional).
 
 `xavier mcp` indexes the Git repository it is started in: the first index runs in the background, and later commits are applied within 30 seconds. It writes to `<repo>/.xavier/`, which ignores its own files in Git. Uncommitted edits are not picked up until they are committed. A repository rooted at the home directory is skipped. Set `XAVIER_MCP_CODEGRAPH_SYNC=0` to turn this off and use `xavier code scan .` instead.
 
-### 2. Restart Claude Desktop
+### 2. Cursor (`.cursor/mcp.json`)
 
-After saving the configuration, restart Claude Desktop.
+```json
+{
+  "mcpServers": {
+    "xavier-memory": {
+      "command": "xavier",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### 3. Hermes Agent (`~/.hermes/config.yaml`)
+
+```yaml
+memory:
+  provider: "xavier"
+  endpoint: "http://localhost:8006"
+  token: "${XAVIER_TOKEN}"
+```
+
+### 4. Automated Onboarding Snippet Generator
+
+Generate client-specific MCP config snippets (Claude, Codex, OpenCode, or generic) without exposing secrets:
+
+```bash
+xavier agent onboard --client claude --json
+xavier agent onboard --client codex
+xavier agent onboard --client opencode --json
+```
+
+### 5. Restart Your Client
+
+After saving the configuration, restart Claude Desktop, Cursor, or your MCP host.
 
 ## Available MCP Tools (canonical)
 

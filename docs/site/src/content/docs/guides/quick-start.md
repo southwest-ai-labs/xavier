@@ -11,16 +11,17 @@ The recommended local path is HTTP with `curl`. MCP is optional and should only 
 
 ## Start the Server
 
-Run Xavier directly:
+Export a token and run Xavier directly:
 
 ```bash
-cargo run
+export XAVIER_TOKEN="your-secret-token"
+cargo run -- http
 ```
 
-Or start the container stack:
+Or run the container image:
 
 ```bash
-docker compose up -d
+docker run -p 8006:8006 -e XAVIER_TOKEN=your-secret-token ghcr.io/southwest-ai-labs/xavier:latest
 ```
 
 Then verify health:
@@ -32,11 +33,19 @@ curl http://localhost:8006/health
 ## Prepare Auth
 
 Non-secret runtime settings belong in `config/xavier.config.json`.
-Secrets belong in `.env`.
+Secrets belong in `.env` or your environment (`XAVIER_ENV_FILE`).
 
 ```bash
 export XAVIER_URL="${XAVIER_URL:-http://localhost:8006}"
 export XAVIER_TOKEN="${XAVIER_TOKEN:?set-a-long-random-token-first}"
+```
+
+## First Steps (CLI)
+
+```bash
+xavier add "Xavier is a cognitive memory system for AI agents" "Intro" --kind semantic
+xavier search "cognitive memory"
+xavier stats
 ```
 
 ## Your First API Calls
@@ -124,7 +133,7 @@ Add to your OpenClaw config:
       "servers": {
         "xavier": {
           "enabled": true,
-          "url": "http://localhost:8006/mcp"
+          "url": "http://localhost:8100/mcp"
         }
       }
     }
