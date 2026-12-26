@@ -7,7 +7,6 @@ import {
   Copy,
   Cpu,
   ExternalLink,
-  Key,
   Layers,
   Lock,
   RefreshCw,
@@ -21,7 +20,6 @@ import {
 import React, { useEffect, useState } from "react";
 import { useAuthStore } from "../auth/AuthProvider";
 import { XAVIER_CLOUD_HOSTNAME } from "../config/cloud";
-import { RecoveryModal } from "./RecoveryModal";
 
 interface WalletViewProps {
   onClose: () => void;
@@ -51,8 +49,6 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
   const [autoClaim, setAutoClaim] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
-  const [showRecovery, setShowRecovery] = useState(false);
-  const mnemonic = "abandon amount abandon amount abandon amount abandon amount abandon amount abandon announce";
 
   const karma = (user as unknown as { karma?: number })?.karma ?? 10;
   const nodeId =
@@ -390,28 +386,9 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
               {copiedKey ? "Node ID Copiado" : "Copiar Node ID"}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowRecovery(true)}
-              className="hover:text-amber-300 flex items-center gap-1.5 text-amber-400/80 transition-colors cursor-pointer"
-            >
-              <Key className="w-3.5 h-3.5 text-amber-400" />
-              Recuperación BIP-39 (Share 2)
-            </button>
           </div>
           <span>SWAL Decentralized Mesh v1.0</span>
         </div>
-
-        {/* Disaster Recovery BIP-39 Wizard Modal */}
-        <RecoveryModal
-          isOpen={showRecovery}
-          onClose={() => setShowRecovery(false)}
-          mnemonic={mnemonic}
-          onRestore={(phrase) => {
-            console.log("Restoring node with phrase:", phrase);
-            setShowRecovery(false);
-          }}
-        />
 
       </div>
     </div>
