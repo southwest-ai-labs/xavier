@@ -173,7 +173,10 @@ async fn test_clavis_proxy_integration() -> Result<()> {
     let prompt_cache = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
     let proxy =
         xavier::app::proxy_use_case::ProxyUseCase::new(rate_manager.clone(), prompt_cache.clone())
-            .with_loopback_egress(true);
+            .with_loopback_egress(true)
+            .with_secret_egress_policy(xavier::security::egress::SecretEgressPolicy::parse(
+                "openai_test_name=127.0.0.1",
+            ));
 
     let req = xavier::domain::proxy::GenericProxyRequest {
         url: format!("{}{}", server.url(), "/test-endpoint"),
@@ -190,7 +193,7 @@ async fn test_clavis_proxy_integration() -> Result<()> {
     assert_eq!(res.status, 200);
     mock.assert_async().await;
 
-    // 5. Test direct clavis: prefix token lookup
+    // 5. Test direct clavis: prefix token lookup (requires RootCredential)
     let mock_clavis_direct = server
         .mock("POST", "/test-endpoint")
         .match_header("Authorization", "Bearer my-secret-key-12345")
@@ -212,7 +215,11 @@ async fn test_clavis_proxy_integration() -> Result<()> {
     };
 
     let res_direct = proxy
-        .execute_generic(req_direct, secrets_engine.clone())
+        .execute_generic_with_root(
+            req_direct,
+            secrets_engine.clone(),
+            Some(xavier::adapters::inbound::http::routes::RootCredential),
+        )
         .await?;
     assert_eq!(res_direct.status, 200);
     mock_clavis_direct.assert_async().await;
@@ -249,7 +256,11 @@ async fn test_clavis_proxy_integration() -> Result<()> {
     };
 
     let res_rotated = proxy
-        .execute_generic(req_rotated, secrets_engine.clone())
+        .execute_generic_with_root(
+            req_rotated,
+            secrets_engine.clone(),
+            Some(xavier::adapters::inbound::http::routes::RootCredential),
+        )
         .await?;
     assert_eq!(res_rotated.status, 200);
     mock_rotated.assert_async().await;
