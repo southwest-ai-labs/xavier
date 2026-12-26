@@ -1,0 +1,99 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Xavier",
+  "version": "1.4.0",
+  "identifier": "com.swalsystems.xavier",
+  "build": {
+    "frontendDist": "../build",
+    "devUrl": "http://127.0.0.1:4174",
+    "beforeDevCommand": "cd .. && cd panel-ui && pnpm run dev",
+    "beforeBuildCommand": "cd .. && cd panel-ui && pnpm run build"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "deb",
+      "appimage",
+      "rpm",
+      "dmg",
+      "app",
+      "nsis",
+      "msi"
+    ],
+    "externalBin": [
+      "binaries/xavier"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "dmg": {
+        "background": null,
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        },
+        "appPosition": {
+          "x": 180,
+          "y": 170
+        },
+        "applicationFolderPosition": {
+          "x": 480,
+          "y": 170
+        }
+      }
+    },
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "",
+      "nsis": {
+        "installMode": "both",
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
+      },
+      "wix": {
+        "language": "en-US"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
+    },
+    "category": "Development",
+    "shortDescription": "Xavier — Cognitive Memory System for AI Agents",
+    "longDescription": "Xavier is a high-performance vector memory runtime for AI agents. Persistent, searchable, interpretable memory with native HTTP, CLI, and MCP entry points (SQLite + sqlite-vec, BM25, hybrid search).",
+    "publisher": "SWAL Systems",
+    "copyright": "AGPL-3.0",
+    "homepage": "https://github.com/iberi22/xavier",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libsoup-3.0-0",
+          "libayatana-appindicator3-1"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "resources": [
+      "resources/"
+    ]
+  },
+  "mainBinaryName": "xavier-desktop"
+}

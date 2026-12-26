@@ -1,0 +1,53 @@
+{
+  "name": "xavier-panel-ui",
+  "private": true,
+  "version": "1.4.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && pnpm run postbuild",
+    "postbuild": "node -e \"const fs = require('fs'); fs.rmSync('dist', { recursive: true, force: true }); fs.cpSync('build', 'dist', { recursive: true }); const files = fs.readdirSync('dist/assets'); const jsEntry = files.find(f => f.startsWith('index-') && f.endsWith('.js')); if (jsEntry) fs.copyFileSync('dist/assets/' + jsEntry, 'dist/assets/index.js'); const cssEntry = files.find(f => f.startsWith('index-') && f.endsWith('.css')); if (cssEntry) fs.copyFileSync('dist/assets/' + cssEntry, 'dist/assets/index.css');\"",
+    "check": "pnpm run biome:check && pnpm run typecheck && pnpm run build",
+    "biome:check": "biome check src/",
+    "biome:write": "biome check --write src/",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest",
+    "test:e2e:generative": "playwright test",
+    "test:e2e:auth": "playwright test --config=playwright.auth-e2e.config.ts",
+    "tauri:build:desktop": "tauri build"
+  },
+  "dependencies": {
+    "@swal/maloca-embed": "workspace:*",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-dialog": "2.8.4",
+    "lucide-react": "1.83.0",
+    "motion": "14.14.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-force-graph-2d": "1.29.2",
+    "recharts": "^3.11.3",
+    "tailwindcss": "4.3.4",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@playwright/test": "^1.65.1",
+    "@tauri-apps/cli": "2.12.6",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "jsdom": "^31.0.1",
+    "postcss": "^8.5.34",
+    "sharp": "^0.35.5",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

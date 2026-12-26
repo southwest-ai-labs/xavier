@@ -1,0 +1,187 @@
+name: Windows Installers (verify only)
+
+# Builds the Windows installers (WiX .msi + Inno Setup .exe) and uploads them as
+# workflow artifacts WITHOUT publishing a release.
+#
+# Why this exists rather than running `release.yml` by hand: `release.yml` has
+# `workflow_dispatch`, and its `publish-release` job fires on
+# `github.event_name == 'workflow_dispatch'`. Dispatching it from a plain branch
+# would therefore create a public GitHub Release. Building the installers is a
+# verification step; publishing is the owner's decision, so they are separated here.
+#
+# Reuses `installer/build-installer.ps1`, the same script `release.yml` calls, so
+# what this produces is what a release would ship.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - installer/**
+      - panel-ui/**
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - crates/**
+      - code-graph/**
+      - codegraph-types/**
+      - vendor/maloca-core/**
+      - config/**
+      - .github/workflows/windows-installers.yml
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-installers:
+    name: Build .msi and .exe (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.24.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Panel UI
+        run: pnpm --filter xavier-panel-ui run build
+        shell: pwsh
+
+      - name: Install installer tools (WiX + Inno Setup)
+        run: |
+          choco install wixtoolset innosetup -y
+          echo "C:\Program Files (x86)\WiX Toolset v3.11\bin" >> $env:GITHUB_PATH
+          echo "C:\Program Files (x86)\Inno Setup 6" >> $env:GITHUB_PATH
+        shell: pwsh
+
+      - name: Build Xavier sidecar for the target triple
+        # Same feature set the release uses, plus cli-interactive so the
+        # xavier-tui.exe required by both installer formats is built.
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc --features "release-safe,pageindex-pdfium,cli-interactive" --bin xavier --bin xavier-tui
+        shell: pwsh
+
+      - name: Build installers (WiX msi + Inno Setup)
+        run: |
+          $Version = if ("${{ github.ref_name }}" -like "v*") {
+            "${{ github.ref_name }}".Substring(1)
+          } else {
+            (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          }
+          if (-not $Version) { Write-Error "Could not resolve version from tag or Cargo.toml"; exit 1 }
+          & ./installer/build-installer.ps1 -Version $Version -TargetTriple x86_64-pc-windows-msvc
+        shell: pwsh
+
+      - name: Show what was produced
+        run: |
+          Get-ChildItem -Path dist -Recurse -Include *.msi,*.exe |
+            Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}} |
+            Format-Table | Out-String | Write-Host
+        shell: pwsh
+
+      - name: Fail if .msi or .exe was not produced
+        run: |
+          $msi = Get-ChildItem -Path dist -Recurse -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1
+          $exe = Get-ChildItem -Path dist -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msi) { Write-Error "No .msi in dist/ — the WiX installer step did not produce one"; exit 1 }
+          if (-not $exe) { Write-Error "No .exe in dist/ — the Inno Setup step did not produce one"; exit 1 }
+          if ($msi.Length -eq 0) { Write-Error "Empty .msi in dist/: $($msi.Name)"; exit 1 }
+          if ($exe.Length -eq 0) { Write-Error "Empty .exe in dist/: $($exe.Name)"; exit 1 }
+          Write-Host "OK: $($msi.Name) ($([math]::Round($msi.Length/1MB,1)) MB), $($exe.Name) ($([math]::Round($exe.Length/1MB,1)) MB)"
+        shell: pwsh
+
+      - name: E2E Smoke Test Xavier on Windows VM
+        id: test-windows-e2e
+        run: |
+          $BinPath = "target/x86_64-pc-windows-msvc/release/xavier.exe"
+          if (-not (Test-Path $BinPath)) {
+            Write-Error "xavier.exe not found at $BinPath"
+            exit 1
+          }
+          Write-Host "Verifying xavier.exe version..."
+          & $BinPath --version
+
+          Write-Host "Testing background daemon boot and health endpoint on Windows..."
+          $TestPort = 18025
+          $TempState = New-Item -ItemType Directory -Path "$env:TEMP\xavier-e2e-win-$([Guid]::NewGuid())"
+          $proc = Start-Process -FilePath $BinPath -ArgumentList "http $TestPort --host 127.0.0.1 --no-ui" -PassThru -NoNewWindow -Environment @{
+            XAVIER_STATE_DIR = $TempState.FullName
+            XAVIER_DATA_DIR = $TempState.FullName
+            XAVIER_TOKEN = "e2e-windows-test-token"
+          }
+          try {
+            Start-Sleep -Seconds 6
+            $healthy = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$TestPort/health" -TimeoutSec 3 -ErrorAction Stop
+                Write-Host "Polled health on port $TestPort : version=$($resp.version), status=$($resp.status)"
+                if ($resp.version -or ($resp.status -in @("healthy", "degraded", "ok", "unhealthy", "starting"))) {
+                  Write-Host "PASS: Windows daemon responding on port $TestPort (status: $($resp.status), version: $($resp.version))"
+                  $healthy = $true
+                  break
+                }
+                Start-Sleep -Seconds 2
+              } catch {
+                Write-Host "Polling health on port $TestPort (attempt $i/30): $_"
+                Start-Sleep -Seconds 2
+              }
+            }
+            if (-not $healthy) {
+              Write-Error "Daemon failed health check on Windows VM after 30 attempts"
+              exit 1
+            }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $TempState.FullName -ErrorAction SilentlyContinue
+          }
+        shell: pwsh
+
+      - name: Upload installers (artifact only, no release)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-installers
+          path: |
+            dist/**/*.msi
+            dist/**/*.exe
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Report E2E Failure Incident (Windows)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONCLUSION: failure
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW_NAME: "Windows Installers (verify only)"
+          JOB_NAME: "Build .msi and .exe (windows-latest)"
+          RUNNER_OS: "Windows"
+          HEAD_BRANCH: ${{ github.ref_name }}
+          REPRO_COMMAND: "cargo build --release --target x86_64-pc-windows-msvc && & ./target/x86_64-pc-windows-msvc/release/xavier.exe --version"
+          TARGET_FILES: "installer/**, src/**, .github/workflows/windows-installers.yml"
+        run: bash scripts/e2e-failure-incident.sh
+        shell: bash

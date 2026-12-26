@@ -1,0 +1,22 @@
+# Xavier — Development Compose Override
+# Usage (this file is an override, always pass both -f flags):
+#   XAVIER_DEV_MODE=true docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# No compose profiles are defined in this project; always select this file
+# with -f instead of a profile flag (a profile flag would select nothing).
+
+services:
+  xavier:
+    environment:
+      - XAVIER_DEV_MODE=true
+      - XAVIER_TOKEN=${XAVIER_TOKEN:?XAVIER_TOKEN must be set in development environment}
+      - RUST_LOG=${RUST_LOG:-debug}
+      - XAVIER_PANEL_UI_DIR=/app/panel-ui/build
+      - XAVIER_LOG_LEVEL=${XAVIER_LOG_LEVEL:-debug}
+    volumes:
+      - .:/app
+      - xavier_data:/data
+      - xavier_logs:/logs
+    command: cargo run -- http --mcp-port 0
+    ports:
+      - "127.0.0.1:8006:8006"
+      - "127.0.0.1:5173:5173" # Localhost only

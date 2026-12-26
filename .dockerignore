@@ -1,0 +1,52 @@
+# Git metadata
+.git
+.gitcore
+.github
+
+# IDE / editor files
+.vscode
+.idea
+*.swp
+*.tmp
+
+# Build artifacts (we compile inside container)
+target
+dist
+*.so
+*.a
+
+# Node modules & frontend artifacts
+node_modules
+panel-ui/node_modules
+panel-ui/build
+panel-ui/dist
+
+# SQLite caches & database files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-shm
+*.sqlite3-wal
+.xavier
+
+# Secrets: never let .env files into the build context / image layers
+.env
+.env.*
+
+# Test & benchmark results (not needed in container)
+tests
+benchmarks
+benchmark-results
+benchmark_test_results.json
+
+# Docs & scripts (not needed in runtime)
+docs
+scripts
+
+# Agent / Clawd files
+.agents
+.agent

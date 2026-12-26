@@ -1,0 +1,1241 @@
+name: Xavier CI / CD
+
+on:
+  # Docs-only pushes to main cannot change compiled behaviour, so they do not
+  # start the heavy Rust/frontend jobs; those stay individually filtered by the
+  # `changes` job for mixed changes.
+  # `.gitcore/**` is deliberately NOT excluded: ledger verification must run.
+  #
+  # `paths` instead of `paths-ignore`: patterns are last-match-wins, so a
+  # negation can be undone for the handful of docs that tests actually read.
+  # This matters because the integration suites run on PRs only with the
+  # `full-ci` label, so the main push is their ONLY run: if this workflow does
+  # not start, those tests never execute anywhere.
+  # The re-included paths are exactly the inputs of
+  # tests/mcp_surface_split_doc.rs (docs/MCP_CONTRACT.md),
+  # tests/oss_scanner_config.rs (.oss-scanner/**, including its Dockerfile) and
+  # tests/docs_adr.rs (docs/adr/ADR-030*, docs/adr/ADR-031*,
+  # docs/SRS/REQUIREMENTS.md, docs/SRC.md, docs/site/**).
+  # MAINTENANCE: a new test that reads documentation must add that path here,
+  # or the edit that breaks it will never run CI.
+  push:
+    branches: [main]
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!LICENSE'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.jules/**'
+      # Re-included below: read by tests, so they must still start CI.
+      - 'docs/MCP_CONTRACT.md'
+      - 'docs/SRS/REQUIREMENTS.md'
+      - 'docs/SRC.md'
+      - 'docs/adr/ADR-030*'
+      - 'docs/adr/ADR-031*'
+      - 'docs/site/**'
+      - '.oss-scanner/**'
+  # No base filter: stacked PRs need the required checks before they reach main.
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Integration-branch workflow (Brahyan t177s1179): PRs that target
+# integration/** run only the fast lane (changes, fmt, clippy/check, lib unit
+# tests, security scans, frontend build, version gate) plus CI Gate, so the
+# required check still reports. Heavy suites (MSRV, local-gllm, affected and
+# integration suites, hygiene tripwire, marketplace/espacios/repo-memory, full
+# ledger) generally skip there. The full-ci label opts PRs into the
+# integration suites independently of their target branch.
+
+# Pull requests: one group per PR, so a newer push cancels the superseded run.
+# Pushes to main and manual runs: one group per commit SHA and never cancelled.
+# A shared group (e.g. ci-refs/heads/main) would make GitHub drop the queued
+# main run whenever a newer main push arrives, so every push gets its own group.
+concurrency:
+  # PRs: one run per PR. Pushes to main: one run per branch, so a newer merge
+  # supersedes an older queued/in-progress run instead of stacking full suites.
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref)) || format('ci-{0}', github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: target
+  # Build-speed Phase 0: mold is enabled ONLY here in CI (after the
+  # rui314/setup-mold steps install it). Never force it in
+  # .cargo/config.toml so local devs without mold keep building.
+  RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+
+jobs:
+  # Path filtering to avoid running slow Rust builds on frontend/docs-only PRs
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      embedding: ${{ steps.filter.outputs.embedding }}
+      crypto: ${{ steps.filter.outputs.crypto }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'src/**'
+              - 'crates/**'
+              - 'code-graph/**'
+              - 'vendor/maloca-core/**'
+              - 'codegraph-types/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'code-graph/**/Cargo.toml'
+              - 'crates/**/Cargo.toml'
+              - '.cargo/**'
+              - 'tests/**'
+              - 'benches/**'
+              - 'build.rs'
+              - '**/build.rs'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'panel-ui/**'
+              - 'pnpm-workspace.yaml'
+              - 'pnpm-lock.yaml'
+              - 'package.json'
+              - '.github/workflows/ci.yml'
+            # Build-speed Phase 0: the local-gllm embedding backend is the
+            # riskiest dep change, so it gets its own check job below, gated
+            # on exactly the inputs that can affect it.
+            embedding:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'src/embedding/**'
+            # xavier-crypto's own unit tests (52 #[test]s under crates/xavier-crypto/src)
+            # had no dedicated job on pushes to main: every test job pinned
+            # `-p xavier`, and the cross-platform job only `cargo check
+            # --workspace`d it. On PRs, rust-affected covered them only when
+            # the crate itself changed (not pure-manifest changes or
+            # xavier-core-logic changes).
+            # Gated on exactly its inputs: the crate, its path dependency
+            # xavier-core-logic, the root manifests, .cargo/**, and this workflow.
+            crypto:
+              - 'crates/xavier-crypto/**'
+              - 'crates/xavier-core-logic/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+
+  # Job 1: Rust Format Check
+  rust-fmt:
+    name: Rust Format
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+          components: rustfmt
+
+      - name: Check Formatting
+        run: cargo fmt --all -- --check
+
+  # Job 2: Rust Clippy & Check
+  rust-clippy:
+    name: Rust Clippy & Check
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+          components: clippy
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run Clippy
+        run: cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings
+
+      - name: Check code-graph parsers
+        run: cargo check -p parser-rust -p parser-ts -p parser-python -p parser-go -p parser-java -p parser-c -p parser-cpp --all-targets
+
+  # Job MSRV: Minimum Supported Rust Version Check
+  rust-msrv:
+    name: Rust MSRV Check
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && (needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust MSRV
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.95"
+
+      # The workflow-level RUSTFLAGS forces `-fuse-ld=mold`, so this job must
+      # install mold too or every link fails with "cannot find 'ld'"
+      # (see the mold step in rust-clippy / rust-local-gllm-check).
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run Cargo Check on MSRV
+        run: cargo check --package xavier --all-targets --features ci-safe
+
+  # Job 2b: local-gllm embedding backend check (build-speed Phase 0)
+  # The candle removal is the riskiest dep change in this phase, and the
+  # default/ci-safe feature sets never compile the gllm backend. Run only
+  # when Cargo.toml, Cargo.lock or src/embedding/** change (see the
+  # `embedding` paths-filter in the `changes` job above).
+  rust-local-gllm-check:
+    name: Rust local-gllm Check
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && (needs.changes.outputs.embedding == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-gllm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check local-gllm backend
+        run: cargo check -p xavier --features local-gllm
+
+  # Job 2c: xavier-crypto unit tests (own job, like market-v2-tests for
+  # xavier-market). No `--features ci-safe`: that feature belongs to the root
+  # `xavier` package; xavier-crypto defines no features. The zero-test guard
+  # (same pattern as repo-memory-isolation below) fails the job if cargo
+  # reports 0 passed, so a green here always means tests actually ran.
+  xavier-crypto-test:
+    name: Rust xavier-crypto Tests
+    needs: changes
+    if: needs.changes.outputs.crypto == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: xavier-crypto
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run xavier-crypto tests (zero-test guard)
+        run: |
+          set -euo pipefail
+          mkdir -p target/test-reports
+          cargo test -p xavier-crypto 2>&1 | tee target/test-reports/xavier-crypto.txt
+          passed=$(grep -oE '[0-9]+ passed' target/test-reports/xavier-crypto.txt | awk '{sum += $1} END {print sum + 0}' || true)
+          if [ "$passed" -lt 1 ]; then
+            echo "::error::Zero-test guard failed for xavier-crypto: $passed test(s) passed"
+            exit 1
+          fi
+          echo "Verified xavier-crypto executed $passed test(s) successfully"
+
+  # Job 3: Parallel Rust Tests
+  rust-test:
+    name: Parallel Rust Tests
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Configure Swap Space
+        run: |
+          if ! swapon --show | grep -q "/swapfile"; then
+            sudo swapoff /swapfile 2>/dev/null || true
+            sudo rm -f /swapfile
+            sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+          fi
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-nextest
+
+      - name: Run Lib Tests
+        # Use process-per-test isolation (cargo-nextest). Tests in `src/memory/sqlite_vec_store/schema_impl.rs`
+        # that mutate global ENV (`XAVIER_EMBEDDING_PROVIDER_MODE`, `OPENAI_API_KEY`)
+        # cannot be parallelised in-process. This is now handled by `[profile.ci.overrides]` in `.config/nextest.toml`.
+        # As of local measurement 2026-10-10, 3,494 lib tests run in 157 s with nextest vs 480 s serial.
+        # See commit message for full rationale and reproduction log.
+        run: cargo nextest run -p xavier --features ci-safe --lib --profile ci
+
+      - name: Run Fases 1-5 crate tests + Training Studio route tests
+        # No other job runs the tests of these crates,
+        # and `experimental-training` is not part of ci-safe, so the Studio
+        # permission-denial test would otherwise never execute. nextest fails
+        # when a filter matches zero tests (no silent green).
+        run: |
+          cargo nextest run --profile ci -p xavier-ports -p xavier-retrieval -p xavier-vpack -p xavier-auth-guard
+          # Excluded from the workspace, so `-p` cannot select them. The root lock pins their dependencies.
+          for crate in xavier-adapter-chain xavier-adapter-remote xavier-training-studio; do
+            cp Cargo.lock "crates/$crate/Cargo.lock"
+            CARGO_TARGET_DIR="$PWD/target" cargo test --manifest-path "crates/$crate/Cargo.toml"
+          done
+          cargo nextest run --profile ci -p xavier --features ci-safe,experimental-training --lib -E 'test(/training_studio/)'
+
+  # Job 3b: Affected Rust Tests Validation (informational batch validation)
+  rust-affected:
+    name: Affected Rust Tests
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && ((github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Configure Swap Space
+        run: |
+          if ! swapon --show | grep -q "/swapfile"; then
+            sudo swapoff /swapfile 2>/dev/null || true
+            sudo rm -f /swapfile
+            sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+          fi
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-nextest
+
+      - name: Run Affected Tests
+        env:
+          SWAL_BUILD_SLOTS: "1"
+        run: |
+          if [ "${{ github.event_name }}" == "pull_request" ]; then
+            git fetch origin ${{ github.base_ref }} --depth=200 || true
+            scripts/affected-tests.sh --base origin/${{ github.base_ref }} --no-clippy
+          else
+            # For main/workflow_dispatch, run all integration suites in tests/suite_NN.rs
+            # Extract real `mod name;` modules to pass to xavier_cargo_test to avoid "unknown test target".
+            source scripts/xavier-test-target.sh
+            for suite in tests/suite_[0-9][0-9].rs; do
+              [ -e "$suite" ] || continue
+              modules=$(awk '
+                /^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]+[A-Za-z0-9_]+[[:space:]]*;/ {
+                  m = $0; sub(/^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]+/, "", m); sub(/[[:space:]]*;.*/, "", m)
+                  print m
+                }
+              ' "$suite")
+              if [ -n "$modules" ]; then
+                xavier_cargo_test ci-safe $modules
+              fi
+            done
+          fi
+
+  # Job: Test-write tripwire
+  # `scripts/check-test-writes.sh` is the guard that keeps the suite from
+  # polluting the live `~/.xavier` store: it asserts every integration-test /
+  # bench crate root carries `xavier::isolate_test_process!();` (a new root
+  # without it fails here) and snapshots the real home around a representative
+  # subset of tests to prove nothing was written. It was previously dead code:
+  # not executable and referenced by no workflow, so nothing kept future tests
+  # honest. `continue-on-error` because the subset run is slow and touches
+  # PATH-sensitive state; the audit half is the part that must never drift.
+  rust-test-hygiene:
+    name: Test Hygiene Tripwire
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && (needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-test
+          save-if: false
+
+      - name: Audit every test/bench root installs the sandbox
+        run: |
+          missing=$(grep -L 'isolate_test_process!' tests/*.rs benches/*.rs || true)
+          if [ -n "$missing" ]; then
+            echo "::error::missing xavier::isolate_test_process!(); in: $missing" >&2
+            exit 1
+          fi
+          echo "OK: all test/bench crate roots are sandboxed"
+
+      - name: Check test suite grouping
+        run: bash scripts/check-test-suites.sh
+
+      - name: Check no test writes to the real home
+        continue-on-error: true
+        run: bash scripts/check-test-writes.sh
+
+  # Job: Observability contract gate (WAVE-29.10)
+  # Scoped to the single new integration target on purpose: `tests/` holds ~119
+  # test binaries, many of them environment-dependent e2e/benchmark files that
+  # need live services. Running `--tests` here would put `main` at the mercy of
+  # an unrelated suite (the canonical gate `scripts/ci-local.sh` and the
+  # `rust-test` job above also stay on `--lib`). Widen the scope only once the
+  # full suite is proven green, one target at a time.
+  rust-integration:
+    name: Rust Integration (Observability Contract & Vault)
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && (needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-test
+          save-if: false
+
+      - name: Run Observability Contract Tests
+        # 1 thread, same reason as `rust-test`: several suites mutate global ENV
+        # and cannot be parallelised across processes (see the comment above).
+        run: |
+          source scripts/xavier-test-target.sh
+          xavier_cargo_test ci-safe observability_contract
+
+      - name: Run code-graph db_row_errors Integration Test
+        run: cargo test -p code-graph --test db_row_errors
+
+      - name: Run Clavis HTTP, Keygen & Vault E2E Tests
+        run: |
+          source scripts/xavier-test-target.sh
+          router_auth_targets=()
+          for t in tests/router_*_auth.rs; do
+            [ -e "$t" ] || continue
+            router_auth_targets+=("$(basename "$t" .rs)")
+          done
+          xavier_cargo_test ci-safe \
+            clavis_http_e2e keygen_e2e clavis_namespace_e2e clavis_vault_smoke_e2e \
+            clavis_auth_pipeline_e2e production_router_smoke
+          if [ "${#router_auth_targets[@]}" -gt 0 ]; then
+            xavier_cargo_test ci-safe "${router_auth_targets[@]}"
+          fi
+          xavier_cargo_test ci-safe skill_controller_core_adapters skill_controller_other_adapters
+
+      - name: Run Recovery E2E (seal -> perder record.key -> unseal -> restore)
+        # Sin TTY y hermético: HOME, XAVIER_DATA_DIR y XAVIER_RECOVERY_DIR temporales,
+        # keyring inalcanzable. El script recorre el binario real (target/debug/xavier).
+        run: |
+          source scripts/xavier-test-target.sh
+          xavier_cargo_test ci-safe recovery_unseal_e2e recovery_cli_e2e
+          cargo build --package xavier --features ci-safe --bin xavier
+          bash scripts/test-recovery-e2e.sh --bin target/debug/xavier
+
+      - name: Run E3 (una credencial nunca vuelve en memory_search)
+        run: |
+          source scripts/xavier-test-target.sh
+          xavier_cargo_test ci-safe v1_api_ingest_test
+
+  # Job 3a: Marketplace V2 (market-v2 feature, xavier-market crate)
+  #
+  # Own job, not a step of `rust-integration`: the market-v2 feature set is a
+
+  integration-suites-setup:
+    name: Setup Integration Suites
+    runs-on: ubuntu-latest
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify Test Script
+        run: bash scripts/tests/test_xavier_test_target.sh
+
+      - name: Generate test matrix
+        id: set-matrix
+        run: |
+          echo "matrix=$(python3 scripts/generate-test-matrix.py)" >> $GITHUB_OUTPUT
+
+  # Build-once/test-many: compile every integration-suite test binary a single
+  # time and share it as a nextest archive. Previously each of the ~14 matrix
+  # jobs recompiled xavier from scratch (9-13 min each) to run 20-55 s of tests.
+  integration-suites-build:
+    name: Build Integration Suites Archive
+    needs: integration-suites-setup
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.95
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-integration-build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-nextest
+
+      - name: Build nextest archive for every integration suite
+        shell: bash
+        env:
+          SUITES_MATRIX: ${{ needs.integration-suites-setup.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          mapfile -t suites < <(python3 -c 'import json,os; print("\n".join(json.loads(os.environ["SUITES_MATRIX"])["suite"]))')
+          if [ "${#suites[@]}" -eq 0 ]; then
+            echo "::error::Integration suite matrix is empty"
+            exit 1
+          fi
+          args=()
+          for suite in "${suites[@]}"; do
+            args+=("--test" "$suite")
+          done
+          cargo nextest archive --package xavier --locked --features ci-safe "${args[@]}" --archive-file suites.tar.zst
+          ls -lh suites.tar.zst
+
+      - name: Upload Suite Archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: suites-archive
+          path: suites.tar.zst
+          if-no-files-found: error
+
+  integration-suites:
+    name: Integration Suite (${{ matrix.suite }})
+    needs: [integration-suites-setup, integration-suites-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.integration-suites-setup.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.95
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-nextest
+
+      - name: Download Suite Archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: suites-archive
+
+      - name: Run Integration Suite
+        shell: bash
+        run: |
+          set -o pipefail
+          # Tests use env!("CARGO_BIN_EXE_xavier"), a path baked in at build time
+          # ($GITHUB_WORKSPACE/target/debug/xavier, CARGO_TARGET_DIR=target). Extract
+          # into the workspace so that path exists; a temp dir breaks 50 test files.
+          cargo nextest run --archive-file suites.tar.zst --workspace-remap . --extract-to . --extract-overwrite -E 'binary(=${{ matrix.suite }})' --test-threads=1 2>&1 | tee test-output.log
+
+      - name: Upload Logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: logs-${{ matrix.suite }}
+          path: test-output.log
+  # separate compile of `xavier` on top of the ~20 test binaries that job
+  # already builds and links, and the combined run hit its 20-minute cap.
+  market-v2-tests:
+    name: Marketplace V2 Integration Tests
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && (needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-test
+          save-if: false
+
+      - name: Run Marketplace V2 Integrations Tests
+        run: |
+          cargo test -p xavier-market
+          source scripts/xavier-test-target.sh
+          xavier_cargo_test ci-safe,market-v2 market_v2_router_restart
+          cargo test -p xavier --features ci-safe,market-v2 --lib market_v2 -- --test-threads=1
+
+  # Job 3b: Espacios (per-space keys, stores, tokens, links, routing)
+  #
+  # These are `tests/*.rs` targets, so `cargo test --lib` never compiles or runs
+  # them: the whole Espacios surface — the core this branch integrates — had no
+  # automated coverage at all until this job existed. Run one target at a time,
+  # for the same ENV-mutation reason as `rust-test`.
+  espacio-tests:
+    name: Espacios Integration Tests
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && (needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-test
+          save-if: false
+
+      - name: Run Espacios isolation, encryption, links and auth-gate tests
+        # 1 thread: these suites mutate global ENV (see `rust-test`).
+        run: |
+          source scripts/xavier-test-target.sh
+          xavier_cargo_test ci-safe \
+            espacio_memory_encryption espacio_isolation_memory espacio_links \
+            espacio_space_paths espacio_production_router espacio_isolation_e2e \
+            test_maloca_auth_gate
+
+  # Job 3c: Repo Memory Isolation Gate (WAVE-39.V19)
+  repo-memory-isolation:
+    name: repo-memory-isolation
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')) && (needs.changes.outputs.rust == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-safe-test
+          save-if: false
+
+      - name: Run repo memory isolation tests with zero-test guard
+        run: |
+          set -euo pipefail
+          source scripts/xavier-test-target.sh
+          mkdir -p target/test-reports
+
+          cargo test --package xavier --features ci-safe --lib -- --test-threads=1 memory::repo_store_registry 2>&1 | tee target/test-reports/out-registry.txt
+          cargo test --package xavier --features ci-safe --lib -- --test-threads=1 memory::repo_retention 2>&1 | tee target/test-reports/out-retention.txt
+          cargo test --package xavier --features ci-safe --lib -- --test-threads=1 memory::sqlite_vec_store::store_impl::tests::repo_store 2>&1 | tee target/test-reports/out-store.txt
+          xavier_cargo_test ci-safe espacio_isolation_memory 2>&1 | tee target/test-reports/out-espacio-mem.txt
+          xavier_cargo_test ci-safe espacio_isolation_e2e 2>&1 | tee target/test-reports/out-espacio-e2e.txt
+
+          for f in target/test-reports/*.txt; do
+            if ! grep -E "running [1-9][0-9]* test" "$f" >/dev/null; then
+              echo "::error::Zero-test guard failed for $f: matched 0 running tests"
+              exit 1
+            fi
+            echo "Verified $f executed tests successfully"
+          done
+
+  # Job: Cross-Platform Compilation Check (Windows & macOS)
+  cross-platform-matrix:
+    name: Cross-Platform (${{ matrix.os }})
+    needs: changes
+    # PRs check Windows only: macOS runners are often unavailable and blocked
+    # merges with no code failure. macOS runs on every Rust push to main.
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["windows-latest"]' || '["windows-latest", "macos-latest"]') }}
+    permissions:
+      contents: read
+      issues: write
+    env:
+      # Clear Linux-only mold linker flag set at workflow level
+      RUSTFLAGS: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-cross-platform-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run Cargo Check (Cross-Platform)
+        run: cargo check --workspace --features ci-safe
+
+      - name: Run Smoke Tests (Cross-Platform)
+        run: "cargo test --package xavier --lib --features ci-safe -- cli::commands::login settings mesh::auto_update"
+
+      - name: Report Cross-Platform Failure Incident
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONCLUSION: failure
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW_NAME: "Xavier CI / CD"
+          JOB_NAME: "Cross-Platform (${{ matrix.os }})"
+          RUNNER_OS: "${{ matrix.os }}"
+          HEAD_BRANCH: "${{ github.ref_name }}"
+          REPRO_COMMAND: "cargo check --workspace --features ci-safe && cargo test --package xavier --lib --features ci-safe -- cli::commands::login"
+          TARGET_FILES: "src/**, Cargo.toml, .github/workflows/ci.yml"
+        run: bash scripts/e2e-failure-incident.sh
+
+  # Job 4: Secret Scan
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Test ledger promoter
+        run: python3 -m unittest discover -s scripts/tests -p 'test_ledger_*.py'
+
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: '8.30.1'
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          cd "$RUNNER_TEMP"
+          asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location --remote-name \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$asset"
+          echo "$GITLEAKS_SHA256  $asset" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$asset" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+
+      - name: Run Secret Scan
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          base="${PR_BASE:-$PUSH_BASE}"
+          if [[ -z "$base" || "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base="$(git merge-base HEAD origin/main)"
+          fi
+          git rev-parse --verify "$base^{commit}" >/dev/null
+          range="$base..HEAD"
+          if [[ "$base" == "$(git rev-parse HEAD)" ]]; then
+            range=-1
+          fi
+          bash scripts/check-secrets.sh --log-opts="$range --diff-merges=first-parent"
+
+      - name: Run Check Env Vars
+        run: python3 scripts/check-env-vars.py
+
+      - name: Run Strategy Leak Check
+        run: bash scripts/check-strategy-leak.sh
+
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-audit@0.22.2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.24.0
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+
+      - name: Audit pnpm workspace
+        run: pnpm audit --audit-level=high
+
+      - name: Audit root Rust lockfile
+        if: ${{ !cancelled() }}
+        run: bash scripts/audit-cargo.sh --file Cargo.lock
+
+      - name: Audit desktop Rust lockfile
+        if: ${{ !cancelled() }}
+        run: bash scripts/audit-cargo.sh --file panel-ui/src-tauri/Cargo.lock
+
+  dependency-review:
+    name: Dependency Review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
+  # Job 5: Frontend Build & Security Audit
+  # NOTE: deliberately NOT gated behind `needs.changes.outputs.frontend` (see the `changes` job
+  # above). This job's `panel-browser-smoke` step runs the panel-ui Playwright e2e suite, which
+  # used to only run when panel-ui/** paths changed — so `main` could look green while the e2e
+  # suite was actually red (backend/shared-dependency changes never re-triggered it; see #2547).
+  # It now runs on every PR to main and every push to main, at the cost of a slower job on
+  # backend-only changes.
+  frontend-build-audit:
+    name: Frontend Build & Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.24.0
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Frontend (panel-ui)
+        run: pnpm --filter xavier-panel-ui run build
+
+      # SECURITY: the panel authenticates purely via the /auth/* session — never by embedding a
+      # raw API token into the built JS bundle (a prior deploy shipped VITE_XAVIER_API_TOKEN
+      # inlined into production assets, a real credential-leak vector; see panel-ui's
+      # useApiToken.ts / AuthProvider.tsx). This rebuilds with a canary value in that env var
+      # and asserts it does NOT end up in the output, so a regression (someone re-adding an
+      # `import.meta.env.VITE_XAVIER_API_TOKEN` read) fails CI instead of shipping silently.
+      - name: Verify no build-time token leaks into the bundle
+        env:
+          VITE_XAVIER_API_TOKEN: XAVIER_CI_CANARY_TOKEN_MUST_NOT_LEAK
+        run: |
+          pnpm --filter xavier-panel-ui run build
+          if grep -rl "XAVIER_CI_CANARY_TOKEN_MUST_NOT_LEAK\|VITE_XAVIER_API_TOKEN" panel-ui/build/assets/*.js; then
+            echo "::error::VITE_XAVIER_API_TOKEN leaked into the built panel-ui bundle" >&2
+            exit 1
+          fi
+          echo "OK: no token leak in panel-ui/build/assets/*.js"
+
+      - name: Run Vitest component tests (panel-ui)
+        run: pnpm --filter xavier-panel-ui run test
+
+      - name: panel-browser-smoke
+        env:
+          PANEL_UI_BASE_URL: http://127.0.0.1:4174
+        run: |
+          pnpm --filter xavier-panel-ui run build
+          pnpm --filter xavier-panel-ui exec playwright install --with-deps chromium
+          pnpm --filter xavier-panel-ui exec playwright test --project=chromium
+
+      # Debuggability: this job previously had NO artifact upload at all, so a red run left
+      # nothing but a list-reporter log to diagnose from (screenshots/videos/traces are
+      # generated locally under panel-ui/test-results/ per playwright.config.ts's
+      # screenshot/video/trace settings, but were never surfaced from CI). `if: always()` so a
+      # failing panel-browser-smoke step still uploads its evidence instead of the job just
+      # aborting silently.
+      - name: Upload panel-ui e2e artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: panel-ui-e2e-results
+          path: panel-ui/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Report Frontend / Playwright E2E Failure Incident
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONCLUSION: failure
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW_NAME: "Xavier CI / CD"
+          JOB_NAME: "Frontend Build & Security Audit"
+          RUNNER_OS: "Linux"
+          HEAD_BRANCH: ${{ github.ref_name }}
+          REPRO_COMMAND: "pnpm --filter xavier-panel-ui run test && pnpm --filter xavier-panel-ui exec playwright test --project=chromium"
+          TARGET_FILES: "panel-ui/**"
+        run: bash scripts/e2e-failure-incident.sh
+
+  version-gate:
+    name: Version Sync Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Run swal-preflight check
+        run: |
+          npx --yes @swal/preflight check --cwd . || swal-preflight check --cwd . || bash scripts/check-version-sync.sh
+      - name: Run Version Preflight Gate
+        run: |
+          bash scripts/check-version-sync.sh
+          if command -v swal-preflight &> /dev/null || [ -f "periferia/swal-preflight/bin/swal-preflight.js" ]; then
+            (swal-preflight preflight --wave 10 --json > /tmp/preflight.json 2>/dev/null || node periferia/swal-preflight/bin/swal-preflight.js preflight --wave 10 --json > /tmp/preflight.json)
+            python3 -c "import json, sys; data=json.load(open('/tmp/preflight.json')); sys.exit(0 if data.get('ready') else 1)"
+          fi
+
+
+  # Job 6: Full Ledger Verification on main
+  ledger-verification:
+    name: Full Ledger Verification
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Audit ledger evidence and metadata
+        run: python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      - name: Configure Swap Space
+        run: |
+          if ! swapon --show | grep -q "/swapfile"; then
+            sudo swapoff /swapfile 2>/dev/null || true
+            sudo rm -f /swapfile
+            sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+          fi
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-ledger
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run Full Ledger
+        timeout-minutes: 80
+        run: |
+          bash scripts/verify-pipeline.sh > ledger.log 2>&1 || VERIFY_FAILED=1
+          python3 scripts/check_stable_tests.py .gitcore/features.json ledger.log || PYTHON_FAILED=1
+          if [ "${VERIFY_FAILED:-0}" -eq 1 ] || [ "${PYTHON_FAILED:-0}" -eq 1 ]; then
+            cat ledger.log
+            exit 1
+          fi
+      - name: Upload Logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ledger-logs
+          path: ledger.log
+
+  hooks-self-test:
+    name: Hooks Self-Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run the static checks used by the pre-push hook
+        run: bash scripts/ci-fast.sh --static
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs:
+      - changes
+      - rust-fmt
+      - rust-clippy
+      - rust-msrv
+      - rust-affected
+      - rust-test-hygiene
+      - repo-memory-isolation
+      - rust-local-gllm-check
+      - xavier-crypto-test
+      - rust-test
+      - rust-integration
+      - integration-suites-setup
+      - integration-suites-build
+      - integration-suites
+      - cross-platform-matrix
+      - market-v2-tests
+      - espacio-tests
+      - secret-scan
+      - dependency-audit
+      - dependency-review
+      - frontend-build-audit
+      - version-gate
+      - ledger-verification
+      - hooks-self-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate status
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          RUST_EXPECTED: ${{ needs.changes.outputs.rust }}
+          CROSS_PLATFORM_EXPECTED: ${{ needs.changes.outputs.rust == 'true' }}
+          SUITES_EXPECTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+        run: |
+          if echo "$NEEDS_JSON" | jq -e '. | to_entries | any(.value.result == "failure" or .value.result == "cancelled")' >/dev/null; then
+            echo "::error::One or more required jobs failed or were cancelled."
+            exit 1
+          fi
+
+          if [ "$RUST_EXPECTED" = "true" ]; then
+            for job in rust-test rust-fmt rust-clippy; do
+              if ! jq -e --arg job "$job" '.[$job].result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+                echo "::error::$job must succeed when Rust changes are detected."
+                exit 1
+              fi
+            done
+          fi
+
+          # Integration suites: wherever they are expected (same condition as
+          # the jobs' `if:`), setup, archive build and every suite must succeed.
+          # A skip there must not read as green.
+          if [ "$SUITES_EXPECTED" = "true" ]; then
+            for job in integration-suites-setup integration-suites-build integration-suites; do
+              if ! jq -e --arg job "$job" '.[$job].result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+                echo "::error::$job must succeed when integration suites are expected."
+                exit 1
+              fi
+            done
+          fi
+
+          # Cross-platform must succeed whenever Rust changed; a skip is only
+          # legitimate when no Rust changes were detected.
+          if [ "$CROSS_PLATFORM_EXPECTED" = "true" ]; then
+            if ! jq -e '."cross-platform-matrix".result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+              echo "::error::cross-platform-matrix must succeed when Rust changes are detected."
+              exit 1
+            fi
+          else
+            if jq -e '."cross-platform-matrix".result == "failure" or ."cross-platform-matrix".result == "cancelled"' <<< "$NEEDS_JSON" >/dev/null; then
+              echo "::error::cross-platform-matrix failed or was cancelled."
+              exit 1
+            fi
+          fi
+
+          echo "✅ All required jobs passed or were legitimately skipped."

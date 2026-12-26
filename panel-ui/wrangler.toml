@@ -1,0 +1,20 @@
+name = "xavier-panel"
+compatibility_date = "2026-09-01"
+pages_build_output_dir = "dist"
+
+# Production & Subdomain bindings
+# Target URLs: https://xavier.swal.network / https://xavier-cloud.swal.network / xavier-panel.pages.dev
+# Cloud API Worker Origin: https://xaviercloud.swal.network
+[vars]
+ENVIRONMENT = "production"
+DEFAULT_MEMORY_NAMESPACE = "swal/xavier/community"
+XAVIER_CLOUD_ENDPOINT = "https://xaviercloud.swal.network"
+
+# Preview deployments: same vars as production except ENVIRONMENT; no routes or bindings.
+[env.preview]
+
+[env.preview.vars]
+ENVIRONMENT = "preview"
+DEFAULT_MEMORY_NAMESPACE = "swal/xavier/community"
+XAVIER_CLOUD_ENDPOINT = "https://xaviercloud.swal.network"
+

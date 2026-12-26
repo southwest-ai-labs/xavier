@@ -1,0 +1,17 @@
+# BeautifulRust (MIT) — Capa 1, mitigación auditoría Rust 2026-12-10
+# (Xavier: projects/swal/decisions/2026-12-10-plan-mitigacion-auditoria-rust).
+# Attribution: layer-1 thresholds adapted from the MIT-licensed
+# "Beautiful Rust" guidance.
+#
+# allow-*-in-tests pre-authorizes unwrap/expect under `#[cfg(test)]` so the
+# Capa-2 `unwrap_used`/`expect_used` lints (deferred in Cargo.toml, ~9k
+# `.unwrap()` occurrences measured 2026-12-10) can land for non-test code
+# without touching test suites. Neither complexity lint is enabled in
+# Capa 1, so these thresholds cannot break `-D warnings` today; they pin
+# the budget new code is reviewed against (25 is also clippy's default
+# cognitive-complexity threshold; 150 loosens the 100-line default).
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+too-many-lines-threshold = 150
+cognitive-complexity-threshold = 25

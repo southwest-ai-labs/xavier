@@ -1,0 +1,46 @@
+name: PR Gate (Report Only)
+
+# Reports whether the PR declares a task evidence bundle. Never blocks.
+
+on:
+  pull_request:
+    branches:
+      - main
+      - 'sprint/**'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'panel-ui/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  task-evidence-check:
+    name: Task Evidence Check
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Evidence Bundle
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          FILE=$(echo "$PR_BODY" | grep -oE '^\.gitcore/[A-Za-z0-9._/-]+\.json$' | head -1 || true)
+          if [ -n "$FILE" ]; then
+            if [ -f "$FILE" ]; then
+              bash scripts/done-check.sh "$FILE" || echo "::notice::SHADOW: script returned non-zero"
+            else
+              echo "::notice::SHADOW: would fail — Bundle file $FILE not found"
+            fi
+          else
+            echo "::notice::SHADOW: would fail — no bundle"
+          fi

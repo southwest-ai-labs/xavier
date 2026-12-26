@@ -1,0 +1,161 @@
+# Cargo nextest configuration for Xavier
+# Reference: SUBAGENT-OUT/wave24-modularization-phase0.md
+
+[profile.ci]
+slow-timeout = { period = "120s", terminate-after = 3 }
+test-threads = "num-cpus"
+fail-fast = false
+retries = 1
+
+# Tests that mutate global ENV must run with a single thread
+[[profile.ci.overrides]]
+filter = "test(schema_impl) or test(embedding_provider_mode)"
+test-group = "serial"
+
+# NO override needed for codegraph_sidecar / tools_secrets secret_exec / wal_streamer
+# stress tests: their cross-test races under process-per-test parallelism are fixed
+# in code (private CARGO_TARGET_DIR/HOME/PATH/cwd for the sidecar mock-download
+# test, XAVIER_INSIDE_TEST=1 for the lib-test binary, a private TMPDIR for the
+# exec temp-file count, busy_timeout=5000 on the stress writers). Do not
+# re-introduce per-test serialization here without re-measuring.
+
+# U7: the 17 files that use serial_test run one test at a time (test-group "serial").
+[test-groups]
+serial = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_01) & test(/^(access_flush_drain|adversarial_challenge_2_stress|clavis_http_e2e|clavis_namespace_e2e|clavis_vault_smoke_e2e|cli_provider_exit_codes_e2e|cli_provider_live_routes_e2e|cli_json_sweep2_e2e|cli_models_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_02) & test(/^(clearance_audit_sqlite|d1_clavis_vault_leak_red|health_truth_e2e|incident_ticket_dedup_e2e|mcp_telecom_tools_visibility_e2e|ticket_dedup_while_open_e2e|codegraph_indexed_symbol_project_root_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_03) & test(/^(embedding_fallback_resilience|env_guard|doctor_test_pollution_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_04) & test(/^(guardian_truth_test|headless_unsupported_contract_e2e|skill_drift_audit_e2e|skill_store_config_e2e|skill_usage_telemetry_e2e|skill_registry_unify_parity_e2e|skill_dispatch_ephemeral_e2e|skill_production_routes_e2e|cli_add_path_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_05) & test(/^(http_auth_edge_test|ivn_api|ivn_karma|ivn_marketplace_authorization|ivn_storage_persistence|ivn_verdict|maloca_roadmap_route_e2e|maloca_wiring_routes_e2e|maloca_models_unsupported_e2e|cli_backup_restore_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_07) & test(/^(memory_stats_route_e2e|memory_write_integrity_e2e|mesh_auth_binding_test|mesh_integration|mcp_tool_parity|private_mesh_p2p_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_08) & test(/^(production_router_smoke)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_09) & test(/^(recovery_cli_e2e|recovery_unseal_e2e|billing_cloud_wiring_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_11) & test(/^(skill_route_clearance|cli_backup_create_e2e|cli_backup_restore_e2e|test_backup_create_manifest_collision|test_backup_create_contention|code_explain_context_e2e|explain_isolated_llm_e2e|explain_memory_source_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_12) & test(/^(security_clavis_router_e2e|security_secret_mcp_router_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_13) & test(/^(tgd_prune_gate_test)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_01) & test(/^(access_flush_drain|adversarial_challenge_2_stress|clavis_http_e2e|clavis_namespace_e2e|clavis_vault_smoke_e2e|cli_provider_exit_codes_e2e|cli_provider_live_routes_e2e|cli_json_sweep2_e2e|cli_models_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_02) & test(/^(clearance_audit_sqlite|d1_clavis_vault_leak_red|health_truth_e2e|incident_ticket_dedup_e2e|mcp_telecom_tools_visibility_e2e|ticket_dedup_while_open_e2e|codegraph_indexed_symbol_project_root_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_03) & test(/^(embedding_fallback_resilience|env_guard|doctor_test_pollution_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_04) & test(/^(guardian_truth_test|headless_unsupported_contract_e2e|skill_drift_audit_e2e|skill_store_config_e2e|skill_usage_telemetry_e2e|skill_registry_unify_parity_e2e|skill_dispatch_ephemeral_e2e|skill_production_routes_e2e|cli_add_path_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_05) & test(/^(http_auth_edge_test|ivn_api|ivn_karma|ivn_marketplace_authorization|ivn_storage_persistence|ivn_verdict|maloca_roadmap_route_e2e|maloca_wiring_routes_e2e|maloca_models_unsupported_e2e|cli_backup_restore_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_07) & test(/^(memory_stats_route_e2e|memory_write_integrity_e2e|mesh_auth_binding_test|mesh_integration|mcp_tool_parity)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_08) & test(/^(production_router_smoke)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_09) & test(/^(recovery_cli_e2e|recovery_unseal_e2e|billing_cloud_wiring_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_11) & test(/^(skill_route_clearance|cli_backup_create_e2e|cli_backup_restore_e2e|test_backup_create_manifest_collision|test_backup_create_contention|code_explain_context_e2e|explain_isolated_llm_e2e|explain_memory_source_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_12) & test(/^(codegraph_routes_e2e)::/)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'binary(=suite_12) & test(/^(codegraph_routes_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_12) & test(/^(security_clavis_router_e2e|security_secret_mcp_router_e2e)::/)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'binary(=suite_13) & test(/^(tgd_prune_gate_test)::/)'
+test-group = "serial"
+
+
+[[profile.default.overrides]]
+filter = 'test(resolve_state_dir_matches_maloca_and_default)'
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = 'test(resolve_state_dir_matches_maloca_and_default)'
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = "binary(=suite_10) & test(/^(auth_turnstile_login_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_10) & test(/^(auth_turnstile_login_e2e)::/)"
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = "binary(=suite_12) & test(/^(nav_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = "binary(=suite_12) & test(/^(agents_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = "binary(=suite_12) & test(/^(sessions_context_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_12) & test(/^(nav_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_12) & test(/^(agents_routes_e2e)::/)"
+test-group = "serial"
+
+[[profile.ci.overrides]]
+filter = "binary(=suite_12) & test(/^(sessions_context_routes_e2e)::/)"
+test-group = "serial"
