@@ -399,6 +399,9 @@ pub fn matches_filters(
     let Some(filters) = filters else {
         return true;
     };
+    if filters.primary_only == Some(true) && metadata.get("source_path").is_some() {
+        return false;
+    }
     let resolved = match resolve_metadata(path, metadata, workspace_id, None) {
         Ok(resolved) => resolved,
         Err(_) => return false,
