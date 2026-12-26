@@ -18,8 +18,8 @@
 - **New workspaces are no longer seeded with internal SWAL project notes.** The `system/swal` memory now only says who develops Xavier. Existing workspaces are not modified.
 
 ### Fixed
-- **Searches work on large stores right after a start.** A first search that ran into the request timeout discarded the loaded memories, and the next one started over. They now load in the background, and the server is ready sooner.
-- **`/v1/memories/search` fills its page.** Derived fragments took places in the result limit and were dropped afterwards, so a small limit often returned nothing.
+- **Searches work on large stores right after a start.** A first search that ran into the request timeout discarded the loaded memories, and the next one started over. They now load in the background, and no search answers from a store that is still loading.
+- **`/v1/memories/search` fills its page.** Derived fragments took places in the result limit and were dropped afterwards, so a small limit often returned nothing. A best match larger than the response cap is now cut instead of dropped.
 - **The panel shows only what the running build supports.** Training Studio, Introspection, Telegram and telecom are hidden when they are not compiled in, and sample data no longer appears as real peer, sync or wallet state.
 - **Searches no longer wait for Ollama on every query when it is down.** A failed probe is remembered for 30 seconds.
 - **Graph hops find encrypted memories.** The text match ran on the stored ciphertext.

@@ -38,6 +38,8 @@ pub async fn query_with_embedding_filtered(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<EmbeddingSearchResult> {
+    // Before the deadline below: it bounds the search, not the first load.
+    memory.ensure_loaded().await?;
     let global_deadline_ms = std::env::var("XAVIER_SEARCH_DEADLINE_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
