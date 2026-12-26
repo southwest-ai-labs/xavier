@@ -92,7 +92,38 @@ xavier agent onboard --client codex
 xavier agent onboard --client opencode --json
 ```
 
-### 5. Restart Your Client
+### 5. Session Context Hook (Claude Code, Codex)
+
+`xavier hook session-start` gives a new session the latest memories of the
+repository it opens in: up to five records stored under `projects/<repository>/`.
+Linked worktrees use the name of the main repository.
+
+Claude Code, in `~/.claude/settings.json`; Codex, in `~/.codex/hooks.json` with
+`--client codex`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "xavier hook session-start --client claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook reads `XAVIER_URL` and `XAVIER_TOKEN`. If Xavier is stopped, slow (over
+5 seconds) or rejects the token, the session starts without the extra context.
+Memories are quoted as untrusted evidence, and the hook stores nothing.
+
+### 6. Restart Your Client
 
 After saving the configuration, restart Claude Desktop, Cursor, or your MCP host.
 

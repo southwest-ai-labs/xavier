@@ -26,6 +26,7 @@ pub mod encrypt_private;
 pub mod encrypt_records;
 pub mod enums;
 pub mod governance;
+pub mod hook;
 pub mod http;
 pub mod improve;
 pub mod installer;
@@ -117,6 +118,10 @@ impl Cli {
                 if code != 0 {
                     std::process::exit(code);
                 }
+                Ok(())
+            }
+            Command::Hook { cmd } => {
+                hook::run(cmd).await;
                 Ok(())
             }
             Command::Init(ref args) => installer::run_installer(args.clone()),

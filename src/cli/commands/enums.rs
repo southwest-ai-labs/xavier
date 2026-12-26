@@ -86,6 +86,11 @@ pub enum Command {
     },
     /// Start Xavier MCP-stdio server
     Mcp,
+    /// Lifecycle hooks for agent CLIs (JSON on stdin, JSON on stdout)
+    Hook {
+        #[command(subcommand)]
+        cmd: HookCommand,
+    },
     /// Search memories
     Search {
         query: String,
@@ -1585,6 +1590,21 @@ pub enum TokenCommand {
     New,
     /// Generate a signed HMAC token for a user
     Gen { user_id: String },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum HookCommand {
+    /// Print the memories of the current repository as session context
+    SessionStart {
+        #[arg(long, value_enum)]
+        client: HookClient,
+    },
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+pub enum HookClient {
+    Claude,
+    Codex,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]

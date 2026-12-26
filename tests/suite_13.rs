@@ -8,6 +8,8 @@
 
 xavier::isolate_test_process!();
 
+#[path = "agent_hook_cli.rs"]
+mod agent_hook_cli;
 #[path = "agent_onboarding_cli.rs"]
 mod agent_onboarding_cli;
 
