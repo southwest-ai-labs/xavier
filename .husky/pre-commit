@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # husky launches hooks with `sh`, which is dash on Debian.
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-# Xavier · lightweight local pre-commit hook (core.hooksPath = .husky/_)
+# Xavier · lightweight local pre-commit hook (core.hooksPath = .husky)
 #
 # Runs ONLY fast, focused local checks:
 #   (a) cargo fmt --all -- --check  (when Rust files are staged)

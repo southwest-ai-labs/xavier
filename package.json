@@ -12,7 +12,7 @@
     "build:panel": "pnpm --filter xavier-panel-ui run build",
     "build:docs": "pnpm --filter xavier-docs-site run build",
     "lint": "pnpm --filter xavier-panel-ui run biome:check && pnpm --filter xavier-panel-ui run typecheck",
-    "prepare": "husky",
+    "prepare": "husky && git config core.hooksPath .husky || exit 0",
     "verify:rust": "bash scripts/verify-rust.sh",
     "verify:rust:full": "bash scripts/verify-rust.sh --full --with-data"
   },
