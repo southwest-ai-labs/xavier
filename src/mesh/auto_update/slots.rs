@@ -111,6 +111,16 @@ impl SlotManager {
         self
     }
 
+    /// Use the installed executable as the active binary, wherever it lives.
+    /// Slots and staging stay under the base directory.
+    pub fn with_active_bin(mut self, active_bin: PathBuf) -> Self {
+        let mut backup = active_bin.clone().into_os_string();
+        backup.push(".bak");
+        self.config.backup_file = PathBuf::from(backup);
+        self.config.active_bin = active_bin;
+        self
+    }
+
     /// Access underlying configuration.
     pub fn config(&self) -> &SlotConfig {
         &self.config
@@ -541,8 +551,7 @@ impl SlotManager {
 
                 #[cfg(not(unix))]
                 {
-                    // Fallback on non-unix: copy
-                    fs::copy(&dest_slot_path, &self.config.active_bin).with_context(|| {
+                    replace_file(&dest_slot_path, &self.config.active_bin).with_context(|| {
                         format!(
                             "Failed to copy candidate slot binary {:?} to {:?}",
                             dest_slot_path, self.config.active_bin
@@ -617,7 +626,7 @@ impl SlotManager {
 
                 #[cfg(not(unix))]
                 {
-                    fs::copy(&target_path, &self.config.active_bin).with_context(|| {
+                    replace_file(&target_path, &self.config.active_bin).with_context(|| {
                         format!(
                             "Failed to copy rollback target {:?} to {:?}",
                             target_path, self.config.active_bin
@@ -704,6 +713,53 @@ fn slot_from_path(path: &Path) -> Option<BinarySlot> {
         Some(name) if name == "slot_b" => Some(BinarySlot::SlotB),
         _ => None,
     }
+}
+
+/// Replace `dst` with a copy of `src`, also while `dst` is a running executable:
+/// Windows refuses to overwrite one but allows renaming it. `dst` keeps its old
+/// content when any step fails.
+#[cfg(any(not(unix), test))]
+fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let sibling = |tag: &str| {
+        let mut name = dst.as_os_str().to_os_string();
+        name.push(format!(".{tag}"));
+        PathBuf::from(name)
+    };
+    let stamp = jiff::Timestamp::now().as_nanosecond();
+    let incoming = sibling(&format!("new-{stamp}"));
+    let previous = sibling(&format!("old-{stamp}"));
+
+    if let Err(e) = fs::copy(src, &incoming) {
+        let _ = fs::remove_file(&incoming);
+        return Err(e);
+    }
+    let had_previous = dst.exists();
+    if had_previous {
+        if let Err(e) = fs::rename(dst, &previous) {
+            let _ = fs::remove_file(&incoming);
+            return Err(e);
+        }
+    }
+    if let Err(e) = fs::rename(&incoming, dst) {
+        if had_previous {
+            fs::rename(&previous, dst)?;
+        }
+        let _ = fs::remove_file(&incoming);
+        return Err(e);
+    }
+
+    // A copy that is still running cannot be deleted; a later update removes it.
+    let prefix = dst
+        .file_name()
+        .map(|n| format!("{}.old-", n.to_string_lossy()));
+    if let (Some(prefix), Some(dir)) = (prefix, dst.parent()) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_regular_file(path: &Path) -> bool {
@@ -793,5 +849,53 @@ mod tests {
                 .mode();
             assert_ne!(mode & 0o111, 0, "Seeded Slot A binary must be executable");
         }
+    }
+
+    #[test]
+    fn replace_file_swaps_a_running_executable_and_leaves_no_temporaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("app.exe");
+        let src = dir.path().join("candidate");
+        fs::write(&src, b"new").unwrap();
+
+        #[cfg(windows)]
+        let mut running = {
+            let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("ping.exe");
+            fs::copy(ping, &dst).unwrap();
+            std::process::Command::new(&dst)
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        fs::write(&dst, b"old").unwrap();
+
+        replace_file(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+
+        #[cfg(windows)]
+        {
+            running.kill().unwrap();
+            running.wait().unwrap();
+        }
+        replace_file(&src, &dst).unwrap();
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["app.exe", "candidate"]);
+    }
+
+    #[test]
+    fn replace_file_keeps_the_installed_binary_when_the_source_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("app.exe");
+        fs::write(&dst, b"old").unwrap();
+        assert!(replace_file(&dir.path().join("missing"), &dst).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"old");
     }
 }
