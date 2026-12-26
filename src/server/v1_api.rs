@@ -2325,19 +2325,26 @@ pub async fn v1_memory_recall_eval(
 pub async fn v1_memory_recall_stats(
     Extension(workspace): Extension<WorkspaceContext>,
 ) -> impl IntoResponse {
-    let all_docs = workspace.workspace.memory.all_documents().await;
-    let primary_docs: Vec<_> = all_docs
-        .into_iter()
-        .filter(|d| is_primary_memory(&d.metadata))
-        .collect();
+    let (total_documents, sources_by_namespace) = workspace
+        .workspace
+        .memory
+        .with_documents(|docs| {
+            let mut total_documents = 0usize;
+            let mut sources_by_namespace: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
 
-    let mut sources_by_namespace: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
+            for doc in docs {
+                if !is_primary_memory(&doc.metadata) {
+                    continue;
+                }
+                total_documents += 1;
+                let ns = extract_source_namespace(&doc.path, &doc.metadata);
+                *sources_by_namespace.entry(ns).or_insert(0) += 1;
+            }
 
-    for doc in &primary_docs {
-        let ns = extract_source_namespace(&doc.path, &doc.metadata);
-        *sources_by_namespace.entry(ns).or_insert(0) += 1;
-    }
+            (total_documents, sources_by_namespace)
+        })
+        .await;
 
     let settings = crate::settings::XavierSettings::current();
     let embedding_coverage = crate::health::gather_embedding_coverage(&settings);
@@ -2345,7 +2352,7 @@ pub async fn v1_memory_recall_stats(
 
     Json(serde_json::json!({
         "status": "ok",
-        "total_documents": primary_docs.len(),
+        "total_documents": total_documents,
         "sources_by_namespace": sources_by_namespace,
         "embedding_coverage": embedding_coverage,
         "token_savings": token_savings,
@@ -2365,34 +2372,36 @@ pub async fn v1_memories_list(
     let limit = params.limit.unwrap_or(100);
     let offset = params.offset.unwrap_or(0);
 
-    let all_docs: Vec<_> = workspace
+    let (total, memories) = workspace
         .workspace
         .memory
-        .all_documents()
-        .await
-        .into_iter()
-        .filter(|doc| is_primary_memory(&doc.metadata))
-        .filter(|doc| {
-            crate::security::clearance::can_access(
-                caller_clearance,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            )
+        .with_documents(|docs| {
+            let mut total = 0usize;
+            let mut memories = Vec::with_capacity(limit.min(docs.len()));
+            for doc in docs {
+                if !is_primary_memory(&doc.metadata) {
+                    continue;
+                }
+                if !crate::security::clearance::can_access(
+                    caller_clearance,
+                    crate::security::clearance::level_from_metadata(&doc.metadata),
+                ) {
+                    continue;
+                }
+                if total >= offset && memories.len() < limit {
+                    memories.push(V1MemoryResponse {
+                        embedding_status: embedding_status_of(doc).to_string(),
+                        id: doc.id.clone().unwrap_or_default(),
+                        memory: doc.content.clone(),
+                        user_id: Some(doc.path.clone()),
+                        metadata: doc.metadata.clone(),
+                    });
+                }
+                total += 1;
+            }
+            (total, memories)
         })
-        .collect();
-    let total = all_docs.len();
-
-    let memories = all_docs
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|doc| V1MemoryResponse {
-            embedding_status: embedding_status_of(&doc).to_string(),
-            id: doc.id.unwrap_or_default(),
-            memory: doc.content,
-            user_id: Some(doc.path),
-            metadata: doc.metadata,
-        })
-        .collect();
+        .await;
 
     Json(V1MemoryListResponse {
         memories,
@@ -2649,50 +2658,51 @@ pub async fn v1_memories_prune(
         return crate::error::ApiError::validation("At least one filter required").into_response();
     }
 
-    // Retrieve all documents
-    let docs = workspace.workspace.memory.all_documents().await;
-    let mut matched_docs = Vec::new();
-
+    // Filter documents under the read lock and collect only matched IDs/paths.
     let now = jiff::Timestamp::now();
-    for doc in docs {
-        // 1. Filter by kind
-        if let Some(ref k) = kind {
-            let doc_kind = doc
-                .metadata
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if !doc_kind.eq_ignore_ascii_case(k) {
-                continue;
+    let matched_ids: Vec<String> = workspace
+        .workspace
+        .memory
+        .with_documents(|docs| {
+            let mut ids = Vec::new();
+            for doc in docs {
+                // 1. Filter by kind
+                if let Some(ref k) = kind {
+                    let doc_kind = doc
+                        .metadata
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !doc_kind.eq_ignore_ascii_case(k) {
+                        continue;
+                    }
+                }
+
+                // 2. Filter by path_prefix
+                if let Some(ref prefix) = path_prefix {
+                    if !doc.path.starts_with(prefix) {
+                        continue;
+                    }
+                }
+
+                // 3. Filter by older_than_days
+                if older_than_days > 0 {
+                    let last_accessed = get_doc_last_accessed(doc);
+                    let threshold = now - jiff::Span::new().hours(older_than_days * 24);
+                    if last_accessed >= threshold {
+                        continue;
+                    }
+                }
+
+                ids.push(doc.id.clone().unwrap_or_else(|| doc.path.clone()));
             }
-        }
+            ids
+        })
+        .await;
 
-        // 2. Filter by path_prefix
-        if let Some(ref prefix) = path_prefix {
-            if !doc.path.starts_with(prefix) {
-                continue;
-            }
-        }
-
-        // 3. Filter by older_than_days
-        if older_than_days > 0 {
-            let last_accessed = get_doc_last_accessed(&doc);
-            let threshold = now - jiff::Span::new().hours(older_than_days * 24);
-            if last_accessed >= threshold {
-                continue;
-            }
-        }
-
-        matched_docs.push(doc);
-    }
-
-    let matched = matched_docs.len();
-    let deleted = if !dry_run && !matched_docs.is_empty() {
-        let ids: Vec<String> = matched_docs
-            .into_iter()
-            .map(|doc| doc.id.unwrap_or(doc.path))
-            .collect();
-        match workspace.workspace.memory.delete_many(&ids).await {
+    let matched = matched_ids.len();
+    let deleted = if !dry_run && !matched_ids.is_empty() {
+        match workspace.workspace.memory.delete_many(&matched_ids).await {
             Ok(count) => count,
             Err(err) => {
                 tracing::error!(error = %err, matched, "Failed to batch prune memories");
@@ -2942,147 +2952,149 @@ async fn build_memory_graph(
     workspace: &WorkspaceContext,
     caller_clearance: crate::security::clearance::ClearanceLevel,
 ) -> (Vec<GraphViewNode>, Vec<GraphViewLink>, GraphViewStats) {
-    let all_docs: Vec<_> = workspace
+    workspace
         .workspace
         .memory
-        .all_documents()
-        .await
-        .into_iter()
-        .filter(|doc| {
-            crate::security::clearance::can_access(
-                caller_clearance,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            )
-        })
-        .collect();
-    let mut nodes = Vec::new();
-    let mut links = Vec::new();
-    let mut seen_nodes = std::collections::HashSet::new();
+        .with_documents(|docs| {
+            let accessible_docs: Vec<&crate::memory::qmd_memory::MemoryDocument> = docs
+                .iter()
+                .filter(|doc| {
+                    crate::security::clearance::can_access(
+                        caller_clearance,
+                        crate::security::clearance::level_from_metadata(&doc.metadata),
+                    )
+                })
+                .collect();
+            let mut nodes = Vec::new();
+            let mut links = Vec::new();
+            let mut seen_nodes = std::collections::HashSet::new();
 
-    for doc in &all_docs {
-        let node_id = doc.id.clone().unwrap_or_else(|| doc.path.clone());
-        if node_id.is_empty() {
-            continue;
-        }
+            for doc in &accessible_docs {
+                let node_id = doc.id.clone().unwrap_or_else(|| doc.path.clone());
+                if node_id.is_empty() {
+                    continue;
+                }
 
-        if seen_nodes.insert(node_id.clone()) {
-            let label = doc
-                .metadata
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&doc.path)
-                .to_string();
+                if seen_nodes.insert(node_id.clone()) {
+                    let label = doc
+                        .metadata
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&doc.path)
+                        .to_string();
 
-            let kind = doc
-                .metadata
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("memory")
-                .to_string();
+                    let kind = doc
+                        .metadata
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("memory")
+                        .to_string();
 
-            let description = if !doc.content.is_empty() {
-                Some(doc.content.chars().take(120).collect::<String>())
-            } else {
-                doc.metadata
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
+                    let description = if !doc.content.is_empty() {
+                        Some(doc.content.chars().take(120).collect::<String>())
+                    } else {
+                        doc.metadata
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    };
+
+                    nodes.push(GraphViewNode {
+                        id: node_id.clone(),
+                        label,
+                        kind,
+                        description,
+                        trust_score: 1.0,
+                        memory_count: 1,
+                    });
+                }
+
+                // Parent relationship
+                if let Some(parent_id) = doc.metadata.get("parent_id").and_then(|v| v.as_str()) {
+                    if !parent_id.is_empty() {
+                        links.push(GraphViewLink {
+                            source: parent_id.to_string(),
+                            target: node_id.clone(),
+                            relation: "parent".to_string(),
+                            weight: 1.0,
+                            confidence_score: 1.0,
+                        });
+                    }
+                }
+
+                // Wikilink extraction from content: [[Target]]
+                let content = &doc.content;
+                let mut start_idx = 0;
+                while let Some(open_idx) = content[start_idx..].find("[[") {
+                    let actual_open = start_idx + open_idx + 2;
+                    if let Some(close_idx) = content[actual_open..].find("]]") {
+                        let raw_link = &content[actual_open..actual_open + close_idx];
+                        let link_target = raw_link.split('|').next().unwrap_or("").trim();
+                        if !link_target.is_empty() {
+                            // Find node with matching title, path, or label
+                            let matched_id = accessible_docs
+                                .iter()
+                                .find_map(|d| {
+                                    let id = d.id.clone().unwrap_or_else(|| d.path.clone());
+                                    let title = d.metadata.get("title").and_then(|v| v.as_str());
+                                    if title.is_some_and(|t| t.eq_ignore_ascii_case(link_target))
+                                        || d.path.eq_ignore_ascii_case(link_target)
+                                        || d.content.starts_with(link_target)
+                                    {
+                                        Some(id)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or_else(|| link_target.to_string());
+
+                            links.push(GraphViewLink {
+                                source: node_id.clone(),
+                                target: matched_id,
+                                relation: "wikilink".to_string(),
+                                weight: 1.0,
+                                confidence_score: 1.0,
+                            });
+                        }
+                        start_idx = actual_open + close_idx + 2;
+                    } else {
+                        break;
+                    }
+                }
+
+                // Parse relations from metadata array
+                if let Some(rel_array) = doc.metadata.get("relations").and_then(|v| v.as_array()) {
+                    for rel in rel_array {
+                        if let (Some(target), Some(rel_type)) = (
+                            rel.get("target").and_then(|v| v.as_str()),
+                            rel.get("relation").and_then(|v| v.as_str()),
+                        ) {
+                            links.push(GraphViewLink {
+                                source: node_id.clone(),
+                                target: target.to_string(),
+                                relation: rel_type.to_string(),
+                                weight: rel
+                                    .get("weight")
+                                    .and_then(|v| v.as_f64())
+                                    .map(|f| f as f32)
+                                    .unwrap_or(1.0),
+                                confidence_score: 1.0,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let stats = GraphViewStats {
+                entities: nodes.len(),
+                relations: links.len(),
+                shown_nodes: nodes.len(),
+                shown_links: links.len(),
             };
 
-            nodes.push(GraphViewNode {
-                id: node_id.clone(),
-                label,
-                kind,
-                description,
-                trust_score: 1.0,
-                memory_count: 1,
-            });
-        }
-
-        // Parent relationship
-        if let Some(parent_id) = doc.metadata.get("parent_id").and_then(|v| v.as_str()) {
-            if !parent_id.is_empty() {
-                links.push(GraphViewLink {
-                    source: parent_id.to_string(),
-                    target: node_id.clone(),
-                    relation: "parent".to_string(),
-                    weight: 1.0,
-                    confidence_score: 1.0,
-                });
-            }
-        }
-
-        // Wikilink extraction from content: [[Target]]
-        let content = &doc.content;
-        let mut start_idx = 0;
-        while let Some(open_idx) = content[start_idx..].find("[[") {
-            let actual_open = start_idx + open_idx + 2;
-            if let Some(close_idx) = content[actual_open..].find("]]") {
-                let raw_link = &content[actual_open..actual_open + close_idx];
-                let link_target = raw_link.split('|').next().unwrap_or("").trim();
-                if !link_target.is_empty() {
-                    // Find node with matching title, path, or label
-                    let matched_id = all_docs
-                        .iter()
-                        .find_map(|d| {
-                            let id = d.id.clone().unwrap_or_else(|| d.path.clone());
-                            let title = d.metadata.get("title").and_then(|v| v.as_str());
-                            if title.is_some_and(|t| t.eq_ignore_ascii_case(link_target))
-                                || d.path.eq_ignore_ascii_case(link_target)
-                                || d.content.starts_with(link_target)
-                            {
-                                Some(id)
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or_else(|| link_target.to_string());
-
-                    links.push(GraphViewLink {
-                        source: node_id.clone(),
-                        target: matched_id,
-                        relation: "wikilink".to_string(),
-                        weight: 1.0,
-                        confidence_score: 1.0,
-                    });
-                }
-                start_idx = actual_open + close_idx + 2;
-            } else {
-                break;
-            }
-        }
-
-        // Parse relations from metadata array
-        if let Some(rel_array) = doc.metadata.get("relations").and_then(|v| v.as_array()) {
-            for rel in rel_array {
-                if let (Some(target), Some(rel_type)) = (
-                    rel.get("target").and_then(|v| v.as_str()),
-                    rel.get("relation").and_then(|v| v.as_str()),
-                ) {
-                    links.push(GraphViewLink {
-                        source: node_id.clone(),
-                        target: target.to_string(),
-                        relation: rel_type.to_string(),
-                        weight: rel
-                            .get("weight")
-                            .and_then(|v| v.as_f64())
-                            .map(|f| f as f32)
-                            .unwrap_or(1.0),
-                        confidence_score: 1.0,
-                    });
-                }
-            }
-        }
-    }
-
-    let stats = GraphViewStats {
-        entities: nodes.len(),
-        relations: links.len(),
-        shown_nodes: nodes.len(),
-        shown_links: links.len(),
-    };
-
-    (nodes, links, stats)
+            (nodes, links, stats)
+        })
+        .await
 }
 
 /// GET /v1/memories/graph
@@ -6424,5 +6436,283 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body_bytes).expect("json");
         assert_eq!(body["status"], "ok");
         assert!(body.get("stats").is_some());
+    }
+
+    #[tokio::test]
+    async fn test_borrowed_read_projections_identical_on_lazy_and_populated_workspaces() {
+        use crate::memory::store::{InMemoryMemoryStore, MemoryRecord, MemoryStore};
+
+        let (state, populated_ctx) = test_state().await;
+        let ws_id = populated_ctx.workspace_id.clone();
+
+        // Populate a shared backing store and mirror the same documents into the
+        // eagerly populated workspace so both workspaces hold identical data.
+        let backing_store = Arc::new(InMemoryMemoryStore::new());
+        let seed_records = vec![
+            MemoryRecord {
+                id: "m-1".into(),
+                workspace_id: ws_id.clone(),
+                path: "docs/alpha/one".into(),
+                content: "Alpha design document".into(),
+                metadata: serde_json::json!({
+                    "kind": "decision",
+                    "source": "docs",
+                    "title": "Alpha One"
+                }),
+                embedding: vec![0.1; 16],
+                primary: true,
+                ..Default::default()
+            },
+            MemoryRecord {
+                id: "m-2".into(),
+                workspace_id: ws_id.clone(),
+                path: "docs/alpha/two".into(),
+                content: "Alpha follow-up [[Alpha One]]".into(),
+                metadata: serde_json::json!({
+                    "kind": "fact",
+                    "source": "docs",
+                    "title": "Alpha Two"
+                }),
+                embedding: vec![0.2; 16],
+                primary: true,
+                ..Default::default()
+            },
+            MemoryRecord {
+                id: "m-3".into(),
+                workspace_id: ws_id.clone(),
+                path: "notes/beta".into(),
+                content: "Beta note".into(),
+                metadata: serde_json::json!({
+                    "kind": "decision",
+                    "source": "notes",
+                    "title": "Beta"
+                }),
+                embedding: vec![0.3; 16],
+                primary: true,
+                ..Default::default()
+            },
+        ];
+
+        for rec in &seed_records {
+            populated_ctx
+                .workspace
+                .memory
+                .add(rec.to_document())
+                .await
+                .unwrap();
+        }
+        for doc in populated_ctx.workspace.memory.all_documents().await {
+            backing_store
+                .put(MemoryRecord::from_document(&ws_id, &doc, true, None))
+                .await
+                .unwrap();
+        }
+
+        // Helper to build a fresh WorkspaceContext backed by a lazy QmdMemory
+        // loaded from `backing_store` (starts unloaded so each endpoint exercises
+        // lazy initialization on first read).
+        let make_lazy_ctx = |store: Arc<InMemoryMemoryStore>, ws_id: String| async move {
+            let unique_id = Ulid::new().to_string();
+            let temp_dir = tempfile::tempdir().unwrap();
+            let mut ws_state = WorkspaceState::new(
+                WorkspaceConfig {
+                    id: ws_id.clone(),
+                    token: format!("lazy-token-{}", unique_id),
+                    plan: crate::workspace::PlanTier::Personal,
+                    memory_backend: crate::memory::store::MemoryBackend::File,
+                    storage_limit_bytes: Some(10 * 1024 * 1024),
+                    request_limit: Some(10_000),
+                    request_unit_limit: Some(20_000),
+                    embedding_provider_mode: crate::workspace::EmbeddingProviderMode::BringYourOwn,
+                    managed_google_embeddings: false,
+                    sync_policy: crate::workspace::SyncPolicy::LocalOnly,
+                    protocol: Default::default(),
+                    dedup: crate::settings::types::DedupSettings::default(),
+                },
+                RuntimeConfig::default(),
+                temp_dir.path().join("threads"),
+            )
+            .await
+            .expect("lazy workspace state");
+            let lazy_mem = crate::memory::qmd_memory::QmdMemory::new_lazy(ws_id.clone());
+            lazy_mem.set_store(store).await;
+            ws_state.memory = Arc::new(lazy_mem);
+            assert!(ws_state.memory.is_lazy());
+            assert!(!ws_state.memory.is_loaded());
+            (
+                temp_dir,
+                WorkspaceContext {
+                    workspace_id: ws_id,
+                    workspace: Arc::new(ws_state),
+                },
+            )
+        };
+
+        let populated_app = test_router_with_clearance(
+            state.clone(),
+            populated_ctx.clone(),
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+
+        // 1. v1_memories_list (paginated)
+        let (_td1, lazy_list_ctx) = make_lazy_ctx(backing_store.clone(), ws_id.clone()).await;
+        let lazy_list_app = test_router_with_clearance(
+            state.clone(),
+            lazy_list_ctx.clone(),
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+        let list_req = || {
+            Request::builder()
+                .method("GET")
+                .uri("/v1/memories?limit=2&offset=1")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let pop_list_resp = populated_app.clone().oneshot(list_req()).await.unwrap();
+        let lazy_list_resp = lazy_list_app.oneshot(list_req()).await.unwrap();
+        assert_eq!(pop_list_resp.status(), StatusCode::OK);
+        assert_eq!(lazy_list_resp.status(), StatusCode::OK);
+        let pop_list_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(pop_list_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let lazy_list_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(lazy_list_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(lazy_list_ctx.workspace.memory.is_loaded());
+        assert_eq!(lazy_list_json, pop_list_json);
+        assert_eq!(lazy_list_json["pagination"]["total"], 3);
+        assert_eq!(lazy_list_json["memories"].as_array().unwrap().len(), 2);
+
+        // 2. v1_memory_recall_stats
+        let (_td2, lazy_stats_ctx) = make_lazy_ctx(backing_store.clone(), ws_id.clone()).await;
+        let lazy_stats_app = test_router_with_clearance(
+            state.clone(),
+            lazy_stats_ctx.clone(),
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+        let stats_req = || {
+            Request::builder()
+                .method("GET")
+                .uri("/v1/memory/recall/stats")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let pop_stats_resp = populated_app.clone().oneshot(stats_req()).await.unwrap();
+        let lazy_stats_resp = lazy_stats_app.oneshot(stats_req()).await.unwrap();
+        assert_eq!(pop_stats_resp.status(), StatusCode::OK);
+        assert_eq!(lazy_stats_resp.status(), StatusCode::OK);
+        let pop_stats_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(pop_stats_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let lazy_stats_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(lazy_stats_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(lazy_stats_ctx.workspace.memory.is_loaded());
+        assert_eq!(
+            lazy_stats_json["total_documents"],
+            pop_stats_json["total_documents"]
+        );
+        assert_eq!(
+            lazy_stats_json["sources_by_namespace"],
+            pop_stats_json["sources_by_namespace"]
+        );
+        assert_eq!(lazy_stats_json["total_documents"], 3);
+
+        // 3. ls
+        let (_td3, lazy_ls_ctx) = make_lazy_ctx(backing_store.clone(), ws_id.clone()).await;
+        let pop_ls = populated_ctx
+            .workspace
+            .memory
+            .ls("docs/alpha")
+            .await
+            .unwrap();
+        let lazy_ls = lazy_ls_ctx.workspace.memory.ls("docs/alpha").await.unwrap();
+        assert!(lazy_ls_ctx.workspace.memory.is_loaded());
+        assert_eq!(
+            serde_json::to_value(&lazy_ls).unwrap(),
+            serde_json::to_value(&pop_ls).unwrap()
+        );
+        assert_eq!(lazy_ls.len(), 2);
+
+        // 4. v1_memories_prune (dry_run = true, then dry_run = false)
+        let (_td4, lazy_prune_ctx) = make_lazy_ctx(backing_store.clone(), ws_id.clone()).await;
+        let lazy_prune_app = test_router_with_clearance(
+            state.clone(),
+            lazy_prune_ctx.clone(),
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+        let dry_prune_req = || {
+            Request::builder()
+                .method("POST")
+                .uri("/v1/memories/prune")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "kind": "decision",
+                        "dry_run": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let pop_dry = populated_app
+            .clone()
+            .oneshot(dry_prune_req())
+            .await
+            .unwrap();
+        let lazy_dry = lazy_prune_app
+            .clone()
+            .oneshot(dry_prune_req())
+            .await
+            .unwrap();
+        let pop_dry_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(pop_dry.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let lazy_dry_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(lazy_dry.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert!(lazy_prune_ctx.workspace.memory.is_loaded());
+        assert_eq!(lazy_dry_json, pop_dry_json);
+        assert_eq!(lazy_dry_json["matched"], 2);
+        assert_eq!(lazy_dry_json["deleted"], 0);
+
+        // Live delete on both workspaces to confirm no deadlock and identical counts
+        let live_prune_req = || {
+            Request::builder()
+                .method("POST")
+                .uri("/v1/memories/prune")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "kind": "decision",
+                        "dry_run": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let pop_live = populated_app.oneshot(live_prune_req()).await.unwrap();
+        let lazy_live = lazy_prune_app.oneshot(live_prune_req()).await.unwrap();
+        let pop_live_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(pop_live.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let lazy_live_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(lazy_live.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(lazy_live_json, pop_live_json);
+        assert_eq!(lazy_live_json["matched"], 2);
+        assert_eq!(lazy_live_json["deleted"], 2);
     }
 }

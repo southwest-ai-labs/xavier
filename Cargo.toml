@@ -261,6 +261,11 @@ name = "vector_search"
 path = "benches/vector_search.rs"
 harness = false
 
+[[bench]]
+name = "qmd_read_projections"
+path = "benches/qmd_read_projections.rs"
+harness = false
+
 [dependencies]
 xavier-crypto = { path = "crates/xavier-crypto" }
 xavier-core-logic = { path = "crates/xavier-core-logic" }
