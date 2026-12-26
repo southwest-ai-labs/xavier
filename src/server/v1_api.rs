@@ -2687,16 +2687,21 @@ pub async fn v1_memories_prune(
     }
 
     let matched = matched_docs.len();
-    let mut deleted = 0;
-
-    if !dry_run {
-        for doc in matched_docs {
-            let id = doc.id.clone().unwrap_or_else(|| doc.path.clone());
-            if let Ok(Some(_)) = workspace.workspace.memory.delete(&id).await {
-                deleted += 1;
+    let deleted = if !dry_run && !matched_docs.is_empty() {
+        let ids: Vec<String> = matched_docs
+            .into_iter()
+            .map(|doc| doc.id.unwrap_or(doc.path))
+            .collect();
+        match workspace.workspace.memory.delete_many(&ids).await {
+            Ok(count) => count,
+            Err(err) => {
+                tracing::error!(error = %err, matched, "Failed to batch prune memories");
+                return crate::error::ApiError::internal(err.to_string()).into_response();
             }
         }
-    }
+    } else {
+        0
+    };
 
     Json(V1PruneResponse {
         status: "ok".to_string(),

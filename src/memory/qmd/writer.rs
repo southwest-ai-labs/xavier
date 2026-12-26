@@ -543,25 +543,98 @@ pub async fn delete(memory: &QmdMemory, path_or_id: &str) -> Result<Option<Memor
     Ok(removed)
 }
 
-/// Clear.
-pub async fn clear(memory: &QmdMemory) -> Result<usize> {
-    let ids = memory
-        .docs
-        .read()
-        .await
-        .iter()
-        .filter_map(|doc| doc.id.clone().or_else(|| Some(doc.path.clone())))
-        .collect::<Vec<_>>();
-    let mut docs = memory.docs.write().await;
-    let removed = docs.len();
-    docs.clear();
-    drop(docs);
+/// Delete multiple documents by path or ID in a single batched pass.
+pub async fn delete_many(memory: &QmdMemory, paths_or_ids: &[String]) -> Result<usize> {
+    if paths_or_ids.is_empty() {
+        return Ok(0);
+    }
+
+    memory.ensure_loaded().await?;
+
+    let targets: HashSet<&str> = paths_or_ids.iter().map(String::as_str).collect();
+
+    let removed = {
+        let mut docs = memory.docs.write().await;
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(docs.len());
+        for doc in docs.drain(..) {
+            if targets.contains(doc.path.as_str())
+                || doc.id.as_deref().is_some_and(|id| targets.contains(id))
+            {
+                removed.push(doc);
+            } else {
+                kept.push(doc);
+            }
+        }
+        *docs = kept;
+        removed
+    };
+
+    if removed.is_empty() {
+        return Ok(0);
+    }
+
+    let removed_count = removed.len();
+    for doc in &removed {
+        emit_operation_event(memory, "delete", &doc.path, &doc.metadata).await;
+    }
     memory.invalidate_cache().await;
+
     if let Some(store) = memory.store().await {
-        for id in ids {
-            let _ = store.delete(&memory.workspace_id, &id).await?;
+        let mut ids = Vec::with_capacity(removed_count);
+        let mut fallback_paths = Vec::new();
+        for doc in removed {
+            if let Some(id) = doc.id {
+                ids.push(id);
+            } else {
+                fallback_paths.push(doc.path);
+            }
+        }
+        if !ids.is_empty() {
+            let _ = store.delete_many(&memory.workspace_id, &ids).await?;
+        }
+        for path in fallback_paths {
+            let _ = store.delete(&memory.workspace_id, &path).await?;
         }
     }
+
+    Ok(removed_count)
+}
+
+/// Clear.
+pub async fn clear(memory: &QmdMemory) -> Result<usize> {
+    memory.ensure_loaded().await?;
+
+    let drained = {
+        let mut docs = memory.docs.write().await;
+        std::mem::take(&mut *docs)
+    };
+
+    if drained.is_empty() {
+        return Ok(0);
+    }
+
+    let removed = drained.len();
+    memory.invalidate_cache().await;
+
+    if let Some(store) = memory.store().await {
+        let mut ids = Vec::with_capacity(removed);
+        let mut fallback_paths = Vec::new();
+        for doc in drained {
+            if let Some(id) = doc.id {
+                ids.push(id);
+            } else {
+                fallback_paths.push(doc.path);
+            }
+        }
+        if !ids.is_empty() {
+            let _ = store.delete_many(&memory.workspace_id, &ids).await?;
+        }
+        for path in fallback_paths {
+            let _ = store.delete(&memory.workspace_id, &path).await?;
+        }
+    }
+
     Ok(removed)
 }
 
@@ -1822,5 +1895,284 @@ mod write_integrity_tests {
             .expect("store get works")
             .expect("legacy record must load by id");
         assert_eq!(by_id.content, legacy.content);
+    }
+}
+
+#[cfg(test)]
+mod batch_delete_and_clear_tests {
+    use super::super::QmdMemory;
+    use crate::memory::sqlite_vec_store::{VecSqliteMemoryStore, VecSqliteStoreConfig};
+    use crate::memory::store::{
+        InMemoryMemoryStore, MemoryRecord, MemoryStore, DELETE_MANY_CHUNK_SIZE,
+    };
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    const WORKSPACE: &str = "test-batch-delete-ws";
+
+    #[tokio::test]
+    async fn delete_many_empty_input_is_noop_without_loading() {
+        let store = Arc::new(InMemoryMemoryStore::new());
+        store
+            .put(MemoryRecord {
+                id: "rec-1".to_string(),
+                workspace_id: WORKSPACE.to_string(),
+                path: "notes/one".to_string(),
+                content: "kept record".to_string(),
+                ..Default::default()
+            })
+            .await
+            .expect("seed record");
+
+        let memory = QmdMemory::new_lazy(WORKSPACE);
+        memory.set_store(store.clone()).await;
+
+        let removed = memory
+            .delete_many(&[])
+            .await
+            .expect("empty delete_many should succeed");
+        assert_eq!(removed, 0);
+        assert_eq!(
+            memory.lazy_init_calls.load(Ordering::SeqCst),
+            0,
+            "empty delete_many must not trigger lazy load"
+        );
+        assert_eq!(store.list(WORKSPACE).await.expect("list store").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn delete_many_lazy_loaded_over_500_records_with_vec_sqlite_store() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = Arc::new(
+            VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+                path: tmp.path().join("batch_delete.db"),
+                embedding_dimensions: 4,
+            })
+            .await
+            .expect("init VecSqliteMemoryStore"),
+        );
+
+        let total = DELETE_MANY_CHUNK_SIZE + 120; // 620 records (> 500 chunk size)
+        let to_delete_count = DELETE_MANY_CHUNK_SIZE + 50; // 550 records across 2 chunks
+        let mut target_ids = Vec::with_capacity(to_delete_count);
+
+        for idx in 0..total {
+            let id = format!("batch-id-{idx:04}");
+            if idx < to_delete_count {
+                target_ids.push(id.clone());
+            }
+            store
+                .put(MemoryRecord {
+                    id,
+                    workspace_id: WORKSPACE.to_string(),
+                    path: format!("batch/item/{idx:04}"),
+                    content: format!("batch content {idx}"),
+                    metadata: json!({ "idx": idx }),
+                    embedding: vec![0.1, 0.2, 0.3, 0.4],
+                    ..Default::default()
+                })
+                .await
+                .expect("seed record");
+        }
+
+        // Fresh lazy-loaded QmdMemory: docs cache is empty until delete_many calls ensure_loaded.
+        let memory = QmdMemory::new_lazy(WORKSPACE);
+        memory.set_store(store.clone()).await;
+
+        let deleted = memory
+            .delete_many(&target_ids)
+            .await
+            .expect("delete_many should succeed");
+        assert_eq!(deleted, to_delete_count);
+        assert_eq!(memory.lazy_init_calls.load(Ordering::SeqCst), 1);
+
+        let remaining_expected = total - to_delete_count;
+        assert_eq!(memory.all_documents().await.len(), remaining_expected);
+        assert_eq!(
+            store.list(WORKSPACE).await.expect("list store").len(),
+            remaining_expected
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_many_falls_back_to_store_delete_when_doc_id_is_none() {
+        let store = Arc::new(InMemoryMemoryStore::new());
+        store
+            .put(MemoryRecord {
+                id: "store-id-for-path-only".to_string(),
+                workspace_id: WORKSPACE.to_string(),
+                path: "notes/no-id-in-cache".to_string(),
+                content: "record matched by path fallback".to_string(),
+                ..Default::default()
+            })
+            .await
+            .expect("seed store");
+
+        let memory = QmdMemory::new_lazy(WORKSPACE);
+        memory.set_store(store.clone()).await;
+        memory.ensure_loaded().await.expect("load seeded record");
+        {
+            let mut docs = memory.docs.write().await;
+            assert_eq!(docs.len(), 1);
+            docs[0].id = None;
+        }
+
+        let deleted = memory
+            .delete_many(&["notes/no-id-in-cache".to_string()])
+            .await
+            .expect("delete_many path fallback should succeed");
+        assert_eq!(deleted, 1);
+        assert!(memory.all_documents().await.is_empty());
+        assert!(store.list(WORKSPACE).await.expect("list store").is_empty());
+    }
+
+    #[tokio::test]
+    async fn clear_lazy_loaded_over_500_records_with_vec_sqlite_store() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = Arc::new(
+            VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+                path: tmp.path().join("batch_clear.db"),
+                embedding_dimensions: 4,
+            })
+            .await
+            .expect("init VecSqliteMemoryStore"),
+        );
+
+        let total = DELETE_MANY_CHUNK_SIZE + 60; // 560 records (> 500 chunk size)
+        for idx in 0..total {
+            store
+                .put(MemoryRecord {
+                    id: format!("clear-id-{idx:04}"),
+                    workspace_id: WORKSPACE.to_string(),
+                    path: format!("clear/item/{idx:04}"),
+                    content: format!("clear content {idx}"),
+                    metadata: json!({ "idx": idx }),
+                    embedding: vec![0.1, 0.2, 0.3, 0.4],
+                    ..Default::default()
+                })
+                .await
+                .expect("seed record");
+        }
+
+        // Fresh lazy-loaded QmdMemory: clear() must call ensure_loaded() before draining.
+        let memory = QmdMemory::new_lazy(WORKSPACE);
+        memory.set_store(store.clone()).await;
+
+        let cleared = memory.clear().await.expect("clear should succeed");
+        assert_eq!(cleared, total);
+        assert_eq!(memory.lazy_init_calls.load(Ordering::SeqCst), 1);
+        assert!(memory.all_documents().await.is_empty());
+        assert!(store.list(WORKSPACE).await.expect("list store").is_empty());
+
+        // Second clear on an empty memory is a no-op returning 0.
+        let cleared_again = memory.clear().await.expect("second clear should succeed");
+        assert_eq!(cleared_again, 0);
+    }
+
+    #[tokio::test]
+    async fn bench_prune_1000_records_sequential_vs_delete_many() {
+        const COUNT: usize = 1000;
+        let tmp = TempDir::new().expect("tempdir");
+
+        // 1. Sequential delete baseline (1,000 transactions)
+        let seq_store = Arc::new(
+            VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+                path: tmp.path().join("bench_seq.db"),
+                embedding_dimensions: 4,
+            })
+            .await
+            .expect("init seq store"),
+        );
+        let mut ids = Vec::with_capacity(COUNT);
+        for idx in 0..COUNT {
+            let id = format!("bench-seq-{idx:04}");
+            ids.push(id.clone());
+            seq_store
+                .put(MemoryRecord {
+                    id,
+                    workspace_id: WORKSPACE.to_string(),
+                    path: format!("bench/seq/{idx:04}"),
+                    content: format!("bench seq content {idx}"),
+                    metadata: json!({ "kind": "ephemeral" }),
+                    embedding: vec![0.1, 0.2, 0.3, 0.4],
+                    ..Default::default()
+                })
+                .await
+                .expect("seed seq record");
+        }
+        let seq_mem = QmdMemory::new_lazy(WORKSPACE);
+        seq_mem.set_store(seq_store.clone()).await;
+        seq_mem.ensure_loaded().await.expect("load seq");
+
+        let seq_start = std::time::Instant::now();
+        let mut seq_deleted = 0usize;
+        for id in &ids {
+            if seq_mem.delete(id).await.expect("seq delete").is_some() {
+                seq_deleted += 1;
+            }
+        }
+        let seq_elapsed = seq_start.elapsed();
+        assert_eq!(seq_deleted, COUNT);
+        assert!(seq_store
+            .list(WORKSPACE)
+            .await
+            .expect("list seq")
+            .is_empty());
+
+        // 2. Batched delete_many (1 transaction, 2 chunks of 500)
+        let batch_store = Arc::new(
+            VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+                path: tmp.path().join("bench_batch.db"),
+                embedding_dimensions: 4,
+            })
+            .await
+            .expect("init batch store"),
+        );
+        let mut batch_ids = Vec::with_capacity(COUNT);
+        for idx in 0..COUNT {
+            let id = format!("bench-batch-{idx:04}");
+            batch_ids.push(id.clone());
+            batch_store
+                .put(MemoryRecord {
+                    id,
+                    workspace_id: WORKSPACE.to_string(),
+                    path: format!("bench/batch/{idx:04}"),
+                    content: format!("bench batch content {idx}"),
+                    metadata: json!({ "kind": "ephemeral" }),
+                    embedding: vec![0.1, 0.2, 0.3, 0.4],
+                    ..Default::default()
+                })
+                .await
+                .expect("seed batch record");
+        }
+        let batch_mem = QmdMemory::new_lazy(WORKSPACE);
+        batch_mem.set_store(batch_store.clone()).await;
+        batch_mem.ensure_loaded().await.expect("load batch");
+
+        let batch_start = std::time::Instant::now();
+        let batch_deleted = batch_mem
+            .delete_many(&batch_ids)
+            .await
+            .expect("batch delete_many");
+        let batch_elapsed = batch_start.elapsed();
+        assert_eq!(batch_deleted, COUNT);
+        assert!(batch_store
+            .list(WORKSPACE)
+            .await
+            .expect("list batch")
+            .is_empty());
+
+        eprintln!(
+            "[bench_prune_1000] sequential delete (1000 tx): {:?} | batched delete_many (1 tx, 2 chunks): {:?} | speedup: {:.2}x",
+            seq_elapsed,
+            batch_elapsed,
+            seq_elapsed.as_secs_f64() / batch_elapsed.as_secs_f64().max(1e-9)
+        );
+        assert!(
+            batch_elapsed < seq_elapsed,
+            "batched delete_many ({batch_elapsed:?}) should be faster than sequential delete ({seq_elapsed:?})"
+        );
     }
 }
