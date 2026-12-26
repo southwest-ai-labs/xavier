@@ -519,6 +519,19 @@ pub async fn query_filtered(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<Vec<MemoryDocument>> {
+    query_filtered_with_vector_results(memory, query_text, query_vector, limit, filters, None).await
+}
+
+/// Internal filtered search combining keyword and vector results, optionally reusing
+/// precomputed vector hits to avoid scanning the corpus twice for the same query vector.
+pub(super) async fn query_filtered_with_vector_results(
+    memory: &QmdMemory,
+    query_text: &str,
+    query_vector: Vec<f32>,
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+    precomputed_vector_results: Option<Vec<MemoryDocument>>,
+) -> Result<Vec<MemoryDocument>> {
     let mut keyword_results = memory
         .search_with_cache_filtered(query_text, limit, filters)
         .await?
@@ -574,6 +587,9 @@ pub async fn query_filtered(
 
     let vector_results = if query_vector.is_empty() {
         Vec::new()
+    } else if let Some(mut precomputed) = precomputed_vector_results {
+        precomputed.truncate(limit);
+        precomputed
     } else {
         vsearch_filtered(memory, query_vector.clone(), limit, filters)
             .await
