@@ -233,6 +233,13 @@ impl QmdMemory {
             // Already loaded in a previous call.
             return Ok(());
         }
+        // Detached: a caller that gives up (request timeout) must not throw the
+        // load away, or a large store would restart it on every request.
+        let memory = self.clone();
+        tokio::spawn(async move { memory.load_once().await }).await?
+    }
+
+    async fn load_once(&self) -> Result<()> {
         // One loader at a time; later callers find `loaded` set. A failed
         // load leaves it unset, so the next call retries.
         let _guard = self.load_lock.lock().await;
@@ -936,6 +943,25 @@ mod tests {
 
     use super::*;
     use std::env;
+
+    #[tokio::test]
+    async fn a_cancelled_first_caller_does_not_discard_the_load() {
+        let memory = QmdMemory::new_lazy("lazy-cancel-test");
+        // Holds the load back until its first caller has given up.
+        let blocked = memory.load_lock.clone().lock_owned().await;
+        let first =
+            tokio::time::timeout(std::time::Duration::from_millis(20), memory.ensure_loaded());
+        assert!(first.await.is_err(), "the first caller must time out");
+        drop(blocked);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !memory.is_loaded() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the load must finish without its caller");
+    }
 
     #[tokio::test]
     async fn expand_depth_finds_parent_of_freshly_written_doc() {

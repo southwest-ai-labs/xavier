@@ -458,7 +458,7 @@ impl WorkspaceState {
             let eg = Arc::clone(&entity_graph);
             let store_clone = Arc::clone(&store);
             let workspace_id = config.id.clone();
-            let docs = memory.all_documents().await;
+            let memory = Arc::clone(&memory);
             tokio::spawn(async move {
                 let mut restored = false;
                 match store_clone.load_entity_graph_snapshot(&workspace_id).await {
@@ -483,6 +483,7 @@ impl WorkspaceState {
                 }
 
                 if !restored {
+                    let docs = memory.all_documents().await;
                     for document in &docs {
                         let memory_id = document
                             .id
