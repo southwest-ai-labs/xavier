@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::memory::manager::priority::MemoryPriority;
+use crate::memory::manager::MemoryPriority;
 use crate::memory::store::{MemoryRecord, MemoryStore};
 
 /// Configuration options for the memory decay algorithm.
