@@ -9,17 +9,13 @@
 //!
 //! Split into focused sub-modules.
 
-pub mod actions;
 pub mod compression;
-pub mod config;
 pub mod consolidation;
 pub mod core;
 pub mod decay;
 pub mod eviction;
 pub mod gc;
 pub mod management;
-pub mod priority;
-pub mod quality;
 pub mod tracking;
 pub mod types;
 
