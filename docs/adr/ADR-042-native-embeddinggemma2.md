@@ -1,12 +1,12 @@
 # ADR-042 — Native in-process embedding (EmbeddingGemma 2 via ONNX Runtime)
 
-| Field | Value |
-|-------|-------|
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-042 |
-| **Status** | Accepted (2026-10-07) |
-| **Date** | 2026-10-07 |
-| **Authors** | ARCHITECT (🏛️) |
-| **Related** | ADR-016 (canonical data dir), ADR-019 (plugin-first), ADR-033 (hexagonal crates + fallback), ADR-035 (trunk-based ship/show/ask), ADR-036 (tree retrieval precedent) |
+| **Estado** | Aceptado (2026-10-07) |
+| **Fecha** | 2026-10-07 |
+| **Autores** | ARCHITECT (🏛️) |
+| **Relacionados** | ADR-016 (canonical data dir), ADR-019 (plugin-first), ADR-033 (hexagonal crates + fallback), ADR-035 (trunk-based ship/show/ask), ADR-036 (tree retrieval precedent) |
 | **Durable path** | `docs/adr/ADR-042-native-embeddinggemma2.md` + entry in `docs/adr/README.md` (this file under `.gitcore/sdd/` is ephemeral) |
 
 ## Context

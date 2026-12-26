@@ -1,13 +1,12 @@
 # ADR-019 — Plugin-First Boundary & Core Architecture
 
-| Field | Value |
-|-------|-------|
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-019 |
-| **Title** | Plugin-First Boundary & Core Architecture |
-| **Status** | Accepted |
-| **Date** | 2026-09-16 |
-| **Authors** | SWAL / Xavier Architecture |
-| **Related** | ADR-007 (Code Graph Native-Only), ADR-017 (First-Class Mesh Networks), SUBAGENT-OUT/wave23-mesh-design.md |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-09-16 |
+| **Autores** | SWAL / Xavier Architecture |
+| **Relacionados** | ADR-007 (Code Graph Native-Only), ADR-017 (First-Class Mesh Networks), SUBAGENT-OUT/wave23-mesh-design.md |
 
 ## Status
 

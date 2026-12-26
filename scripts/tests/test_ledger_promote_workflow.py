@@ -141,8 +141,8 @@ class TestLedgerPromoteWorkflow(unittest.TestCase):
         # features.json has a single writer: the promoter script under --apply.
         allowed = (
             'python3 scripts/ledger-promote.py --features .gitcore/features.json',
-            'git diff --quiet -- .gitcore/features.json docs/FEATURE_STATUS.md',
-            "grep -v -E '^(\\.gitcore/features\\.json|docs/FEATURE_STATUS\\.md)$'",
+            'git diff --quiet -- .gitcore/features.json docs/FEATURE_STATUS.md docs/features/specs/',
+            "grep -v -E '^(\\.gitcore/features\\.json|docs/FEATURE_STATUS\\.md|docs/features/specs/.*\\.md)$'",
             'git add .gitcore/features.json',
         )
         for line in self.workflow_content.splitlines():
@@ -153,7 +153,7 @@ class TestLedgerPromoteWorkflow(unittest.TestCase):
         self.assertNotIn('sed -i', self.workflow_content)
         # The PR diff stays confined to the ledger and its docs mirror.
         self.assertIn('UNEXPECTED_DIFF=$(git diff HEAD --name-only | grep -v -E', self.workflow_content)
-        self.assertIn('git diff --quiet -- .gitcore/features.json docs/FEATURE_STATUS.md && exit 0',
+        self.assertIn('git diff --quiet -- .gitcore/features.json docs/FEATURE_STATUS.md docs/features/specs/ && exit 0',
                       self.workflow_content)
 
     def _propose_block(self):

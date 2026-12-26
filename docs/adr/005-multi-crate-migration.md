@@ -1,8 +1,12 @@
 # ADR-005: Multi-Crate Workspace Migration
 
-*Status: PROPOSED | Date: 2026-04-26*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-005 |
+| **Estado** | Propuesto |
+| **Fecha** | 2026-04-26 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Context
 

@@ -1,6 +1,6 @@
 # FEATURE: API Key Proxy Vault (Ephemeral Secret Lease System)
 
-**Status:** `in_progress` | **Score:** 65% | **Última actualización:** 2026-06-29
+**Status:** `in_progress` | **Score:** 65% | **Última actualización:** 2026-06-29 | **Ledger:** `unlinked`
 
 ## Visión General
 

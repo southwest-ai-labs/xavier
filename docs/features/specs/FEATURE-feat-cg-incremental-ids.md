@@ -1,6 +1,6 @@
 # FEATURE: Code-Graph Incremental IDs (O4)
 
-**Status:** `planned` (implemented 2026-09-18, pending verify-pipeline) | **Score:** 80% | **Wave:** O4
+**Status:** `stable` | **Score:** 80% | **Wave:** O4
 
 ## Overview
 

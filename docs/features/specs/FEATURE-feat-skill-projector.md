@@ -1,6 +1,6 @@
 # FEATURE: Declarative Skill Manifest and Projector
 
-**Status:** `planned`
+**Status:** `stable`
 **Ledger feature ID:** `feat-skill-projector`
 
 ## Overview

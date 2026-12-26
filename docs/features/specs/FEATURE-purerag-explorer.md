@@ -1,7 +1,7 @@
 # FEATURE: PureRAG Real-Time Retrieval Explorer & Graph Traceability
 
 **Base:** `origin/main` | **ADR:** ADR-037 (Planned) | **REQ:** REQ-086, REQ-087  
-**Ledger:** `feat-purerag-explorer` | **Status:** `planned` | **Category:** `ui / search`
+**Ledger:** `feat-purerag-explorer` | **Status:** `stable` | **Category:** `ui / search`
 
 ---
 

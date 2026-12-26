@@ -1,15 +1,13 @@
 # ADR-050 — Cloud 2FA, Multi-Tenant Persistence & Zero-Loss Context Capsule Sync
 
-| Field | Value |
-|-------|-------|
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-050 |
-| **Status** | Accepted (2026-11-05) |
-| **Date** | 2026-11-05 |
-| **Authors** | Xavier Core Security & Infrastructure Team (SWAL) |
-| **Related** | ADR-008 (decentralized login), ADR-016 (canonical data dir), ADR-037 (rate limiting), ADR-043 (master key fail-closed), ADR-048 (cloudflare passwordless auth), ADR-049 (multimodal embeddings), `docs/ARCHITECTURE/CLOUDFLARE_ZERO_TRUST_PARTNERSHIP.md`, `docs/SRS/REQUIREMENTS.md` |
+| **Estado** | Aceptado (2026-11-05) |
+| **Fecha** | 2026-11-05 |
+| **Autores** | Xavier Core Security & Infrastructure Team (SWAL) |
+| **Relacionados** | ADR-008 (decentralized login), ADR-016 (canonical data dir), ADR-037 (rate limiting), ADR-043 (master key fail-closed), ADR-048 (cloudflare passwordless auth), ADR-049 (multimodal embeddings), `docs/ARCHITECTURE/CLOUDFLARE_ZERO_TRUST_PARTNERSHIP.md`, `docs/SRS/REQUIREMENTS.md` |
 | **Durable path** | `docs/adr/ADR-050-cloud-2fa-and-zero-loss-sync.md` |
-
----
 
 ## 1. Context & Problem Statement
 

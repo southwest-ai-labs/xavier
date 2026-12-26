@@ -1,5 +1,7 @@
 # FEATURE-MESH-REPLAY-STORE
 
+**Status:** `deferred` | **Ledger feature ID:** `feat-mesh-replay-store`
+
 ## Overview
 This feature implements a durable, local SQLite-backed storage primitive to ensure replay requests are rejected and new ones are recorded securely across the Xavier Mesh. It addresses anti-replay constraints.
 

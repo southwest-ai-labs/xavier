@@ -1,6 +1,6 @@
 # FEATURE: Xavier Mesh P2P Network & Data Commons
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `deferred` | **Score:** 100% | **Last Tested:** 2026-07-18
 
 ## Overview
 Xavier Mesh represents a secure, distributed peer-to-peer (P2P) network and shared Data Commons for decentralized context sharing, memory synchronization, and collaborative AI reasoning. It includes robust node-level authentication, cryptographic pairing, deep access control lists (ACLs), and automated feature maturity tracking.

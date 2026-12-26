@@ -1,5 +1,7 @@
 # FEATURE-headless-server-packaging
 
+**Status:** `stable` | **Ledger feature ID:** `feat-headless-server-packaging`
+
 ## Overview
 Xavier is a server core as well as a desktop app. This feature adds a headless build profile and the channels to install it on Linux servers, each verified by CI. A channel is verified by installing it in a clean environment and starting the server.
 

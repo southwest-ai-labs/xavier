@@ -1,12 +1,12 @@
 # ADR-056 — Core Scope and Retirement of Unused Workspace Crates
 
-| Field | Value |
-|-------|-------|
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-056 |
-| **Status** | Accepted |
-| **Date** | 2026-12-23 |
-| **Authors** | SWAL / Xavier Architecture |
-| **Related** | ADR-019 (Plugin-First Boundary & Core Architecture) |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-12-23 |
+| **Autores** | SWAL / Xavier Architecture |
+| **Relacionados** | ADR-019 (Plugin-First Boundary & Core Architecture) |
 
 ## Status
 

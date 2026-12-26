@@ -1,12 +1,12 @@
 # ADR-035 — Protected trunk-based integration with Ship / Show / Ask
 
-| Field | Value |
-| --- | --- |
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-035 |
 | **Estado** | Aceptado (panel de agentes, 2026-09-27) |
-| **Date** | 2026-09-27 |
-| **Authors** | Xavier maintainers |
-| **Related** | `docs/design/trunk-based/00-ANALYSIS.md`; `docs/design/trunk-based/01-DESIGN.md`; `AGENTS.md:44-49`, `AGENTS.md:80-90` |
+| **Fecha** | 2026-09-27 |
+| **Autores** | Xavier maintainers |
+| **Relacionados** | `docs/design/trunk-based/00-ANALYSIS.md`; `docs/design/trunk-based/01-DESIGN.md`; `AGENTS.md:44-49`, `AGENTS.md:80-90` |
 
 ## Context
 

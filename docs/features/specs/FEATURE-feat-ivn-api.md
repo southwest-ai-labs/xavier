@@ -1,6 +1,6 @@
 # FEATURE: feat-ivn-api — Identity Verification HTTP API + Storage
 
-**Status:** `planned` | **Score:** 0% | **Issue:** xavier#1382
+**Status:** `deferred` | **Score:** 0% | **Issue:** xavier#1382
 **Design:** `docs/SWAL/IDENTITY_VERIFICATION_NETWORK.md` §2 (IVN-3)
 
 ## Overview
