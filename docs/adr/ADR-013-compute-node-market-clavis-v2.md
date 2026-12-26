@@ -101,6 +101,6 @@ La reestructura de la arquitectura disminuye el plan de trabajo de 7 semanas a u
 ---
 
 ## Referencias
-- [Plan Definitivo XTSP GPU Lab](docs/research/PLAN-DEFINITIVO-XTSP-GPU-LAB.md) (Estrategia de simplificación)
+- Plan Definitivo XTSP GPU Lab (`docs/research/PLAN-DEFINITIVO-XTSP-GPU-LAB.md`, historical reference — Estrategia de simplificación)
 - [AGENTS.md de Xavier](../../AGENTS.md) (Restricción explícita de pasarelas de pago y lineamientos de tokens)
 - [ADR-005: Multi-crate Migration](./005-multi-crate-migration.md) (Gestión de workspace)

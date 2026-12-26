@@ -186,5 +186,5 @@ You can force Xavier inference provider switch at any time in two ways:
 
 ## 🔗 Related Links
 *   **Local Embeddings:** For details on local embeddings, comparison between Ollama and native GLLM (Candle) mode, see the [Local Embeddings Guide](LOCAL_EMBEDDINGS.md).
-*   **Local LLM Bridges:** If you want to use alternatives like LM Studio or the opencode CLI bridge, see the [LLM Bridges Guide](LOCAL_LLM_BRIDGES.md).
-*   **Development Roadmap:** Explore the long-term vision for offline infrastructure in the [Local-First Roadmap](ROADMAP_LOCAL_FIRST.md).
+*   **Local LLM Bridges:** Alternatives like LM Studio or the opencode CLI bridge (`LOCAL_LLM_BRIDGES.md` — historical reference, retired).
+*   **Development Roadmap:** Long-term vision for offline infrastructure (`ROADMAP_LOCAL_FIRST.md` — historical reference, retired).

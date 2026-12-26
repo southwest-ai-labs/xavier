@@ -27,7 +27,7 @@ Tutorials are **learning experiences**. They are lessons where you learn by *doi
 
 | Tutorial | Duration | Level | What You'll Learn |
 |----------|----------|-------|-------------------|
-| **[Atomic Commits](./ATOMIC_COMMITS.md)** | 20 min | Beginner | Write clear, reversible commits |
+| *Atomic Commits* (planned; see [Commit Standard](../reference/COMMIT_STANDARD.md)) | 20 min | Beginner | Write clear, reversible commits |
 | *Your First Workflow* (coming soon) | 30 min | Beginner | Issue → Branch → Commit → PR |
 | *Setting Up a New Project* (coming soon) | 45 min | Intermediate | Full protocol setup |
 
@@ -69,7 +69,7 @@ When following a tutorial, you should feel:
 - **I need to solve a specific problem** → [How-To Guides](../how-to/)
 - **I need to look up a command** → [Reference](../reference/)
 - **I want to understand why** → [Explanation](../explanation/)
-- **I'm an AI agent** → [Agent Docs](../agent-docs/)
+- **I'm an AI agent** → [AGENTS.md](../../AGENTS.md) & [Agent Index](../../.gitcore/AGENT_INDEX.md)
 
 ---
 

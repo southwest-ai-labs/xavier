@@ -386,7 +386,7 @@ git commit -m "docs: migrate to Diátaxis framework
 ## 🔗 Referencias
 
 - **[Diátaxis Framework](https://diataxis.fr/)** - Framework oficial
-- **[docs/DOCUMENTATION_SYSTEM.md](./DOCUMENTATION_SYSTEM.md)** - Sistema completo explicado
+- **`docs/DOCUMENTATION_SYSTEM.md`** (historical reference, retired) - Sistema completo explicado
 - **[docs/README.md](./README.md)** - Índice de documentación
 
 ---

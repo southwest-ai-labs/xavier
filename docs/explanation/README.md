@@ -35,7 +35,7 @@ Explanation is **discursive documentation**. It explores topics, provides contex
 
 | Topic | What You'll Understand |
 |-------|------------------------|
-| **[CLI Trust Model](./CLI_TRUST.md)** | How to trust the installation scripts |
+| *CLI Trust Model* (planned) | How to trust the installation scripts |
 | *Open Source Transparency* (coming soon) | Why everything is visible |
 | *Secrets Management* (coming soon) | Never committing credentials |
 
@@ -158,7 +158,7 @@ Explanation allows for:
 - **I want to learn by doing** → [Tutorials](../tutorials/)
 - **I need to solve a problem** → [How-To](../how-to/)
 - **I need to look up details** → [Reference](../reference/)
-- **I'm an AI agent** → [Agent Docs](../agent-docs/)
+- **I'm an AI agent** → [AGENTS.md](../../AGENTS.md) & [Agent Index](../../.gitcore/AGENT_INDEX.md)
 
 ---
 
