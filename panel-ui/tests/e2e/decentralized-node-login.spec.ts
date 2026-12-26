@@ -62,7 +62,7 @@ test.describe.fixme("Decentralized Node Login & Genesis Mesh E2E (pending wave-t
     await page.goto("/#/login");
 
     // Verify Title and Génesis Mesh badge
-    await expect(page.locator("h1:has-text('XAVIER LOGIN')")).toBeVisible({ timeout: 10000 });
+    await expect(page.locator("h1:has-text('Xavier')")).toBeVisible({ timeout: 10000 });
     await expect(page.locator("span:has-text('GÉNESIS MESH')")).toBeVisible();
 
     // Verify Sovereign Node card details
@@ -75,7 +75,7 @@ test.describe.fixme("Decentralized Node Login & Genesis Mesh E2E (pending wave-t
     await nodeLoginBtn.click();
 
     // Verify transition into the main application
-    await expect(page.locator("h1:has-text('XAVIER LOGIN')")).not.toBeVisible({ timeout: 10000 });
+    await expect(page.locator("h1:has-text('Xavier')")).not.toBeVisible({ timeout: 10000 });
 
     // Verify TopStatusBar renders the Karma Pill
     const karmaBadge = page.locator("text=/\\d+ KARMA/");

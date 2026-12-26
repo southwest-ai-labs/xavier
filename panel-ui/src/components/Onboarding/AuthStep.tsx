@@ -214,11 +214,13 @@ export function AuthStep({ onSkip, onComplete }: AuthStepProps) {
           onChange={(e) => setPassword(e.target.value)}
           required
         />
-        <div
-          ref={turnstile.containerRef}
-          data-testid="turnstile-container"
-          className="flex justify-center min-h-[65px]"
-        />
+        {turnstile.enabled && (
+          <div
+            ref={turnstile.containerRef}
+            data-testid="turnstile-container"
+            className="flex justify-center min-h-[65px]"
+          />
+        )}
         {error && (
           <div className="text-red-500 text-[10px] uppercase bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
             {error}

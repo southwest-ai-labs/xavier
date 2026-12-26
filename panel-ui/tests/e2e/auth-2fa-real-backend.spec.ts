@@ -69,7 +69,7 @@ test.describe("Panel 2FA — real backend (/auth/*)", () => {
     await expect(page.locator("#email-input")).toBeVisible();
     await page.locator("#email-input").fill(email);
     await page.locator("#password-input").fill(password);
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
 
     // Hash was left at #/2fa/setup by the register step; once authenticated
     // App.tsx resolves that hash to TwoFactorSetup.
@@ -126,14 +126,14 @@ test.describe("Panel 2FA — real backend (/auth/*)", () => {
     await page.goto("/#/login");
     await page.locator("#email-input").fill(email);
     await page.locator("#password-input").fill(password);
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByText("Enter 2FA Code")).toBeVisible();
 
     const totpCode = generateTotp(totpSecret);
     // LoginPage's TwoFactorInput accepts up to 8 chars (6-digit TOTP or 8-digit
     // backup code both land on /auth/login) — see components/TwoFactorInput.tsx.
     await page.locator('input[maxlength="8"]').fill(totpCode, { force: true });
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
 
     // Authenticated: TOTP login lands back on the dashboard (hash reset to "#/master-key"?
     // no explicit reset on login, so we just assert we're no longer on the login form).
@@ -146,13 +146,13 @@ test.describe("Panel 2FA — real backend (/auth/*)", () => {
 
     await page.locator("#email-input").fill(email);
     await page.locator("#password-input").fill(password);
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByText("Enter 2FA Code")).toBeVisible();
 
     const backupCode = backupCodes[0];
     expect(backupCode).toBeTruthy();
     await page.locator('input[maxlength="8"]').fill(backupCode, { force: true });
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.locator("#email-input")).not.toBeVisible();
 
     // A consumed backup code must not work a second time (one-shot use).
@@ -160,10 +160,10 @@ test.describe("Panel 2FA — real backend (/auth/*)", () => {
     await page.getByTestId("logout-button").click();
     await page.locator("#email-input").fill(email);
     await page.locator("#password-input").fill(password);
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByText("Enter 2FA Code")).toBeVisible();
     await page.locator('input[maxlength="8"]').fill(backupCode, { force: true });
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
     // login_handler (src/auth2/mod.rs) rejects the reused code as "mfa_invalid"
     // ("codigo 2FA invalido") — the LoginPage catch block surfaces it verbatim.
     await expect(page.locator("text=/codigo 2FA invalido/i")).toBeVisible();
@@ -183,7 +183,7 @@ test.describe("Panel 2FA — real backend (/auth/*)", () => {
     await expect(page.locator("#email-input")).toBeVisible();
     await page.locator("#email-input").fill(email);
     await page.locator("#password-input").fill(newPassword);
-    await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.locator("#email-input")).not.toBeVisible();
     await expect(page.getByText("Enter 2FA Code")).not.toBeVisible();
   });

@@ -55,7 +55,7 @@ test.describe("GraphView and GraphCanvas Light Theme Contrast", () => {
     await page.waitForLoadState("domcontentloaded");
 
     // Login if prompted
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible({ timeout: 2000 }).catch(() => false)) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const passwordInput = page.locator('input[type="password"]');

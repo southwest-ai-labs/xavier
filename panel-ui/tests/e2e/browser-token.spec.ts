@@ -65,7 +65,7 @@ test.describe("Browser Token Hook E2E", () => {
     await page.goto("/");
 
     // Verify page title or app element rendered without blanking out
-    const appElement = page.locator("header, [class*='TopStatusBar'], h1:has-text('XAVIER LOGIN')");
+    const appElement = page.locator("header, [class*='TopStatusBar'], h1:has-text('Xavier')");
     await expect(appElement.first()).toBeVisible();
 
     // Verify no invocation of get_xavier_token or 401 authentication loops occurred in console

@@ -80,7 +80,7 @@ test.describe("FeedbackModal Light Theme Compatibility", () => {
     await page.waitForLoadState("domcontentloaded");
 
     // Some routes might render a mock login first despite localstorage if context isn't fully loaded, so click it if it appears
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible()) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const passwordInput = page.locator('input[type="password"]');
@@ -204,7 +204,7 @@ test.describe("FeedbackModal Light Theme Compatibility", () => {
     await page.waitForLoadState("domcontentloaded");
 
     // Some routes might render a mock login first despite localstorage if context isn't fully loaded, so click it if it appears
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible()) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const passwordInput = page.locator('input[type="password"]');

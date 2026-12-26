@@ -41,7 +41,7 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
 
     // Type completely invalid email string
     await emailInput.fill("not-an-email");
-    const submitBtn = page.locator('button:has-text("INITIALIZE SESSION")');
+    const submitBtn = page.getByRole("button", { name: "Sign in" });
     await submitBtn.click();
 
     // Browser HTML5 constraint validation should block submit
@@ -69,12 +69,12 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
 
     await page.goto("/");
     await page.fill('input[type="email"]', "attacker@botnet.local");
-    await page.click('button:has-text("INITIALIZE SESSION")');
+    await page.getByRole("button", { name: "Sign in" }).click();
 
     // Assert red alert box appears with error message
     const errorBox = page.locator("text=Rate limit exceeded. Try again in 60s.");
     await expect(errorBox).toBeVisible();
-    await expect(page.locator("h1:has-text('XAVIER LOGIN')")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Xavier" })).toBeVisible();
   });
 
   test("toggles to password/2FA mode and rejects invalid 2FA code", async ({
@@ -119,7 +119,7 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
 
     await page.fill('input[type="email"]', "operator@xavier.local");
     await passwordInput.fill("super-secret-password");
-    await page.click('button:has-text("INITIALIZE SESSION")');
+    await page.getByRole("button", { name: "Sign in" }).click();
 
     // 2FA code input must appear
     const twoFactorHeading = page.locator('text=Enter 2FA Code');
@@ -127,7 +127,7 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
 
     // Type invalid 2FA code via keyboard
     await page.keyboard.type("999999");
-    await page.click('button:has-text("INITIALIZE SESSION")');
+    await page.getByRole("button", { name: "Sign in" }).click();
 
     // Assert error is displayed
     await expect(
@@ -150,7 +150,7 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
       await page.waitForLoadState("domcontentloaded");
       // Must render login page
       await expect(
-        page.locator("h1:has-text('XAVIER LOGIN')"),
+        page.getByRole("heading", { name: "Xavier" }),
       ).toBeVisible({ timeout: 5000 });
     }
   });
@@ -178,7 +178,7 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
 
     // The app must recover and present LoginPage cleanly
     await expect(
-      page.locator("h1:has-text('XAVIER LOGIN')"),
+      page.getByRole("heading", { name: "Xavier" }),
     ).toBeVisible();
   });
 
@@ -208,17 +208,17 @@ test.describe("Auth Adversarial, Fuzzing & Edge-Cases E2E Suite", () => {
     });
 
     await page.goto("/");
-    // Check turnstile container rendered
+    // Turnstile container is omitted when VITE_TURNSTILE_SITE_KEY is unset
     const turnstileContainer = page.locator('[data-testid="turnstile-container"]');
-    await expect(turnstileContainer).toBeVisible();
+    await expect(turnstileContainer).toHaveCount(0);
 
     await page.fill('input[type="email"]', "bot@spammer.net");
-    await page.click('button:has-text("INITIALIZE SESSION")');
+    await page.getByRole("button", { name: "Sign in" }).click();
 
     // Assert user-friendly error from edge gate
     await expect(
       page.locator("text=CAPTCHA verification failed. Security challenge invalid."),
     ).toBeVisible();
-    await expect(page.locator("h1:has-text('XAVIER LOGIN')")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Xavier" })).toBeVisible();
   });
 });
