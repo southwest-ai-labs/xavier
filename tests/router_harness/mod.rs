@@ -58,6 +58,9 @@ pub async fn create_test_cli_state(temp_dir: &TempDir) -> CliState {
         query: Arc::new(code_graph::query::QueryEngine::new(cg_db)),
     }));
 
+    let rate_manager = Arc::new(RateLimitManager::new());
+    rate_manager.init_schema_async().await.unwrap();
+
     CliState {
         xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(Some(
             xavier::security::auth::resolve_xavier_token(),
@@ -82,11 +85,11 @@ pub async fn create_test_cli_state(temp_dir: &TempDir) -> CliState {
         secrets_engine: Arc::new(KeyLendingEngine::new(Box::new(QmdAuditLogger::new()), None)),
         event_bus: xavier::coordination::XavierEventBus::new(10),
         tasks: Arc::new(TaskService::new(Arc::new(InMemoryTaskStore::new()))),
-        rate_manager: Arc::new(RateLimitManager::new()),
+        rate_manager: Arc::clone(&rate_manager),
         prompt_cache: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         http_client: reqwest::Client::new(),
         proxy_use_case: Arc::new(ProxyUseCase::new(
-            Arc::new(RateLimitManager::new()),
+            rate_manager,
             Arc::new(parking_lot::Mutex::new(HashMap::new())),
         )),
         usage_counters: Arc::new(xavier::observability::UsageCounters::new()),
@@ -167,6 +170,8 @@ impl Drop for RestoreEnv {
 pub struct TestApp {
     pub app: Router,
     pub store: Arc<dyn xavier::memory::store::MemoryStore>,
+    pub secrets_engine: Arc<KeyLendingEngine>,
+    pub session_manager: Arc<xavier::security::sessions::SessionManager>,
     /// The daemon workspace root; `/code/scan` only accepts paths inside it.
     pub workspace_dir: std::path::PathBuf,
     _env: RestoreEnv,
@@ -205,6 +210,8 @@ pub async fn test_app() -> TestApp {
     };
     TestApp {
         store: Arc::clone(&state.store),
+        secrets_engine: Arc::clone(&state.secrets_engine),
+        session_manager: Arc::clone(&state.session_manager),
         workspace_dir: temp.path().to_path_buf(),
         app: build_app(state, deps),
         _env: env,

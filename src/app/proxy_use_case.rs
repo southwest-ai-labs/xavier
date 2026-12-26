@@ -23,6 +23,7 @@ fn circuit_breaker_open_secs() -> i64 {
         .unwrap_or(60)
 }
 
+use crate::adapters::inbound::http::routes::RootCredential;
 use crate::agents::provider::router::ProviderRouter;
 use crate::agents::provider::types::ProviderReachability;
 use crate::agents::provider::{ModelProviderClient, ModelProviderConfig, LLM_TIMEOUT};
@@ -36,6 +37,7 @@ use crate::domain::proxy::{
 };
 use crate::ports::outbound::ThreatDetectionPort;
 use crate::security::auth::resolve_xavier_token;
+use crate::security::egress::SecretEgressPolicy;
 
 pub struct ProxyUseCase {
     pub rate_manager: Arc<RateLimitManager>,
@@ -47,6 +49,7 @@ pub struct ProxyUseCase {
     pub event_bus: Option<Arc<crate::coordination::XavierEventBus>>,
     pub provider_router: Option<Arc<tokio::sync::RwLock<ProviderRouter>>>,
     pub allow_loopback_egress: bool,
+    pub secret_egress_policy: SecretEgressPolicy,
 }
 
 impl ProxyUseCase {
@@ -65,12 +68,19 @@ impl ProxyUseCase {
             event_bus: None,
             provider_router: None,
             allow_loopback_egress: false,
+            secret_egress_policy: SecretEgressPolicy::from_env(),
         }
     }
 
     /// Opts a dedicated instance into loopback egress (for isolated mock server tests only).
     pub fn with_loopback_egress(mut self, allow: bool) -> Self {
         self.allow_loopback_egress = allow;
+        self
+    }
+
+    /// Overrides the secret-to-host egress allowlist (for isolated tests).
+    pub fn with_secret_egress_policy(mut self, policy: SecretEgressPolicy) -> Self {
+        self.secret_egress_policy = policy;
         self
     }
 
@@ -211,11 +221,22 @@ impl ProxyUseCase {
             })
     }
 
-    /// Execute generic.
+    /// Execute generic without root credential (fail-closed for `clavis:` references).
     pub async fn execute_generic(
         &self,
         req: GenericProxyRequest,
         secrets_engine: Arc<crate::coordination::KeyLendingEngine>,
+    ) -> Result<GenericProxyResponse, ProxyError> {
+        self.execute_generic_with_root(req, secrets_engine, None)
+            .await
+    }
+
+    /// Execute generic with explicit optional [`RootCredential`] authorization.
+    pub async fn execute_generic_with_root(
+        &self,
+        req: GenericProxyRequest,
+        secrets_engine: Arc<crate::coordination::KeyLendingEngine>,
+        root: Option<RootCredential>,
     ) -> Result<GenericProxyResponse, ProxyError> {
         let method = match req.method.to_uppercase().as_str() {
             "GET" => reqwest::Method::GET,
@@ -281,11 +302,76 @@ impl ProxyUseCase {
             ));
         }
 
-        // 2. HTTP client, built only after the URL was vetted and the request
-        // scanned. Neither mode follows redirects: the egress policy sees the
-        // first URL only, so a 3xx towards an unvetted host (loopback, metadata,
-        // private range) must come back to the caller as a 3xx, never be
-        // followed.
+        // 2. Secret resolution & SecretEgressPolicy enforcement.
+        // Checked against the already-parsed `target` host BEFORE DNS lookup,
+        // secret header injection, audit logging, or outbound TCP connection.
+        let resolved_secret: Option<(&str, String, String)> =
+            if let Some(token) = req.lease_token.as_deref() {
+                let secret;
+                let secret_name;
+                let agent_id;
+
+                if let Some(clavis_id) = token.strip_prefix("clavis:") {
+                    if root.is_none() {
+                        return Err(ProxyError::SecretError(
+                            "Root credential required for Clavis secret resolution".to_string(),
+                        ));
+                    }
+                    let clavis_engine = crate::clavis::get_global_engine();
+                    let clavis_key = clavis_engine.get_key(clavis_id).await.ok_or_else(|| {
+                        ProxyError::SecretError("Clavis key not found".to_string())
+                    })?;
+                    secret_name = clavis_key.name;
+                    secret = clavis_key.value;
+                    agent_id = "clavis_system".to_string();
+                } else {
+                    let lease = secrets_engine.get_lease(token).await.ok_or_else(|| {
+                        ProxyError::SecretError("Lease token not found".to_string())
+                    })?;
+
+                    if lease.is_expired() {
+                        return Err(ProxyError::SecretError("Lease token expired".to_string()));
+                    }
+
+                    secret_name = lease.secret_name.clone();
+                    agent_id = lease.agent_id.clone();
+
+                    let clavis_engine = crate::clavis::get_global_engine();
+                    secret = if let Some(rotated_val) = clavis_engine
+                        .get_key_value_by_name(&lease.secret_name)
+                        .await
+                    {
+                        rotated_val
+                    } else {
+                        lease.secret_value.ok_or_else(|| {
+                            ProxyError::SecretError(
+                                "Secret value missing from lease (redacted or not set)".to_string(),
+                            )
+                        })?
+                    };
+                }
+
+                let host = target.host_str().ok_or_else(|| {
+                    ProxyError::SecretError(
+                        "Target URL has no host for secret egress check".to_string(),
+                    )
+                })?;
+                if !self.secret_egress_policy.allows(&secret_name, host) {
+                    return Err(ProxyError::SecretError(
+                        "Target host is not permitted by secret egress policy".to_string(),
+                    ));
+                }
+
+                Some((token, secret, agent_id))
+            } else {
+                None
+            };
+
+        // 3. HTTP client, built only after the URL was vetted, the request
+        // scanned, and SecretEgressPolicy verified. Neither mode follows
+        // redirects: the egress policy sees the first URL only, so a 3xx
+        // towards an unvetted host (loopback, metadata, private range) must
+        // come back to the caller as a 3xx, never be followed.
         let client = if self.allow_loopback_egress {
             reqwest::Client::builder()
                 .redirect(crate::security::egress::redirect_policy())
@@ -308,47 +394,8 @@ impl ProxyUseCase {
             request_builder = request_builder.header(k, v);
         }
 
-        // Handle Secret Injection
-        if let Some(token) = &req.lease_token {
-            let secret;
-            let agent_id;
-
-            if let Some(clavis_id) = token.strip_prefix("clavis:") {
-                let clavis_engine = crate::clavis::get_global_engine();
-                secret = clavis_engine
-                    .get_key_value(clavis_id)
-                    .await
-                    .ok_or_else(|| {
-                        ProxyError::SecretError(format!("Clavis key not found: {}", clavis_id))
-                    })?;
-                agent_id = "clavis_system".to_string();
-            } else {
-                let lease = secrets_engine
-                    .get_lease(token)
-                    .await
-                    .ok_or_else(|| ProxyError::SecretError("Lease token not found".to_string()))?;
-
-                if lease.is_expired() {
-                    return Err(ProxyError::SecretError("Lease token expired".to_string()));
-                }
-
-                agent_id = lease.agent_id.clone();
-
-                let clavis_engine = crate::clavis::get_global_engine();
-                secret = if let Some(rotated_val) = clavis_engine
-                    .get_key_value_by_name(&lease.secret_name)
-                    .await
-                {
-                    rotated_val
-                } else {
-                    lease.secret_value.ok_or_else(|| {
-                        ProxyError::SecretError(
-                            "Secret value missing from lease (redacted or not set)".to_string(),
-                        )
-                    })?
-                };
-            }
-
+        // 4. Inject vetted secret, enforce lease rate limit, and audit log
+        if let Some((token, secret, agent_id)) = resolved_secret {
             match req
                 .secret_injection_strategy
                 .unwrap_or(SecretInjectionStrategy::BearerToken)
@@ -407,7 +454,7 @@ impl ProxyUseCase {
         })
     }
 
-    /// Execute secured.
+    /// Execute secured without root credential (fail-closed for `clavis:` references).
     pub async fn execute_secured(
         &self,
         cmd: ProxyChatCommand,
@@ -415,7 +462,27 @@ impl ProxyUseCase {
         secrets_engine: Arc<KeyLendingEngine>,
         event_bus: XavierEventBus,
     ) -> Result<ChatCompletion, ProxyError> {
+        self.execute_secured_with_root(cmd, is_ephemeral, secrets_engine, event_bus, None)
+            .await
+    }
+
+    /// Execute secured with explicit optional [`RootCredential`] authorization.
+    pub async fn execute_secured_with_root(
+        &self,
+        cmd: ProxyChatCommand,
+        is_ephemeral: bool,
+        secrets_engine: Arc<KeyLendingEngine>,
+        event_bus: XavierEventBus,
+        root: Option<RootCredential>,
+    ) -> Result<ChatCompletion, ProxyError> {
         // 0. Security Policy Enforcement
+        if let Some(token) = &cmd.lease_token {
+            if token.starts_with("clavis:") && root.is_none() {
+                return Err(ProxyError::SecretError(
+                    "Root credential required for Clavis secret resolution".to_string(),
+                ));
+            }
+        }
         if !is_ephemeral {
             // In a high-security environment, we might want to log or restrict non-ephemeral access to the proxy
             info!("Non-ephemeral proxy request detected");
@@ -588,13 +655,16 @@ impl ProxyUseCase {
             let agent_id;
 
             if let Some(clavis_id) = token.strip_prefix("clavis:") {
+                if root.is_none() {
+                    return Err(ProxyError::SecretError(
+                        "Root credential required for Clavis secret resolution".to_string(),
+                    ));
+                }
                 let clavis_engine = crate::clavis::get_global_engine();
                 secret = clavis_engine
                     .get_key_value(clavis_id)
                     .await
-                    .ok_or_else(|| {
-                        ProxyError::SecretError(format!("Clavis key not found: {}", clavis_id))
-                    })?;
+                    .ok_or_else(|| ProxyError::SecretError("Clavis key not found".to_string()))?;
                 agent_id = "clavis_system".to_string();
             } else {
                 let lease = secrets_engine
@@ -1145,7 +1215,8 @@ mod tests {
             .await;
 
         let proxy = ProxyUseCase::new(rate_manager, Arc::new(Mutex::new(HashMap::new())))
-            .with_loopback_egress(true);
+            .with_loopback_egress(true)
+            .with_secret_egress_policy(SecretEgressPolicy::parse("provider-key=127.0.0.1"));
         let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
         let lease = secrets_engine
             .lend("provider-key", Some("sk-gate-secret"), "gate-agent", 3600)
@@ -1211,7 +1282,8 @@ mod tests {
             .await;
 
         let proxy = ProxyUseCase::new(rate_manager, Arc::new(Mutex::new(HashMap::new())))
-            .with_loopback_egress(true);
+            .with_loopback_egress(true)
+            .with_secret_egress_policy(SecretEgressPolicy::parse("provider-key=127.0.0.1"));
         let secrets_engine = Arc::new(KeyLendingEngine::new(Box::new(MockAuditLogger), None));
         let lease = secrets_engine
             .lend("provider-key", Some("sk-gate-secret"), "gate-agent", 3600)
@@ -1390,5 +1462,203 @@ mod tests {
             0,
             "the refused destination was contacted anyway"
         );
+    }
+
+    struct CountingAuditLogger {
+        proxy_uses: Arc<parking_lot::Mutex<Vec<(String, String)>>>,
+    }
+    impl AuditLogger for CountingAuditLogger {
+        fn log_lend(&self, _a: &str, _s: &str, _t: &str, _ttl: u64) {}
+        fn log_revoke(&self, _a: &str, _t: &str, _r: &str) {}
+        fn log_proxy_use(&self, agent_id: &str, _lease_token: &str, endpoint: &str) {
+            self.proxy_uses
+                .lock()
+                .push((agent_id.to_string(), endpoint.to_string()));
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_generic_enforces_secret_egress_policy_fail_closed() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new().route(
+            "/check",
+            get(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "ok": true }))
+                }
+            }),
+        );
+        let addr = spawn_local_server(app).await;
+
+        let audit_rows = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let secrets_engine = Arc::new(KeyLendingEngine::new(
+            Box::new(CountingAuditLogger {
+                proxy_uses: audit_rows.clone(),
+            }),
+            None,
+        ));
+        let lease = secrets_engine
+            .lend("SECRET_A", Some("sk-secret-a"), "agent-a", 3600)
+            .await
+            .unwrap();
+
+        let rate_manager = Arc::new(RateLimitManager::new_with_project(
+            "test_egress_policy_fail_closed",
+        ));
+        rate_manager.init_schema_async().await.unwrap();
+
+        // 1. Empty policy (unset XAVIER_SECRET_EGRESS) must deny with SecretError (403).
+        let proxy_empty =
+            ProxyUseCase::new(rate_manager.clone(), Arc::new(Mutex::new(HashMap::new())))
+                .with_loopback_egress(true)
+                .with_secret_egress_policy(SecretEgressPolicy::default());
+
+        let mut req = generic_get(format!("http://{addr}/check"));
+        req.lease_token = Some(lease.token.clone());
+
+        let err = proxy_empty
+            .execute_generic(req.clone(), secrets_engine.clone())
+            .await
+            .expect_err("unset egress policy must reject secret injection");
+        assert!(
+            matches!(err, ProxyError::SecretError(_)),
+            "expected SecretError (403), got {err:?}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "must not contact host");
+        assert!(audit_rows.lock().is_empty(), "must not log PROXY_USE");
+
+        // 2. Policy binding a different host must also deny with SecretError (403).
+        let proxy_wrong_host =
+            ProxyUseCase::new(rate_manager.clone(), Arc::new(Mutex::new(HashMap::new())))
+                .with_loopback_egress(true)
+                .with_secret_egress_policy(SecretEgressPolicy::parse(
+                    "SECRET_A=api.allowed-a.example",
+                ));
+
+        let err = proxy_wrong_host
+            .execute_generic(req.clone(), secrets_engine.clone())
+            .await
+            .expect_err("disallowed host must reject secret injection");
+        assert!(
+            matches!(err, ProxyError::SecretError(_)),
+            "expected SecretError (403), got {err:?}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "must not contact host");
+        assert!(audit_rows.lock().is_empty(), "must not log PROXY_USE");
+
+        // 3. Policy binding exact host 127.0.0.1 for SECRET_A must succeed.
+        let proxy_allowed = ProxyUseCase::new(rate_manager, Arc::new(Mutex::new(HashMap::new())))
+            .with_loopback_egress(true)
+            .with_secret_egress_policy(SecretEgressPolicy::parse("SECRET_A=127.0.0.1"));
+
+        let resp = proxy_allowed
+            .execute_generic(req, secrets_engine)
+            .await
+            .expect("allowlisted host must succeed");
+        assert_eq!(resp.status, 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(audit_rows.lock().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn execute_generic_and_secured_gate_clavis_behind_root_credential() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new().route(
+            "/clavis-check",
+            get(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "ok": true }))
+                }
+            }),
+        );
+        let addr = spawn_local_server(app).await;
+
+        let clavis_engine = crate::clavis::get_global_engine();
+        clavis_engine
+            .register_key(
+                "root_gate_key_id",
+                "ROOT_GATE_SECRET",
+                "sk-clavis-val",
+                3600,
+            )
+            .await;
+
+        let rate_manager = Arc::new(RateLimitManager::new_with_project("test_clavis_root_gate"));
+        rate_manager.init_schema_async().await.unwrap();
+
+        let audit_rows = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let secrets_engine = Arc::new(KeyLendingEngine::new(
+            Box::new(CountingAuditLogger {
+                proxy_uses: audit_rows.clone(),
+            }),
+            None,
+        ));
+
+        let proxy_allowed =
+            ProxyUseCase::new(rate_manager.clone(), Arc::new(Mutex::new(HashMap::new())))
+                .with_loopback_egress(true)
+                .with_secret_egress_policy(SecretEgressPolicy::parse("ROOT_GATE_SECRET=127.0.0.1"));
+
+        let mut req = generic_get(format!("http://{addr}/clavis-check"));
+        req.lease_token = Some("clavis:root_gate_key_id".to_string());
+
+        // Non-root execute_generic must reject clavis: even when host is allowlisted.
+        let err = proxy_allowed
+            .execute_generic(req.clone(), secrets_engine.clone())
+            .await
+            .expect_err("non-root must not resolve clavis:");
+        assert!(matches!(err, ProxyError::SecretError(_)));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(audit_rows.lock().is_empty());
+
+        // Root execute_generic_with_root with disallowed host must still be rejected by SecretEgressPolicy.
+        let proxy_denied_host =
+            ProxyUseCase::new(rate_manager.clone(), Arc::new(Mutex::new(HashMap::new())))
+                .with_loopback_egress(true)
+                .with_secret_egress_policy(SecretEgressPolicy::parse(
+                    "ROOT_GATE_SECRET=api.other.example",
+                ));
+        let err = proxy_denied_host
+            .execute_generic_with_root(req.clone(), secrets_engine.clone(), Some(RootCredential))
+            .await
+            .expect_err("root clavis: request must still respect SecretEgressPolicy");
+        assert!(matches!(err, ProxyError::SecretError(_)));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // Root execute_generic_with_root with allowlisted host must succeed.
+        let resp = proxy_allowed
+            .execute_generic_with_root(req, secrets_engine.clone(), Some(RootCredential))
+            .await
+            .expect("root clavis: request to allowlisted host must succeed");
+        assert_eq!(resp.status, 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Non-root execute_secured must also reject clavis: immediately with SecretError.
+        let cmd = ProxyChatCommand {
+            model: "gpt-4".to_string(),
+            messages: vec![serde_json::json!({"role": "user", "content": "hi"})],
+            temperature: None,
+            max_tokens: None,
+            lease_token: Some("clavis:root_gate_key_id".to_string()),
+        };
+        let err = proxy_allowed
+            .execute_secured(cmd, true, secrets_engine, XavierEventBus::new(4))
+            .await
+            .expect_err("non-root execute_secured must reject clavis:");
+        assert!(matches!(err, ProxyError::SecretError(_)));
     }
 }
