@@ -1,34 +1,16 @@
 name: CodeGraph & Brain 2 Knowledge CI
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'code-graph/**'
-      # Path crates of xavier/code-graph and the cargo config that shapes the
-      # release build this job performs.
-      - 'codegraph-types/**'
-      - 'vendor/maloca-core/**'
-      - '.cargo/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/codegraph-knowledge-ci.yml'
-  # Same paths as push: a docs-only PR cannot change the knowledge base, but
-  # anything that recompiles code-graph or xavier can.
+  # Not a required check: it runs nightly on main, and on a pull request only
+  # when the files that define this workflow change.
   pull_request:
     branches: [main]
     paths:
-      - 'src/**'
-      - 'crates/**'
       - 'code-graph/**'
       - 'codegraph-types/**'
-      - 'vendor/maloca-core/**'
-      - '.cargo/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - '.github/workflows/codegraph-knowledge-ci.yml'
+  schedule:
+    - cron: "23 5 * * *"
   workflow_dispatch:
 
 permissions:

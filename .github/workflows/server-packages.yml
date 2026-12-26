@@ -5,9 +5,8 @@ name: Server Packages
 # in a clean environment and started before it counts as built.
 
 on:
-  # PRs: Cargo.lock-only changes no longer trigger packaging (runner budget,
-  # unblock-1030); they are still verified by the push-to-main run below.
-  # Cargo.toml stays: it carries [package.metadata.deb/generate-rpm].
+  # Not a required check: it runs nightly on main, and on a pull request only
+  # when the files that define this workflow change.
   pull_request:
     branches: [main, 'sprint/**']
     paths:
@@ -15,30 +14,10 @@ on:
       - 'Dockerfile.headless'
       - 'flake.nix'
       - 'flake.lock'
-      - 'Cargo.toml'
-      - 'src/**'
-      - 'crates/**'
-      - 'code-graph/**'
-      - 'codegraph-types/**'
-      - 'vendor/maloca-core/**'
       - 'docs/DEPLOY/LINUX_SERVER.md'
       - '.github/workflows/server-packages.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'packaging/**'
-      - 'Dockerfile.headless'
-      - 'flake.nix'
-      - 'flake.lock'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'src/**'
-      - 'crates/**'
-      - 'code-graph/**'
-      - 'codegraph-types/**'
-      - 'vendor/maloca-core/**'
-      - 'docs/DEPLOY/LINUX_SERVER.md'
-      - '.github/workflows/server-packages.yml'
+  schedule:
+    - cron: "43 5 * * *"
   workflow_dispatch:
   workflow_call:
     inputs:

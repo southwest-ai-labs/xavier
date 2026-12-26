@@ -21,3 +21,9 @@ logic as CI Gate); the change classification it prints is informational and
 not compile Rust: correctness is CI Gate's job, and duplicating the build here
 would stop the gate from being fast. A required check with no blocking step is
 not a gate, so the scan is not optional.
+
+`Android APK`, `CodeGraph & Brain 2 Knowledge CI`, `Panel UI Coverage` and
+`Server Packages` are not required checks. They run nightly on `main`, on demand,
+and on pull requests that change the files defining them; the release workflow
+builds the server packages itself. Run `scripts/ci-fast.sh --push` before pushing:
+it is the local equivalent of the required Rust and panel checks.

@@ -20,6 +20,13 @@ name: Android APK (unsigned build check)
 # or the in-app Node Connection Settings).
 
 on:
+  # Not a required check: it runs nightly on main, and on a pull request only
+  # when the files that define this workflow change.
+  pull_request:
+    paths:
+      - .github/workflows/android-apk.yml
+  schedule:
+    - cron: "11 5 * * *"
   workflow_dispatch:
     inputs:
       api_url:
@@ -27,29 +34,6 @@ on:
         type: string
         required: false
         default: ""
-  push:
-    branches: [main]
-    paths:
-      - panel-ui/**
-      - Cargo.toml
-      - Cargo.lock
-      - src/**
-      - crates/**
-      - code-graph/**
-      - codegraph-types/**
-      - vendor/maloca-core/**
-      - .github/workflows/android-apk.yml
-  pull_request:
-    paths:
-      - panel-ui/**
-      - Cargo.toml
-      - Cargo.lock
-      - src/**
-      - crates/**
-      - code-graph/**
-      - codegraph-types/**
-      - vendor/maloca-core/**
-      - .github/workflows/android-apk.yml
 
 permissions:
   contents: read
