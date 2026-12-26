@@ -1716,6 +1716,9 @@ pub async fn v1_memories_search(
     let limit = payload.limit.unwrap_or(10);
 
     let mut filters = payload.filters.clone().unwrap_or_default();
+    // Filtered inside the search: dropping derived documents from an already
+    // limited page left it short or empty.
+    filters.primary_only = Some(true);
     let search_memory = workspace.workspace.memory.clone();
     let search_docs = search_memory.doc_count().await;
     tracing::debug!(
@@ -1975,7 +1978,10 @@ pub async fn v1_context_assemble(
 
     let limit = payload.limit.clamp(1, 20);
 
-    let mut filters = crate::memory::schema::MemoryQueryFilters::default();
+    let mut filters = crate::memory::schema::MemoryQueryFilters {
+        primary_only: Some(true),
+        ..Default::default()
+    };
     let zones = crate::memory::schema::parse_zones_from_prompt(task);
     if !zones.is_empty() {
         filters.zones = Some(zones);
@@ -4281,6 +4287,51 @@ mod tests {
             results[0]["metadata"]["provenance"]["source_app"],
             "openclaw"
         );
+    }
+
+    #[tokio::test]
+    async fn v1_search_page_is_not_consumed_by_derived_documents() {
+        let (state, workspace) = test_state().await;
+        let memory = workspace.workspace.memory.clone();
+        for i in 0..12 {
+            memory
+                .add_document(
+                    format!("notes/a#derived/{i}"),
+                    "harbour lantern".to_string(),
+                    serde_json::json!({ "source_path": "notes/a" }),
+                )
+                .await
+                .expect("add derived document");
+        }
+        for i in 0..3 {
+            memory
+                .add_document(
+                    format!("notes/{i}"),
+                    format!("note {i} about the old harbour lantern by the northern pier"),
+                    serde_json::json!({}),
+                )
+                .await
+                .expect("add primary document");
+        }
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/search")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "query": "harbour lantern", "limit": 3 }).to_string(),
+            ))
+            .expect("build search request");
+        let response = test_router(state, workspace)
+            .oneshot(request)
+            .await
+            .expect("run search request");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+        assert_eq!(payload["results"].as_array().map(Vec::len), Some(3));
     }
 
     #[tokio::test]
