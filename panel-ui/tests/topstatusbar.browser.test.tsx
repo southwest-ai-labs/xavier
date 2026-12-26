@@ -123,6 +123,43 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     expect(clearIntervalSpy).toHaveBeenCalled();
   });
 
+  test("probes the marketplace at startup, on focus and every 5 minutes, not on each poll", async () => {
+    let listingsStatus = 404;
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).includes("/v2/marketplace/listings")
+        ? new Response("[]", {
+            status: listingsStatus,
+            headers: { "Content-Type": "application/json" },
+          })
+        : new Response("{}"),
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const probes = () =>
+      fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes("/v2/marketplace/listings"),
+      ).length;
+
+    render(<TopStatusBar />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(probes()).toBe(1);
+    expect(screen.queryByLabelText("Marketplace v2 Status")).not.toBeInTheDocument();
+
+    listingsStatus = 200;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(probes()).toBe(2);
+    expect(await screen.findByLabelText("Marketplace v2 Status")).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    });
+    expect(probes()).toBe(3);
+  });
+
   test("fetches config fallback via /v1/config/providers in non-Tauri browser mode", async () => {
     global.fetch = vi.fn().mockImplementation((url: string) => {
       if (typeof url === "string" && url.includes("/v1/config/providers")) {

@@ -51,7 +51,6 @@ import MeshConfig from "./MeshConfig";
 import MessagingConfigModal, {
   MessagingConfigInner,
 } from "./MessagingConfigModal";
-import { PluginsManager } from "./PluginsManager";
 import UsageMetricsPanel from "./UsageMetricsPanel";
 import { getActiveWorkspaceId, getWorkspaceList } from "./WorkspaceSelector";
 import FeedbackModal from "./modals/FeedbackModal";
@@ -84,8 +83,7 @@ export type MainTab =
   | "mesh"
   | "memory"
   | "agents"
-  | "usage"
-  | "plugins";
+  | "usage";
 
 type SubLayer = "roadmap" | "memory" | "code";
 
@@ -446,7 +444,6 @@ export default function ConfigModal({
         { id: "security" as MainTab, label: "Security & Keys", icon: <Shield className="w-3.5 h-3.5" /> },
         { id: "mesh" as MainTab, label: "Mesh & Relays", icon: <Network className="w-3.5 h-3.5" /> },
         { id: "messaging" as MainTab, label: "Conversations", icon: <MessageSquare className="w-3.5 h-3.5" /> },
-        { id: "plugins" as MainTab, label: "Plugins & Tools", icon: <Plug className="w-3.5 h-3.5" /> },
       ],
     },
     {
@@ -604,7 +601,6 @@ export default function ConfigModal({
             { id: "usage" as MainTab, label: "Usage" },
             { id: "graph" as MainTab, label: "Roadmap" },
             { id: "bookmarks" as MainTab, label: "Artifacts" },
-            { id: "plugins" as MainTab, label: "Plugins" },
             { id: "messaging" as MainTab, label: "Comms" },
             { id: "account" as MainTab, label: "Account" },
             { id: "browser" as MainTab, label: "Browser" },
@@ -986,17 +982,6 @@ export default function ConfigModal({
               className="w-full h-full overflow-y-auto p-8"
             >
               <AgentsView token={token || ""} />
-            </motion.div>
-          )}
-          {mainTab === "plugins" && (
-            <motion.div
-              key="plugins"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full overflow-hidden"
-            >
-              <PluginsManager token={token || ""} />
             </motion.div>
           )}
         </AnimatePresence>

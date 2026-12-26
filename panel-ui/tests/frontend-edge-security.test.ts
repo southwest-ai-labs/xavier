@@ -217,6 +217,7 @@ describe("Frontend & Edge Proxy Security Saneamiento", () => {
     });
 
     it.each([
+      "/build",
       "/code/search",
       "/memory/query",
       "/provider/list",

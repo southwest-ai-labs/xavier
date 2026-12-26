@@ -27,6 +27,10 @@ test.describe("Onboarding Flow", () => {
       };
     });
 
+    await page.route("**/build", async (route) => {
+      await route.fulfill({ json: { features: ["telegram"] } });
+    });
+
     // Mock health endpoint
     await page.route("**/health", async (route) => {
       await route.fulfill({

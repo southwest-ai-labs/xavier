@@ -145,7 +145,6 @@ describe("TelecomHub & DirectChat Component Interactions", () => {
 			expect(
 				screen.getByText("Family Node Health & Auto-Repair Module"),
 			).toBeInTheDocument();
-			expect(screen.getByText("Primary Gateway")).toBeInTheDocument();
 		});
 	});
 

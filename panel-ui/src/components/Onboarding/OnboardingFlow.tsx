@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useFeature } from "../../lib/buildFeatures";
 import { AuthStep } from "./AuthStep";
 import { HardwareStep } from "./HardwareStep";
 import { IntegrationsStep } from "./IntegrationsStep";
@@ -23,6 +24,7 @@ function isTauriRuntime(): boolean {
 }
 
 export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
+  const hasTelegram = useFeature("telegram");
   const [step, setStep] = useState(0);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [config, setConfig] = useState<InitialConfig>({
@@ -85,7 +87,8 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
             onChangeUseGpu={(val) =>
               setConfig((prev) => ({ ...prev, use_gpu_model: val }))
             }
-            onNext={handleNext}
+            // The integrations step only configures Telegram.
+            onNext={() => setStep(hasTelegram ? 3 : 4)}
           />
         );
       case 3:

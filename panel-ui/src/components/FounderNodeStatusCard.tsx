@@ -23,24 +23,36 @@ export interface ConnectedPeerInfo {
   pubkey?: string;
 }
 
+/** `null` metrics mean the daemon has not reported a value. */
+export interface FounderSyncState {
+  status: "Loading" | "Unknown" | "Synced" | "Lagging" | "Offline";
+  lagMs: number | null;
+  saveOkRate: number | null;
+  activeAgents: number | null;
+}
+
+const UNKNOWN_SYNC_STATE: FounderSyncState = {
+  status: "Loading",
+  lagMs: null,
+  saveOkRate: null,
+  activeAgents: null,
+};
+
 export interface FounderTelemetryState {
   role: string;
   cryptographicIdentity: string;
   verificationLevel: string;
-  syncState: {
-    status: "Synced" | "Syncing" | "Lagging" | "Offline";
-    syncPercentage: number;
-    lagMs: number;
-    saveOkRate: number;
-    activeAgents: number;
-    lastSyncedAt: string;
-  };
+  syncState: FounderSyncState;
   peers: ConnectedPeerInfo[];
 }
 
 interface FounderNodeStatusCardProps {
   onClose?: () => void;
   className?: string;
+}
+
+function formatMetric(value: number | null, unit = ""): string {
+  return value === null ? "—" : `${value}${unit}`;
 }
 
 function getToken(): string {
@@ -55,39 +67,13 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
     role: "Genesis Founder",
     cryptographicIdentity: "ed25519:xavier_founder_01#7f8a93b2",
     verificationLevel: "Level 3 - Hardware Cryptographic Attestation",
-    syncState: {
-      status: "Synced",
-      syncPercentage: 100,
-      lagMs: 0,
-      saveOkRate: 100,
-      activeAgents: 4,
-      lastSyncedAt: "Just now",
-    },
-    peers: [
-      {
-        node_id: "node_alpha_8f",
-        provider: "vps",
-        status: "active",
-        latency_ms: 14,
-      },
-      {
-        node_id: "node_beta_3a",
-        provider: "supabase",
-        status: "active",
-        latency_ms: 28,
-      },
-      {
-        node_id: "node_gamma_7c",
-        provider: "neon",
-        status: "active",
-        latency_ms: 45,
-      },
-    ],
+    syncState: UNKNOWN_SYNC_STATE,
+    peers: [],
   });
 
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<string>("Just now");
+  const [lastUpdated, setLastUpdated] = useState<string>("never");
 
   const fetchTelemetry = useCallback(async () => {
     setIsLoading(true);
@@ -130,7 +116,7 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
               node_id: item.node_id || "unknown",
               provider: item.provider || "vps",
               status: item.status || "active",
-              latency_ms: Math.floor(Math.random() * 30) + 10,
+              latency_ms: item.latency_ms,
               pubkey: item.pubkey,
             }));
           }
@@ -139,59 +125,30 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
         console.debug("Error fetching /v1/mesh/public/nodes:", e);
       }
 
-      // Combine real telemetry with fallback active peers
-      const peers =
-        nodesData.length > 0
-          ? nodesData
-          : [
-              {
-                node_id: "node_alpha_8f",
-                provider: "vps",
-                status: "active",
-                latency_ms: 14,
-              },
-              {
-                node_id: "node_beta_3a",
-                provider: "supabase",
-                status: "active",
-                latency_ms: 28,
-              },
-              {
-                node_id: "node_gamma_7c",
-                provider: "neon",
-                status: "active",
-                latency_ms: 45,
-              },
-            ];
-
-      const lagMs = syncData?.lag_ms ?? 0;
-      const saveOkRate = Math.round((syncData?.save_ok_rate ?? 1.0) * 100);
-      const activeAgents = syncData?.active_agents ?? 4;
-      const syncStatus =
-        lagMs > 30000 ? "Lagging" : healthData?.status === "unhealthy" ? "Offline" : "Synced";
-
-      const syncPercentage =
-        syncStatus === "Synced"
-          ? 100
-          : syncStatus === "Lagging"
-            ? 85
-            : 0;
+      // The daemon reports "unknown" until its first sync check has run.
+      const hasSync = syncData !== null && syncData.status !== "unknown";
+      const lagMs: number | null = hasSync ? (syncData.lag_ms ?? null) : null;
+      const status: FounderSyncState["status"] =
+        healthData?.status === "unhealthy"
+          ? "Offline"
+          : lagMs === null
+            ? "Unknown"
+            : lagMs > 30000
+              ? "Lagging"
+              : "Synced";
 
       setTelemetry((prev) => ({
         ...prev,
         syncState: {
-          status: syncStatus,
-          syncPercentage,
+          status,
           lagMs,
-          saveOkRate,
-          activeAgents,
-          lastSyncedAt: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit",
-          }),
+          saveOkRate:
+            hasSync && typeof syncData.save_ok_rate === "number"
+              ? Math.round(syncData.save_ok_rate * 100)
+              : null,
+          activeAgents: hasSync ? (syncData.active_agents ?? null) : null,
         },
-        peers,
+        peers: nodesData,
       }));
 
       setLastUpdated(
@@ -315,38 +272,32 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
                 ? "bg-emerald-500/15 text-emerald-600 dark:text-[#39ff14] border border-emerald-500/30"
                 : telemetry.syncState.status === "Lagging"
                   ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-                  : "bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30"
+                  : telemetry.syncState.status === "Offline"
+                    ? "bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30"
+                    : "bg-[var(--surface,#ebe8e1)] dark:bg-white/5 border border-[var(--border-subtle,rgba(0,0,0,0.08))] opacity-70"
             }`}
           >
-            {telemetry.syncState.status} ({telemetry.syncState.syncPercentage}%)
+            {telemetry.syncState.status}
           </span>
-        </div>
-
-        {/* Sync Progress Bar */}
-        <div className="w-full bg-[var(--border-subtle,rgba(0,0,0,0.08))] dark:bg-white/10 rounded-full h-2 overflow-hidden">
-          <div
-            className="bg-emerald-500 dark:bg-[#39ff14] h-full rounded-full transition-all duration-500 shadow-[0_0_8px_rgba(57,255,20,0.5)]"
-            style={{ width: `${telemetry.syncState.syncPercentage}%` }}
-          />
         </div>
 
         <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-[10px]">
           <div className="bg-[var(--surface,#ebe8e1)] dark:bg-white/5 p-2 rounded-lg text-center border border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/5">
             <span className="opacity-60 block">Sync Lag</span>
             <span className="font-bold text-[var(--foreground,#1c1c1f)] dark:text-[var(--foreground,#e5e7eb)]">
-              {telemetry.syncState.lagMs} ms
+              {formatMetric(telemetry.syncState.lagMs, " ms")}
             </span>
           </div>
           <div className="bg-[var(--surface,#ebe8e1)] dark:bg-white/5 p-2 rounded-lg text-center border border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/5">
             <span className="opacity-60 block">Save Rate</span>
             <span className="font-bold text-emerald-600 dark:text-[#39ff14]">
-              {telemetry.syncState.saveOkRate}%
+              {formatMetric(telemetry.syncState.saveOkRate, "%")}
             </span>
           </div>
           <div className="bg-[var(--surface,#ebe8e1)] dark:bg-white/5 p-2 rounded-lg text-center border border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/5">
             <span className="opacity-60 block">Active Agents</span>
             <span className="font-bold text-[var(--foreground,#1c1c1f)] dark:text-[var(--foreground,#e5e7eb)]">
-              {telemetry.syncState.activeAgents}
+              {formatMetric(telemetry.syncState.activeAgents)}
             </span>
           </div>
         </div>
@@ -359,13 +310,14 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
             <Network className="w-3.5 h-3.5 text-purple-500 dark:text-purple-400" />
             Connected Mesh Peers ({telemetry.peers.length})
           </span>
-          <span className="text-[10px] text-emerald-600 dark:text-[#39ff14] flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-[#39ff14] animate-pulse" />
-            Consensus Active
-          </span>
         </div>
 
         <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+          {telemetry.peers.length === 0 && (
+            <p className="p-2 text-center font-mono text-[10px] opacity-60">
+              No peer data
+            </p>
+          )}
           {telemetry.peers.map((peer, idx) => (
             <div
               key={peer.node_id + idx}
