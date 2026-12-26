@@ -182,8 +182,8 @@ data-commons = ["post-quantum"]
 post-quantum = ["oqs"]
 cli-interactive = ["ratatui", "crossterm"]
 # All features that are safe to run on host CI (no GUI/Winit issues)
-ci-safe = ["self-manage", "pageindex", "test-utils", "espacio-mesh", "v1-deferred-routes", "telegram", "v1-audit"]
-release-safe = ["self-manage", "pageindex", "espacio-mesh", "telegram", "v1-audit"]
+ci-safe = ["self-manage", "pageindex", "test-utils", "espacio-mesh", "v1-deferred-routes", "telegram", "v1-audit", "chronicle"]
+release-safe = ["self-manage", "pageindex", "espacio-mesh", "v1-audit"]
 # Route groups of features deferred to V1.1 (ADR-052): off in default and release builds.
 v1-deferred-routes = []
 # Tree retrieval (standalone crate); pure Rust, no native libs.
@@ -205,10 +205,11 @@ local-gllm = ["dep:gllm", "gllm/wgpu"]
 local-gllm-cuda = ["dep:gllm", "gllm/cuda"]
 # Enterprise features: Cortex Enterprise Cloud integration
 enterprise = []
-mesh = ["dep:iroh"]
+mesh = ["dep:iroh", "dep:mdns-sd"]
 dao-evm = ["dep:alloy"]
 espacio-mesh = []
 postgres = ["dep:sqlx", "dep:time"]
+chronicle = ["dep:pulldown-cmark"]
 
 [[bench]]
 name = "embedding_benchmark"
@@ -320,7 +321,7 @@ tracing-appender = "0.2"
 
 # CLI arguments
 clap = { version = "4", features = ["derive"] }
-pulldown-cmark = "0.13.4"
+pulldown-cmark = { version = "0.13.4", optional = true }
 
 # TUI Dashboard
 ratatui = { version = "0.30", optional = true, features = ["serde"] }
@@ -392,7 +393,7 @@ bech32 = "0.12.0"
 bincode = { version = "2.0.1", features = ["serde"] }
 x25519-dalek = { version = "3.0.0", features = ["static_secrets", "reusable_secrets", "getrandom"] }
 sqlite-vec = "0.1.0"
-mdns-sd = "0.21"
+mdns-sd = { version = "0.21", optional = true }
 # Iroh provides QUIC-based P2P transport with automatic NAT traversal (the mesh
 # roadmap's "Phase 2"). Feature-gated under `mesh` so the default
 # build stays lean; the IrohTransport is the preferred P2P backend going forward.
