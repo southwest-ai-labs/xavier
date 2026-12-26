@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.4.1] — 2026-12-26
+
+### Added
+- **`xavier hook session-start --client claude|codex`** gives an agent CLI the latest memories of the current repository when a session starts. It stores nothing and never blocks the agent. Setup: `docs/guides/MCP_INTEGRATION.md`.
+
+### Changed
+- **Proxy requests that use a leased secret need `XAVIER_SECRET_EGRESS`**, the list of hosts each secret may be sent to.
+
+### Fixed
+- **Deleted and pruned memories leave the search results at once.** Before, `/memory/delete` and prune kept them searchable until a restart.
+- **Prune and clear delete in one batch**, and a search with query expansion scans the vectors once.
+
+### Security
+- Proxy requests are limited to the secret leased to their session.
+
 ## [1.4.0] — 2026-12-25
 
 ### Added

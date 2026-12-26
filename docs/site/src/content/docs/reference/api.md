@@ -134,7 +134,7 @@ By default panel thread data is stored under the workspace data directory. Set `
 
 ## Release Notes
 
-- The current release line is `1.4.0` (`ADR-056` core scope).
+- The current release line is `1.4.1` (`ADR-056` core scope).
 - CLI memory commands talk to the running HTTP server and fall back to local storage for selected commands.
 - Panel shell availability depends on built frontend assets.
 
