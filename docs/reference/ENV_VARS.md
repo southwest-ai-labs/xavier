@@ -131,6 +131,10 @@
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
 | `XAVIER_DISABLE_HYDE` | `bool` | `true` | Disable HyDE (Hypothetical Document Embedding) query expansion | ❌ |
+| `XAVIER_HYDE_API_KEY` | `string` |  | Optional bearer API key for XAVIER_HYDE_ENDPOINT | ✅ |
+| `XAVIER_HYDE_ENABLED` | `bool` | `false` | Enable HyDE (Hypothetical Document Embedding) query expansion in the rerank stage | ❌ |
+| `XAVIER_HYDE_ENDPOINT` | `string` | `http://127.0.0.1:11434/v1/chat/completions` | OpenAI/Ollama-compatible chat completions endpoint for HyDE document generation | ❌ |
+| `XAVIER_HYDE_MODEL` | `string` | `llama3.2:1b` | Model name sent to XAVIER_HYDE_ENDPOINT for HyDE generation | ❌ |
 
 ## Routing
 
@@ -345,7 +349,6 @@
 | `XAVIER_HOME` | `string` |  | Internal | ❌ |
 | `XAVIER_HTTP_HOST` | `string` |  | Internal | ❌ |
 | `XAVIER_HTTP_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
-| `XAVIER_HYDE_ENABLED` | `string` |  | Internal | ❌ |
 | `XAVIER_IMPROVE_STAGE_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_IMPROVE_TOTAL_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_INGESTION_INTERVAL_SECS` | `string` |  | Internal | ❌ |
