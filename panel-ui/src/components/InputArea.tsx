@@ -116,10 +116,10 @@ export default React.memo(function InputArea({
         onChange={handleFileChange}
         aria-hidden="true"
       />
-      <div className="glass rounded-[24px] p-2 flex items-center gap-2 relative overflow-hidden transition-all duration-300 focus-within:shadow-[0_0_20px_rgba(57,255,20,0.15)] focus-within:border-white/20">
+      <div className="glass rounded-[24px] p-2 flex items-center gap-2 relative overflow-hidden transition-all duration-300 focus-within:border-[var(--border-focus)] focus-within:shadow-md">
         {/* Animated background when recording */}
         {isRecording && (
-          <div className="absolute inset-0 bg-[#39ff14]/5 animate-pulse" />
+          <div className="absolute inset-0 bg-[var(--accent)]/10 animate-pulse" />
         )}
 
         <button
@@ -127,12 +127,12 @@ export default React.memo(function InputArea({
           onClick={onOpenConfig}
           disabled={isLoading}
           aria-label="Open Control Node"
-          className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-white/5 text-[#39ff14] hover:scale-105 active:scale-95 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:scale-100 disabled:active:scale-100"
+          className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-[var(--surface-hover)] text-[var(--accent)] hover:scale-105 active:scale-95 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:scale-100 disabled:active:scale-100"
           title="Open Control Node"
         >
-          <div className="absolute inset-1 rounded-full border border-transparent group-hover:border-[#39ff14]/40 group-hover:shadow-[inset_0_0_10px_rgba(57,255,20,0.2)] transition-all duration-300" />
+          <div className="absolute inset-1 rounded-full border border-transparent group-hover:border-[var(--accent)]/40 transition-all duration-300" />
           <BrainCircuit
-            className="w-6 h-6 group-hover:drop-shadow-[0_0_10px_rgba(57,255,20,0.8)] transition-all duration-300"
+            className="w-6 h-6 transition-all duration-300"
             strokeWidth={1.5}
             aria-hidden="true"
           />
@@ -143,14 +143,14 @@ export default React.memo(function InputArea({
           onClick={handleFolderClick}
           disabled={isLoading}
           aria-label="Add project codebase"
-          className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-white/5 text-white/60 hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-white/60"
+          className="relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-[var(--surface-hover)] text-[var(--foreground-muted)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--foreground-muted)]"
           title="Agregar Codebase (Proyecto Git)"
         >
           <FolderPlus className="w-5 h-5" aria-hidden="true" />
         </button>
 
         <div
-          className="w-px h-8 bg-white/10 relative z-10 mx-1"
+          className="w-px h-8 bg-[var(--border-subtle)] relative z-10 mx-1"
           aria-hidden="true"
         />
 
@@ -160,10 +160,10 @@ export default React.memo(function InputArea({
           disabled={isLoading}
           aria-label={isRecording ? "Stop recording" : "Record audio"}
           aria-pressed={isRecording}
-          className={`relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-white/60 ${
+          className={`relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--foreground-muted)] ${
             isRecording
-              ? "text-[#39ff14]"
-              : "text-white/60 hover:text-[#39ff14]"
+              ? "text-[var(--accent)]"
+              : "text-[var(--foreground-muted)] hover:text-[var(--accent)]"
           }`}
           title={isRecording ? "Stop recording" : "Record audio"}
         >
@@ -173,19 +173,19 @@ export default React.memo(function InputArea({
               aria-hidden="true"
             >
               <div
-                className="w-[3px] bg-[#39ff14] rounded-full animate-[audioBar_1s_ease-in-out_infinite_0ms]"
+                className="w-[3px] bg-[var(--accent)] rounded-full animate-[audioBar_1s_ease-in-out_infinite_0ms]"
                 style={{ height: "12px" }}
               />
               <div
-                className="w-[3px] bg-[#39ff14] rounded-full animate-[audioBar_1s_ease-in-out_infinite_100ms]"
+                className="w-[3px] bg-[var(--accent)] rounded-full animate-[audioBar_1s_ease-in-out_infinite_100ms]"
                 style={{ height: "24px" }}
               />
               <div
-                className="w-[3px] bg-[#39ff14] rounded-full animate-[audioBar_1s_ease-in-out_infinite_200ms]"
+                className="w-[3px] bg-[var(--accent)] rounded-full animate-[audioBar_1s_ease-in-out_infinite_200ms]"
                 style={{ height: "16px" }}
               />
               <div
-                className="w-[3px] bg-[#39ff14] rounded-full animate-[audioBar_1s_ease-in-out_infinite_300ms]"
+                className="w-[3px] bg-[var(--accent)] rounded-full animate-[audioBar_1s_ease-in-out_infinite_300ms]"
                 style={{ height: "20px" }}
               />
             </div>
@@ -197,7 +197,7 @@ export default React.memo(function InputArea({
         <div className="flex-1 relative z-10 flex flex-col justify-center min-h-[48px]">
           {isTranscribing ? (
             <div
-              className="flex items-center gap-2 px-2 text-[#39ff14]/80 text-sm italic font-medium w-full animate-pulse"
+              className="flex items-center gap-2 px-2 text-[var(--accent)] text-sm italic font-medium w-full animate-pulse"
               role="status"
               aria-live="polite"
               aria-busy="true"
@@ -205,14 +205,14 @@ export default React.memo(function InputArea({
               Transcribing
               <span className="flex gap-1" aria-hidden="true">
                 <span
-                  className="w-1 h-1 bg-[#39ff14] rounded-full animate-bounce"
+                  className="w-1 h-1 bg-[var(--accent)] rounded-full animate-bounce"
                   style={{ animationDelay: "-0.3s" }}
                 ></span>
                 <span
-                  className="w-1 h-1 bg-[#39ff14] rounded-full animate-bounce"
+                  className="w-1 h-1 bg-[var(--accent)] rounded-full animate-bounce"
                   style={{ animationDelay: "-0.15s" }}
                 ></span>
-                <span className="w-1 h-1 bg-[#39ff14] rounded-full animate-bounce"></span>
+                <span className="w-1 h-1 bg-[var(--accent)] rounded-full animate-bounce"></span>
               </span>
             </div>
           ) : (
@@ -230,7 +230,7 @@ export default React.memo(function InputArea({
               }
               aria-label="Command input"
               data-testid="command-input"
-              className="w-full bg-transparent border-none outline-none text-white px-2 placeholder:text-white/40 text-sm font-mono focus-visible:ring-0"
+              className="w-full bg-transparent border-none outline-none text-[var(--foreground)] px-2 placeholder:text-[var(--foreground-muted)] text-sm font-mono focus-visible:ring-0"
               disabled={isRecording || isLoading}
             />
           )}
@@ -241,15 +241,15 @@ export default React.memo(function InputArea({
           onClick={handleSend}
           disabled={(!inputText.trim() && !isTranscribing) || isLoading}
           aria-label={isLoading ? "Sending command" : "Send command"}
-          className={`relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 ${
+          className={`relative z-10 w-12 h-12 flex items-center justify-center rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 ${
             inputText.trim() && !isLoading
-              ? "bg-[#39ff14] text-[#050505] hover:brightness-110 shadow-[0_0_15px_rgba(57,255,20,0.3)]"
-              : "bg-white/5 text-white/30 cursor-not-allowed"
+              ? "bg-[var(--accent)] text-[var(--accent-foreground)] hover:brightness-110 shadow-sm"
+              : "bg-[var(--surface)] text-[var(--foreground-muted)] cursor-not-allowed"
           }`}
           title={isLoading ? "Sending command" : "Send command"}
         >
           {isLoading ? (
-            <LoadingSpinner size={20} className="text-white/50" />
+            <LoadingSpinner size={20} className="text-[var(--foreground-muted)]" />
           ) : (
             <Send className="w-5 h-5 ml-1" aria-hidden="true" />
           )}

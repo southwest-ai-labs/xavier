@@ -18,7 +18,7 @@ export const PasswordInput: React.FC<PasswordInputProps> = ({
       {label && (
         <label
           htmlFor={props.id}
-          className="text-xs text-white/60 uppercase tracking-widest"
+          className="text-xs text-[var(--foreground-muted)] uppercase tracking-widest"
         >
           {label}
         </label>
@@ -27,12 +27,12 @@ export const PasswordInput: React.FC<PasswordInputProps> = ({
         <input
           {...props}
           type={show ? "text" : "password"}
-          className={`w-full bg-white/5 border border-white/10 rounded-lg p-3 text-sm focus:border-[#39ff14] focus:outline-none transition-colors font-mono ${props.className || ""}`}
+          className={`w-full bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono ${props.className || ""}`}
         />
         <button
           type="button"
           onClick={() => setShow(!show)}
-          className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 rounded-sm"
+          className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 rounded-sm"
           title={show ? "Hide password" : "Show password"}
           aria-label={show ? "Hide password" : "Show password"}
           aria-pressed={show}

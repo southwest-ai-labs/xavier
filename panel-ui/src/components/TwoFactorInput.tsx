@@ -29,8 +29,8 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
         <div
           key={i}
           className={`w-10 h-12 border ${
-            value.length === i ? "border-[#39ff14]" : "border-white/10"
-          } bg-white/5 rounded-lg flex items-center justify-center text-lg font-bold text-[#39ff14]`}
+            value.length === i ? "border-[var(--border-focus)]" : "border-[var(--border-subtle)]"
+          } bg-[var(--surface)] rounded-lg flex items-center justify-center text-lg font-bold text-[var(--accent)]`}
         >
           {value[i] || ""}
         </div>

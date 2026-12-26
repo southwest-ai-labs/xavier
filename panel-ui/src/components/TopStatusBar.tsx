@@ -383,7 +383,7 @@ export default React.memo(function TopStatusBar({
             <motion.div
               layout
               transition={spring}
-              className="bg-[#0a0a0a]/80 backdrop-blur-md border border-white/10 shadow-lg rounded-full px-2 py-1 flex items-center gap-1.5 h-7 shrink-0 hidden lg:flex"
+              className="bg-[var(--surface-card)]/80 backdrop-blur-md border border-[var(--border-subtle)] shadow-md rounded-full px-2 py-1 flex items-center gap-1.5 h-7 shrink-0 hidden lg:flex"
             >
               <button
                 type="button"
@@ -392,7 +392,7 @@ export default React.memo(function TopStatusBar({
                 aria-label="Configure Discord"
                 className="relative group p-0.5 rounded-full hover:bg-indigo-500/10 transition-colors"
               >
-                <MessageCircle className="w-3 h-3 text-indigo-400/40 group-hover:text-indigo-400 transition-colors" aria-hidden="true" />
+                <MessageCircle className="w-3 h-3 text-[var(--foreground-muted)] group-hover:text-indigo-500 dark:group-hover:text-indigo-400 transition-colors" aria-hidden="true" />
               </button>
               {hasTelegram && (
                 <button
@@ -402,9 +402,9 @@ export default React.memo(function TopStatusBar({
                   aria-label={config.has_telegram ? "Telegram (Active)" : "Configure Telegram"}
                   className="relative group p-0.5 rounded-full hover:bg-blue-500/10 transition-colors"
                 >
-                  <Send className={`w-3 h-3 transition-colors ${config.has_telegram ? "text-blue-400" : "text-blue-400/40 group-hover:text-blue-400"}`} aria-hidden="true" />
+                  <Send className={`w-3 h-3 transition-colors ${config.has_telegram ? "text-blue-600 dark:text-blue-400" : "text-[var(--foreground-muted)] group-hover:text-blue-600 dark:group-hover:text-blue-400"}`} aria-hidden="true" />
                   {config.has_telegram && (
-                    <div className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-blue-400 msg-active-dot shadow-[0_0_4px_rgba(96,165,250,0.6)]" aria-hidden="true" />
+                    <div className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 msg-active-dot shadow-[0_0_4px_rgba(96,165,250,0.6)]" aria-hidden="true" />
                   )}
                 </button>
               )}
@@ -416,31 +416,31 @@ export default React.memo(function TopStatusBar({
             <motion.div
               layout
               transition={spring}
-              className="bg-[#0a0a0a]/80 backdrop-blur-md border border-white/10 shadow-lg rounded-full px-2.5 py-1 flex items-center gap-2 h-7 shrink-0 hidden lg:flex"
+              className="bg-[var(--surface-card)]/80 backdrop-blur-md border border-[var(--border-subtle)] shadow-md rounded-full px-2.5 py-1 flex items-center gap-2 h-7 shrink-0 hidden lg:flex text-[var(--foreground)]"
             >
               {isLoading ? (
                 <div className="flex items-center gap-1.5 px-1">
                   <LoadingSpinner size={12} />
-                  <span className="font-mono text-[10px] text-white/50">Loading...</span>
+                  <span className="font-mono text-[10px] text-[var(--foreground-muted)]">Loading...</span>
                 </div>
               ) : (
                 <>
                   <div
-                    className="flex items-center gap-1 text-[10px] text-white/70"
+                    className="flex items-center gap-1 text-[10px] text-[var(--foreground)]/80"
                     title={`Memory: ${metrics.ram_used_gb.toFixed(1)}GB / ${metrics.ram_total_gb.toFixed(1)}GB`}
                   >
-                    <Database className="w-3 h-3 text-blue-400" />
+                    <Database className="w-3 h-3 text-blue-600 dark:text-blue-400" />
                     <span className="font-mono">{Math.round(metrics.ram_used_gb)}G</span>
                   </div>
                   <div
-                    className="flex items-center gap-1 text-[10px] text-white/70"
+                    className="flex items-center gap-1 text-[10px] text-[var(--foreground)]/80"
                     title={`CPU: ${Math.round(metrics.cpu_percent)}%`}
                   >
-                    <Activity className="w-3 h-3 text-red-400" />
+                    <Activity className="w-3 h-3 text-red-600 dark:text-red-400" />
                     <span className="font-mono">{Math.round(metrics.cpu_percent)}%</span>
                   </div>
-                  <div className="flex items-center gap-1 text-[10px] text-[#39ff14]" title="GPU: ON">
-                    <Zap className="w-3 h-3 fill-[#39ff14]/20" />
+                  <div className="flex items-center gap-1 text-[10px] text-[var(--accent)]" title="GPU: ON">
+                    <Zap className="w-3 h-3 fill-[var(--accent)]/20" />
                   </div>
                 </>
               )}
@@ -461,7 +461,7 @@ export default React.memo(function TopStatusBar({
               transition={spring}
               className="bg-[var(--surface-card)]/90 backdrop-blur-md border border-emerald-500/25 shadow-xs rounded-full px-3 py-1 flex items-center justify-center cursor-default shrink-0 min-h-[28px]"
             >
-              <span className="text-emerald-600 dark:text-[#39ff14] font-mono tracking-widest text-[8px] uppercase font-bold">
+              <span className="text-[var(--accent)] font-mono tracking-widest text-[8px] uppercase font-bold">
                 Xavier {liveVersion || (typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.20")}
               </span>
             </motion.div>
@@ -775,7 +775,7 @@ export default React.memo(function TopStatusBar({
                 >
                   <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-[var(--foreground-muted)] font-bold border-b border-[var(--border-subtle)] flex items-center justify-between">
                     <span>Xavier Telemetry</span>
-                    <span className="text-emerald-600 dark:text-[#39ff14] text-[9px]">ONLINE</span>
+                    <span className="text-[var(--accent)] text-[9px]">ONLINE</span>
                   </div>
 
                   <button

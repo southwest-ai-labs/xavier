@@ -172,24 +172,24 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="w-full h-screen bg-[#050505] flex items-center justify-center text-white font-mono relative overflow-hidden">
+    <div className="w-full h-screen bg-[var(--background)] flex items-center justify-center text-[var(--foreground)] font-mono relative overflow-hidden">
       <ParticleBackground />
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="z-10 bg-black/60 backdrop-blur-md p-8 rounded-2xl border border-white/10 max-w-md w-full"
+        className="z-10 bg-[var(--surface-card)]/90 backdrop-blur-md p-8 rounded-2xl border border-[var(--border-subtle)] shadow-lg max-w-md w-full"
       >
-        <h1 className="text-xl mb-2 font-bold tracking-widest text-[#39ff14]">
+        <h1 className="text-xl mb-2 font-bold tracking-widest text-[var(--accent)]">
           XAVIER LOGIN
         </h1>
-        <p className="text-xs opacity-60 mb-6 leading-relaxed uppercase tracking-tighter">
+        <p className="text-xs text-[var(--foreground-muted)] mb-6 leading-relaxed uppercase tracking-tighter">
           Connect to the secure cognitive core
         </p>
 
-        <div className="mb-6 p-3 rounded-lg border border-white/10 bg-white/5 space-y-2">
+        <div className="mb-6 p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] space-y-2">
           <label
             htmlFor="xavier-server-url"
-            className="block text-[10px] text-white/60 uppercase tracking-widest"
+            className="block text-[10px] text-[var(--foreground-muted)] uppercase tracking-widest"
           >
             Xavier Server URL
           </label>
@@ -201,22 +201,22 @@ export const LoginPage: React.FC = () => {
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="https://xavier.example.com"
               disabled={isLoading}
-              className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg p-2 text-xs focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
+              className="flex-1 min-w-0 bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg p-2 text-xs focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono"
             />
             <button
               type="button"
               onClick={handleSaveServerUrl}
               disabled={isLoading}
-              className="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] uppercase tracking-widest disabled:opacity-50"
+              className="px-3 py-2 rounded-lg bg-[var(--surface-card)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--foreground)] text-[10px] uppercase tracking-widest disabled:opacity-50 transition-colors"
             >
               Save URL
             </button>
           </div>
-          <p className="text-[9px] text-white/40 uppercase tracking-widest break-all">
+          <p className="text-[9px] text-[var(--foreground-muted)] uppercase tracking-widest break-all">
             Active base: {getApiUrl("") || "same origin"}
           </p>
           {serverMessage && (
-            <p className="text-[10px] text-[#39ff14]/80 break-all">{serverMessage}</p>
+            <p className="text-[10px] text-[var(--accent)] break-all">{serverMessage}</p>
           )}
         </div>
 
@@ -230,7 +230,7 @@ export const LoginPage: React.FC = () => {
         {!magicLinkAvailable && (
           <div
             data-testid="magic-link-unavailable"
-            className="mb-4 p-3 rounded-lg border border-white/10 bg-white/5 text-[10px] text-white/60 uppercase tracking-widest leading-relaxed"
+            className="mb-4 p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[10px] text-[var(--foreground-muted)] uppercase tracking-widest leading-relaxed"
           >
             Magic link sign-in is only available on {MAGIC_LINK_ORIGIN}. Use
             password and 2FA for this server.
@@ -242,13 +242,13 @@ export const LoginPage: React.FC = () => {
             <div className="flex flex-col gap-1 w-full">
               <label
                 htmlFor="email-input"
-                className="text-xs text-white/60 uppercase tracking-widest"
+                className="text-xs text-[var(--foreground-muted)] uppercase tracking-widest"
               >
                 Email
               </label>
               <input
                 id="email-input"
-                className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-sm focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
+                className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="operator@xavier.local"
@@ -260,13 +260,13 @@ export const LoginPage: React.FC = () => {
             </div>
 
             {displayedError && (
-              <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
+              <div className="text-red-600 dark:text-red-400 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
                 {displayedError}
               </div>
             )}
 
             {status && (
-              <div className="text-[#39ff14] text-[10px] uppercase tracking-widest bg-[#39ff14]/10 border border-[#39ff14]/30 p-2 rounded-lg text-center">
+              <div className="text-[var(--accent)] text-[10px] uppercase tracking-widest bg-[var(--accent)]/10 border border-[var(--accent)]/30 p-2 rounded-lg text-center">
                 {status}
               </div>
             )}
@@ -274,7 +274,7 @@ export const LoginPage: React.FC = () => {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full bg-[#39ff14] text-black font-bold text-sm tracking-widest py-3 rounded-lg hover:shadow-[0_0_15px_rgba(57,255,20,0.5)] transition-all mt-4 disabled:opacity-50"
+              className="w-full bg-[var(--accent)] text-[var(--accent-foreground)] font-bold text-sm tracking-widest py-3 rounded-lg hover:brightness-110 transition-all mt-4 disabled:opacity-50"
             >
               {isLoading ? "GENERATING..." : "INITIALIZE SESSION"}
             </button>
@@ -287,7 +287,7 @@ export const LoginPage: React.FC = () => {
                   setStatus(null);
                   setMode("password");
                 }}
-                className="text-[11px] text-[#39ff14]/80 hover:text-[#39ff14] transition-colors underline uppercase tracking-wider"
+                className="text-[11px] text-[var(--accent)] hover:brightness-110 transition-colors underline uppercase tracking-wider"
               >
                 Otros métodos de acceso (Contraseña / 2FA)
               </button>
@@ -298,13 +298,13 @@ export const LoginPage: React.FC = () => {
             <div className="flex flex-col gap-1 w-full">
               <label
                 htmlFor="email-input"
-                className="text-xs text-white/60 uppercase tracking-widest"
+                className="text-xs text-[var(--foreground-muted)] uppercase tracking-widest"
               >
                 Email
               </label>
               <input
                 id="email-input"
-                className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-sm focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
+                className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="operator@xavier.local"
@@ -330,7 +330,7 @@ export const LoginPage: React.FC = () => {
                 animate={{ opacity: 1, height: "auto" }}
                 className="flex flex-col gap-2 mt-2"
               >
-                <label className="text-xs text-[#39ff14] uppercase tracking-widest text-center mb-2">
+                <label className="text-xs text-[var(--accent)] uppercase tracking-widest text-center mb-2">
                   Enter 2FA Code
                 </label>
                 <TwoFactorInput
@@ -338,14 +338,14 @@ export const LoginPage: React.FC = () => {
                   onChange={setTotpCode}
                   length={8}
                 />
-                <p className="text-[10px] text-white/40 text-center uppercase tracking-widest">
+                <p className="text-[10px] text-[var(--foreground-muted)] text-center uppercase tracking-widest">
                   6-digit authenticator code, or an 8-digit backup code
                 </p>
               </motion.div>
             )}
 
             {displayedError && (
-              <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
+              <div className="text-red-600 dark:text-red-400 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
                 {displayedError}
               </div>
             )}
@@ -353,7 +353,7 @@ export const LoginPage: React.FC = () => {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full bg-[#39ff14] text-black font-bold text-sm tracking-widest py-3 rounded-lg hover:shadow-[0_0_15px_rgba(57,255,20,0.5)] transition-all mt-4 disabled:opacity-50"
+              className="w-full bg-[var(--accent)] text-[var(--accent-foreground)] font-bold text-sm tracking-widest py-3 rounded-lg hover:brightness-110 transition-all mt-4 disabled:opacity-50"
             >
               {isLoading ? "VERIFYING..." : "INITIALIZE SESSION"}
             </button>
@@ -367,7 +367,7 @@ export const LoginPage: React.FC = () => {
                     setStatus(null);
                     setMode("magic");
                   }}
-                  className="text-[11px] text-white/60 hover:text-white transition-colors underline uppercase tracking-wider"
+                  className="text-[11px] text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors underline uppercase tracking-wider"
                 >
                   ← Volver a acceso por Magic Link
                 </button>
@@ -376,14 +376,14 @@ export const LoginPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => (window.location.hash = "#/register")}
-                  className="text-[10px] text-white/40 hover:text-[#39ff14] transition-colors uppercase tracking-widest"
+                  className="text-[10px] text-[var(--foreground-muted)] hover:text-[var(--accent)] transition-colors uppercase tracking-widest"
                 >
                   Register new operator
                 </button>
                 <button
                   type="button"
                   onClick={() => (window.location.hash = "#/recovery")}
-                  className="text-[10px] text-white/40 hover:text-[#39ff14] transition-colors uppercase tracking-widest"
+                  className="text-[10px] text-[var(--foreground-muted)] hover:text-[var(--accent)] transition-colors uppercase tracking-widest"
                 >
                   Forgot access credentials?
                 </button>
@@ -392,7 +392,7 @@ export const LoginPage: React.FC = () => {
           </form>
         )}
 
-        <p className="mt-8 text-[10px] text-white/40 text-center uppercase tracking-widest leading-relaxed">
+        <p className="mt-8 text-[10px] text-[var(--foreground-muted)] text-center uppercase tracking-widest leading-relaxed">
           {activeMode === "magic"
             ? "No passwords. No accounts to recover. A one-time link is sent to your inbox."
             : "Protected by Argon2id cryptographic password hashing and RFC 6238 TOTP 2FA."}
