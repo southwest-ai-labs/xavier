@@ -202,7 +202,7 @@ test.describe("Xavier Studio Dark & Antigravity Appearance E2E Verification", ()
     await page.waitForLoadState("domcontentloaded");
 
     // If login is shown, log in
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible()) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const passwordInput = page.locator('input[type="password"]');

@@ -97,7 +97,7 @@ test.describe("Mesh and Data Commons Flow", () => {
     });
     await page.goto("/"); // Reload to apply localStorage
     await page.fill('input[placeholder="XAVIER_TOKEN"]', "test-token");
-    await page.click('button:has-text("INITIALIZE SESSION")');
+    await page.click('button:has-text("Sign in")');
   });
 
   test("should manage mesh network settings", async ({ page }) => {

@@ -71,7 +71,7 @@ test.describe("Agent Chat Interactions", () => {
 
     await page.goto("/");
 
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible()) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const passwordInput = page.locator('input[type="password"]');

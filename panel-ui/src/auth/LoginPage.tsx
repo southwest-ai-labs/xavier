@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useEffect, useState } from "react";
@@ -23,6 +24,15 @@ interface MagicLinkResponse {
   error?: string;
 }
 
+function getServerSummary(activeBase: string): string {
+  if (!activeBase) return "Same origin";
+  try {
+    return new URL(activeBase).host || activeBase;
+  } catch {
+    return activeBase;
+  }
+}
+
 export const LoginPage: React.FC = () => {
   const [mode, setMode] = useState<"magic" | "password">("magic");
   const [email, setEmail] = useState("");
@@ -32,8 +42,10 @@ export const LoginPage: React.FC = () => {
   const [status, setStatus] = useState<string | null>(null);
   const [serverUrl, setServerUrl] = useState(() => getRemoteUrl());
   const [serverMessage, setServerMessage] = useState<string | null>(null);
+  const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const {
+    enabled: turnstileEnabled,
     containerRef: turnstileRef,
     token: turnstileToken,
     reset: resetTurnstile,
@@ -45,6 +57,8 @@ export const LoginPage: React.FC = () => {
   const [, setOriginTick] = useState(0);
   const magicLinkAvailable = getEffectiveApiOrigin() === MAGIC_LINK_ORIGIN;
   const activeMode: "magic" | "password" = magicLinkAvailable ? mode : "password";
+  const activeApiBase = getApiUrl("");
+  const serverSummary = getServerSummary(activeApiBase);
 
   useEffect(() => {
     const onOriginChanged = () => setOriginTick((tick) => tick + 1);
@@ -172,83 +186,34 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="w-full h-screen bg-[#050505] flex items-center justify-center text-white font-mono relative overflow-hidden">
+    <div className="relative min-h-screen w-full flex items-center justify-center bg-[var(--background,#111215)] text-[var(--foreground,#e5e7eb)] font-sans overflow-y-auto overflow-x-hidden px-4 py-8">
       <ParticleBackground />
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
+      <motion.main
+        initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
-        className="z-10 bg-black/60 backdrop-blur-md p-8 rounded-2xl border border-white/10 max-w-md w-full"
+        className="relative z-10 w-full max-w-[420px] rounded-2xl bg-[var(--surface,#191a1e)]/95 border border-[var(--border-subtle,rgba(255,255,255,0.08))] shadow-2xl shadow-black/60 backdrop-blur-md p-8 sm:p-10"
       >
-        <h1 className="text-xl mb-2 font-bold tracking-widest text-[#39ff14]">
-          XAVIER LOGIN
-        </h1>
-        <p className="text-xs opacity-60 mb-6 leading-relaxed uppercase tracking-tighter">
-          Connect to the secure cognitive core
-        </p>
-
-        <div className="mb-6 p-3 rounded-lg border border-white/10 bg-white/5 space-y-2">
-          <label
-            htmlFor="xavier-server-url"
-            className="block text-[10px] text-white/60 uppercase tracking-widest"
-          >
-            Xavier Server URL
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="xavier-server-url"
-              type="url"
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              placeholder="https://xavier.example.com"
-              disabled={isLoading}
-              className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded-lg p-2 text-xs focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
-            />
-            <button
-              type="button"
-              onClick={handleSaveServerUrl}
-              disabled={isLoading}
-              className="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] uppercase tracking-widest disabled:opacity-50"
-            >
-              Save URL
-            </button>
-          </div>
-          <p className="text-[9px] text-white/40 uppercase tracking-widest break-all">
-            Active base: {getApiUrl("") || "same origin"}
+        <header className="mb-8">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--foreground,#e5e7eb)]">
+            Xavier
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--foreground-muted,#8c909b)]">
+            Sign in to your workspace
           </p>
-          {serverMessage && (
-            <p className="text-[10px] text-[#39ff14]/80 break-all">{serverMessage}</p>
-          )}
-        </div>
-
-        <div
-          id="turnstile-container"
-          ref={turnstileRef}
-          data-testid="turnstile-container"
-          className="my-1 flex justify-center min-h-[65px]"
-        />
-
-        {!magicLinkAvailable && (
-          <div
-            data-testid="magic-link-unavailable"
-            className="mb-4 p-3 rounded-lg border border-white/10 bg-white/5 text-[10px] text-white/60 uppercase tracking-widest leading-relaxed"
-          >
-            Magic link sign-in is only available on {MAGIC_LINK_ORIGIN}. Use
-            password and 2FA for this server.
-          </div>
-        )}
+        </header>
 
         {activeMode === "magic" ? (
-          <form onSubmit={handleMagicSubmit} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1 w-full">
+          <form onSubmit={handleMagicSubmit} className="space-y-5">
+            <div>
               <label
                 htmlFor="email-input"
-                className="text-xs text-white/60 uppercase tracking-widest"
+                className="block text-sm font-medium text-[var(--foreground,#e5e7eb)]/85 mb-2"
               >
                 Email
               </label>
               <input
                 id="email-input"
-                className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-sm focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
+                className="w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3.5 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="operator@xavier.local"
@@ -259,27 +224,41 @@ export const LoginPage: React.FC = () => {
               />
             </div>
 
+            {turnstileEnabled && (
+              <div
+                id="turnstile-container"
+                ref={turnstileRef}
+                data-testid="turnstile-container"
+                className="flex justify-center min-h-[65px]"
+              />
+            )}
+
             {displayedError && (
-              <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
+              <div
+                role="alert"
+                className="text-red-400 text-xs bg-red-500/10 border border-red-500/20 px-3 py-2.5 rounded-lg leading-relaxed"
+              >
                 {displayedError}
               </div>
             )}
 
             {status && (
-              <div className="text-[#39ff14] text-[10px] uppercase tracking-widest bg-[#39ff14]/10 border border-[#39ff14]/30 p-2 rounded-lg text-center">
+              <div className="text-emerald-400 text-xs bg-emerald-500/10 border border-emerald-500/25 px-3 py-2.5 rounded-lg text-center">
                 {status}
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full bg-[#39ff14] text-black font-bold text-sm tracking-widest py-3 rounded-lg hover:shadow-[0_0_15px_rgba(57,255,20,0.5)] transition-all mt-4 disabled:opacity-50"
-            >
-              {isLoading ? "GENERATING..." : "INITIALIZE SESSION"}
-            </button>
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full rounded-lg bg-[var(--accent,#3b82f6)] hover:bg-[#2563eb] px-4 py-2.5 text-sm font-medium text-[var(--accent-foreground,#ffffff)] shadow-sm shadow-blue-600/20 transition-all focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/40 focus:ring-offset-2 focus:ring-offset-[var(--surface,#191a1e)] disabled:opacity-50"
+              >
+                {isLoading ? "Sending link..." : "Sign in"}
+              </button>
+            </div>
 
-            <div className="mt-4 flex flex-col items-center">
+            <div className="mt-6 flex flex-col items-center gap-4">
               <button
                 type="button"
                 onClick={() => {
@@ -287,24 +266,28 @@ export const LoginPage: React.FC = () => {
                   setStatus(null);
                   setMode("password");
                 }}
-                className="text-[11px] text-[#39ff14]/80 hover:text-[#39ff14] transition-colors underline uppercase tracking-wider"
+                className="text-sm text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors"
               >
                 Otros métodos de acceso (Contraseña / 2FA)
               </button>
+              <p className="text-center text-xs leading-relaxed text-[var(--foreground-muted,#8c909b)]">
+                No passwords. No accounts to recover. A one-time link is sent to
+                your inbox.
+              </p>
             </div>
           </form>
         ) : (
-          <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1 w-full">
+          <form onSubmit={handlePasswordSubmit} className="space-y-5">
+            <div>
               <label
                 htmlFor="email-input"
-                className="text-xs text-white/60 uppercase tracking-widest"
+                className="block text-sm font-medium text-[var(--foreground,#e5e7eb)]/85 mb-2"
               >
                 Email
               </label>
               <input
                 id="email-input"
-                className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-sm focus:border-[#39ff14] focus:outline-none transition-colors font-mono"
+                className="w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3.5 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="operator@xavier.local"
@@ -318,8 +301,11 @@ export const LoginPage: React.FC = () => {
             <PasswordInput
               id="password-input"
               label="Password"
+              variant="studio"
+              placeholder="••••••••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
               required
               disabled={isLoading}
             />
@@ -328,37 +314,51 @@ export const LoginPage: React.FC = () => {
               <motion.div
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: "auto" }}
-                className="flex flex-col gap-2 mt-2"
+                className="flex flex-col gap-2 pt-1"
               >
-                <label className="text-xs text-[#39ff14] uppercase tracking-widest text-center mb-2">
+                <p className="text-sm font-medium text-[var(--accent,#3b82f6)] text-center">
                   Enter 2FA Code
-                </label>
+                </p>
                 <TwoFactorInput
                   value={totpCode}
                   onChange={setTotpCode}
                   length={8}
                 />
-                <p className="text-[10px] text-white/40 text-center uppercase tracking-widest">
+                <p className="text-xs text-[var(--foreground-muted,#8c909b)] text-center">
                   6-digit authenticator code, or an 8-digit backup code
                 </p>
               </motion.div>
             )}
 
+            {turnstileEnabled && (
+              <div
+                id="turnstile-container"
+                ref={turnstileRef}
+                data-testid="turnstile-container"
+                className="flex justify-center min-h-[65px]"
+              />
+            )}
+
             {displayedError && (
-              <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
+              <div
+                role="alert"
+                className="text-red-400 text-xs bg-red-500/10 border border-red-500/20 px-3 py-2.5 rounded-lg leading-relaxed"
+              >
                 {displayedError}
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full bg-[#39ff14] text-black font-bold text-sm tracking-widest py-3 rounded-lg hover:shadow-[0_0_15px_rgba(57,255,20,0.5)] transition-all mt-4 disabled:opacity-50"
-            >
-              {isLoading ? "VERIFYING..." : "INITIALIZE SESSION"}
-            </button>
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full rounded-lg bg-[var(--accent,#3b82f6)] hover:bg-[#2563eb] px-4 py-2.5 text-sm font-medium text-[var(--accent-foreground,#ffffff)] shadow-sm shadow-blue-600/20 transition-all focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/40 focus:ring-offset-2 focus:ring-offset-[var(--surface,#191a1e)] disabled:opacity-50"
+              >
+                {isLoading ? "Signing in..." : "Sign in"}
+              </button>
+            </div>
 
-            <div className="mt-4 flex flex-col gap-3 items-center">
+            <div className="mt-6 flex flex-col gap-3 items-center">
               {magicLinkAvailable && (
                 <button
                   type="button"
@@ -367,37 +367,99 @@ export const LoginPage: React.FC = () => {
                     setStatus(null);
                     setMode("magic");
                   }}
-                  className="text-[11px] text-white/60 hover:text-white transition-colors underline uppercase tracking-wider"
+                  className="text-xs text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors"
                 >
                   ← Volver a acceso por Magic Link
                 </button>
               )}
-              <div className="flex gap-4 mt-2">
+              <div className="flex items-center justify-center gap-6 text-sm">
                 <button
                   type="button"
                   onClick={() => (window.location.hash = "#/register")}
-                  className="text-[10px] text-white/40 hover:text-[#39ff14] transition-colors uppercase tracking-widest"
+                  className="text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors"
                 >
-                  Register new operator
+                  Create account
                 </button>
                 <button
                   type="button"
                   onClick={() => (window.location.hash = "#/recovery")}
-                  className="text-[10px] text-white/40 hover:text-[#39ff14] transition-colors uppercase tracking-widest"
+                  className="text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors"
                 >
-                  Forgot access credentials?
+                  Forgot password?
                 </button>
               </div>
             </div>
+
+            {!magicLinkAvailable && (
+              <p
+                data-testid="magic-link-unavailable"
+                className="mt-4 text-center text-xs leading-relaxed text-[var(--foreground-muted,#8c909b)]"
+              >
+                Password and 2FA sign-in for this server. Magic link is
+                available on {MAGIC_LINK_ORIGIN}.
+              </p>
+            )}
           </form>
         )}
 
-        <p className="mt-8 text-[10px] text-white/40 text-center uppercase tracking-widest leading-relaxed">
-          {activeMode === "magic"
-            ? "No passwords. No accounts to recover. A one-time link is sent to your inbox."
-            : "Protected by Argon2id cryptographic password hashing and RFC 6238 TOTP 2FA."}
-        </p>
-      </motion.div>
+        <div className="mt-7 pt-5 border-t border-[var(--border-subtle,rgba(255,255,255,0.08))]">
+          <button
+            type="button"
+            id="server-settings-toggle"
+            aria-expanded={serverSettingsOpen}
+            aria-controls="server-settings-panel"
+            onClick={() => setServerSettingsOpen((open) => !open)}
+            className="w-full flex items-center justify-between gap-2 text-xs text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors focus:outline-none"
+          >
+            <span className="truncate">
+              Server settings · {serverSummary}
+            </span>
+            <ChevronDown
+              size={14}
+              aria-hidden="true"
+              className={`shrink-0 transition-transform duration-200 ${serverSettingsOpen ? "rotate-180" : ""}`}
+            />
+          </button>
+
+          {serverSettingsOpen && (
+            <div id="server-settings-panel" className="mt-3 space-y-2">
+              <label
+                htmlFor="xavier-server-url"
+                className="block text-xs font-medium text-[var(--foreground-muted,#8c909b)]"
+              >
+                Xavier server URL
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="xavier-server-url"
+                  type="url"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="https://xavier.example.com"
+                  disabled={isLoading}
+                  className="flex-1 min-w-0 rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-1.5 text-xs text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveServerUrl}
+                  disabled={isLoading}
+                  className="rounded-lg bg-[var(--surface-hover,rgba(255,255,255,0.05))] hover:bg-[var(--surface-active,rgba(255,255,255,0.09))] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-1.5 text-xs font-medium text-[var(--foreground,#e5e7eb)] transition-colors disabled:opacity-50"
+                >
+                  Save
+                </button>
+              </div>
+              <p className="text-[11px] text-[var(--foreground-muted,#8c909b)] break-all">
+                Active base: {activeApiBase || "same origin"}
+              </p>
+              {serverMessage && (
+                <p className="text-xs text-[var(--accent,#3b82f6)] break-all">
+                  {serverMessage}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      </motion.main>
     </div>
   );
 };

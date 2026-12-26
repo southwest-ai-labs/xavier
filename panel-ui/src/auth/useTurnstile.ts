@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** Cloudflare's always-pass test key; used when VITE_TURNSTILE_SITE_KEY is unset. */
-const TURNSTILE_TEST_SITE_KEY = "1x00000000000000000000AA";
 const TURNSTILE_SCRIPT_ID = "cf-turnstile-script";
 const TURNSTILE_SCRIPT_SRC =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+
+function getConfiguredSiteKey(): string {
+  return import.meta.env?.VITE_TURNSTILE_SITE_KEY?.trim() ?? "";
+}
 
 declare global {
   interface Window {
@@ -26,6 +28,8 @@ declare global {
 }
 
 export interface UseTurnstileResult {
+  /** Whether a Cloudflare Turnstile site key is configured for this build. */
+  enabled: boolean;
   /** Callback ref for the element the widget renders into. Attach it to a `<div>`. */
   containerRef: (element: HTMLDivElement | null) => void;
   /** Current widget token, or null when none has been issued (or it expired). */
@@ -36,19 +40,21 @@ export interface UseTurnstileResult {
 
 /**
  * Renders the Cloudflare Turnstile widget into whichever element is attached to
- * `containerRef`. The widget is re-rendered each time the element mounts, so forms that
- * switch modes (and unmount the container) keep a working widget.
+ * `containerRef` when `VITE_TURNSTILE_SITE_KEY` is configured. When unset, no
+ * external script is loaded and `enabled` is `false`.
  */
 export function useTurnstile(): UseTurnstileResult {
+  const siteKey = getConfiguredSiteKey();
+  const enabled = siteKey.length > 0;
   const [token, setToken] = useState<string | null>(null);
   const elementRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
 
   const renderWidget = useCallback(() => {
     const element = elementRef.current;
-    if (!window.turnstile || !element || widgetIdRef.current) return;
-    const siteKey =
-      import.meta.env?.VITE_TURNSTILE_SITE_KEY || TURNSTILE_TEST_SITE_KEY;
+    if (!enabled || !window.turnstile || !element || widgetIdRef.current) {
+      return;
+    }
     try {
       widgetIdRef.current = window.turnstile.render(element, {
         sitekey: siteKey,
@@ -59,7 +65,7 @@ export function useTurnstile(): UseTurnstileResult {
         "error-callback": () => setToken(null),
       });
     } catch {}
-  }, []);
+  }, [enabled, siteKey]);
 
   const containerRef = useCallback(
     (element: HTMLDivElement | null) => {
@@ -69,12 +75,14 @@ export function useTurnstile(): UseTurnstileResult {
         widgetIdRef.current = null;
         return;
       }
+      if (!enabled) return;
       renderWidget();
     },
-    [renderWidget],
+    [enabled, renderWidget],
   );
 
   useEffect(() => {
+    if (!enabled) return;
     if (window.turnstile) {
       renderWidget();
       return;
@@ -92,16 +100,16 @@ export function useTurnstile(): UseTurnstileResult {
     }
     script.addEventListener("load", renderWidget);
     return () => script?.removeEventListener("load", renderWidget);
-  }, [renderWidget]);
+  }, [enabled, renderWidget]);
 
   const reset = useCallback(() => {
-    if (window.turnstile && widgetIdRef.current) {
+    if (enabled && window.turnstile && widgetIdRef.current) {
       try {
         window.turnstile.reset(widgetIdRef.current);
       } catch {}
     }
     setToken(null);
-  }, []);
+  }, [enabled]);
 
-  return { containerRef, token, reset };
+  return { enabled, containerRef, token, reset };
 }

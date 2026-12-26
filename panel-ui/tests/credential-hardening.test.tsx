@@ -412,9 +412,7 @@ describe("origin-bound credential hardening", () => {
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "user@example.com" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "INITIALIZE SESSION" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     await waitFor(() =>
       expect(useAuthStore.getState().isAuthenticated).toBe(true),

@@ -40,7 +40,7 @@ test.describe("Notifications Dropdown E2E", () => {
 		page,
 	}) => {
 		// Verify page loaded
-		const appElement = page.locator("header, [class*='TopStatusBar'], h1:has-text('XAVIER LOGIN')");
+		const appElement = page.locator("header, [class*='TopStatusBar'], h1:has-text('Xavier')");
 		await expect(appElement.first()).toBeVisible();
 	});
 });

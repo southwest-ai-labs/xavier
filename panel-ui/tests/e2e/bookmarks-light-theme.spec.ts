@@ -118,7 +118,7 @@ test.describe("BookmarksView Light Theme Compatibility", () => {
 		await page.waitForLoadState("domcontentloaded");
 
 		// Click mock login if it appears
-		const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+		const loginButton = page.locator('button:has-text("Sign in")');
 		if (await loginButton.isVisible()) {
 			await page.fill('input[type="email"]', "operator@xavier.local");
 			const passwordInput = page.locator('input[type="password"]');

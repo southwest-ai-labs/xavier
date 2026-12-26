@@ -80,7 +80,7 @@ test.describe("WorkspaceSelector Light Theme Compliance", () => {
     await page.waitForLoadState("domcontentloaded");
 
     // If login is shown, log in (auto-waiting handles the timing)
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible().catch(() => false)) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const passwordInput = page.locator('input[type="password"]');
