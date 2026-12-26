@@ -177,6 +177,8 @@ pub async fn search_with_cache_filtered(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<CachedSearchResult> {
+    // An unloaded pool would answer, and cache, an empty page.
+    memory.ensure_loaded().await?;
     let normalized_query = normalize_query(query_text);
     let cache_key = SearchCacheKey {
         workspace_id: memory.workspace_id.clone(),

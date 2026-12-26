@@ -108,6 +108,10 @@ pub struct MemoryQueryFilters {
     /// metadata marker (memory fragments) match. Narrowing only.
     #[serde(default)]
     pub fragments_only: Option<bool>,
+    /// When `Some(true)`, documents derived from another one (`source_path`
+    /// metadata) do not match. Narrowing only.
+    #[serde(default)]
+    pub primary_only: Option<bool>,
     /// When non-empty, a document must carry at least one of these tags in its
     /// `tags` metadata array. Narrowing only.
     #[serde(default)]

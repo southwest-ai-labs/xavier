@@ -2765,6 +2765,16 @@ async fn start_http_server_inner(
         ))
     };
 
+    // Load the memory pool now, so the first search does not pay for it.
+    {
+        let pool = Arc::clone(&state.qmd_memory);
+        tokio::spawn(async move {
+            if let Err(error) = pool.ensure_loaded().await {
+                tracing::warn!(%error, "memory pool preload failed; the next search retries it");
+            }
+        });
+    }
+
     let general_cfg = xavier::agents::provider::ModelProviderConfig::from_env();
     if let Some(r) = general_cfg.unconfigured_reason() {
         tracing::warn!(

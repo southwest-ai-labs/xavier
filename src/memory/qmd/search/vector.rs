@@ -26,6 +26,7 @@ pub async fn vsearch_filtered(
         return Ok(Vec::new());
     }
 
+    memory.ensure_loaded().await?;
     let include_activity = filters.and_then(|f| f.include_activity).unwrap_or(false);
     let docs = memory.docs.clone().read_owned().await;
     let workspace_id = memory.workspace_id.clone();
