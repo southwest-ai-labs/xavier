@@ -43,6 +43,11 @@ const ROOT_ONLY_PREFIXES: &[&str] = &[
     "/secrets/",
     "/security/tokens",
     "/v1/security/",
+    // Persistent `xav_` API tokens (even with `all`), ephemeral sessions, and
+    // `xsp_` space tokens are blocked here. Temporary lease tokens are admitted
+    // through `lease_may_access` as a narrow capability exception: proxy
+    // handlers bind them strictly to `SessionInfo.lease` (no cross-lease
+    // substitution, no `clavis:` resolution) and `SecretEgressPolicy`.
     "/v1/proxy/request",
     // Clavis reads and writes the node's whole secret vault (JWT_PRIVATE_KEY,
     // DB_MASTER_KEY, node_secret_*). It used to stop at the role gate alone,
@@ -169,7 +174,12 @@ pub(crate) fn token_satisfies(scopes: &[String], required: &RequiredScope) -> bo
 /// A lease token is a capability for the proxy, not a general session.
 ///
 /// It is handed to a subprocess for one outbound call; it must not become a
-/// node-wide session, so it is refused everywhere except the proxy.
+/// node-wide session, so it is refused everywhere except `/v1/proxy/*`.
+/// Although `/v1/proxy/request` is listed in [`ROOT_ONLY_PREFIXES`] (keeping
+/// persistent `xav_` tokens, ephemeral sessions, and `xsp_` space tokens out),
+/// temporary lease tokens are intentionally admitted here because the proxy
+/// handlers strictly bind each request to `SessionInfo.lease` (constant-time
+/// match, no `clavis:` lookup) and enforce `SecretEgressPolicy`.
 pub(crate) fn lease_may_access(path: &str) -> bool {
     path.starts_with("/v1/proxy/")
 }

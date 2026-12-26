@@ -36,7 +36,10 @@ async fn test_proxy_lending_zero_trust_flow() -> Result<()> {
             rate_manager,
             Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
         )
-        .with_loopback_egress(true),
+        .with_loopback_egress(true)
+        .with_secret_egress_policy(xavier::security::egress::SecretEgressPolicy::parse(
+            "test_key=127.0.0.1",
+        )),
     );
 
     // 2. Mock external service
