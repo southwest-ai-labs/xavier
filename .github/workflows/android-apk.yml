@@ -54,6 +54,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-apk-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 

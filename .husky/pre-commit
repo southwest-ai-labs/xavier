@@ -8,7 +8,7 @@
 #   (b) secret scan strictly on staged files (gitleaks --staged or grep fallback)
 #   (c) focused tests only on modified crates (`cargo test -p <crate>`)
 #
-# Full workspace test suite (795+ tests) and clippy run exclusively in CI.
+# Clippy and the affected tests run in pre-push (scripts/ci-fast.sh); the full suite in CI.
 set -uo pipefail
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
@@ -66,7 +66,7 @@ if [ -n "$GLEAKS" ] && [ -x "$GLEAKS" ]; then
             fail "gitleaks encontró $COUNT posible(s) secreto(s) en archivos staged"
             grep -oE '"File":"[^"]+","StartLine":[0-9]+,"RuleID":"[^"]+"' "$REPORT" | head -20 || true
         else
-            note "🔐  [Xavier] gitleaks · error de ejecución (revisar manualmente)"
+            fail "gitleaks terminó con error: los archivos staged no se han verificado"
         fi
     fi
     rm -f "$REPORT" 2>/dev/null || true
@@ -101,7 +101,7 @@ STAGED_RS="$(printf '%s\n' "$STAGED" | grep -E '\.rs$' || true)"
 
 if [ -n "$STAGED_RS" ]; then
     if ! command -v cargo >/dev/null 2>&1; then
-        skip "cargo no disponible en PATH — omitiendo fmt y tests focalizados"
+        fail "cargo no disponible en PATH: no se puede verificar el código Rust staged"
     else
         # (a) Formato
         note "🦀  [Xavier] cargo fmt --all -- --check"
