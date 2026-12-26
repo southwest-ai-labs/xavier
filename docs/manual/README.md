@@ -12,7 +12,7 @@ Welcome to the official **Xavier User Manual**. Xavier is a high-performance, de
    - Multi-tiered memory architecture (Working, Epistemic, Episodic, Procedural), `sqlite-vec` embeddings, Reciprocal Rank Fusion (RRF), and belief graph reasoning.
 3. **[Enterprise Mesh & Decentralized Sync](ENTERPRISE_MESH.md)**
    - P2P synchronization, ed25519 keypair identity, RBAC access clearance, wallet-gating, read-once ephemeral passes, and Tor/ICE NAT traversal.
-4. **[Model Context Protocol (MCP) Integration](MCP_INTEGRATION.md)**
+4. **[Model Context Protocol (MCP) Integration](../guides/MCP_INTEGRATION.md)**
    - Connecting Claude Desktop, Cursor, OpenCode, Hermes, VSCode, and custom agent runtimes to Xavier's contextual memory stream.
 5. **[AST Code Graph & Semantic Navigation](CODE_GRAPH.md)**
    - Zero-overhead symbol indexing, call-graph traversal, implementation mapping, and cross-repo dependency intelligence.

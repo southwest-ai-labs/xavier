@@ -4,9 +4,9 @@ Welcome to Xavier — Fast Vector Memory for AI Agents.
 
 ## Getting Started
 
-- [Quick Start](QUICKSTART.md) — Install, configure, and run in 5 minutes
-- [Architecture](ARCHITECTURE.md) — How Xavier works under the hood
-- [API Reference](API.md) — Complete HTTP API documentation
+- [Quick Start](../guides/QUICKSTART.md) — Install, configure, and run in 5 minutes
+- [Architecture](../ARCHITECTURE.md) — How Xavier works under the hood
+- [API Reference](../api/README.md) — Complete HTTP API documentation
 
 ## Examples
 

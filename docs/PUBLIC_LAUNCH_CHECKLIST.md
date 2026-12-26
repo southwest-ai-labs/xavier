@@ -10,7 +10,7 @@
 - [x] **Zero Unsubstantiated Claims**: Public docs distinguish Production Core, `v1-audit`, and opt-in/experimental flags without unmeasured percentages (`docs/FEATURE_STATUS.md`, `docs/adr/ADR-056-core-scope.md`):
   - Codebase Indexing is documented as **AST Symbol Reference Indexing** (Tree-sitter + SQLite FTS5 + Edge relationships), NOT vector-based GraphRAG.
   - Knowledge / Memory Graph is documented as **Belief Graph (`EntityGraph`)** for conceptual relationship mapping.
-- [x] **MCP Documentation**: Tool catalog (`mem_search`, `memory_save`, `create_memory`, `codegraph_route`, `codegraph_explore`, `sys_health`, and `v1-audit` tools) and Protocol `2026-07-28` documented in [`docs/MCP_CONTRACT.md`](MCP_CONTRACT.md), [`docs/guides/MCP_INTEGRATION.md`](guides/MCP_INTEGRATION.md), and [`docs/manual/MCP_INTEGRATION.md`](manual/MCP_INTEGRATION.md).
+- [x] **MCP Documentation**: Tool catalog (`mem_search`, `memory_save`, `create_memory`, `codegraph_route`, `codegraph_explore`, `sys_health`, and `v1-audit` tools) and Protocol `2026-07-28` documented in [`docs/MCP_CONTRACT.md`](MCP_CONTRACT.md) and [`docs/guides/MCP_INTEGRATION.md`](guides/MCP_INTEGRATION.md).
 - [x] **Context Hygiene**: Obsolete wave plans and contradictory internal roadmaps removed from the public repository.
 
 ---

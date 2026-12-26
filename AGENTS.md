@@ -262,6 +262,6 @@ module: `memory` (51 files / 25.2k lines), `server` (12k), `cli` (6.1k),
 - **Autorización por política**: si el PR pasa checks locales y no toca `apps/xavier/data/`, `release/0.2.x` ni secretos, activar `--auto --squash` sin pedir confirmación manual por cada PR.
 - **1 sesión = 1 PR (<60k tokens)**: no mezclar auditorías, refactors y fases nuevas en un mismo hilo; cerrar con resumen de máximo 8 líneas.
 - **Compilación siempre en WSL ext4** con `CARGO_TARGET_DIR=$HOME/.cache/xavier-target` (nunca compilar `target/` en `/mnt/e`).
-- **Sin ping-pong humano**: tareas de 1 PR (≤500 líneas) las resuelve completas un solo agente con terminal; fases multi-PR leen su spec en `docs/SWAL/v1-plan/`.
+- **Sin ping-pong humano**: tareas de 1 PR (≤500 líneas) las resuelve completas un solo agente con terminal; fases multi-PR leen su spec en `docs/SRS/REQUIREMENTS.md` y `docs/adr/`.
 - **GitCore en modo cero-fricción**: nunca leer `.gitcore/features.json` (296 KB) ni `.gitcore/skill-registry.json` (100 KB) completos en contexto (usar `jq`/`rg` puntual solo si se toca un feature). Omitir specs SDD, chronicles y ceremonia de waves en fixes, refactors y PRs de 1 sesión.
 
