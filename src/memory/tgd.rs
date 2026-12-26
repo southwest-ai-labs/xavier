@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::memory::access::{self, PruneBlockReason, RECORDER};
 use crate::memory::decay::get_last_accessed;
-use crate::memory::manager::priority::MemoryPriority;
+use crate::memory::manager::MemoryPriority;
 use crate::memory::store::{MemoryRecord, MemoryStore};
 
 /// Configuration options for TGD memory utility pruning.
