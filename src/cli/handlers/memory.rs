@@ -2157,7 +2157,7 @@ pub async fn memory_query_handler(
                             federated: Some(next_federated.clone()),
                         };
                         let Some(request) =
-                            super::mesh::signed_workspace_query(peer, identity, &outbound)
+                            super::mesh::signed_workspace_query(peer, identity, &outbound).await
                         else {
                             continue;
                         };

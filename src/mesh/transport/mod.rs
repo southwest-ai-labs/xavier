@@ -16,41 +16,71 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use url::Url;
 
-/// Vets the peer base URL before a request carrying `X-Xavier-Token` is built.
+/// Vets the peer base URL and builds a pinned `reqwest::Client` (with redirects
+/// refused and DNS pinned via `reqwest::ClientBuilder::resolve`) before any
+/// request carrying `X-Xavier-Token` is sent.
 ///
-/// Returns the parsed value so callers build on what was checked instead of
-/// re-inserting the raw string.
-fn peer_base_url(peer_url: &str) -> Result<Url> {
-    validate_peer_endpoint(peer_url)
-        .map_err(|e| anyhow::anyhow!("Refusing peer endpoint {peer_url:?}: {e}"))
+/// Honors `XAVIER_ALLOWED_SYNC_PEERS` for explicitly allowlisted private or
+/// loopback peers, and `XAVIER_MESH_ALLOW_LOOPBACK=1` for loopback peers in
+/// local tests.
+async fn peer_client(peer_url: &str) -> Result<(Url, reqwest::Client)> {
+    let timeout = std::time::Duration::from_secs(30);
+    let url = Url::parse(peer_url).map_err(|e| {
+        anyhow::anyhow!("Refusing peer endpoint {peer_url:?}: not a valid URL: {e}")
+    })?;
+    match url.scheme() {
+        "http" | "https" => {}
+        other => anyhow::bail!(
+            "Refusing peer endpoint {peer_url:?}: scheme {other:?} is not http or https"
+        ),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        anyhow::bail!("Refusing peer endpoint {peer_url:?}: userinfo is not allowed");
+    }
+    if url.query().is_some() {
+        anyhow::bail!("Refusing peer endpoint {peer_url:?}: query strings are not allowed");
+    }
+    if url.fragment().is_some() {
+        anyhow::bail!("Refusing peer endpoint {peer_url:?}: fragments are not allowed");
+    }
+    let host_str = match url.host_str() {
+        Some(h) if !h.is_empty() => h,
+        _ => anyhow::bail!("Refusing peer endpoint {peer_url:?}: URL has no host"),
+    };
+
+    let allow_by_sync_env =
+        crate::adapters::inbound::http::handlers::sync::is_peer_allowed_by_env(peer_url, host_str);
+    let allow_loopback_opt_in = std::env::var(endpoint::ALLOW_LOOPBACK_ENV)
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
+        && match url.host() {
+            Some(url::Host::Ipv4(ip)) => crate::security::egress::is_loopback_ip(ip.into()),
+            Some(url::Host::Ipv6(ip)) => crate::security::egress::is_loopback_ip(ip.into()),
+            Some(url::Host::Domain(domain)) => crate::security::egress::is_loopback_domain(domain),
+            None => false,
+        };
+
+    let client = if allow_by_sync_env || allow_loopback_opt_in {
+        crate::security::egress::pinned_client_allow_private(&url, Some(timeout)).await
+    } else {
+        crate::security::egress::pinned_client_with_timeout(&url, Some(timeout)).await
+    }
+    .map_err(|e| anyhow::anyhow!("Refusing peer endpoint {peer_url:?}: {e}"))?;
+
+    Ok((url, client))
 }
 
 pub struct MeshTransport {
-    client: reqwest::Client,
     local_identity: Arc<NodeIdentity>,
 }
 
 impl MeshTransport {
     /// Create a new transport layer with the local node identity.
     ///
-    /// Redirects are refused: a 3xx would move a token-bearing request to a
-    /// host that never passed [`validate_peer_endpoint`].
+    /// Every outbound request builds a fresh DNS-pinned client with redirects
+    /// refused via [`peer_client`].
     pub fn new(identity: Arc<NodeIdentity>) -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(crate::security::egress::redirect_policy())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .or_else(|_| {
-                // Never fall back to a client that follows redirects: that
-                // would reopen the token-leak path this client closes.
-                reqwest::Client::builder()
-                    .redirect(crate::security::egress::redirect_policy())
-                    .build()
-            })
-            .expect("mesh HTTP client must build with redirects refused");
-
         Self {
-            client,
             local_identity: identity,
         }
     }
@@ -67,7 +97,7 @@ impl MeshTransport {
         token: &str,
         pairing_secret: Option<String>,
     ) -> Result<MeshHandshakeResponse> {
-        let base = peer_base_url(peer_url)?;
+        let (base, client) = peer_client(peer_url).await?;
         let nonce = uuid::Uuid::new_v4().to_string();
         let signature = self.local_identity.sign(nonce.as_bytes());
 
@@ -83,8 +113,7 @@ impl MeshTransport {
         };
 
         let url = format!("{}/v1/mesh/handshake", base.as_str().trim_end_matches('/'));
-        let resp = self
-            .client
+        let resp = client
             .post(&url)
             .header("X-Xavier-Token", token)
             .json(&handshake)
@@ -105,7 +134,7 @@ impl MeshTransport {
 
     /// Fetch the sync manifest from a peer.
     pub async fn fetch_manifest(&self, peer: &PeerInfo, token: &str) -> Result<MeshManifest> {
-        let base = peer_base_url(&peer.endpoint_url)?;
+        let (base, client) = peer_client(&peer.endpoint_url).await?;
         let timestamp = jiff::Timestamp::now().as_second().to_string();
         let nonce = uuid::Uuid::new_v4().to_string();
         let message = format!("{}:{}", timestamp, nonce);
@@ -119,8 +148,7 @@ impl MeshTransport {
             nonce,
             signature
         );
-        let resp = self
-            .client
+        let resp = client
             .get(&url)
             .header("X-Xavier-Token", token)
             .send()
@@ -142,7 +170,7 @@ impl MeshTransport {
         token: &str,
         hashes: &[String],
     ) -> Result<HashMap<String, Vec<u8>>> {
-        let base = peer_base_url(&peer.endpoint_url)?;
+        let (base, client) = peer_client(&peer.endpoint_url).await?;
         let url = format!(
             "{}/v1/mesh/chunks/request",
             base.as_str().trim_end_matches('/')
@@ -161,8 +189,7 @@ impl MeshTransport {
             signature_hex,
         };
 
-        let resp = self
-            .client
+        let resp = client
             .post(&url)
             .header("X-Xavier-Token", token)
             .json(&request)
@@ -188,7 +215,7 @@ impl MeshTransport {
         token: &str,
         chunks: &[(String, Vec<u8>)],
     ) -> Result<Vec<String>> {
-        let base = peer_base_url(&peer.endpoint_url)?;
+        let (base, client) = peer_client(&peer.endpoint_url).await?;
         let url = format!(
             "{}/v1/mesh/chunks/push",
             base.as_str().trim_end_matches('/')
@@ -199,8 +226,7 @@ impl MeshTransport {
         let message = format!("{}:{}", ts, nonce);
         let signature = crate::crypto::hex_encode(self.local_identity.sign(message.as_bytes()));
 
-        let resp = self
-            .client
+        let resp = client
             .post(&url)
             .header("X-Xavier-Token", token)
             .header("X-Xavier-Node-Id", self.local_identity.node_id.as_str())
@@ -227,7 +253,7 @@ impl MeshTransport {
         token: &str,
         bundle: SessionBundle,
     ) -> Result<()> {
-        let base = peer_base_url(&peer.endpoint_url)?;
+        let (base, client) = peer_client(&peer.endpoint_url).await?;
         let url = format!("{}/v1/sessions/import", base.as_str().trim_end_matches('/'));
         let request = MeshSessionShare {
             sender_node_id: self.local_identity.node_id.clone(),
@@ -236,8 +262,7 @@ impl MeshTransport {
             token_stats: None,
         };
 
-        let resp = self
-            .client
+        let resp = client
             .post(&url)
             .header("X-Xavier-Token", token)
             .json(&request.bundle)
@@ -263,8 +288,9 @@ impl MeshTransport {
         token: &str,
         local_offers: Vec<xavier_market::Offer>,
     ) -> Result<crate::mesh::protocol::MeshOfferGossipResponse> {
-        let base = peer_base_url(peer_url)?;
-        self.exchange_offers_at(&base, token, local_offers).await
+        let (base, client) = peer_client(peer_url).await?;
+        self.exchange_offers_at(&base, &client, token, local_offers)
+            .await
     }
 
     /// Gossip offers to an already vetted peer base URL.
@@ -272,6 +298,7 @@ impl MeshTransport {
     async fn exchange_offers_at(
         &self,
         base: &Url,
+        client: &reqwest::Client,
         token: &str,
         local_offers: Vec<xavier_market::Offer>,
     ) -> Result<crate::mesh::protocol::MeshOfferGossipResponse> {
@@ -285,7 +312,7 @@ impl MeshTransport {
             timestamp: jiff::Timestamp::now().as_millisecond(),
         };
 
-        let mut req = self.client.post(&url).json(&request);
+        let mut req = client.post(&url).json(&request);
         if !token.is_empty() {
             req = req.header("X-Xavier-Token", token);
         }
@@ -318,8 +345,9 @@ impl MeshTransport {
         token: &str,
         local_offers: Vec<xavier_market::Offer>,
     ) -> Result<crate::mesh::protocol::MeshOfferGossipResponse> {
-        let base = peer_base_url(&peer.endpoint_url)?;
-        self.exchange_offers_at(&base, token, local_offers).await
+        let (base, client) = peer_client(&peer.endpoint_url).await?;
+        self.exchange_offers_at(&base, &client, token, local_offers)
+            .await
     }
 }
 

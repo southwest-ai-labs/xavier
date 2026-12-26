@@ -95,10 +95,30 @@ fn record(id: &str, path: &str, content: &str) -> MemoryRecord {
     }
 }
 
+struct AllowedPeersGuard(Option<std::ffi::OsString>);
+
+impl AllowedPeersGuard {
+    fn allow_loopback() -> Self {
+        let prev = std::env::var_os("XAVIER_ALLOWED_SYNC_PEERS");
+        std::env::set_var("XAVIER_ALLOWED_SYNC_PEERS", "127.0.0.1");
+        Self(prev)
+    }
+}
+
+impl Drop for AllowedPeersGuard {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(prev) => std::env::set_var("XAVIER_ALLOWED_SYNC_PEERS", prev),
+            None => std::env::remove_var("XAVIER_ALLOWED_SYNC_PEERS"),
+        }
+    }
+}
+
 /// Comprehensive scenario. All global-mutating steps live in this single test
 /// to avoid races between parallel tests sharing the module singleton.
 #[tokio::test]
 async fn memory_sync_endpoints_full_scenario() {
+    let _allow_loopback = AllowedPeersGuard::allow_loopback();
     let router = create_router().layer(axum::Extension(
         xavier::security::clearance::ClearanceLevel::Confidential,
     ));
