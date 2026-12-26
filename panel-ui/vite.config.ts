@@ -25,6 +25,7 @@ const appVersion =
 
 function proxyRoutesFor(target: string) {
   return {
+    "^/build$": { target, changeOrigin: true },
     "/health": { target, changeOrigin: true },
     "/metrics": { target, changeOrigin: true },
     "/maloca": { target, changeOrigin: true },

@@ -274,7 +274,7 @@ test.describe("Antigravity Settings Modal & Live Telemetry E2E Suite", () => {
     // 5. Test Settings Sidebar navigation items
     // Address the sidebar by data-testid (survives the modal re-render/animation).
     // The testid is derived from the MainTab id, which does not always match the
-    // visible label (General -> config, Models -> providers, App -> plugins).
+    // visible label (General -> config, Models -> providers).
     const sidebarItems = [
       { label: "Account", testId: "settings-tab-account" },
       { label: "General", testId: "settings-tab-config" },
@@ -282,7 +282,6 @@ test.describe("Antigravity Settings Modal & Live Telemetry E2E Suite", () => {
       { label: "Models", testId: "settings-tab-providers" },
       { label: "Customizations", testId: "settings-tab-customizations" },
       { label: "Browser", testId: "settings-tab-browser" },
-      { label: "App", testId: "settings-tab-plugins" },
     ];
 
     for (const { label, testId } of sidebarItems) {

@@ -69,6 +69,25 @@ describe("FounderNodeStatusCard Component", () => {
     expect(screen.getByText("node_beta")).toBeInTheDocument();
   });
 
+  it("reports unknown sync and no peers when the daemon gives no data", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    await act(async () => {
+      render(<FounderNodeStatusCard />);
+    });
+
+    expect(screen.getByText("Unknown")).toBeInTheDocument();
+    expect(screen.queryByText(/Synced|100%/)).not.toBeInTheDocument();
+    expect(screen.getByText("No peer data")).toBeInTheDocument();
+  });
+
+  it("starts in a loading state instead of claiming to be synced", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    render(<FounderNodeStatusCard />);
+
+    expect(screen.getByText("Loading")).toBeInTheDocument();
+    expect(screen.queryByText(/Synced/)).not.toBeInTheDocument();
+  });
+
   it("polls telemetry every 15 seconds", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 

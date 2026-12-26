@@ -1,5 +1,5 @@
 import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import MeshHubView from "../src/components/Mesh/MeshHubView";
 
@@ -21,6 +21,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 describe("MeshHubView", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("renders correctly with navigation tabs and header", () => {
     render(<MeshHubView token="mock-token" />);
 
@@ -53,6 +57,36 @@ describe("MeshHubView", () => {
     // Click Family Health tab
     fireEvent.click(screen.getByRole("button", { name: /Family Health/i }));
     expect(screen.getByText("Family Node Health & Auto-Repair Module")).toBeInTheDocument();
+  });
+
+  it("shows peers reported by the daemon in the health tab", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/v1/mesh/peers")
+          ? new Response(
+              JSON.stringify({
+                local_node_id: "local",
+                peers: [
+                  { node_id: "peer-1", alias: "Laptop", last_seen_at: null, sync_enabled: true },
+                ],
+              }),
+            )
+          : new Response("{}", { status: 404 }),
+      ),
+    );
+    render(<MeshHubView token="mock-token" initialTab="health" />);
+
+    expect(await screen.findByText("Laptop")).toBeInTheDocument();
+    expect(screen.getByText("1 Registered Peers")).toBeInTheDocument();
+    expect(screen.queryByText("Primary Gateway")).not.toBeInTheDocument();
+  });
+
+  it("shows an explicit no-data state when peers cannot be read", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    render(<MeshHubView token="mock-token" initialTab="health" />);
+
+    expect(await screen.findByText("No peer health data available.")).toBeInTheDocument();
   });
 
   it("triggers onClose callback when back button is clicked", () => {

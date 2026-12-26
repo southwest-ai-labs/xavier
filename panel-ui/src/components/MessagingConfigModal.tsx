@@ -6,14 +6,11 @@ import {
   Copy,
   Eye,
   EyeOff,
-  Hash,
   Loader2,
   MessageCircle,
-  MessageSquare,
   RefreshCw,
   Send,
   Shield,
-  Users,
   X,
   Zap,
 } from "lucide-react";
@@ -21,18 +18,14 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
+import { useFeature } from "../lib/buildFeatures";
 
 interface MessagingConfigModalProps {
   onClose: () => void;
   initialTab?: MessagingPlatform;
 }
 
-type MessagingPlatform =
-  | "telegram"
-  | "discord"
-  | "slack"
-  | "teams"
-  | "whatsapp";
+type MessagingPlatform = "telegram" | "discord";
 type ConnectionStatus = "connected" | "disconnected" | "testing" | "error";
 
 interface PlatformConfig {
@@ -57,9 +50,6 @@ interface FieldDef {
 const MOCK_STATUS: Record<MessagingPlatform, ConnectionStatus> = {
   telegram: "disconnected",
   discord: "disconnected",
-  slack: "disconnected",
-  teams: "disconnected",
-  whatsapp: "disconnected",
 };
 
 const MOCK_PERMISSIONS: Record<string, boolean> = {
@@ -135,95 +125,16 @@ const PLATFORMS: PlatformConfig[] = [
       },
     ],
   },
-  {
-    id: "slack",
-    label: "Slack",
-    color: "text-amber-400",
-    accentColor: "border-amber-500/30 bg-amber-500/5",
-    icon: <Hash className="w-4 h-4" />,
-    description:
-      "Post Xavier memory summaries and agent activity directly to Slack channels.",
-    fields: [
-      {
-        key: "bot_token",
-        label: "Bot OAuth Token",
-        type: "password",
-        placeholder: "xoxb-...",
-        hint: "From your Slack App settings → OAuth & Permissions",
-      },
-      {
-        key: "channel",
-        label: "Channel",
-        type: "text",
-        placeholder: "#xavier-updates",
-        hint: "Channel name or ID",
-      },
-      {
-        key: "signing_secret",
-        label: "Signing Secret",
-        type: "password",
-        placeholder: "abc123...",
-        hint: "From Slack App → Basic Information",
-      },
-    ],
-  },
-  {
-    id: "teams",
-    label: "MS Teams",
-    color: "text-purple-400",
-    accentColor: "border-purple-500/30 bg-purple-500/5",
-    icon: <Users className="w-4 h-4" />,
-    description:
-      "Integrate Xavier with Microsoft Teams for enterprise notification delivery.",
-    fields: [
-      {
-        key: "webhook_url",
-        label: "Incoming Webhook URL",
-        type: "url",
-        placeholder: "https://outlook.office.com/webhook/...",
-        hint: "Create via Teams channel connectors",
-      },
-      {
-        key: "tenant_id",
-        label: "Tenant ID (optional)",
-        type: "text",
-        placeholder: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-      },
-    ],
-  },
-  {
-    id: "whatsapp",
-    label: "WhatsApp",
-    color: "text-green-400",
-    accentColor: "border-green-500/30 bg-green-500/5",
-    icon: <MessageSquare className="w-4 h-4" />,
-    description:
-      "Send Xavier updates via WhatsApp Business API (requires Meta developer account).",
-    fields: [
-      {
-        key: "access_token",
-        label: "Permanent Access Token",
-        type: "password",
-        placeholder: "EAAxxxxxx...",
-        hint: "From Meta for Developers → WhatsApp → API Setup",
-      },
-      {
-        key: "phone_number_id",
-        label: "Phone Number ID",
-        type: "text",
-        placeholder: "1234567890",
-        hint: "From Meta Business Suite",
-      },
-      {
-        key: "recipient_phone",
-        label: "Recipient Phone",
-        type: "text",
-        placeholder: "+1234567890",
-        hint: "Include country code",
-      },
-    ],
-  },
 ];
+
+/** Platforms the running binary can serve; Telegram is an opt-in Cargo feature. */
+function useAvailablePlatforms(): PlatformConfig[] {
+  const hasTelegram = useFeature("telegram");
+  return useMemo(
+    () => PLATFORMS.filter((p) => p.id !== "telegram" || hasTelegram),
+    [hasTelegram],
+  );
+}
 
 // ── Sub-components ─────────────────────────────────────────────────────────
 function StatusDot({ status }: { status: ConnectionStatus }) {
@@ -322,8 +233,6 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
   const token = useAuthStore((state) => state.token);
   const client = useMemo(() => new ApiClient(token ?? ""), [token]);
 
-  const isSupported = platform.id === "telegram" || platform.id === "discord";
-
   useEffect(() => {
     let cancelled = false;
     setFeedbackMsg(null);
@@ -353,8 +262,6 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                 : "disconnected",
             );
           }
-        } else {
-          setStatus("disconnected");
         }
       } catch (e: any) {
         if (!cancelled) {
@@ -371,12 +278,6 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
   }, [platform.id, client]);
 
   const handleTest = async () => {
-    if (!isSupported) {
-      setStatus("error");
-      setFeedbackMsg(`Platform ${platform.label} backend integration is not supported in this Xavier daemon.`);
-      return;
-    }
-
     setStatus("testing");
     setFeedbackMsg(null);
 
@@ -407,12 +308,6 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
   };
 
   const handleSave = async () => {
-    if (!isSupported) {
-      setStatus("error");
-      setFeedbackMsg(`Platform ${platform.label} configuration cannot be saved because no daemon route exists.`);
-      return;
-    }
-
     setStatus("testing");
     setFeedbackMsg(null);
 
@@ -700,8 +595,11 @@ export default function MessagingConfigModal({
   onClose,
   initialTab = "telegram",
 }: MessagingConfigModalProps) {
-  const [activeTab, setActiveTab] = useState<MessagingPlatform>(initialTab);
-  const activePlatform = PLATFORMS.find((p) => p.id === activeTab)!;
+  const platforms = useAvailablePlatforms();
+  const [selectedTab, setActiveTab] = useState<MessagingPlatform>(initialTab);
+  const activePlatform =
+    platforms.find((p) => p.id === selectedTab) ?? platforms[0];
+  const activeTab = activePlatform.id;
 
   return (
     <motion.div
@@ -746,7 +644,7 @@ export default function MessagingConfigModal({
         <div className="flex flex-1 overflow-hidden">
           {/* Sidebar — Platform tabs */}
           <div className="w-44 border-r border-black/[0.05] dark:border-white/[0.05] bg-gray-50 dark:bg-black/10 p-3 flex flex-col gap-1">
-            {PLATFORMS.map((p) => {
+            {platforms.map((p) => {
               const isActive = p.id === activeTab;
               const mockConnected = MOCK_STATUS[p.id] === "connected";
               return (
@@ -817,14 +715,17 @@ export function MessagingConfigInner({
 }: {
   initialTab?: MessagingPlatform;
 }) {
-  const [activeTab, setActiveTab] = useState<MessagingPlatform>(initialTab);
-  const activePlatform = PLATFORMS.find((p) => p.id === activeTab)!;
+  const platforms = useAvailablePlatforms();
+  const [selectedTab, setActiveTab] = useState<MessagingPlatform>(initialTab);
+  const activePlatform =
+    platforms.find((p) => p.id === selectedTab) ?? platforms[0];
+  const activeTab = activePlatform.id;
 
   return (
     <div className="flex h-full overflow-hidden">
       {/* Sidebar */}
       <div className="w-44 border-r border-black/[0.05] dark:border-white/[0.05] bg-gray-50 dark:bg-black/10 p-3 flex flex-col gap-1">
-        {PLATFORMS.map((p) => {
+        {platforms.map((p) => {
           const isActive = p.id === activeTab;
           const mockConnected = MOCK_STATUS[p.id] === "connected";
           return (

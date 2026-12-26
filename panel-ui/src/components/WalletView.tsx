@@ -27,44 +27,6 @@ interface WalletViewProps {
   onClose: () => void;
 }
 
-interface KarmaEvent {
-  id: string;
-  type: "welcome" | "heartbeat" | "rollup";
-  title: string;
-  amount: number;
-  timestamp: number;
-  status: "confirmed" | "pending";
-}
-
-/**
- * ⚡ Bolt Performance Optimization
- *
- * 💡 What: Extracted karma event row into KarmaEventItem and wrapped in React.memo()
- * 🎯 Why: Re-renders of WalletView caused O(N) array mapping and reconciliation of all events.
- * 📊 Impact: Eliminates unnecessary re-renders of event list items when parent state changes.
- */
-const KarmaEventItem = React.memo(function KarmaEventItem({ ev }: { ev: KarmaEvent }) {
-  return (
-    <div className="p-3.5 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-white/[0.01] transition-colors">
-      <div className="flex items-center gap-3">
-        <div className="w-7 h-7 rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-          <Zap className="w-3.5 h-3.5" />
-        </div>
-        <div>
-          <p className="text-slate-900 dark:text-white font-medium">{ev.title}</p>
-          <p className="text-[10px] text-slate-400 dark:text-white/40 font-mono">
-            {new Date(ev.timestamp).toLocaleTimeString()} · Verificado por Génesis
-          </p>
-        </div>
-      </div>
-      <div className="text-right">
-        <span className="font-mono text-emerald-400 font-bold">+{ev.amount} KARMA</span>
-        <p className="text-[9px] text-slate-400 dark:text-white/30 uppercase font-mono">Confirmado</p>
-      </div>
-    </div>
-  );
-});
-
 export const WalletView = React.memo(function WalletView({ onClose }: WalletViewProps) {
   const { user } = useAuthStore();
   const [copiedKey, setCopiedKey] = useState(false);
@@ -144,33 +106,6 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
     setIsSyncing(false);
     setSyncSuccess(true);
   };
-
-  const recentEvents: KarmaEvent[] = [
-    {
-      id: "ev_1",
-      type: "heartbeat",
-      title: "Prueba de Disponibilidad (Mesh Heartbeat)",
-      amount: 1,
-      timestamp: Date.now() - 1000 * 60 * 5,
-      status: "confirmed",
-    },
-    {
-      id: "ev_2",
-      type: "heartbeat",
-      title: "Prueba de Disponibilidad (Mesh Heartbeat)",
-      amount: 1,
-      timestamp: Date.now() - 1000 * 60 * 10,
-      status: "confirmed",
-    },
-    {
-      id: "ev_3",
-      type: "welcome",
-      title: "Bono Génesis de Bienvenida al Mesh",
-      amount: 10,
-      timestamp: Date.now() - 1000 * 60 * 60,
-      status: "confirmed",
-    },
-  ];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/85 backdrop-blur-md p-3 sm:p-6 overflow-y-auto font-sans">
@@ -435,9 +370,9 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
               Registro Contable de Karma y Nodos
             </h3>
             <div className="bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10 rounded-xl divide-y divide-slate-200 dark:divide-white/5 overflow-hidden">
-              {recentEvents.map((ev) => (
-                <KarmaEventItem key={ev.id} ev={ev} />
-              ))}
+              <p className="p-3.5 text-xs text-slate-500 dark:text-white/50 text-center">
+                Sin eventos registrados todavía.
+              </p>
             </div>
           </div>
 

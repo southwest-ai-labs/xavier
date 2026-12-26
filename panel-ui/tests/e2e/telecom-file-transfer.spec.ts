@@ -19,6 +19,9 @@ const ARTIFACT_DIR = getWritableDir(process.env.ARTIFACT_DIR || DEFAULT_ARTIFACT
 
 test.describe("Telecom File Transfer Drawer E2E", () => {
   test.beforeEach(async ({ page }) => {
+    await page.route("**/build", async (route) => {
+      await route.fulfill({ json: { features: ["experimental-telecom"] } });
+    });
     // Intercept API routes
     await page.route("**/health", async (route) => {
       await route.fulfill({ json: { status: "online" } });
@@ -73,12 +76,12 @@ test.describe("Telecom File Transfer Drawer E2E", () => {
   });
 
   /**
-   * Mocks the telecom gateway socket (`/telecom/ws/:client_id`, see useTelecomSocket) and
+   * Mocks the telecom gateway socket (`/v1/telecom/ws`, see useTelecomSocket) and
    * resolves with the most recent connection so the test can push daemon frames.
    */
   async function mockTelecomSocket(page: Page) {
     let latest: WebSocketRoute | null = null;
-    await page.routeWebSocket(/\/telecom\/ws\//, (ws) => {
+    await page.routeWebSocket(/\/v1\/telecom\/ws(\?|$)/, (ws) => {
       latest = ws;
       // Heartbeat pings from the client are accepted and ignored.
       ws.onMessage(() => {});
