@@ -10,10 +10,14 @@ use crate::mesh::service_network::{ServiceRegistry, TelemetrySample};
 #[cfg(feature = "experimental-tokenomics")]
 use crate::mesh::tokenomics::wallet::{TransactionKind, Wallet};
 use crate::security::clearance::ClearanceLevel;
+#[cfg(feature = "mesh")]
 use anyhow::Result;
+#[cfg(feature = "mesh")]
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "mesh")]
 use std::sync::Arc;
+#[cfg(feature = "mesh")]
 use tokio::sync::RwLock;
 
 /// mDNS service type for Xavier mesh discovery.
@@ -108,6 +112,7 @@ impl MeshNodeScanner {
 }
 
 /// Discover local network peers via mDNS.
+#[cfg(feature = "mesh")]
 pub async fn discover_mdns_peers(registry: Arc<RwLock<PeerRegistry>>) -> Result<Vec<PeerInfo>> {
     let daemon = ServiceDaemon::new()?;
     let receiver = daemon.browse(MDNS_SERVICE_TYPE)?;
@@ -145,6 +150,7 @@ pub async fn discover_mdns_peers(registry: Arc<RwLock<PeerRegistry>>) -> Result<
 }
 
 /// Register this node as an mDNS service.
+#[cfg(feature = "mesh")]
 pub async fn register_mdns_service(node_id: &str, port: u16) -> Result<ServiceDaemon> {
     let daemon = ServiceDaemon::new()?;
     let mut properties = std::collections::HashMap::new();
@@ -168,12 +174,14 @@ mod tests {
         assert_eq!(MDNS_SERVICE_TYPE, "_xavier-mesh._tcp.local.");
     }
 
+    #[cfg(feature = "mesh")]
     #[tokio::test]
     async fn test_register_mdns_service() {
         let daemon_res = register_mdns_service("xv1-test-node", 8080).await;
         assert!(daemon_res.is_ok());
     }
 
+    #[cfg(feature = "mesh")]
     #[tokio::test]
     async fn test_discover_mdns_peers_empty() {
         let dir = tempdir().unwrap();
@@ -184,6 +192,7 @@ mod tests {
         assert!(peers_res.is_ok());
     }
 
+    #[cfg(feature = "mesh")]
     #[tokio::test]
     async fn test_register_and_discover() {
         let dir = tempdir().unwrap();

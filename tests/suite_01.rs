@@ -39,6 +39,7 @@ mod auth_register_test;
 #[path = "benchmark.rs"]
 mod benchmark;
 
+#[cfg(feature = "chronicle")]
 #[path = "chronicle_harvest_test.rs"]
 mod chronicle_harvest_test;
 

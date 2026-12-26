@@ -20,6 +20,7 @@ pub mod auth2;
 pub mod auto_improvement;
 pub mod billing;
 pub mod checkpoint;
+#[cfg(feature = "chronicle")]
 pub mod chronicle;
 pub mod clavis;
 pub mod cli;
