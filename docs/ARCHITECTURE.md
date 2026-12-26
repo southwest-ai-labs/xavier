@@ -1,7 +1,7 @@
 # Xavier Architecture
 
 - **Last updated:** `2026-12-25`
-- **Current workspace version:** `1.3.0` (`ADR-056` core scope active)
+- **Current workspace version:** `1.4.0` (`ADR-056` core scope active)
 - **Architectural references:** [`ADR-056 (Core Scope & Retirement of Unused Crates)`](adr/ADR-056-core-scope.md), [`ADR-019 (Plugin-First Boundary)`](adr/ADR-019-plugin-first-boundary.md).
 - **Implementation status:** [`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md).
 - **Stack:** Rust (`1.95+`, edition `2021`) · SQLite + `sqlite-vec` + FTS5 · Tree-sitter AST · Axum HTTP/WS + MCP `2026-07-28` · React 19 + Tailwind v4 + Tauri v2 (`panel-ui/`).
