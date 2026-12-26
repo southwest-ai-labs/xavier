@@ -22,6 +22,7 @@
 - **Searches no longer wait for Ollama on every query when it is down.** A failed probe is remembered for 30 seconds.
 - **Graph hops find encrypted memories.** The text match ran on the stored ciphertext.
 - **Project tools accept the repository `xavier mcp` was started in** without `XAVIER_CODE_EXTRA_ROOTS`.
+- **Indexing a large repository takes seconds or a few minutes, not tens of minutes.** Each symbol scanned the whole search table when stored, and approximate name matches were recomputed on every call.
 
 ### Removed
 - **Panel views that never worked:** the Plugins tab, the recovery wizard that restored nothing, and the Slack, Teams and WhatsApp entries.

@@ -1865,13 +1865,14 @@ mod tests {
         // round 3 (incomplete-walk removal retention + walk test) takes
         // it to 2970/18102 (+12 / +95, re-measured); round 4 (symlink
         // stat-error recording + symlink walk test) takes it to
-        // 2976/18153 (+6 / +51, re-measured).
+        // 2976/18153 (+6 / +51, re-measured); batched FTS deletes and the
+        // fuzzy cache take it to 2993/18314 (+17 / +161, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2976, "symbol count mismatch");
-        assert_eq!(edges_count, 18153, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2993, "symbol count mismatch");
+        assert_eq!(edges_count, 18314, "edge count mismatch");
     }
 
     #[tokio::test]

@@ -73,6 +73,7 @@ tempfile = "3"
 petgraph = "0.8"
 
 [dev-dependencies]
+rusqlite = { version = "0.42", features = ["trace"] }
 serial_test = "3.2.0"
 
 [[bin]]
