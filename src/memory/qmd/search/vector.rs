@@ -6,6 +6,11 @@ use crate::memory::qmd_memory::types::MemoryDocument;
 use crate::memory::qmd_memory::utils::cosine_similarity;
 use crate::memory::qmd_memory::QmdMemory;
 
+/// Test-only counter tracking how many times `vsearch_filtered` executes a vector scan.
+#[cfg(test)]
+pub(crate) static TEST_VSEARCH_FILTERED_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Perform vector similarity search against all documents.
 pub async fn vsearch(
     memory: &QmdMemory,
@@ -25,6 +30,9 @@ pub async fn vsearch_filtered(
     if query_vector.is_empty() {
         return Ok(Vec::new());
     }
+
+    #[cfg(test)]
+    TEST_VSEARCH_FILTERED_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     memory.ensure_loaded().await?;
     let include_activity = filters.and_then(|f| f.include_activity).unwrap_or(false);
