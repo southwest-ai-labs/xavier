@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 //! Security Module Tests
 
 #[cfg(test)]
@@ -79,56 +78,83 @@ mod security_tests {
 
 #[cfg(test)]
 mod secrets_tests {
-    use xavier::secrets::SecretsManager;
+    use tempfile::tempdir;
+    use xavier::secrets::local_vault::LocalSecretsVault;
+
+    const TEST_VAULT_KEY: [u8; 32] = [0x5Au8; 32];
 
     #[test]
-    fn test_secrets_manager_creation() {
-        let manager = SecretsManager::new();
-        assert!(manager.is_empty());
+    fn test_vault_creation_and_missing_key() {
+        let dir = tempdir().expect("create temp vault dir");
+        let vault = LocalSecretsVault::new(dir.path(), TEST_VAULT_KEY);
+
+        assert!(vault.list().expect("list empty vault").is_empty());
+        assert!(vault.get("nonexistent_key").is_err());
     }
 
     #[test]
-    #[ignore = "requires actual secrets backend; run with --ignored"]
     fn test_store_secret() {
-        let mut manager = SecretsManager::new();
+        let dir = tempdir().expect("create temp vault dir");
+        let vault = LocalSecretsVault::new(dir.path(), TEST_VAULT_KEY);
 
-        manager
-            .store("api_key".to_string(), "secret_value".to_string())
-            .expect("test assertion");
+        vault
+            .set("api_key", "secret_value")
+            .expect("store secret in vault");
 
-        assert!(manager.exists("api_key"));
+        let stored = vault.list().expect("list stored secrets");
+        assert_eq!(stored, vec!["api_key".to_string()]);
+        assert!(dir.path().join("api_key.enc").exists());
     }
 
     #[test]
-    #[ignore = "requires actual secrets backend; run with --ignored"]
     fn test_retrieve_secret() {
-        let mut manager = SecretsManager::new();
+        let dir = tempdir().expect("create temp vault dir");
+        let vault = LocalSecretsVault::new(dir.path(), TEST_VAULT_KEY);
 
-        manager
-            .store("test_key".to_string(), "test_value".to_string())
-            .expect("test assertion");
+        vault
+            .set("test_key", "test_value")
+            .expect("store secret in vault");
 
-        let retrieved = manager.get("test_key").expect("test assertion");
+        let retrieved = vault.get("test_key").expect("retrieve secret from vault");
         assert_eq!(retrieved, "test_value");
     }
 
     #[test]
-    #[ignore = "requires actual secrets backend; run with --ignored"]
     fn test_delete_secret() {
-        let mut manager = SecretsManager::new();
+        let dir = tempdir().expect("create temp vault dir");
+        let vault = LocalSecretsVault::new(dir.path(), TEST_VAULT_KEY);
 
-        manager
-            .store("to_delete".to_string(), "value".to_string())
-            .expect("test assertion");
-        manager.delete("to_delete").expect("test assertion");
+        vault
+            .set("to_delete", "value")
+            .expect("store secret in vault");
+        vault.delete("to_delete").expect("delete secret from vault");
 
-        assert!(!manager.exists("to_delete"));
+        assert!(vault.get("to_delete").is_err());
+        assert!(vault.list().expect("list secrets after delete").is_empty());
     }
 
     #[test]
-    #[ignore = "unimplemented; requires actual secrets backend"]
     fn test_secrets_encryption_at_rest() {
-        // Test that secrets are encrypted when stored
-        // Unimplemented: needs a real secrets backend; kept ignored.
+        let dir = tempdir().expect("create temp vault dir");
+        let vault = LocalSecretsVault::new(dir.path(), TEST_VAULT_KEY);
+        let plaintext = "synthetic-vault-plaintext-secret-value";
+
+        vault
+            .set("encrypted_key", plaintext)
+            .expect("store secret in vault");
+
+        let enc_path = dir.path().join("encrypted_key.enc");
+        let raw_bytes = std::fs::read(&enc_path).expect("read encrypted secret file");
+        assert!(!raw_bytes.is_empty());
+        assert!(
+            !raw_bytes
+                .windows(plaintext.len())
+                .any(|window| window == plaintext.as_bytes()),
+            "encrypted .enc file must not contain plaintext secret bytes"
+        );
+        assert_eq!(
+            vault.get("encrypted_key").expect("decrypt stored secret"),
+            plaintext
+        );
     }
 }

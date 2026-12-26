@@ -9,8 +9,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
 use uuid::Uuid;
 
-pub mod manager;
-
 /// Service name of the Clavis provider-key vault. It is an isolated namespace:
 /// the vault derives its own key and uses its own storage directory (see
 /// `secrets::vault`), so it never shares state with the node's global vault.
