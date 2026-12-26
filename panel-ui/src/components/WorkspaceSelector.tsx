@@ -129,7 +129,7 @@ export default function WorkspaceSelector({
             <span className="flex items-center gap-2.5 truncate">
               <Layers className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0" aria-hidden="true" />
               {!collapsed && (
-                <span className="truncate">
+                <span className="truncate font-semibold text-[var(--foreground)] dark:text-white/90">
                   {activeWorkspace === "default" ? "Default Workspace" : activeWorkspace}
                 </span>
               )}

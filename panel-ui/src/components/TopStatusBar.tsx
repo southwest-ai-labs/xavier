@@ -3,6 +3,7 @@ import {
 	Bell,
 	Database,
 	RefreshCw,
+	ShieldCheck,
 	User,
 	Wifi,
 	X,
@@ -21,6 +22,7 @@ import { getApiTokenSync } from "../hooks/useApiToken";
 import { useNotificationStream } from "../hooks/useNotificationStream";
 import { MobileMenuTrigger } from "./AppSidebar";
 import type { MainTab } from "./ConfigModal";
+import FounderNodeStatusCard from "./FounderNodeStatusCard";
 import NodeConnectionModal from "./modals/NodeConnectionModal";
 import NotificationsDropdown from "./NotificationsDropdown";
 import LoadingSpinner from "./ui/LoadingSpinner";
@@ -61,6 +63,7 @@ export default React.memo(function TopStatusBar({
 		ram_total_gb: 0,
 	});
 	const [showHealthPopover, setShowHealthPopover] = useState(false);
+	const [showFounderCard, setShowFounderCard] = useState(false);
 	const [showNotifications, setShowNotifications] = useState(false);
 	const [nodeStatus, setNodeStatus] = useState<
 		"connected" | "disconnected" | "retrying"
@@ -96,6 +99,7 @@ export default React.memo(function TopStatusBar({
 		const handleKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				setShowHealthPopover(false);
+				setShowFounderCard(false);
 				setShowNotifications(false);
 			}
 		};
@@ -262,12 +266,12 @@ export default React.memo(function TopStatusBar({
 					{onOpenMobileMenu && (
 						<MobileMenuTrigger onClick={onOpenMobileMenu} />
 					)}
-					<h1
+					<span
 						data-testid="header-view-title"
 						className="text-[15px] font-semibold tracking-tight text-[var(--foreground)] truncate"
 					>
 						{activeTitle}
-					</h1>
+					</span>
 				</div>
 
 				{/* Right: At most 4 persistent controls on desktop */}
@@ -452,6 +456,39 @@ export default React.memo(function TopStatusBar({
 											<span>{isSyncing ? "Syncing..." : "Sync Now"}</span>
 										</button>
 									</div>
+
+									{/* Founder Node Telemetry */}
+									<button
+										type="button"
+										aria-label="Founder Node Telemetry HUD Card"
+										onClick={() => {
+											setShowFounderCard((prev) => !prev);
+											setShowHealthPopover(false);
+										}}
+										className="w-full py-1.5 px-3 bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--foreground)] rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+									>
+										<ShieldCheck
+											className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400"
+											aria-hidden="true"
+										/>
+										<span>Founder Node Telemetry</span>
+									</button>
+								</motion.div>
+							)}
+						</AnimatePresence>
+
+						<AnimatePresence>
+							{showFounderCard && (
+								<motion.div
+									initial={{ opacity: 0, y: 8, scale: 0.96 }}
+									animate={{ opacity: 1, y: 0, scale: 1 }}
+									exit={{ opacity: 0, y: 8, scale: 0.96 }}
+									transition={{ duration: 0.14 }}
+									className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] z-[80]"
+								>
+									<FounderNodeStatusCard
+										onClose={() => setShowFounderCard(false)}
+									/>
 								</motion.div>
 							)}
 						</AnimatePresence>

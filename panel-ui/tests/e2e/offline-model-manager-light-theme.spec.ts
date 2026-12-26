@@ -228,7 +228,7 @@ test.describe("OfflineModelManager Light Theme Verification", () => {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     });
 
-    expect(darkLuminance).toBeGreaterThan(0.2); // Check dark
+    expect(darkLuminance).toBeLessThan(0.2); // Check dark
 
     await page.screenshot({ path: testInfo.outputPath("offline-model-manager-dark.png"), fullPage: true });
 

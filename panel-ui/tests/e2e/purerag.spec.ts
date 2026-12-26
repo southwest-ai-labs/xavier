@@ -218,12 +218,13 @@ test.describe("PureRAG Inverted Real-Time Explorer E2E", () => {
     await expect(graphButton).toBeVisible();
     await graphButton.click();
 
-    // Modal opens (Config/Graph modal)
-    await expect(page.locator('button[aria-label="Cerrar ventana de configuración"]')).toBeVisible();
+    // Graph bridge navigates directly to the promoted Roadmap Graph workspace view
+    await expect(page.getByTestId("header-view-title")).toHaveText("Roadmap Graph");
+    await expect(page.getByTestId("nav-roadmap")).toHaveAttribute("aria-current", "page");
 
-    // Close modal
-    await page.locator('button[aria-label="Cerrar ventana de configuración"]').click();
-    await page.waitForTimeout(400);
+    // Return to PureRAG Knowledge view
+    await pureragTab.click();
+    await expect(page.locator('[data-testid="purerag-explorer"]')).toBeVisible();
 
     expect(fs.existsSync(desktopScreenshotPath)).toBe(true);
   });
@@ -233,9 +234,8 @@ test.describe("PureRAG Inverted Real-Time Explorer E2E", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
 
-    // 1. Verify PureRAG loads first by default on Mobile
-    const pureragTab = page.locator('[data-testid="purerag-tab"]');
-    await expect(pureragTab).toBeVisible();
+    // 1. Verify PureRAG loads first by default on Mobile (navigation lives in the slide-over drawer)
+    await expect(page.getByTestId("header-view-title")).toHaveText("Knowledge");
     await expect(page.locator('[data-testid="purerag-explorer"]')).toBeVisible();
 
     // 2. Type search query

@@ -102,7 +102,11 @@ test.describe("FounderNodeStatusCard Light Theme E2E", () => {
     await page.goto("/");
     await page.waitForLoadState("domcontentloaded");
 
-    // Click the Founder Node Telemetry HUD Card
+    // Open System Health popover, then click the Founder Node Telemetry HUD Card
+    const healthBtn = page.getByTestId("header-health-btn");
+    await expect(healthBtn).toBeVisible();
+    await healthBtn.click();
+
     const founderNodeButton = page.locator('button[aria-label="Founder Node Telemetry HUD Card"]');
     await expect(founderNodeButton).toBeVisible();
     await founderNodeButton.click();
@@ -174,7 +178,9 @@ test.describe("FounderNodeStatusCard Light Theme E2E", () => {
     await modal.click();
     await page.waitForTimeout(400);
 
-    // Open the card again
+    // Open the card again via System Health popover
+    await expect(healthBtn).toBeVisible();
+    await healthBtn.click();
     await expect(founderNodeButton).toBeVisible();
     await founderNodeButton.click();
     await expect(statusCard).toBeVisible();

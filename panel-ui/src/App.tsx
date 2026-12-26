@@ -787,7 +787,7 @@ function AppContent() {
 			/>
 
 			{/* Right Main Column: Slim Header + Bounded Content Area */}
-			<div className="flex flex-col flex-1 min-w-0 h-full overflow-hidden relative z-10">
+			<div className="flex flex-col flex-1 min-w-0 h-full overflow-hidden relative z-10 bg-[var(--background)]">
 				<TopStatusBar
 					activeTitle={activeViewTitle}
 					isModalOpen={isConfigOpen}
@@ -846,7 +846,7 @@ function AppContent() {
 							/>
 						</div>
 					) : isTelecomAuditRoute ? (
-						<main className="flex-1 w-full relative overflow-y-auto bg-slate-950 p-4 sm:p-6">
+						<div className="flex-1 w-full relative overflow-y-auto bg-slate-950 p-4 sm:p-6">
 							<TelecomAuditTrailView
 								token={token || undefined}
 								initialEvents={[]}
@@ -854,7 +854,7 @@ function AppContent() {
 									window.location.hash = "#/telecom";
 								}}
 							/>
-						</main>
+						</div>
 					) : isTelecomDirectRoute ? (
 						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
 							<DirectChatView onBack={handleCloseMesh} />
