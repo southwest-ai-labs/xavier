@@ -40,6 +40,10 @@ fn unique_test_path(prefix: &str, suffix: &str) -> PathBuf {
 }
 
 async fn create_test_app() -> (Router, WorkspaceContext) {
+    create_test_app_with_backend(MemoryBackend::Memory).await
+}
+
+async fn create_test_app_with_backend(memory_backend: MemoryBackend) -> (Router, WorkspaceContext) {
     let unique_id = Ulid::new().to_string();
     let db_path = unique_test_path(&format!("prune-test-{}", unique_id), "code_graph.db");
     let code_db = Arc::new(
@@ -55,7 +59,7 @@ async fn create_test_app() -> (Router, WorkspaceContext) {
             id: format!("test-prune-{}", unique_id),
             token: format!("test-prune-token-{}", unique_id),
             plan: PlanTier::Personal,
-            memory_backend: MemoryBackend::Memory,
+            memory_backend,
             storage_limit_bytes: Some(10 * 1024 * 1024),
             request_limit: Some(10_000),
             request_unit_limit: Some(20_000),
@@ -488,6 +492,114 @@ async fn test_consolidation_merge_duplicate_paths_after_dedup_config_change() {
     );
     assert_eq!(items_after[0].id, "rec_1");
     assert!(items_after[0].content.contains("consolidated updates"));
+}
+
+#[tokio::test]
+async fn test_prune_multi_chunk_batch_with_vec_sqlite_store() {
+    let (app, context) = create_test_app_with_backend(MemoryBackend::Vec).await;
+    let workspace_id = context.workspace.config().id.clone();
+    let store = context
+        .workspace
+        .memory
+        .store()
+        .await
+        .expect("VecSqliteMemoryStore should be configured");
+    assert_eq!(store.backend(), MemoryBackend::Vec);
+
+    let now = jiff::Timestamp::now();
+    // Seed 600 records (> DELETE_MANY_CHUNK_SIZE = 500) that match the prune filter
+    // and 50 records that should be retained.
+    for idx in 0..600usize {
+        let record = MemoryRecord {
+            id: format!("prune-rec-{idx:04}"),
+            workspace_id: workspace_id.clone(),
+            path: format!("prune/batch/{idx:04}"),
+            content: format!("Ephemeral batch entry {idx}"),
+            metadata: serde_json::json!({ "kind": "ephemeral" }),
+            embedding: vec![0.1, 0.2, 0.3, 0.4],
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+            primary: true,
+            level: MemoryLevel::Raw,
+            ..Default::default()
+        };
+        context
+            .workspace
+            .memory
+            .add(record.to_document())
+            .await
+            .expect("seed matching record");
+    }
+    for idx in 0..50usize {
+        let record = MemoryRecord {
+            id: format!("keep-rec-{idx:04}"),
+            workspace_id: workspace_id.clone(),
+            path: format!("keep/batch/{idx:04}"),
+            content: format!("Retained fact entry {idx}"),
+            metadata: serde_json::json!({ "kind": "fact" }),
+            embedding: vec![0.4, 0.3, 0.2, 0.1],
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+            primary: true,
+            level: MemoryLevel::Raw,
+            ..Default::default()
+        };
+        context
+            .workspace
+            .memory
+            .add(record.to_document())
+            .await
+            .expect("seed retained record");
+    }
+
+    let prune_req = Request::builder()
+        .method("POST")
+        .uri("/v1/memories/prune")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "path_prefix": "prune/batch/",
+                "kind": "ephemeral",
+                "dry_run": false
+            })
+            .to_string(),
+        ))
+        .expect("build multi-chunk prune req");
+
+    let resp_prune = app
+        .clone()
+        .oneshot(prune_req)
+        .await
+        .expect("exec multi-chunk prune req");
+    assert_eq!(resp_prune.status(), StatusCode::OK);
+
+    let body = to_bytes(resp_prune.into_body(), usize::MAX)
+        .await
+        .expect("read multi-chunk prune body");
+    let val: serde_json::Value = serde_json::from_slice(&body).expect("parse prune JSON");
+    assert_eq!(val["status"], "ok");
+    assert_eq!(val["matched"], 600);
+    assert_eq!(val["deleted"], 600);
+    assert_eq!(val["dry_run"], false);
+
+    // Verify backing VecSqliteMemoryStore has only the 50 retained records.
+    let remaining_store = store
+        .list(&workspace_id)
+        .await
+        .expect("list remaining records from VecSqliteMemoryStore");
+    assert_eq!(remaining_store.len(), 50);
+    assert!(remaining_store
+        .iter()
+        .all(|rec| rec.path.starts_with("keep/batch/")));
+
+    // Verify in-memory QmdMemory cache matches the store.
+    let remaining_docs = context.workspace.memory.all_documents().await;
+    assert_eq!(remaining_docs.len(), 50);
+    assert!(remaining_docs
+        .iter()
+        .all(|doc| doc.path.starts_with("keep/batch/")));
 }
 
 // Sandbox HOME/XDG/XAVIER_* dirs before main: tests must never touch the real ~/.xavier.

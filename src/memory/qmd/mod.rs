@@ -602,6 +602,11 @@ impl QmdMemory {
         writer::delete(self, path_or_id).await
     }
 
+    /// Delete multiple documents by path or ID in a single batched pass.
+    pub async fn delete_many(&self, paths_or_ids: &[String]) -> Result<usize> {
+        writer::delete_many(self, paths_or_ids).await
+    }
+
     /// Clear.
     pub async fn clear(&self) -> Result<usize> {
         writer::clear(self).await
