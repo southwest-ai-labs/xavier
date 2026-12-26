@@ -1,7 +1,7 @@
 # Xavier Public Launch Checklist & Measurable Quality Gates
 
 - **Last updated:** `2026-12-25`
-- **Target release line:** `v1.3.0` (`ADR-056` Core Scope)
+- **Target release line:** `v1.4.0` (`ADR-056` Core Scope)
 
 ---
 

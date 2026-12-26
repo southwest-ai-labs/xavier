@@ -70,7 +70,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     "roadmap.tag": "ROADMAP",
     "roadmap.title": "What is published",
-    "roadmap.subtitle": "The current version is 1.3.0.",
+    "roadmap.subtitle": "The current version is 1.4.0.",
     "roadmap.m1Title": "Foundation",
     "roadmap.m1Desc": "First storage engine in Rust, vector search and local SQLite persistence.",
     "roadmap.m1Status": "Completed",
@@ -155,7 +155,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     "roadmap.tag": "HOJA DE RUTA",
     "roadmap.title": "Qué está publicado",
-    "roadmap.subtitle": "La versión actual es la 1.3.0.",
+    "roadmap.subtitle": "La versión actual es la 1.4.0.",
     "roadmap.m1Title": "Fundación",
     "roadmap.m1Desc": "Primer motor de almacenamiento en Rust, búsqueda vectorial y persistencia local en SQLite.",
     "roadmap.m1Status": "Completado",

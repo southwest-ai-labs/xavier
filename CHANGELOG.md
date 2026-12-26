@@ -2,11 +2,13 @@
 
 ## [Unreleased]
 
-### Added / In Progress (`v1.4.0`)
+## [1.4.0] — 2026-12-25
+
+### Added
+- **Xavier updates itself on Windows:** it replaces the installed program, restarts, and goes back to the previous version if the new one fails. Versions up to 1.3.0 need one manual update.
+- **Clear update notifications:** available, installed, failed and reverted, with both versions, the reason and a link. `XAVIER_AUTO_UPDATE=notify` only announces releases. The updater stays off by default.
 - **Remediation & Quarantine (`xavier-remediation`, `v1-audit` promoted to `release-safe`):** Added `xavier remediate` CLI (`status`, `semantic-audit`, `quarantine-scan`, `apply`, `link-code-graph`, `restore-quarantine`) and 4 read-only MCP audit tools.
 - **Effective Quarantine & Verified `BackupGate`:** Excluded `embedding_status = 'quarantined'` rows from hybrid search, graph hops, filtered queries, `load_workspace_state`, backfill, and reindex workers; added `BackupGate::verify_on_disk` (<=24h receipt freshness, streaming SHA-256 verification, and read-only `PRAGMA quick_check`).
-- **Docs alignment:** Reconciled `docs/FEATURE_STATUS.md`, `README.md`, `docs/MCP_CONTRACT.md`, `docs/ARCHITECTURE.md`, `docs/KNOWN_ISSUES.md`, `docs/PUBLIC_LAUNCH_CHECKLIST.md`.
-
 - **`xavier mcp` indexes the repository it starts in**, in the background, and follows its commits (`XAVIER_MCP_CODEGRAPH_SYNC=0` disables it). Before, the code graph tools stayed empty until a scan, which needed a running daemon.
 - **`xavier code scan` and `code reindex` work without a daemon.**
 
@@ -14,14 +16,16 @@
 - **Conversations and self-management state follow the data dir** (`<data dir>/conversations`, `<data dir>/state`) instead of the shared `~/.xavier`. Existing files are copied on first use, and the originals are left untouched. A conversations database sealed with another data dir's key is not imported.
 - **`tools/list` offers only the tools the caller can use**: `espacio_*` needs the root credential, and `memoryfragment_delete` is no longer listed.
 - **New workspaces are no longer seeded with internal SWAL project notes.** The `system/swal` memory now only says who develops Xavier. Existing workspaces are not modified.
-- **Download links point to 1.3.0.** The README, the Windows guide and the downloads page still linked to 0.2.25.
 
 ### Fixed
+- **The panel shows only what the running build supports.** Training Studio, Introspection, Telegram and telecom are hidden when they are not compiled in, and sample data no longer appears as real peer, sync or wallet state.
 - **Searches no longer wait for Ollama on every query when it is down.** A failed probe is remembered for 30 seconds.
 - **Graph hops find encrypted memories.** The text match ran on the stored ciphertext.
 - **Project tools accept the repository `xavier mcp` was started in** without `XAVIER_CODE_EXTRA_ROOTS`.
 
 ### Removed
+- **Panel views that never worked:** the Plugins tab, the recovery wizard that restored nothing, and the Slack, Teams and WhatsApp entries.
+- **The unused `a2a` module.**
 - **Trimmed `release-safe` & `default` dependency graph (`ADR-056` Phase B3):** Removed `telegram` (`teloxide` + duplicate `reqwest 0.12`) from `release-safe` (remains opt-in via `--features telegram`), moved `mdns-sd` behind the opt-in `mesh` feature, and moved `chronicle` (`pulldown-cmark`) behind the opt-in `chronicle` feature.
 - **`xavier-plugin-protocol` unused crate and default `sqlx` Postgres coupling (`ADR-056` Phase B2):** Removed the unreferenced `crates/xavier-plugin-protocol` crate (external modules integrate via HTTP/MCP) and moved `sqlx` + `time` behind an opt-in `postgres` Cargo feature flag (off in `default`, `ci-safe`, and `release-safe`).
 - **12 unused workspace crates and 9 opt-in `v1-*` feature flags (`ADR-056`):** Removed `xavier-audit-semantic`, `xavier-cortex`, `xavier-decision-engine`, `xavier-decision-ondevice`, `xavier-ffi`, `xavier-net-router`, `xavier-social-vault`, `xavier-spaces`, `xavier-training-exporter`, `xavier-transport-iroh`, `xavier-v1-contracts`, and `xavier-v1-runtime`, along with feature flags `v1-decision`, `v1-spaces`, `v1-mesh`, `v1-vault`, `v1-cortex`, `v1-runtime`, `v1-ffi`, `v1-cognitive`, and `v1-all`. `v1-audit` remains with `xavier-audit`, `xavier-audit-bridge`, and `xavier-remediation`.
