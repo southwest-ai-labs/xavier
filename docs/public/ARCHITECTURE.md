@@ -424,7 +424,6 @@ src/
 ├── context/            # Context management
 ├── billing/            # Usage metering and billing
 ├── secrets/            # Secret management
-├── a2a/                # Agent-to-agent protocol
 └── ui/                 # UI components (panel)
 ```
 

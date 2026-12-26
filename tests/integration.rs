@@ -4,8 +4,6 @@
 #![allow(clippy::bool_assert_comparison)]
 #![allow(clippy::useless_vec)]
 
-#[path = "integration/a2a_test.rs"]
-mod a2a_test;
 #[path = "integration/agents_test.rs"]
 mod agents_test;
 #[path = "integration/belief_graph_test.rs"]

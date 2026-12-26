@@ -14,7 +14,6 @@
 extern crate self as xavier;
 extern crate self as xavier_lib;
 
-pub mod a2a;
 pub mod agents;
 pub mod api;
 pub mod auth2;

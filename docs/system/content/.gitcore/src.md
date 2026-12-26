@@ -10,7 +10,6 @@ This document provides a comprehensive reference to the Xavier source code struc
 
 ```
 xavier/src/
-├── a2a/              # Agent-to-Agent protocol implementation
 ├── agents/           # Agent definitions and behaviors
 ├── checkpoint/       # State checkpointing and recovery
 ├── coordination/     # Multi-agent coordination logic
@@ -31,24 +30,6 @@ xavier/src/
 ---
 
 ## Core Modules
-
-### a2a/ - Agent-to-Agent Protocol
-
-**Purpose:** Protocol for communication between agents.
-
-**Key Files:**
-- `mod.rs` - Module definition
-- `server.rs` - A2A server implementation
-- `client.rs` - A2A client
-- `protocol.rs` - Protocol definitions
-- `types.rs` - Type definitions
-
-**Usage:**
-```rust
-use xavier::a2a::{A2AServer, A2AClient};
-```
-
----
 
 ### agents/ - Agent Definitions
 
