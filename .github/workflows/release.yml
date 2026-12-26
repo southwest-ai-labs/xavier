@@ -119,8 +119,8 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           # Runs WiX (candle/light/heat) and Inno Setup (iscc) to produce XavierInstaller.msi and XavierSetup.exe in dist/
-          $Version = if ("${{ github.ref_name }}" -like "v*") {
-            "${{ github.ref_name }}".Substring(1)
+          $Version = if ($env:GITHUB_REF_NAME -like "v*") {
+            $env:GITHUB_REF_NAME.Substring(1)
           } else {
             (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
           }
@@ -281,13 +281,15 @@ jobs:
         working-directory: release-assets
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::MINISIGN_SECRET_KEY is not set"; exit 1; }
           sudo apt-get update -qq && sudo apt-get install -y -qq minisign
           umask 077
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig \
-            -t "xavier ${{ github.ref_name }} ${{ github.sha }}"
+            -t "xavier $REF_NAME $COMMIT_SHA"
           rm -f "$RUNNER_TEMP/minisign.key"
           minisign -V -P RWRBGHxtA7gdtA0Iyo7pJSqKroh5scTi2qrZPJ03GMwt6JWCkE5I+FJd -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
 
