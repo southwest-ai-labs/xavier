@@ -1,7 +1,6 @@
 name: PR Gate (Report Only)
 
-# Non-blocking PR parity gate workflow calling scripts/ci-local.sh
-# Standard SWAL pattern: report pass/fail summary without blocking PR merge on Actions budget limits.
+# Reports whether the PR declares a task evidence bundle. Never blocks.
 
 on:
   pull_request:
@@ -16,49 +15,11 @@ on:
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_TARGET_DIR: target
-
 concurrency:
   group: pr-gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  pr-parity-gate:
-    name: Local CI Parity Check
-    runs-on: ubuntu-latest
-    continue-on-error: true # Flip to false if remote blocking enforcement is explicitly requested
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: 1.101.0
-          components: rustfmt, clippy
-
-      - name: Cache cargo target and registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-pr-gate-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-pr-gate-
-
-      - name: Run Canonical Local CI Gates
-        id: ci_gate
-        continue-on-error: true
-        run: |
-          bash scripts/ci-local.sh
-
   task-evidence-check:
     name: Task Evidence Check
     runs-on: ubuntu-latest

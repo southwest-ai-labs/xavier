@@ -155,6 +155,7 @@ if [ -n "$GLEAKS" ] && [ -x "$GLEAKS" ]; then
         REPORT="$(mktemp -t swal-gitleaks-push.XXXXXX.json)"
         "$GLEAKS" detect --redact --no-banner --log-opts="$RANGE" \
             --report-format json --report-path "$REPORT" >/dev/null 2>&1
+        GLEAKS_RC=$?
         COUNT="$(grep -c '"RuleID"' "$REPORT" 2>/dev/null || true)"
         # `grep -c` prints 0 AND exits 1 when there is no match, so `|| echo 0`
         # would capture "0\n0" and break the integer test below. Normalise here.
@@ -168,6 +169,8 @@ for f in json.load(open(sys.argv[1])):
     print(f"      {f.get('File','?')}:{f.get('StartLine','?')}  [{f.get('RuleID','?')}]  commit {str(f.get('Commit','?'))[:9]}")
 PY
             note "   Si son fixtures de test, añádelos al allowlist; si son reales, ROTA la credencial."
+        elif [ "$GLEAKS_RC" -ne 0 ]; then
+            fail "gitleaks terminó con error ($GLEAKS_RC): el rango no se ha verificado"
         else
             note "🔐  [SWAL] gitleaks · $N commit(s) limpio(s) en $RANGE"
         fi
@@ -213,20 +216,36 @@ if [ -n "$BAD_TRACKED" ]; then
     printf '      %s\n' $BAD_TRACKED
 fi
 
-# ── 4. The worktree should be clean enough to explain ─────────────────────────
-if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-    skip "árbol con cambios sin commitear (no bloquea el push, pero no va incluido)"
-fi
-
-# ── 4b. Tests de push (opt-in; por defecto van en CI para evitar 795+ tests locales) ──
-# pre-commit ya corre `cargo fmt --all -- --check`, secretos staged y tests focalizados
-# por crate modificado. Para forzar la batería afectada en push: SWAL_PUSH_TESTS=1 git push
-if [ "${SWAL_PUSH_TESTS:-0}" = "1" ] && [ "${SWAL_SKIP_AFFECTED:-0}" != "1" ] \
-        && [ -x "$ROOT/scripts/affected-tests.sh" ] && git rev-parse --verify -q origin/main >/dev/null 2>&1; then
-    note "🧪  [SWAL] tests afectados vs origin/main (SWAL_PUSH_TESTS=1)"
-    "$ROOT/scripts/affected-tests.sh" --base origin/main || fail "tests afectados fallaron"
+# ── 4. Gates: what CI would reject must not leave the machine ─────────────────
+# scripts/ci-fast.sh tests the checked-out tree, so the pushed commit has to be
+# that tree. A tree that already passed is remembered and not checked again.
+# Emergency exit: SWAL_PUSH_GATES=0 git push (CI still decides).
+PUSHED_SHAS="$(while read -r _lr _ls _rr _rs; do
+    case "${_ls:-}" in ''|*[!0]*) [ -n "${_ls:-}" ] && git rev-parse -q --verify "$_ls^{commit}" ;; esac
+done <<< "$STDIN_TEXT" | sort -u)"
+if [ "$FAILED" -ne 0 ]; then
+    skip "gates omitidos: corrige antes los fallos anteriores"
+elif [ "${SWAL_PUSH_GATES:-1}" = "0" ]; then
+    note "⚠️  [SWAL] GATES DESACTIVADOS (SWAL_PUSH_GATES=0): CI puede fallar"
+elif [ "$PUSH_LINES" -gt 0 ] && [ -z "$PUSHED_SHAS" ]; then
+    skip "solo se borran refs: sin gates"
 else
-    skip "batería afectada de push delegada a CI (usa SWAL_PUSH_TESTS=1 para correrla local)"
+    HEAD_SHA="$(git rev-parse HEAD)"
+    STAMPS="$(git rev-parse --git-path swal-gates-ok)"
+    for _sha in ${PUSHED_SHAS:-$HEAD_SHA}; do
+        STAMP="$(git rev-parse "$_sha^{tree}") $(git merge-base origin/main "$_sha" 2>/dev/null)"
+        if grep -qxF "$STAMP" "$STAMPS" 2>/dev/null; then
+            note "✅ [SWAL] gates ya verificados para ${_sha:0:9}"
+        elif [ "$_sha" != "$HEAD_SHA" ]; then
+            fail "${_sha:0:9} no es el commit activo: haz checkout y súbelo desde ahí para poder verificarlo"
+        elif [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            fail "hay cambios sin commitear: los gates probarían código distinto del que se sube"
+        elif bash "$ROOT/scripts/ci-fast.sh" --push origin/main </dev/null; then
+            printf '%s\n' "$STAMP" >> "$STAMPS"
+        else
+            fail "gates locales fallaron (reproducir: scripts/ci-fast.sh --push). En Windows sin linker MSVC, sube desde WSL"
+        fi
+    done
 fi
 
 # ── 5. Force-push to a shared branch ──────────────────────────────────────────
