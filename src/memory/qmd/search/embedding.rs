@@ -11,8 +11,8 @@ use crate::memory::qmd_memory::utils::*;
 use crate::memory::qmd_memory::QmdMemory;
 use crate::memory::schema::MemoryQueryFilters;
 
-use super::hybrid::query_filtered;
-use super::vector::{vsearch, vsearch_filtered};
+use super::hybrid::{query_filtered, query_filtered_with_vector_results};
+use super::vector::vsearch_filtered;
 
 /// Embedding-based search without filters.
 pub async fn query_with_embedding(
@@ -208,9 +208,15 @@ async fn query_with_embedding_filtered_inner(
 
     // Stage 3: Hybrid vector retrieval
     let stage3_start = std::time::Instant::now();
-    let initial_results = vsearch_filtered(memory, query_vector.clone(), 3, filters)
-        .await
-        .unwrap_or_default();
+    let precomputed_vector_results = if expansion_enabled() {
+        Some(
+            vsearch_filtered(memory, query_vector.clone(), limit.max(3), filters)
+                .await
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
     let stage3_duration = stage3_start.elapsed();
 
     // Stage 4: Reranking & expansion
@@ -219,98 +225,122 @@ async fn query_with_embedding_filtered_inner(
     // dominates the request (measured 12-53s on a 35k-memory store while the first pass
     // stayed at 0.1-0.4s) and it only adds recall on top of results already computed.
     // Latency-critical nodes can disable it with XAVIER_SEARCH_EXPANSION=0.
-    if expansion_enabled() && !initial_results.is_empty() {
-        let mut context_terms = Vec::new();
+    if let Some(initial_results) = precomputed_vector_results.as_deref() {
+        if !initial_results.is_empty() {
+            let mut context_terms = Vec::new();
+            let processed_query_lower = processed_query.to_lowercase();
 
-        let common_words: std::collections::HashSet<&str> = std::collections::HashSet::from_iter([
-            "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "have", "has",
-            "had", "do", "does", "did", "will", "would", "could", "should", "may", "might", "must",
-            "shall", "can", "need", "dare", "to", "of", "in", "for", "on", "with", "at", "by",
-            "from", "as", "into", "through", "during", "before", "after", "above", "below", "that",
-            "this", "these", "those", "it", "its", "they", "them", "what", "which", "who", "whom",
-            "whose", "where", "when", "why", "how",
-        ]);
+            let common_words: std::collections::HashSet<&str> =
+                std::collections::HashSet::from_iter([
+                    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "have",
+                    "has", "had", "do", "does", "did", "will", "would", "could", "should", "may",
+                    "might", "must", "shall", "can", "need", "dare", "to", "of", "in", "for", "on",
+                    "with", "at", "by", "from", "as", "into", "through", "during", "before",
+                    "after", "above", "below", "that", "this", "these", "those", "it", "its",
+                    "they", "them", "what", "which", "who", "whom", "whose", "where", "when",
+                    "why", "how",
+                ]);
 
-        for doc in initial_results.iter().take(2) {
-            for word in doc.content.split_whitespace() {
-                let w_clean = word
-                    .trim_matches(|c: char| !c.is_alphanumeric())
-                    .to_lowercase();
-                if w_clean.len() >= 4
-                    && !common_words.contains(w_clean.as_str())
-                    && !processed_query.to_lowercase().contains(&w_clean)
-                {
-                    context_terms.push(w_clean);
-                }
-            }
-        }
-
-        if context_terms.len() >= 2 {
-            let expanded_query = format!("{} {}", processed_query, context_terms.join(" "));
-            let expanded_vector = match tokio::time::timeout(
-                std::time::Duration::from_millis(timeout_ms),
-                generate_embedding(&expanded_query),
-            )
-            .await
-            {
-                Ok(Ok(vector)) => vector,
-                _ => Vec::new(),
-            };
-            if !expanded_vector.is_empty() {
-                // Merge, don't replace: the expanded query widens recall, but
-                // the original query's ranking (exact/unique-token matches)
-                // keeps priority. Pure replacement buried exact matches below
-                // take(limit) whenever expansion terms matched other docs.
-                let base = query_filtered(
-                    memory,
-                    &processed_query,
-                    query_vector.clone(),
-                    limit,
-                    filters,
-                )
-                .await
-                .unwrap_or_default();
-                let mut seen: std::collections::HashSet<String> = base
-                    .iter()
-                    .map(|d| d.id.clone().unwrap_or_else(|| format!("path:{}", d.path)))
-                    .collect();
-                let mut merged = base;
-                if let Ok(expanded_docs) =
-                    query_filtered(memory, &expanded_query, expanded_vector, limit, filters).await
-                {
-                    for d in expanded_docs {
-                        let key = d.id.clone().unwrap_or_else(|| format!("path:{}", d.path));
-                        if seen.insert(key) {
-                            merged.push(d);
-                        }
+            for doc in initial_results.iter().take(2) {
+                for word in doc.content.split_whitespace() {
+                    let w_clean = word
+                        .trim_matches(|c: char| !c.is_alphanumeric())
+                        .to_lowercase();
+                    if w_clean.len() >= 4
+                        && !common_words.contains(w_clean.as_str())
+                        && !processed_query_lower.contains(&w_clean)
+                    {
+                        context_terms.push(w_clean);
                     }
                 }
-                merged.truncate(limit);
-                let res = Ok(EmbeddingSearchResult {
-                    documents: merged,
-                    degraded: false,
-                });
-                tracing::info!(
-                    total_ms = total_start.elapsed().as_millis(),
-                    stage1_ms = stage1_duration.as_millis(),
-                    stage2_ms = stage2_duration.as_millis(),
-                    stage3_ms = stage3_duration.as_millis(),
-                    stage4_ms = stage4_start.elapsed().as_millis(),
-                    degraded = false,
-                    expanded = true,
-                    "search completed"
-                );
-                return res;
+            }
+
+            if context_terms.len() >= 2 {
+                let expanded_query = format!("{} {}", processed_query, context_terms.join(" "));
+                let expanded_vector = match tokio::time::timeout(
+                    std::time::Duration::from_millis(timeout_ms),
+                    generate_embedding(&expanded_query),
+                )
+                .await
+                {
+                    Ok(Ok(vector)) => vector,
+                    _ => Vec::new(),
+                };
+                if !expanded_vector.is_empty() {
+                    // Merge, don't replace: the expanded query widens recall, but
+                    // the original query's ranking (exact/unique-token matches)
+                    // keeps priority. Pure replacement buried exact matches below
+                    // take(limit) whenever expansion terms matched other docs.
+                    let base_vector_results = precomputed_vector_results.map(|mut hits| {
+                        hits.truncate(limit);
+                        hits
+                    });
+                    let base = query_filtered_with_vector_results(
+                        memory,
+                        &processed_query,
+                        query_vector,
+                        limit,
+                        filters,
+                        base_vector_results,
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let mut seen: std::collections::HashSet<String> = base
+                        .iter()
+                        .map(|d| d.id.clone().unwrap_or_else(|| format!("path:{}", d.path)))
+                        .collect();
+                    let mut merged = base;
+                    if let Ok(expanded_docs) =
+                        query_filtered(memory, &expanded_query, expanded_vector, limit, filters)
+                            .await
+                    {
+                        for d in expanded_docs {
+                            let key = d.id.clone().unwrap_or_else(|| format!("path:{}", d.path));
+                            if seen.insert(key) {
+                                merged.push(d);
+                            }
+                        }
+                    }
+                    merged.truncate(limit);
+                    let res = Ok(EmbeddingSearchResult {
+                        documents: merged,
+                        degraded: false,
+                    });
+                    tracing::info!(
+                        total_ms = total_start.elapsed().as_millis(),
+                        stage1_ms = stage1_duration.as_millis(),
+                        stage2_ms = stage2_duration.as_millis(),
+                        stage3_ms = stage3_duration.as_millis(),
+                        stage4_ms = stage4_start.elapsed().as_millis(),
+                        degraded = false,
+                        expanded = true,
+                        "search completed"
+                    );
+                    return res;
+                }
             }
         }
     }
 
-    let res = query_filtered(memory, &processed_query, query_vector, limit, filters)
-        .await
-        .map(|docs| EmbeddingSearchResult {
-            documents: docs,
-            degraded,
-        });
+    let res = match precomputed_vector_results {
+        Some(mut hits) => {
+            hits.truncate(limit);
+            query_filtered_with_vector_results(
+                memory,
+                &processed_query,
+                query_vector,
+                limit,
+                filters,
+                Some(hits),
+            )
+            .await
+        }
+        None => query_filtered(memory, &processed_query, query_vector, limit, filters).await,
+    }
+    .map(|docs| EmbeddingSearchResult {
+        documents: docs,
+        degraded,
+    });
     tracing::info!(
         total_ms = total_start.elapsed().as_millis(),
         stage1_ms = stage1_duration.as_millis(),
@@ -657,5 +687,346 @@ mod tests {
             Some("notes/fresh"),
             "original-query ranking keeps priority over expansion"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::await_holding_lock)]
+    async fn test_base_vector_scan_runs_once_per_request() {
+        use std::sync::atomic::Ordering;
+
+        let _temp_env = crate::settings::tests::TempEnv::new();
+        for key in [
+            "XAVIER_EMBEDDING_PROVIDER_MODE",
+            "XAVIER_EMBED_PROVIDER",
+            "XAVIER_EMBEDDER",
+            "XAVIER_EMBEDDING_URL",
+            "XAVIER_EMBEDDING_LOCAL_URL",
+            "XAVIER_EMBEDDING_MODEL",
+            "XAVIER_OLLAMA_MODEL",
+            "XAVIER_OLLAMA_URL",
+            "XAVIER_OLLAMA_DIMS",
+            "XAVIER_EMBEDDING_FALLBACK_BUDGET_MS",
+            "XAVIER_SEARCH_EXPANSION",
+            "OPENAI_API_KEY",
+            "XAVIER_EMBEDDING_API_KEY",
+            "XAVIER_EMBEDDING_CLOUD_MODEL",
+        ] {
+            std::env::remove_var(key);
+        }
+
+        let base = run_slow_embed_server("___never_matches___", 0).await;
+        std::env::set_var("XAVIER_OLLAMA_URL", format!("{base}/api/embed"));
+        std::env::set_var("XAVIER_OLLAMA_MODEL", "test-embed");
+        std::env::set_var("XAVIER_OLLAMA_DIMS", TEST_DIM.to_string());
+        std::env::set_var("_XAVIER_TEST_OLLAMA_PROBE_URL", format!("{base}/v1/models"));
+
+        let docs = vec![
+            test_doc("notes/alpha", "alpha cluster registration workflow ledger"),
+            test_doc("notes/beta", "alpha cluster registration workflow index"),
+            test_doc("notes/gamma", "beta storage replication monitor"),
+        ];
+        let memory = QmdMemory::new(Arc::new(AsyncRwLock::new(docs)));
+
+        // 1. XAVIER_SEARCH_EXPANSION=0: Stage 3 skipped, only 1 base scan inside query_filtered.
+        std::env::set_var("XAVIER_SEARCH_EXPANSION", "0");
+        super::super::vector::TEST_VSEARCH_FILTERED_CALLS.store(0, Ordering::SeqCst);
+        let res_no_exp = query_with_embedding_filtered(&memory, "node provisioning", 2, None)
+            .await
+            .expect("search with expansion disabled must succeed");
+        let calls_no_exp = super::super::vector::TEST_VSEARCH_FILTERED_CALLS.load(Ordering::SeqCst);
+        assert!(!res_no_exp.degraded);
+        assert_eq!(
+            calls_no_exp, 1,
+            "expansion=0 must run vsearch_filtered exactly once, got {calls_no_exp}"
+        );
+
+        // 2. XAVIER_SEARCH_EXPANSION=1 with expansion succeeding:
+        //    1 base scan in Stage 3 (reused in base hybrid fusion) + 1 expanded scan = 2 total.
+        std::env::set_var("XAVIER_SEARCH_EXPANSION", "1");
+        super::super::vector::TEST_VSEARCH_FILTERED_CALLS.store(0, Ordering::SeqCst);
+        let res_exp = query_with_embedding_filtered(&memory, "node provisioning", 2, None)
+            .await
+            .expect("search with expansion enabled must succeed");
+        let calls_exp = super::super::vector::TEST_VSEARCH_FILTERED_CALLS.load(Ordering::SeqCst);
+        assert!(!res_exp.degraded);
+        assert_eq!(
+            calls_exp, 2,
+            "expansion=1 (expanded) must run vsearch_filtered twice (1 base + 1 expanded), got {calls_exp}"
+        );
+
+        // 3. XAVIER_SEARCH_EXPANSION=1 when no expansion terms qualify (< 2 context terms):
+        //    1 base scan in Stage 3 (reused in non-expanded fallback) = 1 total.
+        let short_docs = vec![test_doc("notes/short", "ok hi")];
+        let short_memory = QmdMemory::new(Arc::new(AsyncRwLock::new(short_docs)));
+        super::super::vector::TEST_VSEARCH_FILTERED_CALLS.store(0, Ordering::SeqCst);
+        let res_no_terms =
+            query_with_embedding_filtered(&short_memory, "node provisioning", 2, None)
+                .await
+                .expect("search without expansion terms must succeed");
+        let calls_no_terms =
+            super::super::vector::TEST_VSEARCH_FILTERED_CALLS.load(Ordering::SeqCst);
+        assert!(!res_no_terms.degraded);
+        assert_eq!(
+            calls_no_terms, 1,
+            "expansion=1 (no expansion terms) must run vsearch_filtered exactly once, got {calls_no_terms}"
+        );
+
+        std::env::remove_var("_XAVIER_TEST_OLLAMA_PROBE_URL");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_precomputed_vector_results_match_direct_query_filtered() {
+        let query_vec = vec![1.0, 0.5, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let docs = vec![
+            MemoryDocument {
+                id: Some("d0".into()),
+                path: "notes/d0".into(),
+                content: "alpha cluster deployment".into(),
+                metadata: serde_json::json!({"kind": "document"}),
+                embedding: vec![1.0, 0.5, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            MemoryDocument {
+                id: Some("d1".into()),
+                path: "notes/d1".into(),
+                content: "alpha beta service".into(),
+                metadata: serde_json::json!({"kind": "document"}),
+                embedding: vec![0.8, 0.6, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            MemoryDocument {
+                id: Some("d2".into()),
+                path: "notes/d2".into(),
+                content: "gamma delta storage".into(),
+                metadata: serde_json::json!({"kind": "document"}),
+                embedding: vec![0.6, 0.4, 0.3, 0.2, 0.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            MemoryDocument {
+                id: Some("d3".into()),
+                path: "notes/d3".into(),
+                content: "epsilon zeta network".into(),
+                metadata: serde_json::json!({"kind": "document"}),
+                embedding: vec![0.4, 0.3, 0.2, 0.1, 0.5, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        ];
+        let memory = QmdMemory::new(Arc::new(AsyncRwLock::new(docs)));
+
+        for limit in [0usize, 1, 2, 3, 5] {
+            let direct = query_filtered(&memory, "alpha", query_vec.clone(), limit, None)
+                .await
+                .expect("direct query_filtered");
+            let mut precomputed = vsearch_filtered(&memory, query_vec.clone(), limit.max(3), None)
+                .await
+                .expect("vsearch_filtered");
+            precomputed.truncate(limit);
+            let reused = query_filtered_with_vector_results(
+                &memory,
+                "alpha",
+                query_vec.clone(),
+                limit,
+                None,
+                Some(precomputed),
+            )
+            .await
+            .expect("reused query_filtered_with_vector_results");
+
+            let direct_summary: Vec<(Option<&str>, &str, f32)> = direct
+                .iter()
+                .map(|d| (d.id.as_deref(), d.path.as_str(), d.score))
+                .collect();
+            let reused_summary: Vec<(Option<&str>, &str, f32)> = reused
+                .iter()
+                .map(|d| (d.id.as_deref(), d.path.as_str(), d.score))
+                .collect();
+            assert_eq!(
+                reused_summary, direct_summary,
+                "precomputed vector results must match direct query_filtered for limit={limit}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "manual benchmark for vector scan reuse on 2,500-doc 768-dim corpus"]
+    #[allow(clippy::await_holding_lock)]
+    async fn bench_vector_scan_reuse_2500_docs_768d() {
+        use std::sync::atomic::Ordering;
+
+        const BENCH_DOCS: usize = 2500;
+        const BENCH_DIM: usize = 768;
+        const ITERATIONS: usize = 10;
+
+        let _temp_env = crate::settings::tests::TempEnv::new();
+        for key in [
+            "XAVIER_EMBEDDING_PROVIDER_MODE",
+            "XAVIER_EMBED_PROVIDER",
+            "XAVIER_EMBEDDER",
+            "XAVIER_EMBEDDING_URL",
+            "XAVIER_EMBEDDING_LOCAL_URL",
+            "XAVIER_EMBEDDING_MODEL",
+            "XAVIER_OLLAMA_MODEL",
+            "XAVIER_OLLAMA_URL",
+            "XAVIER_OLLAMA_DIMS",
+            "XAVIER_EMBEDDING_FALLBACK_BUDGET_MS",
+            "XAVIER_SEARCH_DEADLINE_MS",
+            "XAVIER_SEARCH_EXPANSION",
+            "OPENAI_API_KEY",
+            "XAVIER_EMBEDDING_API_KEY",
+            "XAVIER_EMBEDDING_CLOUD_MODEL",
+        ] {
+            std::env::remove_var(key);
+        }
+
+        // Local stub returning a 768-d vector (distinct for expanded queries).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind bench embed server");
+        let addr = listener.local_addr().expect("bench server addr");
+        tokio::spawn(async move {
+            let base_vec_json: String = (0..BENCH_DIM)
+                .map(|j| if j % 2 == 0 { "0.7" } else { "0.3" })
+                .collect::<Vec<_>>()
+                .join(",");
+            let exp_vec_json: String = (0..BENCH_DIM)
+                .map(|j| if j % 3 == 0 { "0.8" } else { "0.2" })
+                .collect::<Vec<_>>()
+                .join(",");
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let base_vec = base_vec_json.clone();
+                let exp_vec = exp_vec_json.clone();
+                tokio::spawn(async move {
+                    let mut chunk = vec![0u8; 8192];
+                    let mut req = Vec::new();
+                    loop {
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                req.extend_from_slice(&chunk[..n]);
+                                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let head_end = req.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(0) + 4;
+                    let head = String::from_utf8_lossy(&req[..head_end]).to_string();
+                    let content_len: usize = head
+                        .lines()
+                        .filter_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .next()
+                        .unwrap_or(0);
+                    let mut body = req[head_end.min(req.len())..].to_vec();
+                    while body.len() < content_len {
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => body.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let body_str = String::from_utf8_lossy(&body);
+                    let (payload, status) = if head.starts_with("GET /v1/models") {
+                        (
+                            r#"{"object":"list","data":[{"id":"bench-embed","object":"model"}]}"#
+                                .to_string(),
+                            200,
+                        )
+                    } else if head.starts_with("POST /api/embed") {
+                        let vec_json = if body_str.contains("telemetry") {
+                            &exp_vec
+                        } else {
+                            &base_vec
+                        };
+                        (
+                            format!(r#"{{"model":"bench-embed","embeddings":[[{vec_json}]]}}"#),
+                            200,
+                        )
+                    } else {
+                        (r#"{"error":"not found"}"#.to_string(), 404)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let base = format!("http://{addr}");
+        std::env::set_var("XAVIER_OLLAMA_URL", format!("{base}/api/embed"));
+        std::env::set_var("XAVIER_OLLAMA_MODEL", "bench-embed");
+        std::env::set_var("XAVIER_OLLAMA_DIMS", BENCH_DIM.to_string());
+        std::env::set_var("_XAVIER_TEST_OLLAMA_PROBE_URL", format!("{base}/v1/models"));
+        std::env::set_var("XAVIER_SEARCH_DEADLINE_MS", "10000");
+
+        let docs: Vec<MemoryDocument> = (0..BENCH_DOCS)
+            .map(|i| {
+                let mut emb = vec![0.1f32; BENCH_DIM];
+                for (j, v) in emb.iter_mut().enumerate() {
+                    *v = ((i * 31 + j * 17) % 100) as f32 / 100.0 + 0.01;
+                }
+                let content = if i < 5 {
+                    format!("alpha cluster node provisioning telemetry ledger doc{i}")
+                } else {
+                    format!("background operational memory entry number {i} for benchmark corpus")
+                };
+                MemoryDocument {
+                    id: Some(format!("bench-{i:04}")),
+                    path: format!("notes/bench-{i:04}"),
+                    content,
+                    metadata: serde_json::json!({"kind": "document"}),
+                    embedding: emb,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let memory = QmdMemory::new(Arc::new(AsyncRwLock::new(docs)));
+
+        for mode in ["0", "1"] {
+            std::env::set_var("XAVIER_SEARCH_EXPANSION", mode);
+            // Warmup (populates embedding & lexical caches)
+            let warmup = query_with_embedding_filtered(&memory, "node provisioning", 5, None)
+                .await
+                .expect("warmup search");
+            assert!(!warmup.degraded);
+            assert_eq!(warmup.documents.len(), 5);
+
+            super::super::vector::TEST_VSEARCH_FILTERED_CALLS.store(0, Ordering::SeqCst);
+            let mut times_us = Vec::with_capacity(ITERATIONS);
+            let mut last_docs = Vec::new();
+            for _ in 0..ITERATIONS {
+                let t0 = Instant::now();
+                let res = query_with_embedding_filtered(&memory, "node provisioning", 5, None)
+                    .await
+                    .expect("bench search");
+                times_us.push(t0.elapsed().as_micros());
+                last_docs = res
+                    .documents
+                    .iter()
+                    .map(|d| (d.path.clone(), format!("{:.6}", d.score)))
+                    .collect();
+            }
+            let total_scans =
+                super::super::vector::TEST_VSEARCH_FILTERED_CALLS.load(Ordering::SeqCst);
+            times_us.sort_unstable();
+            let median_ms = times_us[ITERATIONS / 2] as f64 / 1000.0;
+            let mean_ms = times_us.iter().sum::<u128>() as f64 / (ITERATIONS as f64 * 1000.0);
+            eprintln!(
+                "BENCH expansion={mode} docs={BENCH_DOCS} dim={BENCH_DIM} iters={ITERATIONS} scans_per_req={} median_ms={median_ms:.3} mean_ms={mean_ms:.3} top={last_docs:?}",
+                total_scans / ITERATIONS
+            );
+        }
+
+        std::env::remove_var("_XAVIER_TEST_OLLAMA_PROBE_URL");
     }
 }
