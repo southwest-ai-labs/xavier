@@ -359,12 +359,38 @@ pub async fn readiness_handler(State(state): State<CliState>) -> Response {
 }
 
 /// Build handler.
+/// Optional Cargo features in this binary; the panel hides what is not compiled in.
+fn compiled_features() -> Vec<&'static str> {
+    [
+        ("enterprise", cfg!(feature = "enterprise")),
+        (
+            "experimental-humanchallenge",
+            cfg!(feature = "experimental-humanchallenge"),
+        ),
+        (
+            "experimental-telecom",
+            cfg!(feature = "experimental-telecom"),
+        ),
+        (
+            "experimental-training",
+            cfg!(feature = "experimental-training"),
+        ),
+        ("market-v2", cfg!(feature = "market-v2")),
+        ("mesh", cfg!(feature = "mesh")),
+        ("telegram", cfg!(feature = "telegram")),
+    ]
+    .into_iter()
+    .filter_map(|(name, on)| on.then_some(name))
+    .collect()
+}
+
 pub async fn build_handler(State(state): State<CliState>) -> Response {
     json_response(
         StatusCode::OK,
         serde_json::json!({
             "service": "xavier",
             "version": env!("CARGO_PKG_VERSION"),
+            "features": compiled_features(),
             "workspace_id": state.workspace_id,
             "base_url": resolve_base_url(),
             "memory_backend": crate::settings::XavierSettings::current().memory.backend,

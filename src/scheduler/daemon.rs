@@ -291,10 +291,18 @@ impl MemoryDaemon {
         });
 
         // Autonomous Silent Auto-Update from main branch / GitHub Releases (opt-in)
-        let update_enabled =
-            auto_update_enabled(std::env::var("XAVIER_AUTO_UPDATE").ok().as_deref());
+        let update_mode = std::env::var("XAVIER_AUTO_UPDATE").ok();
+        let update_enabled = auto_update_enabled(update_mode.as_deref());
+        let notify_only = auto_update_notify_only(update_mode.as_deref());
+        // An update applied by hand restarts into probation even with the updater off:
+        // someone has to confirm or revert it.
+        let run_updater = update_enabled
+            || notify_only
+            || crate::mesh::auto_update::AutoUpdateService::new()
+                .with_node_resilience()
+                .in_probation();
 
-        if update_enabled {
+        if run_updater {
             tokio::spawn(async move {
                 let interval_secs = std::env::var("XAVIER_UPDATE_INTERVAL_SECS")
                     .ok()
@@ -309,6 +317,18 @@ impl MemoryDaemon {
 
                 // 1. Immediate trigger on startup (with 500ms settle delay for listener initialization)
                 tokio::time::sleep(Duration::from_millis(500)).await;
+                updater.notify_recorded_failure().await;
+                if !update_enabled && !updater.in_probation() {
+                    if !notify_only {
+                        return;
+                    }
+                    loop {
+                        if let Err(e) = updater.notify_if_available().await {
+                            warn!("MemoryDaemon: Release check failed: {e:#}");
+                        }
+                        sleep(Duration::from_secs(interval_secs)).await;
+                    }
+                }
                 info!("MemoryDaemon: Triggering immediate startup auto-update check...");
                 match updater.run_startup_check().await {
                     Ok(report) => {
@@ -362,6 +382,10 @@ impl MemoryDaemon {
                             e
                         );
                     }
+                }
+
+                if !update_enabled {
+                    return;
                 }
 
                 // 2. Continuous periodic interval loop
@@ -638,9 +662,22 @@ pub fn auto_update_enabled(env: Option<&str>) -> bool {
     )
 }
 
+/// `XAVIER_AUTO_UPDATE=notify` announces new releases without installing them.
+fn auto_update_notify_only(env: Option<&str>) -> bool {
+    env.is_some_and(|v| v.trim().eq_ignore_ascii_case("notify"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notify_mode_never_enables_installation() {
+        assert!(auto_update_notify_only(Some(" Notify ")));
+        assert!(!auto_update_enabled(Some("notify")));
+        assert!(!auto_update_notify_only(Some("true")));
+        assert!(!auto_update_notify_only(None));
+    }
 
     #[test]
     fn test_semantic_compaction_enabled() {

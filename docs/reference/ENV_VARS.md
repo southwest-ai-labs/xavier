@@ -505,7 +505,7 @@
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
-| `XAVIER_AUTO_UPDATE` | `bool` | `false` | Enable background auto-updater from GitHub release/main branch | ❌ |
+| `XAVIER_AUTO_UPDATE` | `bool` | `false` | Background updater from GitHub releases or main: `true` installs, `notify` only announces new releases, `false` never checks | ❌ |
 | `XAVIER_TARGET_DIR` | `string` | `~/.cache/xavier-target` | Persistent build cache directory shared by the deploy script and the auto-updater; the post-install build stamp (.build-sha: installed HEAD SHA + sha256 of installed binary) is read from <target>/.build-sha for startup identity confirmation. Unset or empty falls back to $HOME/.cache/xavier-target | ❌ |
 | `XAVIER_UPDATE_BRANCH` | `string` | `main` | Target git branch for the background auto-updater | ❌ |
 | `XAVIER_UPDATE_CANDIDATE_PATH` | `string` |  | Optional filesystem path to a candidate Xavier binary for testing blue-green auto-update slot staging and verification. | ❌ |

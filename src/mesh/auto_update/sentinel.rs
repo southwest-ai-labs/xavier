@@ -384,10 +384,8 @@ impl RollbackSentinel {
     /// the same outcome callers already map to an `update_in_progress`
     /// suppression report.
     ///
-    /// On non-Unix targets there is no flock(2); [`Self::try_flock`]
-    /// is a documented no-op fallback there (the fd is still held by
-    /// the guard, but no mutual exclusion is provided). Unix is the
-    /// supported platform for the apply lock.
+    /// Other targets use the standard library file lock, with the same
+    /// release-on-exit behaviour.
     pub fn try_acquire_apply_lock(&self) -> Result<Option<ApplyLock>> {
         use std::io::{Seek as _, SeekFrom, Write as _};
         let dir = self
@@ -462,10 +460,12 @@ impl RollbackSentinel {
     }
 
     #[cfg(not(unix))]
-    fn try_flock(_file: &fs::File) -> Result<bool> {
-        // No flock(2) on this platform: documented fallback, always
-        // reports acquired (see `try_acquire_apply_lock`).
-        Ok(true)
+    fn try_flock(file: &fs::File) -> Result<bool> {
+        match file.try_lock() {
+            Ok(()) => Ok(true),
+            Err(fs::TryLockError::WouldBlock) => Ok(false),
+            Err(fs::TryLockError::Error(e)) => Err(e).context("lock apply lock"),
+        }
     }
 
     /// Cancel an armed probation without quarantine punishment (#4264 H1/H1c).

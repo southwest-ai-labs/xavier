@@ -2988,7 +2988,7 @@ secret = false
 name = "XAVIER_AUTO_UPDATE"
 type = "bool"
 default = "false"
-description = "Enable background auto-updater from GitHub release/main branch"
+description = "Background updater from GitHub releases or main: `true` installs, `notify` only announces new releases, `false` never checks"
 category = "Updater"
 secret = false
 

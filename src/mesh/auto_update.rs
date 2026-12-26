@@ -3,6 +3,7 @@
 //! Includes Blue-Green binary slots (A/B), pre-flight canary sandbox validation,
 //! ETXTBSY protection, and autonomous Rollback Sentinel with a 30s Health Gate.
 
+pub mod relaunch;
 pub mod sentinel;
 pub mod slots;
 
@@ -19,6 +20,9 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tracing::{error, info, warn};
+
+/// The API client timeout is too short for a release archive on a slow link.
+const ASSET_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 const DEFAULT_GITHUB_REPO: &str = "southwest-ai-labs/xavier";
 const DEFAULT_GITHUB_BRANCH: &str = "main";
@@ -65,7 +69,8 @@ pub struct AutoUpdateService {
     release_public_key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum UpdateStatus {
     UpToDate {
         current_version: String,
@@ -117,6 +122,23 @@ struct GitHubAuthorInner {
     date: Option<String>,
 }
 
+/// Slots under the data directory; `active_bin` overrides the launched executable.
+fn node_slot_manager(active_bin: Option<PathBuf>) -> Result<SlotManager> {
+    let base_dir = std::env::var("XAVIER_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(".xavier"));
+    let bin_name = if cfg!(windows) {
+        "xavier.exe"
+    } else {
+        "xavier"
+    };
+    let mgr = SlotManager::new(base_dir, bin_name)?;
+    Ok(match active_bin {
+        Some(path) => mgr.with_active_bin(path),
+        None => mgr,
+    })
+}
+
 impl AutoUpdateService {
     /// Create a new AutoUpdateService with default settings.
     pub fn new() -> Self {
@@ -156,16 +178,14 @@ impl AutoUpdateService {
     /// Wire Blue-Green SlotManager and RollbackSentinel from environment defaults.
     /// Falls back gracefully without panicking if slot directories cannot be created.
     pub fn with_node_resilience(self) -> Self {
-        let base_dir = std::env::var("XAVIER_DATA_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(".xavier"));
-        let bin_name = if cfg!(windows) {
-            "xavier.exe"
-        } else {
-            "xavier"
-        };
         let sentinel = RollbackSentinel::with_config(SentinelConfig::default());
-        match SlotManager::new(base_dir, bin_name) {
+        // Windows has no symlinked launcher: replace the installed executable itself.
+        let active_bin = if cfg!(all(windows, not(test))) {
+            std::env::current_exe().ok()
+        } else {
+            None
+        };
+        match node_slot_manager(active_bin) {
             Ok(slot_mgr) => self.with_resilience(slot_mgr, sentinel),
             Err(e) => {
                 warn!(
@@ -877,6 +897,7 @@ impl AutoUpdateService {
                                 sha, target_slot, reason
                             );
                             clear_pending_release_meta(Some(slot_mgr));
+                            self.notify_recorded_failure().await;
                             return Ok(SilentUpdateReport {
                                 status: "rolled_back".to_string(),
                                 applied: false,
@@ -902,6 +923,7 @@ impl AutoUpdateService {
                                 consecutive_failures, reason
                             );
                             clear_pending_release_meta(Some(slot_mgr));
+                            self.notify_recorded_failure().await;
                             return Ok(SilentUpdateReport {
                                 status: "quarantined".to_string(),
                                 applied: false,
@@ -1010,7 +1032,22 @@ impl AutoUpdateService {
         }
         let release = self.fetch_latest_release().await?;
         match self.compare_versions_with_url(&release.tag_name, release.html_url.clone()) {
-            UpdateStatus::UpdateAvailable { .. } => self.apply_release_update(&release).await,
+            UpdateStatus::UpdateAvailable { .. } => {
+                let result = self.apply_release_update(&release).await;
+                if let Err(e) = &result {
+                    self.notify_once(
+                        &format!("failed:{}", release.tag_name),
+                        &format!("No se pudo actualizar Xavier a {}", release.tag_name),
+                        &format!(
+                            "Sigues en la versión {}.\nMotivo: {e:#}\n\nNotas del release: {}",
+                            self.current_version, release.html_url
+                        ),
+                        "error",
+                    )
+                    .await;
+                }
+                result
+            }
             UpdateStatus::UpToDate {
                 current_version, ..
             }
@@ -1034,6 +1071,7 @@ impl AutoUpdateService {
         Ok(self
             .client
             .get(&asset.browser_download_url)
+            .timeout(ASSET_DOWNLOAD_TIMEOUT)
             .send()
             .await
             .with_context(|| format!("Fail-closed: failed to download '{}'", asset.name))?
@@ -1101,17 +1139,7 @@ impl AutoUpdateService {
             .map_err(|_| anyhow!("Fail-closed: checksum manifest is not UTF-8"))?;
         let expected_sha256 = parse_sha256_for_asset(sums_text, &asset.name)?;
 
-        let archive_bytes = self
-            .client
-            .get(&asset.browser_download_url)
-            .send()
-            .await
-            .with_context(|| format!("Failed to download release archive '{}'", asset.name))?
-            .error_for_status()
-            .with_context(|| format!("Release archive '{}' returned HTTP error", asset.name))?
-            .bytes()
-            .await
-            .context("Failed to read release archive bytes")?;
+        let archive_bytes = self.download_release_asset(asset).await?;
 
         verify_sha256_bytes(&archive_bytes, &expected_sha256)?;
         info!(
@@ -1196,8 +1224,11 @@ impl AutoUpdateService {
             cand_slot
         );
 
-        let notif_title = format!("Xavier actualizado a {}", release.tag_name);
-        let body = format_release_update_body(release);
+        let notif_title = format!(
+            "Xavier actualizado: {} → {}",
+            self.current_version, release.tag_name
+        );
+        let body = format_release_update_body(release, &self.current_version);
         let improvements = release
             .body
             .as_deref()
@@ -1259,10 +1290,22 @@ impl AutoUpdateService {
             info!(
                 "AutoUpdateService: Triggering controlled exit for systemd restart into new slot"
             );
-            tokio::spawn(async {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                std::process::exit(0);
-            });
+            exit_soon();
+        } else if !has_hook && cfg!(all(windows, not(test))) {
+            let previous_bin = slot_mgr.slot_binary_path(active_slot);
+            if let Err(err) =
+                relaunch::spawn_supervisor(&previous_bin, slot_mgr.active_binary_path())
+            {
+                match sentinel
+                    .cancel_probation(slot_mgr, &format!("supervisor did not start: {err:#}"))
+                {
+                    Ok(()) => clear_pending_release_meta(Some(slot_mgr)),
+                    Err(e) => error!("AutoUpdateService: FAILED to cancel probation: {e:#}"),
+                }
+                return Err(err);
+            }
+            info!("AutoUpdateService: Restarting into {}", release.tag_name);
+            exit_soon();
         }
 
         Ok(SilentUpdateReport {
@@ -1276,6 +1319,99 @@ impl AutoUpdateService {
             commit_url: release.html_url.clone(),
             notification_sent: false,
         })
+    }
+
+    /// Notify a new release without installing it.
+    pub async fn notify_if_available(&self) -> Result<bool> {
+        let release = self.fetch_latest_release().await?;
+        let UpdateStatus::UpdateAvailable { .. } =
+            self.compare_versions_with_url(&release.tag_name, String::new())
+        else {
+            return Ok(false);
+        };
+        let mut body = format!(
+            "Tienes la {} y ya está disponible la {}.",
+            self.current_version, release.tag_name
+        );
+        push_release_notes(&mut body, &release);
+        Ok(self
+            .notify_once(
+                &format!("available:{}", release.tag_name),
+                &format!("Xavier {} disponible", release.tag_name),
+                &body,
+                "info",
+            )
+            .await)
+    }
+
+    /// Notify a rollback or quarantine recorded by the Sentinel, once per failure.
+    /// Runs at daemon start because the rejected candidate cannot do it itself.
+    pub async fn notify_recorded_failure(&self) -> bool {
+        let Some(sentinel) = &self.sentinel else {
+            return false;
+        };
+        let state = sentinel.load_state();
+        let consequence = match state.status {
+            SentinelStatus::RolledBack => "Se reintentará en la próxima comprobación.",
+            SentinelStatus::Quarantined => {
+                "Las actualizaciones quedan en pausa durante 2 horas tras varios fallos."
+            }
+            _ => return false,
+        };
+        let reason = state.last_error.as_deref().unwrap_or("desconocido");
+        self.notify_once(
+            &format!(
+                "reverted:{}:{}",
+                state.candidate_sha, state.consecutive_failures
+            ),
+            &format!("Actualización a {} revertida", state.candidate_sha),
+            &format!(
+                "Xavier ha vuelto a la versión {}.\nMotivo: {reason}\n{consequence}",
+                state.previous_sha
+            ),
+            "warning",
+        )
+        .await
+    }
+
+    /// Whether a restarted candidate is waiting for its Health Gate.
+    pub fn in_probation(&self) -> bool {
+        self.sentinel
+            .as_ref()
+            .is_some_and(|s| s.load_state().status == SentinelStatus::InProbation)
+    }
+
+    /// Send an update notification unless `key` was already the last one of its kind.
+    async fn notify_once(&self, key: &str, title: &str, body: &str, severity: &str) -> bool {
+        let kind = key.split(':').next().unwrap_or(key);
+        let marker = self
+            .slot_manager
+            .as_ref()
+            .map(|m| m.config().base_dir.join(format!(".update_notified_{kind}")));
+        if let Some(path) = &marker {
+            if std::fs::read_to_string(path).is_ok_and(|last| last == key) {
+                return false;
+            }
+        }
+        send_desktop_notification(title, body);
+        if let Err(e) = crate::notifications::NOTIFICATIONS
+            .notify(
+                crate::notifications::IslandId::System,
+                title,
+                body,
+                severity,
+            )
+            .await
+        {
+            warn!("AutoUpdateService: update notification failed: {e}");
+            return false;
+        }
+        if let Some(path) = &marker {
+            if let Err(e) = std::fs::write(path, key) {
+                warn!("AutoUpdateService: could not record the notification: {e}");
+            }
+        }
+        true
     }
 
     /// Safely executes a custom update hook command.
@@ -1318,7 +1454,12 @@ pub fn validate_and_tokenize_hook(hook_cmd: &str) -> Result<Vec<String>, String>
 }
 
 /// Tokenizes a command line string into program and arguments respecting single and double quotes.
+/// On Windows a backslash is the path separator, so it only escapes a quote.
 pub fn tokenize_command(cmd: &str) -> Result<Vec<String>, String> {
+    tokenize_command_with(cmd, cfg!(windows))
+}
+
+fn tokenize_command_with(cmd: &str, windows_paths: bool) -> Result<Vec<String>, String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
@@ -1328,6 +1469,10 @@ pub fn tokenize_command(cmd: &str) -> Result<Vec<String>, String> {
 
     while let Some(c) = chars.next() {
         match c {
+            '\\' if windows_paths && chars.peek() != Some(&'"') => {
+                in_token = true;
+                current.push('\\');
+            }
             '\\' if !in_single_quote => {
                 in_token = true;
                 if let Some(next_c) = chars.next() {
@@ -1787,6 +1932,9 @@ pub fn parse_improvements(message: &str) -> (String, Vec<String>) {
     let mut improvements = Vec::new();
 
     for line in &lines[1..] {
+        if line.contains("Full Changelog") {
+            continue;
+        }
         if line.starts_with('-') || line.starts_with('*') || line.starts_with('•') {
             let clean = line.trim_start_matches(['-', '*', '•', ' ']);
             if !clean.is_empty() {
@@ -1978,11 +2126,56 @@ pub fn send_desktop_notification_with_bin(bin: &str, title: &str, body: &str) ->
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let _ = bin;
+        windows_toast(title, body)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (bin, title, body);
         false
     }
+}
+
+/// Show a toast through the WinRT API that ships with Windows PowerShell.
+/// The text travels in environment variables, never in the script.
+#[cfg(windows)]
+fn windows_toast(title: &str, body: &str) -> bool {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent('ToastText02')
+$text = $xml.GetElementsByTagName('text')
+[void]$text.Item(0).AppendChild($xml.CreateTextNode($env:TOAST_TITLE))
+[void]$text.Item(1).AppendChild($xml.CreateTextNode($env:TOAST_BODY))
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+"#;
+    if cfg!(test) {
+        return false;
+    }
+    let short: String = body.chars().take(200).collect();
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("TOAST_TITLE", title)
+        .env("TOAST_BODY", short)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .is_ok()
+}
+
+/// Exit once the current response and log lines had time to leave.
+fn exit_soon() {
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        std::process::exit(0);
+    });
 }
 
 fn normalize_version(version: &str) -> Vec<u64> {
@@ -2650,25 +2843,93 @@ fn extract_binary_from_zip(bytes: &[u8], binary_name: &str) -> Result<Vec<u8>> {
 }
 
 /// Formats a rich changelog notification body for a GitHub Release update.
-pub fn format_release_update_body(release: &GitHubRelease) -> String {
-    let mut body = format!("Se instaló la versión {}:", release.tag_name);
-    if let Some(notes) = &release.body {
-        let (_, improvements) = parse_improvements(notes);
-        for imp in improvements.iter().take(6) {
-            body.push_str(&format!("\n• {}", imp));
-        }
+pub fn format_release_update_body(release: &GitHubRelease, previous_version: &str) -> String {
+    let mut body = format!(
+        "Xavier pasó de la {} a la {} y el nuevo binario superó la comprobación de salud.",
+        previous_version, release.tag_name
+    );
+    push_release_notes(&mut body, release);
+    body
+}
+
+/// Append up to six highlights and the release link.
+fn push_release_notes(body: &mut String, release: &GitHubRelease) {
+    const MAX_CHARS: usize = 160;
+    let highlights = release
+        .body
+        .as_deref()
+        .map(|notes| parse_improvements(notes).1)
+        .unwrap_or_default();
+    if !highlights.is_empty() {
+        body.push_str("\n\nNovedades:");
     }
-    body.push_str("\n\nDocumentación técnica:");
-    body.push_str(&format!("\n• {}", DOC_LINK_VERSIONING));
-    body.push_str(&format!("\n• {}", DOC_LINK_MAIN_DOCS));
+    for item in highlights.iter().take(6) {
+        // GitHub notes end in " by @author in <url>"; CHANGELOG entries use bold.
+        let text = item.split(" by @").next().unwrap_or(item).replace("**", "");
+        let mut short: String = text.chars().take(MAX_CHARS).collect();
+        if text.chars().count() > MAX_CHARS {
+            short.push('…');
+        }
+        body.push_str(&format!("\n• {short}"));
+    }
     if !release.html_url.is_empty() {
         body.push_str(&format!("\n\nNotas del release: {}", release.html_url));
     }
-    body
 }
 
 #[cfg(test)]
 mod tests {
+
+    fn release_with_notes(notes: &str) -> GitHubRelease {
+        serde_json::from_value(serde_json::json!({
+            "tag_name": "v2.0.0",
+            "html_url": "https://example.com/v2.0.0",
+            "body": notes,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_update_message_shows_both_versions_and_readable_highlights() {
+        let body = format_release_update_body(
+            &release_with_notes(
+                "## What's Changed\n* fix(search): faster by @someone in https://example.com/1\n- **Panel:** clearer\n**Full Changelog**: https://example.com/c",
+            ),
+            "1.0.0",
+        );
+        assert!(body.contains("de la 1.0.0 a la v2.0.0"), "{body}");
+        assert!(body.contains("• fix(search): faster\n"), "{body}");
+        assert!(body.contains("• Panel: clearer"), "{body}");
+        assert!(!body.contains("Full Changelog"), "{body}");
+        assert!(body.ends_with("https://example.com/v2.0.0"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_recorded_rollback_is_notified_once_per_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = RollbackSentinel::with_config(SentinelConfig {
+            state_file: dir.path().join("sentinel.json"),
+            ..SentinelConfig::default()
+        });
+        let svc = AutoUpdateService::with_current_version("1.0.0").with_resilience(
+            SlotManager::new(dir.path(), "xavier-test").unwrap(),
+            sentinel.clone(),
+        );
+        assert!(!svc.notify_recorded_failure().await, "nothing failed yet");
+
+        let mut state = sentinel.load_state();
+        state.status = SentinelStatus::RolledBack;
+        state.candidate_sha = "v2.0.0".into();
+        state.previous_sha = "1.0.0".into();
+        state.consecutive_failures = 1;
+        sentinel.save_state(&state).unwrap();
+        assert!(svc.notify_recorded_failure().await);
+        assert!(!svc.notify_recorded_failure().await, "same failure");
+
+        state.consecutive_failures = 2;
+        sentinel.save_state(&state).unwrap();
+        assert!(svc.notify_recorded_failure().await, "a new failure");
+    }
 
     #[test]
     fn the_update_hook_escapes_the_service_cgroup_when_systemd_run_exists() {
@@ -2809,9 +3070,11 @@ mod tests {
 
         // A bare hook name resolves through PATHEXT (`.CMD` matches the
         // lowercase `.cmd` file even on a case-sensitive filesystem).
-        assert_eq!(
-            find_bare_program_in_path_dirs("deploy-hook", &dirs, &extensions),
-            Some(hook_cmd.clone())
+        let found = find_bare_program_in_path_dirs("deploy-hook", &dirs, &extensions)
+            .expect("the hook must resolve through PATHEXT");
+        assert!(
+            found.as_os_str().eq_ignore_ascii_case(hook_cmd.as_os_str()),
+            "{found:?}"
         );
         // Without `.CMD` in the extension list the same file does not resolve.
         assert_eq!(
@@ -3006,6 +3269,24 @@ mod tests {
         );
     }
 
+    /// An executable hook script for this platform.
+    fn write_hook(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let hook = dir.join("deploy.sh");
+            std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hook
+        }
+        #[cfg(not(unix))]
+        {
+            let hook = dir.join("deploy.cmd");
+            std::fs::write(&hook, format!("@echo off\r\n{body}\r\n")).unwrap();
+            hook
+        }
+    }
+
     #[tokio::test]
     async fn a_dispatched_hook_is_reported_dispatched_never_applied() {
         // #4264 H1: a hook that merely started is not a deploy that succeeded.
@@ -3018,13 +3299,7 @@ mod tests {
         env.set("XAVIER_DATA_DIR", temp_dir.path());
         env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
 
-        let hook = temp_dir.path().join("deploy.sh");
-        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let hook = write_hook(temp_dir.path(), "exit 0");
         env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
 
         let commit = MainCommitInfo {
@@ -3082,6 +3357,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
+        // Windows has no execute bit, so there the unstartable hook is a missing one.
+        #[cfg(not(unix))]
+        std::fs::remove_file(&hook).unwrap();
         env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
 
         let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
@@ -3141,6 +3419,10 @@ mod tests {
 
         let candidate = temp_dir.path().join("candidate.sh");
         std::fs::write(&candidate, "#!/bin/sh\necho 'xavier 0.2.28'\n").unwrap();
+        // Windows cannot run a script as a binary: any executable that answers
+        // `--version` passes the canary check.
+        #[cfg(not(unix))]
+        std::fs::copy(r"C:\Windows\System32\curl.exe", &candidate).unwrap();
         let hook = temp_dir.path().join("deploy.sh");
         std::fs::write(&hook, "#!/nonexistent/xavier-test-interpreter\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -4096,7 +4378,13 @@ mod tests {
     fn dead_pid_apply_lock_is_stolen() {
         // #4264 test pin (d): fresh-mtime lockfile with a dead pid is stolen.
         let temp_dir = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new("true")
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/C", "exit 0"])
+        } else {
+            ("true", &[])
+        };
+        let mut child = std::process::Command::new(program)
+            .args(args)
             .spawn()
             .expect("spawn short-lived child");
         let dead_pid = child.id();
@@ -4231,13 +4519,10 @@ mod tests {
         env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
 
         let marker = temp_dir.path().join("hook-ran");
-        let hook = temp_dir.path().join("deploy.sh");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let hook = write_hook(
+            temp_dir.path(),
+            &format!("echo ran > \"{}\"", marker.display()),
+        );
         env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
 
         let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
@@ -4250,6 +4535,8 @@ mod tests {
             fs::set_permissions(&slot_b_bin, fs::Permissions::from_mode(0o755)).unwrap();
             std::os::unix::fs::symlink(&slot_b_bin, slot_mgr.active_binary_path()).unwrap();
         }
+        #[cfg(not(unix))]
+        fs::write(slot_mgr.active_slot_marker(), "slot_b").unwrap();
         assert!(!slot_mgr.slot_binary_path(BinarySlot::SlotA).exists());
 
         let sentinel = RollbackSentinel::with_config(SentinelConfig {
@@ -4746,6 +5033,9 @@ mod tests {
         server_handle.abort();
     }
 
+    // ETXTBSY is a Unix error; `replace_file_swaps_a_running_executable_and_leaves_no_temporaries`
+    // covers the running-executable case on Windows.
+    #[cfg(unix)]
     #[test]
     fn test_slots_blue_green_swap_etxtbsy_protection() {
         let temp_dir = tempfile::tempdir().unwrap();
@@ -4814,10 +5104,14 @@ mod tests {
 
         // Canary pre-flight must reject it
         let result = slot_mgr.verify_binary_preflight(&staged, &[], Duration::from_secs(3));
-        assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Canary pre-flight check failed"));
-        assert!(err_msg.contains("code Some(42)"));
+        if cfg!(unix) {
+            assert!(err_msg.contains("Canary pre-flight check failed"));
+            assert!(err_msg.contains("code Some(42)"));
+        } else {
+            // Not a valid executable image: it is rejected before it can run.
+            assert!(err_msg.contains("Failed to spawn canary process"));
+        }
     }
 
     #[tokio::test]
@@ -4932,6 +5226,7 @@ mod tests {
 
         // Setup dummy backup file for rollback
         fs::write(slot_mgr.backup_binary_path(), b"good binary").unwrap();
+        fs::write(slot_mgr.slot_binary_path(BinarySlot::SlotA), b"good binary").unwrap();
 
         // Simulate 3 consecutive rollbacks. Each iteration the candidate
         // is actually swapped in (active pointer on slot_b), as in the
@@ -4942,6 +5237,8 @@ mod tests {
             let _ = fs::remove_file(slot_mgr.active_binary_path());
             #[cfg(unix)]
             std::os::unix::fs::symlink(&slot_b_bin, slot_mgr.active_binary_path()).unwrap();
+            #[cfg(not(unix))]
+            fs::write(slot_mgr.active_slot_marker(), "slot_b").unwrap();
             sentinel
                 .start_probation(&format!("fail_sha_{}", i), "old_sha", "slot_b", "slot_a")
                 .unwrap();
@@ -5030,6 +5327,20 @@ mod tests {
         // Test empty strings
         assert!(validate_and_tokenize_hook("").is_err());
         assert!(validate_and_tokenize_hook("   \t  \n ").is_err());
+    }
+
+    #[test]
+    fn hook_paths_keep_their_backslashes_on_windows() {
+        let cmd = r#"C:\tools\deploy.cmd "D:\my apps\x" --say \"hi\""#;
+        assert_eq!(
+            tokenize_command_with(cmd, true).unwrap(),
+            vec![r"C:\tools\deploy.cmd", r"D:\my apps\x", "--say", "\"hi\""]
+        );
+        // Elsewhere a backslash still escapes the next character.
+        assert_eq!(
+            tokenize_command_with(r"/opt/my\ hook", false).unwrap(),
+            vec!["/opt/my hook"]
+        );
     }
 
     #[test]
