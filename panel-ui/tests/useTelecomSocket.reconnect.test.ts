@@ -48,6 +48,7 @@ describe("useTelecomSocket connection stability", () => {
     });
     rerender({ id: "node-b" });
     expect(FakeWebSocket.instances).toHaveLength(2);
-    expect(FakeWebSocket.instances[1].url).toContain("/telecom/ws/node-b");
+    expect(FakeWebSocket.instances[1].url).toMatch(/\/v1\/telecom\/ws(\?|$)/);
+    expect(FakeWebSocket.instances[1].url).not.toContain("node-b");
   });
 });

@@ -15,7 +15,9 @@ import {
   Zap,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ApiClient } from "../../api/client";
 import { MeshClient } from "../../api/meshClient";
+import type { MeshPeer } from "../../types";
 import MeshConfig from "../MeshConfig";
 import TopStatusBar from "../TopStatusBar";
 import DaoGovernancePanel, {
@@ -35,38 +37,6 @@ interface MeshHubViewProps {
   onClose?: () => void;
   initialTab?: MeshTab;
 }
-
-interface PeerHealthInfo {
-  nodeId: string;
-  alias: string;
-  syncLagSecs: number;
-  status: "Healthy" | "RetryImmediately" | "RetryWithBackoff" | "Stale";
-  lastSeen: string;
-}
-
-const MOCK_PEER_HEALTH: PeerHealthInfo[] = [
-  {
-    nodeId: "node_alpha_8f",
-    alias: "Primary Gateway",
-    syncLagSecs: 12,
-    status: "Healthy",
-    lastSeen: "2s ago",
-  },
-  {
-    nodeId: "node_beta_3a",
-    alias: "Storage Relay",
-    syncLagSecs: 45,
-    status: "Healthy",
-    lastSeen: "10s ago",
-  },
-  {
-    nodeId: "node_gamma_7c",
-    alias: "Worker Edge",
-    syncLagSecs: 120,
-    status: "RetryImmediately",
-    lastSeen: "2m ago",
-  },
-];
 
 /**
  * ⚡ Bolt Performance Optimization
@@ -88,60 +58,37 @@ const MOCK_PEER_HEALTH: PeerHealthInfo[] = [
 const PeerHealthItem = React.memo(function PeerHealthItem({
   peer,
 }: {
-  peer: PeerHealthInfo;
+  peer: MeshPeer;
 }) {
   return (
-    <div
-      className="p-4 rounded-2xl bg-white/[0.02] border border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
-    >
+    <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
       <div className="flex items-center gap-3">
-        <Heart
-          className={`w-5 h-5 ${
-            peer.status === "Healthy"
-              ? "text-emerald-400"
-              : "text-amber-400 animate-bounce"
-          }`}
-          aria-hidden="true"
-        />
+        <Heart className="w-5 h-5 text-white/40" aria-hidden="true" />
         <div>
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-white">
-              {peer.alias}
+              {peer.alias || peer.node_id}
             </span>
             <code className="text-[10px] text-white/40 font-mono">
-              {peer.nodeId}
+              {peer.node_id}
             </code>
           </div>
           <p className="text-xs text-white/40 mt-0.5">
-            Last seen: {peer.lastSeen}
+            Last seen:{" "}
+            {peer.last_seen_at
+              ? new Date(peer.last_seen_at * 1000).toLocaleString()
+              : "never"}
           </p>
         </div>
       </div>
 
-      <div className="flex items-center gap-4 text-xs">
-        <div className="text-right">
-          <span className="text-[10px] uppercase text-white/40 block font-mono">
-            Sync Lag
-          </span>
-          <span className="font-mono text-white/80">
-            {peer.syncLagSecs}s
-          </span>
-        </div>
-
-        <div className="text-right">
-          <span className="text-[10px] uppercase text-white/40 block font-mono">
-            Auto-Repair Decision
-          </span>
-          <span
-            className={`font-mono text-[11px] px-2 py-0.5 rounded ${
-              peer.status === "Healthy"
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "bg-amber-500/20 text-amber-300"
-            }`}
-          >
-            {peer.status}
-          </span>
-        </div>
+      <div className="text-right text-xs">
+        <span className="text-[10px] uppercase text-white/40 block font-mono">
+          Sync
+        </span>
+        <span className="font-mono text-white/80">
+          {peer.sync_enabled ? "Enabled" : "Disabled"}
+        </span>
       </div>
     </div>
   );
@@ -180,6 +127,31 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
   const [loadingProposals, setLoadingProposals] = useState(false);
   const [daoError, setDaoError] = useState<string | null>(null);
   const meshClient = useMemo(() => new MeshClient(token), [token]);
+
+  // `null` until the daemon answers, or when it cannot provide peer data.
+  const [peers, setPeers] = useState<MeshPeer[] | null>(null);
+  const [loadingPeers, setLoadingPeers] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingPeers(true);
+    new ApiClient(token)
+      .getMeshStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setPeers(Array.isArray(status?.peers) ? status.peers : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPeers(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPeers(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
 
   const fetchProposals = useCallback(async () => {
     setLoadingProposals(true);
@@ -318,7 +290,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
           <div className="w-px h-3 bg-white/10" />
           <div className="flex items-center gap-1 text-white/60 text-[11px]">
             <Globe className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
-            <span>3 Connected Peers</span>
+            <span>{peers === null ? "Peers: no data" : `${peers.length} Registered Peers`}</span>
           </div>
         </div>
 
@@ -579,9 +551,19 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             </div>
 
             <div className="space-y-3">
-              {MOCK_PEER_HEALTH.map((peer) => (
-                <PeerHealthItem key={peer.nodeId} peer={peer} />
-              ))}
+              {peers && peers.length > 0 ? (
+                peers.map((peer) => (
+                  <PeerHealthItem key={peer.node_id} peer={peer} />
+                ))
+              ) : (
+                <p className="p-4 text-center text-xs text-white/50">
+                  {loadingPeers
+                    ? "Loading peers..."
+                    : peers === null
+                      ? "No peer health data available."
+                      : "No peers registered."}
+                </p>
+              )}
             </div>
           </div>
         )}

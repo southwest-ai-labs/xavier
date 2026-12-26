@@ -19,6 +19,9 @@ const ARTIFACT_DIR = getWritableDir(process.env.ARTIFACT_DIR || DEFAULT_ARTIFACT
 
 test.describe("Telecom Hub Rooms E2E", () => {
   test.beforeEach(async ({ page }) => {
+    await page.route("**/build", async (route) => {
+      await route.fulfill({ json: { features: ["experimental-telecom"] } });
+    });
     // Intercept health and auth requests
     await page.route("**/health", async (route) => {
       await route.fulfill({

@@ -12,6 +12,7 @@ const STATIC_ASSETS = [
 const API_PREFIXES = [
   "/panel/api",
   "/health",
+  "/build",
   "/v1",
   "/auth",
   "/api",

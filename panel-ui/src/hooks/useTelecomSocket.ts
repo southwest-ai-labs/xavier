@@ -80,19 +80,19 @@ const DEFAULT_PING_PAYLOAD: Record<string, unknown> = { event_type: "ping" };
 /**
  * Converts an HTTP(S) API URL or path into a WebSocket WS(S) URL for telecom streaming.
  */
-function buildTelecomWsUrl(clientId: string): string {
-  return buildAuthorizedWebSocketUrl(
-    `/telecom/ws/${encodeURIComponent(clientId)}`,
-    { token: getApiTokenSync() },
-  );
+function buildTelecomWsUrl(): string {
+  return buildAuthorizedWebSocketUrl("/v1/telecom/ws", {
+    token: getApiTokenSync(),
+  });
 }
 
 /**
  * React custom hook for managing resilient WebSocket connections to the telecom gateway
- * at `/telecom/ws/:client_id`, handling heartbeat ping/pong keepalives, exponential
+ * at `/v1/telecom/ws`, handling heartbeat ping/pong keepalives, exponential
  * backoff auto-reconnection, and frame dispatching.
  *
- * @param clientId Target client or node identifier
+ * @param clientId Local key of the conversation; `null` keeps the socket closed and a new value
+ *   reopens it. The gateway takes no id in the path, so it is never sent.
  * @param options Configuration options for heartbeats, callbacks, and reconnection logic
  */
 export function useTelecomSocket(
@@ -178,7 +178,7 @@ export function useTelecomSocket(
     }
 
     try {
-      const wsUrl = buildTelecomWsUrl(clientId);
+      const wsUrl = buildTelecomWsUrl();
       const socket = new WebSocket(wsUrl);
       socketRef.current = socket;
 
@@ -210,8 +210,8 @@ export function useTelecomSocket(
         try {
           let parsed: TelecomFrame;
           if (typeof event.data === "string") {
-            // Ignore pong responses or plain text acknowledgments if appropriate
-            if (event.data === "pong" || event.data === "ack") return;
+            // The gateway echoes each sent message as `ack: <text>`; that is not a frame.
+            if (event.data === "pong" || /^ack(:|$)/.test(event.data)) return;
             parsed = JSON.parse(event.data);
           } else {
             // Non-string or binary frame

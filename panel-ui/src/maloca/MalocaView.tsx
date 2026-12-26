@@ -10,6 +10,7 @@ import { RoadmapTab } from "./components/RoadmapTab";
 import { ExplainTab } from "./components/ExplainTab";
 import { MarketplaceView } from "./components/MarketplaceView";
 import { MalocaAuthPrompt } from "./components/MalocaAuthPrompt";
+import { useFeature } from "../lib/buildFeatures";
 import { TABS, TabConfig } from "./tabs";
 import { useMalocaView } from "./useMalocaView";
 
@@ -28,7 +29,12 @@ export default function MalocaView({ onClose }: Props) {
     handleObtainWebAuthnKey,
   } = useMalocaView();
 
-  const visibleTabs = TABS.filter((t) => t.id !== "marketplace" || marketplaceAvailable);
+  const hasIntrospection = useFeature("experimental-humanchallenge");
+  const visibleTabs = TABS.filter((t) => {
+    if (t.id === "marketplace") return marketplaceAvailable;
+    if (t.id === "introspection") return hasIntrospection;
+    return true;
+  });
 
   const renderActiveTab = () => {
     switch (activeTab) {

@@ -80,7 +80,7 @@ test.describe("Messaging Config Modal Theme Verification", () => {
     const htmlElement = page.locator("html");
     await expect(htmlElement).toHaveAttribute("data-theme", "studio-bone");
 
-    const trigger = page.locator('button[aria-label="Configure WhatsApp"], button[aria-label="Configure Telegram"]');
+    const trigger = page.locator('button[aria-label="Configure Discord"]');
     await trigger.first().click();
 
     const modal = page.getByRole("heading", { name: "Messaging Integrations" }).locator("..");
@@ -167,7 +167,7 @@ test.describe("Messaging Config Modal Theme Verification", () => {
     const htmlElement = page.locator("html");
     await expect(htmlElement).toHaveAttribute("data-theme", "studio-dark");
 
-    const trigger = page.locator('button[aria-label="Configure WhatsApp"], button[aria-label="Configure Telegram"]');
+    const trigger = page.locator('button[aria-label="Configure Discord"]');
     await trigger.first().click();
 
     const modal = page.getByRole("heading", { name: "Messaging Integrations" }).locator("..");

@@ -1126,32 +1126,6 @@ export class ApiClient {
     }>("/api/v1/memory/sync/status");
   }
 
-  // Plugins Manager
-  async getPlugins() {
-    return this.fetch<unknown>("/plugins");
-  }
-
-  async getPluginsHealth() {
-    return this.fetch<{
-      status: string;
-      total: number;
-      healthy: number;
-      plugins: Array<{
-        name: string;
-        healthy: boolean;
-        last_sync?: number | null;
-        details?: string | null;
-      }>;
-    }>("/plugins/health");
-  }
-
-  async installPlugin(name: string) {
-    return this.fetch<{ status: string; message?: string }>("/plugins/install", {
-      method: "POST",
-      body: JSON.stringify({ name }),
-    });
-  }
-
   // Messaging & Notifications Settings (Discord & Telegram)
   async getDiscordSettings() {
     return this.fetch<{

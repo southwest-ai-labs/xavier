@@ -19,6 +19,9 @@ const ARTIFACT_DIR = getWritableDir(process.env.ARTIFACT_DIR || DEFAULT_ARTIFACT
 
 test.describe("Onboarding Flow (pending wave-theme)", () => {
   test.beforeEach(async ({ page }) => {
+    await page.route("**/build", async (route) => {
+      await route.fulfill({ json: { features: ["telegram"] } });
+    });
     // Mock health endpoint
     await page.route("**/health", async (route) => {
       await route.fulfill({

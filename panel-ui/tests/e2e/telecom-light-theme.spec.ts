@@ -2,6 +2,9 @@ import { test, expect } from "@playwright/test";
 
 test.describe("Telecom Light Theme", () => {
   test.beforeEach(async ({ page }) => {
+    await page.route("**/build", async (route) => {
+      await route.fulfill({ json: { features: ["experimental-telecom"] } });
+    });
     await page.route("**/health", async (route) => {
       await route.fulfill({ json: { status: "online" } });
     });

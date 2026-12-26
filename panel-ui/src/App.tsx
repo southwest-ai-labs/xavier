@@ -20,7 +20,6 @@ import { FirstLoginSecurityOnboarding } from "./components/Onboarding/FirstLogin
 import { OnboardingFlow } from "./components/Onboarding/OnboardingFlow";
 import ParticleBackground from "./components/ParticleBackground";
 import { PureRagView } from "./components/PureRag/PureRagView";
-import { RecoveryModal } from "./components/RecoveryModal";
 import SystemAlertBanner from "./components/SystemAlertBanner";
 import { AgentResponderSelect } from "./components/Telecom/AgentResponderSelect";
 import DirectChatView from "./components/Telecom/DirectChatView";
@@ -33,6 +32,7 @@ import WalletView from "./components/WalletView";
 import { XavierLandingView } from "./components/XavierLandingView";
 import { initialBookmarks } from "./data";
 import { TrainingStudioView } from "./features/training-studio/TrainingStudioView";
+import { loadBuildFeatures, useFeature } from "./lib/buildFeatures";
 import { ThemeProvider } from "./lib/theme/theme-provider";
 import { MalocaView } from "./maloca";
 import type {
@@ -76,6 +76,8 @@ function normalizeMessage(msg: unknown): PanelMessage {
 function AppContent() {
 	const { token, isAuthenticated, isVerifyingSession } = useAuthStore();
 	const [hash, setHash] = useState(window.location.hash);
+	const hasTraining = useFeature("experimental-training");
+	const hasTelecom = useFeature("experimental-telecom");
 	const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
 	const [threads, setThreads] = useState<ThreadSummary[]>([]);
 	const [messages, setMessages] = useState<PanelMessage[]>([]);
@@ -189,6 +191,10 @@ function AppContent() {
 		},
 		[token],
 	);
+
+	useEffect(() => {
+		void loadBuildFeatures();
+	}, []);
 
 	useEffect(() => {
 		graphMetaRef.current = graphMeta;
@@ -670,15 +676,19 @@ function AppContent() {
 		return <MeshHubView token={token || undefined} onClose={handleCloseMesh} />;
 	}
 
-	if (hash === "#/telecom" || hash.startsWith("#/telecom/hub")) {
+	if (
+		hasTelecom &&
+		(hash === "#/telecom" || hash.startsWith("#/telecom/hub"))
+	) {
 		return (
 			<TelecomHubView token={token || undefined} onClose={handleCloseMesh} />
 		);
 	}
 
 	if (
-		hash === "#/telecom/audit-trail" ||
-		hash.startsWith("#/telecom/audit-trail/")
+		hasTelecom &&
+		(hash === "#/telecom/audit-trail" ||
+			hash.startsWith("#/telecom/audit-trail/"))
 	) {
 		// No telecom audit feed exists in the daemon yet, so start empty rather than
 		// showing the component's demo events as if they were real security history.
@@ -695,20 +705,25 @@ function AppContent() {
 		);
 	}
 
-	if (hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/")) {
+	if (
+		hasTelecom &&
+		(hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/"))
+	) {
 		return <DirectChatView onBack={handleCloseMesh} />;
 	}
 
 	if (
-		hash === "#/telecom-group-room" ||
-		hash.startsWith("#/telecom-group-room/")
+		hasTelecom &&
+		(hash === "#/telecom-group-room" ||
+			hash.startsWith("#/telecom-group-room/"))
 	) {
 		return <GroupRoomView onClose={handleCloseMesh} />;
 	}
 
 	if (
-		hash === "#/telecom/agent-responder" ||
-		hash.startsWith("#/telecom/agent-responder/")
+		hasTelecom &&
+		(hash === "#/telecom/agent-responder" ||
+			hash.startsWith("#/telecom/agent-responder/"))
 	) {
 		return (
 			<div className="p-8 max-w-xl mx-auto">
@@ -725,19 +740,9 @@ function AppContent() {
 		);
 	}
 
-	if (
-		hash === "#/disaster-recovery" ||
-		hash.startsWith("#/disaster-recovery/")
-	) {
-		return (
-			<RecoveryModal
-				isOpen={true}
-				onClose={handleCloseMesh}
-				mnemonic="alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
-				onRestore={() => {}}
-			/>
-		);
-	}
+	// A saved or linked tab may point at a view this binary does not serve.
+	const visibleTopTab =
+		activeTopTab === "studio" && !hasTraining ? "chat" : activeTopTab;
 
 	return (
 		<div className="relative w-full h-screen font-sans bg-[var(--background)] flex flex-col overflow-hidden text-[var(--foreground)] transition-colors duration-200">
@@ -762,7 +767,7 @@ function AppContent() {
 						data-testid="brain2-tab"
 						onClick={() => handleSelectTopTab("brain2")}
 						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-							activeTopTab === "brain2"
+							visibleTopTab === "brain2"
 								? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40 shadow-xs"
 								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
 						}`}
@@ -775,7 +780,7 @@ function AppContent() {
 						data-testid="purerag-tab"
 						onClick={() => handleSelectTopTab("purerag")}
 						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-							activeTopTab === "purerag"
+							visibleTopTab === "purerag"
 								? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40 shadow-xs"
 								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
 						}`}
@@ -783,25 +788,27 @@ function AppContent() {
 						<Zap className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
 						<span className="truncate">PURERAG</span>
 					</button>
-					<button
-						type="button"
-						data-testid="studio-tab"
-						onClick={() => handleSelectTopTab("studio")}
-						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-							activeTopTab === "studio"
-								? "bg-orange-500/20 text-orange-600 dark:text-orange-300 border border-orange-500/40 shadow-xs"
-								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-						}`}
-					>
-						<FlaskConical className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400 shrink-0" />
-						<span className="truncate">Training Studio</span>
-					</button>
+					{hasTraining && (
+						<button
+							type="button"
+							data-testid="studio-tab"
+							onClick={() => handleSelectTopTab("studio")}
+							className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
+								visibleTopTab === "studio"
+									? "bg-orange-500/20 text-orange-600 dark:text-orange-300 border border-orange-500/40 shadow-xs"
+									: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
+							}`}
+						>
+							<FlaskConical className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400 shrink-0" />
+							<span className="truncate">Training Studio</span>
+						</button>
+					)}
 					<button
 						type="button"
 						data-testid="chat-tab"
 						onClick={() => handleSelectTopTab("chat")}
 						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-							activeTopTab === "chat"
+							visibleTopTab === "chat"
 								? "bg-[var(--surface)] dark:bg-white/15 text-[var(--foreground)] border border-[var(--border-subtle)] dark:border-white/20 shadow-xs"
 								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
 						}`}
@@ -855,11 +862,11 @@ function AppContent() {
 			</AnimatePresence>
 
 			{/* Main Content Area */}
-			{activeTopTab === "brain2" ? (
+			{visibleTopTab === "brain2" ? (
 				<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
 					<Brain2VramDashboard token={token || undefined} />
 				</main>
-			) : activeTopTab === "purerag" ? (
+			) : visibleTopTab === "purerag" ? (
 				<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
 					<PureRagView
 						token={token || undefined}
@@ -869,7 +876,7 @@ function AppContent() {
 						}}
 					/>
 				</main>
-			) : activeTopTab === "studio" ? (
+			) : visibleTopTab === "studio" ? (
 				<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
 					<TrainingStudioView token={token || undefined} />
 				</main>

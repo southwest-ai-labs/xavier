@@ -4,11 +4,9 @@ import {
   Bot,
   Crown,
   Database,
-  Hash,
   Home,
   Key,
   MessageCircle,
-  MessageSquare,
   RefreshCw,
   Send,
   Server,
@@ -16,7 +14,6 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
-  Users,
   Wifi,
   WifiOff,
   Zap,
@@ -26,6 +23,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { ApiClient, authorizedFetch, getApiUrl, getRemoteUrl, setRemoteUrl } from "../api/client";
 import { getApiTokenSync } from "../hooks/useApiToken";
 import { useNotificationStream } from "../hooks/useNotificationStream";
+import { useFeature } from "../lib/buildFeatures";
 import { probeMarketplaceAvailable } from "../maloca/api";
 import FounderNodeStatusCard from "./FounderNodeStatusCard";
 import MarketplaceStatusCard from "./MarketplaceStatusCard";
@@ -38,12 +36,7 @@ import SyncStatusPopover from "./popovers/SyncStatusPopover";
 import LoadingSpinner from "./ui/LoadingSpinner";
 import { useInternalTranslation } from "../i18n";
 
-type MessagingPlatform =
-  | "telegram"
-  | "discord"
-  | "slack"
-  | "teams"
-  | "whatsapp";
+type MessagingPlatform = "telegram" | "discord";
 
 interface TopStatusBarProps {
   isModalOpen?: boolean;
@@ -52,6 +45,9 @@ interface TopStatusBarProps {
 }
 
 declare const __APP_VERSION__: string;
+
+/** Window focus re-checks sooner, so a slow background cadence is enough. */
+const MARKETPLACE_PROBE_INTERVAL_MS = 5 * 60 * 1000;
 
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -71,6 +67,7 @@ export default React.memo(function TopStatusBar({
   const [time, setTime] = useState(new Date());
   const { currentLocale, setInternalLocale } = useInternalTranslation();
   const [memoryCount, setMemoryCount] = useState(0);
+  const hasTelegram = useFeature("telegram");
   const { unreadCount: streamUnreadCount } = useNotificationStream();
   const [internalLoading, setInternalLoading] = useState(true);
   const isLoading = propIsLoading !== undefined ? propIsLoading : internalLoading;
@@ -88,7 +85,7 @@ export default React.memo(function TopStatusBar({
   const [showFounderCard, setShowFounderCard] = useState(false);
   const [showMarketplaceCard, setShowMarketplaceCard] = useState(false);
   const [showMessaging, setShowMessaging] = useState(false);
-  const [messagingTab, setMessagingTab] = useState<MessagingPlatform>("telegram");
+  const [messagingTab, setMessagingTab] = useState<MessagingPlatform>("discord");
   const [showNotifications, setShowNotifications] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const bellRef = useRef<HTMLButtonElement>(null);
@@ -206,14 +203,7 @@ export default React.memo(function TopStatusBar({
         console.debug("Error fetching memories count:", err);
       }
 
-      try {
-        const available = await probeMarketplaceAvailable();
-        setModules((prev) =>
-          prev.marketplace === available ? prev : { ...prev, marketplace: available },
-        );
-      } finally {
-        setInternalLoading(false);
-      }
+      setInternalLoading(false);
     };
 
     fetchMetrics();
@@ -240,6 +230,31 @@ export default React.memo(function TopStatusBar({
       clearInterval(timeInterval);
       if (notifyInterval) clearInterval(notifyInterval);
       if (unlisten) unlisten();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let probing = false;
+    const probe = async () => {
+      if (probing) return;
+      probing = true;
+      const available = await probeMarketplaceAvailable();
+      probing = false;
+      if (cancelled) return;
+      setModules((prev) =>
+        prev.marketplace === available ? prev : { ...prev, marketplace: available },
+      );
+    };
+    const handleFocus = () => void probe();
+
+    void probe();
+    const probeInterval = setInterval(probe, MARKETPLACE_PROBE_INTERVAL_MS);
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      cancelled = true;
+      clearInterval(probeInterval);
+      window.removeEventListener("focus", handleFocus);
     };
   }, []);
 
@@ -379,45 +394,20 @@ export default React.memo(function TopStatusBar({
               >
                 <MessageCircle className="w-3 h-3 text-indigo-400/40 group-hover:text-indigo-400 transition-colors" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => openMessaging("slack")}
-                title="Slack — Click to configure"
-                aria-label="Configure Slack"
-                className="relative group p-0.5 rounded-full hover:bg-amber-500/10 transition-colors"
-              >
-                <Hash className="w-3 h-3 text-amber-400/40 group-hover:text-amber-400 transition-colors" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => openMessaging("teams")}
-                title="MS Teams — Click to configure"
-                aria-label="Configure MS Teams"
-                className="relative group p-0.5 rounded-full hover:bg-purple-500/10 transition-colors"
-              >
-                <Users className="w-3 h-3 text-purple-400/40 group-hover:text-purple-400 transition-colors" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => openMessaging("telegram")}
-                title={config.has_telegram ? "Telegram (Active)" : "Telegram — Click to configure"}
-                aria-label={config.has_telegram ? "Telegram (Active)" : "Configure Telegram"}
-                className="relative group p-0.5 rounded-full hover:bg-blue-500/10 transition-colors"
-              >
-                <Send className={`w-3 h-3 transition-colors ${config.has_telegram ? "text-blue-400" : "text-blue-400/40 group-hover:text-blue-400"}`} aria-hidden="true" />
-                {config.has_telegram && (
-                  <div className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-blue-400 msg-active-dot shadow-[0_0_4px_rgba(96,165,250,0.6)]" aria-hidden="true" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => openMessaging("whatsapp")}
-                title="WhatsApp — Click to configure"
-                aria-label="Configure WhatsApp"
-                className="relative group p-0.5 rounded-full hover:bg-green-500/10 transition-colors"
-              >
-                <MessageSquare className="w-3 h-3 text-green-400/40 group-hover:text-green-400 transition-colors" aria-hidden="true" />
-              </button>
+              {hasTelegram && (
+                <button
+                  type="button"
+                  onClick={() => openMessaging("telegram")}
+                  title={config.has_telegram ? "Telegram (Active)" : "Telegram — Click to configure"}
+                  aria-label={config.has_telegram ? "Telegram (Active)" : "Configure Telegram"}
+                  className="relative group p-0.5 rounded-full hover:bg-blue-500/10 transition-colors"
+                >
+                  <Send className={`w-3 h-3 transition-colors ${config.has_telegram ? "text-blue-400" : "text-blue-400/40 group-hover:text-blue-400"}`} aria-hidden="true" />
+                  {config.has_telegram && (
+                    <div className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-blue-400 msg-active-dot shadow-[0_0_4px_rgba(96,165,250,0.6)]" aria-hidden="true" />
+                  )}
+                </button>
+              )}
             </motion.div>
           )}
 

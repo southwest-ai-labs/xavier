@@ -4,6 +4,9 @@ import { test, expect } from "@playwright/test";
 
 test.describe("Telecom audit trail route (#/telecom/audit-trail)", () => {
   test.beforeEach(async ({ page }) => {
+    await page.route("**/build", async (route) => {
+      await route.fulfill({ json: { features: ["experimental-telecom"] } });
+    });
     // Intercept API routes
     await page.route("**/health", async (route) => {
       await route.fulfill({ json: { status: "online" } });

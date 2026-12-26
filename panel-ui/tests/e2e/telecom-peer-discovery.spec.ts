@@ -25,6 +25,9 @@ const ARTIFACT_DIR = getWritableDir(
 
 test.describe("Telecom Peer Discovery E2E Verification", () => {
 	test.beforeEach(async ({ page }) => {
+		await page.route("**/build", async (route) => {
+			await route.fulfill({ json: { features: ["experimental-telecom"] } });
+		});
 		// Intercept health and auth requests
 		await page.route("**/health", async (route) => {
 			await route.fulfill({

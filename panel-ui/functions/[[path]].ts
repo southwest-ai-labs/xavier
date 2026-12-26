@@ -1,7 +1,7 @@
 /**
  * Cloudflare Pages Function: Same-Origin API Proxy
  *
- * Proxies API requests (/panel/api, /health, /v1, /auth, /api, /notifications, /maloca,
+ * Proxies API requests (/panel/api, /health, /build, /v1, /auth, /api, /notifications, /maloca,
  * /code, /memory, /provider, /xavier, /telecom, /metrics, /agents, /secrets, /plugins)
  * to the backend Xavier Cloud Worker (https://xaviercloud.swal.network or fallback workers.dev).
  * Upstream calls must carry the caller's own token from the request.
@@ -18,6 +18,7 @@ interface Env {
 
 const API_PREFIXES = [
   "/health",
+  "/build",
   "/panel/api",
   "/v1",
   "/auth",
