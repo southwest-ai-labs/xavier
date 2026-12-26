@@ -35,7 +35,7 @@ impl IntoResponse for ProxyErrorWrapper {
 }
 
 /// Exit code for a command that exists but is not supported on this version
-/// (distinct from `1`, a failed operation). Documented in docs/reference/CLI.md.
+/// (distinct from `1`, a failed operation). Documented in docs/CLI.md.
 pub const EXIT_UNSUPPORTED: i32 = 5;
 
 /// Calculate exit code based on HTTP result.
