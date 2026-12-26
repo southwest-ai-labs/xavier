@@ -29,6 +29,9 @@ run_wave_target() {
     test_hc_e2e|test_humanchallenge)
       extra_feature=experimental-humanchallenge
       ;;
+    profile_vault_e2e)
+      extra_feature=postgres
+      ;;
     *) extra_feature= ;;
   esac
   if [ -n "$extra_feature" ]; then
