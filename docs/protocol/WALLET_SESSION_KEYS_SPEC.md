@@ -121,8 +121,8 @@ sequenceDiagram
 
 | Capa | Componente | Archivo | Estado |
 | :--- | :--- | :--- | :---: |
-| **Capa 0 (Crypto)** | Keystore E2EE AES-GCM + Argon2id | [`apps/xavier/src/crypto/wallet.rs`](src/crypto/wallet.rs) | ✅ 100% Operativo |
-| **Capa 0 (Tokenomics)**| Registro de XP, Balances y Staking | [`apps/xavier/src/mesh/tokenomics/wallet.rs`](src/mesh/tokenomics/wallet.rs) | ✅ 100% Operativo |
-| **Capa 1 (Anchor)** | Broadcaster Polygon PoS via Alloy | [`apps/xavier/src/polygon_anchor/broadcast.rs`](src/polygon_anchor/broadcast.rs) | ✅ 100% Operativo |
+| **Capa 0 (Crypto)** | Keystore E2EE AES-GCM + Argon2id | [`crates/xavier-crypto/src/wallet.rs`](../../crates/xavier-crypto/src/wallet.rs) | ✅ 100% Operativo |
+| **Capa 0 (Tokenomics)**| Registro de XP, Balances y Staking | [`apps/xavier/src/mesh/tokenomics/wallet.rs`](../../src/mesh/tokenomics/wallet.rs) | ✅ 100% Operativo |
+| **Capa 1 (Anchor)** | Broadcaster Polygon PoS via Alloy | [`apps/xavier/src/polygon_anchor/broadcast.rs`](../../src/polygon_anchor/broadcast.rs) | ✅ 100% Operativo |
 | **PWA UI** | Billetera Soberana y Gestión de Agentes | `panel-ui/src/components/WalletView.tsx` | 🚀 Implementado |
 | **CLI** | Comandos `xavier wallet balance` | `apps/xavier/src/cli/commands/wallet.rs` | 🚀 Implementado |

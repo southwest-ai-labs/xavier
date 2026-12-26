@@ -27,7 +27,7 @@ How-to guides are **problem-solving recipes**. They show you how to accomplish s
 
 | Guide | Time | Problem Solved |
 |-------|------|----------------|
-| **[Session Export](./SESSION_EXPORT.md)** | 5 min | Continue work in a new chat window |
+| *Session Export* (planned) | 5 min | Continue work in a new chat window |
 | *Create an Issue from Chat* (coming soon) | 3 min | Turn conversation into tracked issue |
 | *Merge a Draft PR* (coming soon) | 5 min | Safely merge work-in-progress |
 
@@ -35,7 +35,7 @@ How-to guides are **problem-solving recipes**. They show you how to accomplish s
 
 | Guide | Time | Problem Solved |
 |-------|------|----------------|
-| **[Automation Setup](../setup/AUTOMATION_SETUP.md)** | 15 min | Configure GitHub Actions secrets |
+| *Automation Setup* (planned; see [Workflows](../../.github/workflows/README.md)) | 15 min | Configure GitHub Actions secrets |
 | *Install Protocol in Existing Project* (coming soon) | 10 min | Migrate to Git-Core Protocol |
 | *Configure Custom Agent* (coming soon) | 20 min | Set up specialized AI agent |
 
@@ -108,7 +108,7 @@ Common issues and solutions
 - **I want to learn the basics** → [Tutorials](../tutorials/)
 - **I need to look up syntax** → [Reference](../reference/)
 - **I want to understand the design** → [Explanation](../explanation/)
-- **I'm an AI agent** → [Agent Docs](../agent-docs/)
+- **I'm an AI agent** → [AGENTS.md](../../AGENTS.md) & [Agent Index](../../.gitcore/AGENT_INDEX.md)
 
 ---
 

@@ -84,7 +84,7 @@ graph TD
 ---
 
 ## References
-- [ADR-006: 100% Local Vector Store with SQLite-Vec](../ADR/006-vector-store-local-sqlite-vec.md)
+- [ADR-006: 100% Local Vector Store with SQLite-Vec](../adr/006-vector-store-local-sqlite-vec.md)
 - [SQLite-Vec Implementation](https://github.com/iberi22/xavier/blob/main/src/memory/sqlite_vec_store.rs)
 - [Storage Switch Guide](https://github.com/iberi22/xavier/blob/main/docs/STORAGE_SWITCH.md)
 - [sqlite-vec official repo](https://github.com/asg017/sqlite-vec)
