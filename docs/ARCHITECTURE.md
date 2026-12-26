@@ -41,7 +41,7 @@ Xavier is organized as a multi-crate Cargo workspace (20 workspace members: 12 c
 - **Audit & Remediation Crates (`v1-audit`, in `ci-safe`/`release-safe`):** `xavier-audit`, `xavier-audit-bridge`, `xavier-remediation`.
 - **Optional / Supporting Workspace Crates:** `xavier-pageindex` (`pageindex` in `default`/`release-safe`), `xavier-market` (`market-v2`, active), plus standalone crates `xavier-wasm` and `xavier-vpack`.
 - **Excluded Optional Product Crates (path dependencies via feature flags):** `xavier-embed-ort` (`embed-native`), `xavier-adapter-chain` (`chain-bridge`/`market-v2`), `xavier-adapter-remote` (`byo-remote`), `xavier-training-studio` (`experimental-training`).
-- **Opt-In Storage Backends:** `postgres` (`sqlx` Postgres store and BYO `ProfileVault`, disabled in `default` and `release-safe`).
+- **Opt-In Backends & Integrations (disabled in `default` and `release-safe`):** `postgres` (`sqlx` Postgres store & BYO `ProfileVault`), `telegram` (`teloxide`, keeps duplicate `reqwest 0.12` out of release binaries), `chronicle` (`pulldown-cmark` & `xavier chronicle`), and `mesh` (`iroh` QUIC + `mdns-sd` LAN discovery).
 
 ## 3. Feature Maturity
 

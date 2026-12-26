@@ -1,7 +1,7 @@
 # Xavier Feature Status
 
 - **Last updated:** 2026-12-25
-- **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.3.0` (`main` includes `v1.4` remediation `#4349`, standalone agent readiness `#4358`, default feature trimming `#4359`, and `ADR-056` core scope retirement `#4364`; `release/0.2.x` frozen at `0.2.32`)
+- **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.3.0` (`main` includes `v1.4` remediation `#4349`, standalone agent readiness `#4358`, default feature trimming `#4359`, and `ADR-056` Phase B1 `#4364`; stacked PRs `#4365` HyDE/tests, `#4366` docs cleanup, `#4367` B2 `sqlx` opt-in, `#4368` B3 `release-safe` dep trim; `release/0.2.x` frozen at `0.2.32`)
 - **Core scope decision:** [`docs/adr/ADR-056-core-scope.md`](adr/ADR-056-core-scope.md)
 
 > **What the ledger covers:** the summary below is generated from `.gitcore/features.json`, which is promoted only by the Ledger Promoter. See **Runtime wiring by layer** for how the remaining opt-in crates and features are wired.
