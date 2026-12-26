@@ -1,7 +1,7 @@
 # Xavier Feature Status
 
 - **Last updated:** 2026-12-25
-- **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.3.0` (`main` includes `v1.4` remediation `#4349`, standalone agent readiness `#4358`, default feature trimming `#4359`, and `ADR-056` Phase B1 `#4364`; stacked PRs `#4365` HyDE/tests, `#4366` docs cleanup, `#4367` B2 `sqlx` opt-in, `#4368` B3 `release-safe` dep trim; `release/0.2.x` frozen at `0.2.32`)
+- **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.4.0` (`main` includes `v1.4` remediation `#4349`, standalone agent readiness `#4358`, default feature trimming `#4359`, and `ADR-056` Phase B1 `#4364`; stacked PRs `#4365` HyDE/tests, `#4366` docs cleanup, `#4367` B2 `sqlx` opt-in, `#4368` B3 `release-safe` dep trim; `release/0.2.x` frozen at `0.2.32`)
 - **Core scope decision:** [`docs/adr/ADR-056-core-scope.md`](adr/ADR-056-core-scope.md)
 
 > **What the ledger covers:** the summary below is generated from `.gitcore/features.json`, which is promoted only by the Ledger Promoter. See **Runtime wiring by layer** for how the remaining opt-in crates and features are wired.
@@ -61,7 +61,7 @@ Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). 
 | `v1-audit` (in `release-safe` & `ci-safe`) | CLI `audit` / `remediate` and 4 read-only MCP audit tools (`xavier-audit`, `xavier-audit-bridge`, `xavier-remediation`) | Wired end-to-end; production `--apply` pending native Windows execution with verified backup receipt. |
 | **In-tree non-core product modules** (`mesh`, `espacio`, `maloca`, `telecom`, `data_commons`, `governance`, `humanchallenge`, `training`, `agents/swarm`, `auth2`, `enterprise`, `billing`, `chronicle`, `telegram`, `drive`) | Still linked in `src/` (~135k LOC) or behind opt-in flags (`market-v2`, `chain-bridge`, `byo-remote`, `embed-native`, `local-gllm`, `post-quantum`, `data-commons`, `dao-evm`, `experimental-*`) | Scheduled per `ADR-056` for staged extraction into separate HTTP/MCP services or redesign on top of Core primitives (`xavier-market` / `src/market_v2` remains active). |
 
-## Current Surface Status (`v1.3.0` + `ADR-056` Core)
+## Current Surface Status (`v1.4.0` + `ADR-056` Core)
 
 | Surface | Current status | Notes |
 |---|---|---|
@@ -70,7 +70,7 @@ Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). 
 | Canonical runtime config | Stable | `config/xavier.config.json` is canonical for non-secret config; `.env` is reserved for secrets and credentials. |
 | CLI (`xavier`) | Stable | Includes `http`, `mcp`, `code scan/reindex` (standalone without daemon), `audit`/`remediate` (`v1-audit`), `wiki`, `node`/`nodes`, `space`. `xavier space lock` remains a stub. |
 | MCP (`stdio` + Streamable HTTP) | Stable | **Protocol `2026-07-28`** (`src/server/mcp/session.rs:22`) with result envelope and `Origin` validation. Standalone `xavier mcp` indexes the current repo in the background and lists only usable tools. Modular registries: `tools_core`, `tools_memory`, `tools_context`, `tools_secrets`, `tools_expert`, `tools_wiki`, `tools_pageindex`, `tools_audit` (`v1-audit`), `telecom_tools` (`experimental-telecom`). |
-| Panel UI & Tauri Desktop | Stable | React 19, Tailwind v4, Vite 8, Tauri v2 (`panel-ui/`, synced at `1.3.0`, 523/523 Vitest passing). 5 Playwright auth tests remain `fixme` (`#2547`). |
+| Panel UI & Tauri Desktop | Stable | React 19, Tailwind v4, Vite 8, Tauri v2 (`panel-ui/`, synced at `1.4.0`, 557/557 Vitest passing). 5 Playwright auth tests remain `fixme` (`#2547`). |
 | Windows Installers (Inno + WiX) | Stable | Both `XavierSetup.exe` (Inno Setup) and `XavierInstaller.msi` (WiX) ship via `.github/workflows/release.yml`. macOS `.dmg` installer pending (CLI tarball ships). |
 | Workspace/storage isolation | Stable | `XAVIER_WORKSPACE_DIR` / `XAVIER_DATA_DIR` isolate runtime, conversations, and self-management state cleanly. |
 | Public docs alignment | **Aligned (`2026-12-25`)** | Reconciled against `ADR-056` and current codebase; obsolete historical plans and stale internal docs removed. |

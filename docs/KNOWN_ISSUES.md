@@ -1,7 +1,7 @@
 # Xavier — Known Issues & Remediation Guide
 
 - **Last updated:** `2026-12-25`
-- **Canonical workspace version:** `1.3.0` (`ADR-056` core scope active)
+- **Canonical workspace version:** `1.4.0` (`ADR-056` core scope active)
 - **Feature status:** [`FEATURE_STATUS.md`](FEATURE_STATUS.md)
 
 ## Active Known Issues
@@ -11,7 +11,7 @@
 | A1 | **HTTP / CLI `501` Stubs** | Several deferred non-core routes return `501 NOT_IMPLEMENTED`: unconfigured OAuth providers (`src/auth2/mod.rs`), encrypted spaces (`src/cli/http_setup.rs`, `xavier space lock`), headless agent management (`src/cli/handlers/headless_api.rs`), HTTP master key export/import (`src/cli/handlers/recovery.rs`), `/v1/maloca/models/*` (`src/server/maloca/model_routes.rs`), and Clavis proxy/admin (`src/adapters/inbound/http/handlers/clavis.rs`). | 🟡 Explicit `501` error when invoked | Keep gated behind `v1-deferred-routes` or extract into separate services per `ADR-056`. |
 | A3 | **Quarantine of unreadable memories** | Rows whose key can no longer be unwrapped stay in the store until quarantined with `xavier remediate quarantine-scan --apply` on the host that holds the production keystore. Stop the daemon, MCP clients and CLI writers first. | 🟡 Degraded backfill/audit noise until applied | Implemented (`#4349`); run dry-run first, verify backup receipt, then apply natively. |
 | A4 | **Playwright Auth E2E (`#2547`)** | 5 Chromium Playwright tests in `panel-ui/tests/e2e/decentralized-node-login.spec.ts` and `webauthn-prf.spec.ts` remain marked `fixme` because they dynamically import raw `/src/auth/*.ts` paths under `vite preview`. | 🟢 CI coverage gap on auth UI | Rewrite to test through the built UI or a dedicated dev-server Playwright config (unit coverage exists in `panel-ui/tests/webauthn-prf.test.ts`, 21/21 passing). |
-| A5 | **Auto-Update Modalidad B Path Alignment** | Binary install path mismatch (`$XAVIER_DATA_DIR/xavier` vs `/usr/bin/xavier` systemd / `%LOCALAPPDATA%\Xavier\bin\xavier.exe`) and `XAVIER_UPDATE_CHANNEL=server` commented out in `packaging/linux/xavier.env.example`. | 🟡 Ops / release hygiene | Align install paths before enabling server-channel auto-updates. |
+| A5 | **Self-update by platform** | Windows replaces the installed `xavier.exe` and restarts by itself since 1.4.0; 1.3.0 and earlier need one manual update. On Linux the updater writes `$XAVIER_DATA_DIR/xavier`, not `/usr/bin/xavier`, so packaged installs update through the package or `XAVIER_UPDATE_HOOK`. The updater does not back up the database. | 🟡 Ops | Align the Linux install path; back up the database before a swap. |
 | A6 | **macOS Desktop Installer** | macOS currently ships the Apple Silicon CLI tarball only; no `.dmg` bundle yet. | 🟢 macOS UX | Build panel locally or use tarball + `panel-ui/build`. |
 | A7 | **Security Advisories (Expiry `2027-03-31`)** | 11 ignored RustSec advisories (`jsonwebtoken 10.3`/`rsa 0.9`/`ed25519-dalek 2.2` `#4249`, `alloy`/`dao-evm` `#4250`, `gllm`) expire `2027-03-31`. | 🟡 Upcoming dependency migration | Tracked in [`docs/KNOWN_VULNERABILITIES.md`](KNOWN_VULNERABILITIES.md). |
 | A8 | **Non-Core In-Tree Footprint (`ADR-056`)** | ~135k LOC of non-core modules (`mesh`, `agents`, `data_commons`, `espacio`, `telecom`, `maloca`, `auth2`, `enterprise`, etc.) remain compiled inside the root `xavier` crate along with 83 required dependencies. | 🟡 Build times and maintenance surface | Extract into standalone HTTP/MCP services or redesign on top of Core primitives before cutting the clean repository. |
