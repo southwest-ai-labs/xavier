@@ -10,7 +10,9 @@ overrides:
   prismjs: '^1.30.0'
   defu: '^6.1.5'
   'picomatch@^4': '^4.0.7'
-  postcss-selector-parser: '^7.1.6'
+  postcss-selector-parser: '^7.1.8'
+  semver: '^7.8.6'
+  css-what: '^8.1.0'
   # GHSA-67qx-9g9r-35qr: svgo still asks for css-select 6, which needs domutils 3.
   'svgo>css-select': '^7.0.0'
   es-toolkit: '^1.53.1'
