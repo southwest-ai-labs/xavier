@@ -712,15 +712,13 @@ impl CodeGraphDB {
                 )
                 .map_err(|e| GraphError::Database(e.to_string()))?;
 
-            let mut delete_fts_stmt = tx
-                .prepare("DELETE FROM symbols_fts WHERE stable_id = ?1")
-                .map_err(|e| GraphError::Database(e.to_string()))?;
-
             let mut insert_fts_stmt = tx
                 .prepare("INSERT INTO symbols_fts (name, stable_id, file_path) VALUES (?1, ?2, ?3)")
                 .map_err(|e| GraphError::Database(e.to_string()))?;
 
-            for symbol in symbols {
+            // A repeated id keeps its last row, like the upsert below.
+            let mut fts_rows = std::collections::HashMap::new();
+            for (position, symbol) in symbols.iter().enumerate() {
                 let symbol = normalize_symbol_for_insert(symbol);
                 let stable_id = symbol.stable_id.clone().unwrap_or_default();
                 let root = project_root.or(symbol.project_root.as_deref());
@@ -741,16 +739,45 @@ impl CodeGraphDB {
                 ])
                 .map_err(|e| GraphError::Database(e.to_string()))?;
 
-                delete_fts_stmt
-                    .execute(params![&stable_id])
-                    .map_err(|e| GraphError::Database(e.to_string()))?;
+                fts_rows.insert(
+                    stable_id,
+                    (position, symbol.name.clone(), symbol.file_path.clone()),
+                );
+            }
 
+            Self::delete_fts_rows_in_tx(tx, "stable_id", fts_rows.keys())?;
+            let mut fts_rows: Vec<_> = fts_rows.into_iter().collect();
+            fts_rows.sort_unstable_by_key(|(_, (position, _, _))| *position);
+            for (stable_id, (_, name, file_path)) in &fts_rows {
                 insert_fts_stmt
-                    .execute(params![&symbol.name, &stable_id, &symbol.file_path])
+                    .execute(params![name, stable_id, file_path])
                     .map_err(|e| GraphError::Database(e.to_string()))?;
             }
         }
 
+        Ok(())
+    }
+
+    /// Delete the FTS rows whose `column` is one of `values`.
+    ///
+    /// Only `name` is indexed in `symbols_fts`, so each DELETE scans the whole
+    /// table: one statement per batch, never one per row.
+    fn delete_fts_rows_in_tx<'a>(
+        tx: &rusqlite::Transaction<'_>,
+        column: &'static str,
+        values: impl Iterator<Item = &'a String>,
+    ) -> Result<()> {
+        let values: Vec<&String> = values.collect();
+        if values.is_empty() {
+            return Ok(());
+        }
+        let values =
+            serde_json::to_string(&values).map_err(|e| GraphError::Database(e.to_string()))?;
+        tx.execute(
+            &format!("DELETE FROM symbols_fts WHERE {column} IN (SELECT value FROM json_each(?1))"),
+            params![values],
+        )
+        .map_err(|e| GraphError::Database(e.to_string()))?;
         Ok(())
     }
 
@@ -2146,9 +2173,6 @@ impl CodeGraphDB {
             let mut stmt_symbols = tx
                 .prepare("DELETE FROM symbols WHERE file_path = ?1")
                 .map_err(|e| GraphError::Database(e.to_string()))?;
-            let mut stmt_fts = tx
-                .prepare("DELETE FROM symbols_fts WHERE file_path = ?1")
-                .map_err(|e| GraphError::Database(e.to_string()))?;
             let mut stmt_edges = tx
                 .prepare("DELETE FROM edges WHERE file_path = ?1")
                 .map_err(|e| GraphError::Database(e.to_string()))?;
@@ -2161,6 +2185,7 @@ impl CodeGraphDB {
             let mut stmt_meta = tx
                 .prepare("DELETE FROM file_metadata WHERE path = ?1")
                 .map_err(|e| GraphError::Database(e.to_string()))?;
+            Self::delete_fts_rows_in_tx(tx, "file_path", file_paths.iter())?;
             // O4: hashes live beside metadata; stale rows must go with the file.
             let mut stmt_hashes = tx
                 .prepare("DELETE FROM file_hashes WHERE path = ?1")
@@ -2177,9 +2202,6 @@ impl CodeGraphDB {
                     .execute(params![path])
                     .map_err(|e| GraphError::Database(e.to_string()))?;
                 stmt_symbols
-                    .execute(params![path])
-                    .map_err(|e| GraphError::Database(e.to_string()))?;
-                stmt_fts
                     .execute(params![path])
                     .map_err(|e| GraphError::Database(e.to_string()))?;
                 stmt_edges
@@ -3120,6 +3142,52 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn batch_insert_replaces_fts_rows_with_few_statements() {
+        let symbol = |id: usize, name: &str| Symbol {
+            stable_id: Some(format!("id{id}")),
+            name: name.to_string(),
+            file_path: "lib.rs".to_string(),
+            ..Default::default()
+        };
+        let db = CodeGraphDB::in_memory().unwrap();
+        let first: Vec<Symbol> = (0..200).map(|id| symbol(id, "before")).collect();
+        db.insert_symbols(&first).unwrap();
+
+        // Every id again, the first one twice: the last row wins.
+        let mut second = first.clone();
+        second.iter_mut().for_each(|s| s.name = "after".into());
+        second.push(symbol(0, "latest"));
+
+        static FTS_DELETES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn count_fts_deletes(event: rusqlite::trace::TraceEvent<'_>) {
+            if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
+                if sql.starts_with("DELETE FROM symbols_fts") {
+                    FTS_DELETES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        db.conn.lock().unwrap().trace_v2(
+            rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(count_fts_deletes),
+        );
+        db.insert_symbols(&second).unwrap();
+        assert_eq!(FTS_DELETES.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let conn = db.conn.lock().unwrap();
+        let count = |name: &str| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM symbols_fts WHERE symbols_fts MATCH ?1",
+                params![name],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count("before"), 0);
+        assert_eq!(count("after"), 199);
+        assert_eq!(count("latest"), 1);
     }
 
     #[test]

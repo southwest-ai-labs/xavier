@@ -1,4 +1,5 @@
 use crate::types::{Symbol, SymbolKind};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// 6-strategy call resolution cascade.
@@ -29,6 +30,9 @@ pub struct CallResolver {
     symbol_index: HashMap<String, Vec<SymbolRef>>,
     /// Symbols grouped by name length for O(1) fuzzy bucket lookup
     symbols_by_len: HashMap<usize, Vec<(String, Vec<SymbolRef>)>>,
+    /// Fuzzy matches depend only on the callee name, and the same external
+    /// names (`unwrap`, `clone`, …) recur in most callers.
+    fuzzy_cache: RefCell<HashMap<String, Vec<ResolvedCall>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +108,7 @@ impl CallResolver {
             import_map,
             symbol_index,
             symbols_by_len,
+            fuzzy_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -198,7 +203,19 @@ impl CallResolver {
         }
 
         // Strategy 6: Fuzzy
-        // String similarity (Levenshtein) as last resort
+        if let Some(cached) = self.fuzzy_cache.borrow().get(callee_name) {
+            return cached.clone();
+        }
+        let results = self.resolve_fuzzy(callee_name);
+        self.fuzzy_cache
+            .borrow_mut()
+            .insert(callee_name.to_string(), results.clone());
+        results
+    }
+
+    /// String similarity (Levenshtein) as last resort.
+    fn resolve_fuzzy(&self, callee_name: &str) -> Vec<ResolvedCall> {
+        let mut results = Vec::new();
         let callee_len = callee_name.len();
         if callee_len >= 4 {
             let min_len = ((callee_len as f32) * 0.7999).floor() as usize;
@@ -369,6 +386,20 @@ mod tests {
         let resolver = CallResolver::new(&symbols, &sources, "default");
         let results = resolver.resolve("/src/main.rs", "initializ");
         assert!(results.iter().any(|r| r.strategy == "Fuzzy"));
+    }
+
+    #[test]
+    fn fuzzy_matches_are_computed_once_per_name() {
+        let symbols = vec![symbol("initialize", "/src/lib.rs", SymbolKind::Function)];
+        let resolver = CallResolver::new(&symbols, &HashMap::new(), "default");
+        let first = resolver.resolve("/src/a.rs", "initializ");
+        let second = resolver.resolve("/other/b.rs", "initializ");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].stable_id, second[0].stable_id);
+        assert_eq!(resolver.fuzzy_cache.borrow().len(), 1);
+        // Names without a match are remembered too: they are the common case.
+        assert!(resolver.resolve("/src/a.rs", "unrelated_name").is_empty());
+        assert_eq!(resolver.fuzzy_cache.borrow().len(), 2);
     }
 
     #[test]
