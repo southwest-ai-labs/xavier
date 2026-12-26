@@ -2,7 +2,6 @@ import { Brain, FlaskConical, MessageSquare, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authorizedFetch, getApiUrl } from "./api/client";
-import { isXavierCloudHostname } from "./config/cloud";
 import { useAuthStore } from "./auth/AuthProvider";
 import { BackupCodesPage } from "./auth/BackupCodesPage";
 import { LoginPage } from "./auth/LoginPage";
@@ -12,6 +11,7 @@ import { RegisterPage } from "./auth/RegisterPage";
 import { TwoFactorSetup } from "./auth/TwoFactorSetup";
 import { Brain2VramDashboard } from "./components/Brain2/Brain2VramDashboard";
 import ChatHistory from "./components/ChatHistory";
+import ChatThreadSwitcher from "./components/ChatThreadSwitcher";
 import ConfigModal, { type MainTab } from "./components/ConfigModal";
 import DraggableWidget from "./components/DraggableWidget";
 import InputArea from "./components/InputArea";
@@ -30,6 +30,7 @@ import TopStatusBar from "./components/TopStatusBar";
 import ErrorToast from "./components/ui/ErrorToast";
 import WalletView from "./components/WalletView";
 import { XavierLandingView } from "./components/XavierLandingView";
+import { isXavierCloudHostname } from "./config/cloud";
 import { initialBookmarks } from "./data";
 import { TrainingStudioView } from "./features/training-studio/TrainingStudioView";
 import { loadBuildFeatures, useFeature } from "./lib/buildFeatures";
@@ -61,6 +62,12 @@ const DEFAULT_GRAPH_META: RoadmapGraphMeta = {
 	created_at: new Date(0).toISOString(),
 };
 
+const STARTER_PROMPTS = [
+	"Summarize workspace architecture",
+	"Check recent memory notes",
+	"Review active roadmap tasks",
+] as const;
+
 /** Backend stores messages with a `content` field; the panel expects `plain_text`. */
 function normalizeMessage(msg: unknown): PanelMessage {
 	const m = msg as Record<string, unknown>;
@@ -82,21 +89,26 @@ function AppContent() {
 	const [threads, setThreads] = useState<ThreadSummary[]>([]);
 	const [messages, setMessages] = useState<PanelMessage[]>([]);
 	const [health, setHealth] = useState("checking");
+	const [healthAlertDismissed, setHealthAlertDismissed] = useState(false);
 	const [_isLoading, setIsLoading] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [toastError, setToastError] = useState<string | null>(null);
 
-	const errorAlerts = useMemo(() => {
-		if (!error) return [];
+	const isTauri =
+		typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+	const systemAlerts = useMemo(() => {
+		if (isTauri || health !== "offline" || healthAlertDismissed) return [];
 		return [
 			{
-				id: "global-error",
+				id: "health-offline",
 				level: "error",
-				message: error,
-				component: "System",
+				message: "Daemon offline — Unable to reach Xavier health endpoint",
+				component: "Daemon",
 				created_at: new Date().toISOString(),
+				retryLabel: "Retry",
 			},
 		];
-	}, [error]);
+	}, [isTauri, health, healthAlertDismissed]);
 
 	const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
 		null,
@@ -244,26 +256,32 @@ function AppContent() {
 		[api],
 	);
 
-	const _activeThread = useMemo(
+	const activeThread = useMemo(
 		() => threads.find((item) => item.id === selectedThreadId) ?? null,
 		[selectedThreadId, threads],
 	);
 
-	useEffect(() => {
-		fetch(getApiUrl("/health"))
-			.then((response) => response.json())
-			.then((data) => setHealth(data.status ?? (data.ok ? "ok" : "unknown")))
-			.catch(() => {
-				if (
-					typeof window !== "undefined" &&
-					!("__TAURI_INTERNALS__" in window)
-				) {
-					setHealth("ok");
-				} else {
-					setHealth("offline");
-				}
-			});
+	const checkHealth = useCallback(async () => {
+		try {
+			const response = await fetch(getApiUrl("/health"));
+			if (!response.ok) {
+				throw new Error(`Health check failed (${response.status})`);
+			}
+			const data = await response.json();
+			const nextStatus = data.status ?? (data.ok ? "ok" : "unknown");
+			setHealth(nextStatus);
+			if (nextStatus !== "offline") {
+				setHealthAlertDismissed(false);
+			}
+		} catch {
+			setHealth("offline");
+			setHealthAlertDismissed(false);
+		}
 	}, []);
+
+	useEffect(() => {
+		void checkHealth();
+	}, [checkHealth]);
 
 	useEffect(() => {
 		const checkNativeConfig = async () => {
@@ -309,7 +327,7 @@ function AppContent() {
 		async (threadId: string, currentToken = token) => {
 			if (!currentToken) return;
 			try {
-				setError(null);
+				setToastError(null);
 				const response = await authorizedFetch(
 					`/panel/api/threads/${threadId}`,
 					{
@@ -319,9 +337,10 @@ function AppContent() {
 				if (!response.ok) throw new Error("Failed to load thread");
 				const detail = (await response.json()) as ThreadDetail;
 				setSelectedThreadId(threadId);
+				setStreamingMessageId(null);
 				setMessages(detail.messages.map(normalizeMessage));
 			} catch (cause) {
-				setError(
+				setToastError(
 					cause instanceof Error ? cause.message : "Failed to open thread",
 				);
 			}
@@ -332,7 +351,7 @@ function AppContent() {
 	const loadThreads = useCallback(
 		async (currentToken: string) => {
 			try {
-				setError(null);
+				setToastError(null);
 				const response = await authorizedFetch("/panel/api/threads", {
 					token: currentToken,
 				});
@@ -343,7 +362,7 @@ function AppContent() {
 					void openThread(data[0].id, currentToken);
 				}
 			} catch (cause) {
-				setError(
+				setToastError(
 					cause instanceof Error ? cause.message : "Failed to load threads",
 				);
 			}
@@ -370,21 +389,23 @@ function AppContent() {
 		};
 	}, [token, loadThreads, loadPanelData]);
 
-	async function _createThread() {
+	const createThread = useCallback(async () => {
 		try {
+			setToastError(null);
 			const thread = await api<ThreadSummary>("/panel/api/threads", {
 				method: "POST",
 				body: JSON.stringify({ title: "New Session" }),
 			});
 			setThreads((current) => [thread, ...current]);
 			setSelectedThreadId(thread.id);
+			setStreamingMessageId(null);
 			setMessages([]);
 		} catch (cause) {
-			setError(
+			setToastError(
 				cause instanceof Error ? cause.message : "Failed to create thread",
 			);
 		}
-	}
+	}, [api]);
 
 	const sendMessage = useCallback(
 		async (draft: string) => {
@@ -418,7 +439,7 @@ function AppContent() {
 
 			try {
 				setIsLoading(true);
-				setError(null);
+				setToastError(null);
 
 				// Create thread if none exists
 				let targetThreadId = selectedThreadId;
@@ -457,7 +478,7 @@ function AppContent() {
 					return next;
 				});
 			} catch (cause) {
-				setError(
+				setToastError(
 					cause instanceof Error ? cause.message : "Failed to send message",
 				);
 			} finally {
@@ -577,7 +598,7 @@ function AppContent() {
 		return <XavierLandingView />;
 	}
 
-	if (health === "offline") {
+	if (isTauri && health === "offline") {
 		return (
 			<div className="w-full h-screen bg-[#050505] flex items-center justify-center text-emerald-400 font-mono p-4 sm:p-6 md:p-8 relative">
 				<div className="text-center max-w-md w-full glass-panel p-8 border border-white/10 rounded-2xl space-y-5 bg-black/60 backdrop-blur-xl">
@@ -752,12 +773,7 @@ function AppContent() {
 				isLoading={_isLoading}
 				onOpenConfig={handleOpenConfig}
 			/>
-			<SystemAlertBanner
-				alerts={errorAlerts}
-				onDismiss={() => setError(null)}
-				onOpenConfig={handleOpenConfig}
-			/>
-			<ErrorToast message={error} onClose={() => setError(null)} />
+			<ErrorToast message={toastError} onClose={() => setToastError(null)} />
 
 			{/* Top Navigation Bar: Clean Cybernetic Header Flow */}
 			<div className="w-full flex items-center justify-center mt-16 sm:mt-14 pb-2 px-3 sm:px-4 z-30 shrink-0">
@@ -818,6 +834,13 @@ function AppContent() {
 					</button>
 				</div>
 			</div>
+
+			<SystemAlertBanner
+				alerts={systemAlerts}
+				onDismiss={() => setHealthAlertDismissed(true)}
+				onOpenConfig={handleOpenConfig}
+				onRetry={() => void checkHealth()}
+			/>
 
 			{/* Pinned Widgets Layer */}
 			<div className="absolute inset-0 pointer-events-none z-20">
@@ -881,33 +904,73 @@ function AppContent() {
 					<TrainingStudioView token={token || undefined} />
 				</main>
 			) : (
-				<>
-					<main className="flex-1 w-full flex items-center justify-center relative pb-20 sm:pb-24 z-10 px-2 sm:px-4 md:px-8 lg:px-12" />
-
-					<ChatHistory
-						messages={messages}
-						streamingMessageId={streamingMessageId}
+				<div className="flex-1 w-full relative flex flex-col min-h-0">
+					<ChatThreadSwitcher
+						threads={threads}
+						selectedThreadId={selectedThreadId}
+						activeThread={activeThread}
+						onSelectThread={(threadId) => void openThread(threadId)}
+						onCreateThread={() => void createThread()}
 						isLoading={_isLoading}
-						onStreamingComplete={handleStreamingComplete}
 					/>
 
-					<AnimatePresence>
-						{!isConfigOpen && (
-							<motion.div
-								initial={{ opacity: 0, y: 20 }}
-								animate={{ opacity: 1, y: 0 }}
-								exit={{ opacity: 0, y: 20 }}
-							>
-								<InputArea
-									onSendMessage={sendMessage}
-									onOpenConfig={handleOpenConfig}
-									onSystemMessage={handleSystemMessage}
-									isLoading={_isLoading}
-								/>
-							</motion.div>
-						)}
-					</AnimatePresence>
-				</>
+					<div className="flex-1 w-full relative min-h-0">
+						<main className="h-full w-full flex items-center justify-center relative pb-24 sm:pb-28 z-10 px-4">
+							{messages.length === 0 && !_isLoading && (
+								<section
+									className="w-full max-w-2xl mx-auto flex flex-col items-center justify-center text-center px-4 py-8"
+									data-testid="chat-empty-state"
+								>
+									<h1 className="text-2xl font-semibold tracking-tight text-[var(--foreground)]">
+										Start a session with Xavier
+									</h1>
+									<p className="text-sm text-[var(--foreground-muted)] mt-2 max-w-md">
+										Select a recent thread or begin a new technical reasoning
+										session below.
+									</p>
+									<div className="flex flex-wrap items-center justify-center gap-2.5 mt-6">
+										{STARTER_PROMPTS.map((prompt) => (
+											<button
+												key={prompt}
+												type="button"
+												onClick={() => void sendMessage(prompt)}
+												disabled={_isLoading}
+												data-testid="starter-prompt-chip"
+												className="px-3.5 py-2 rounded-xl bg-[var(--surface-card)]/90 border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--accent)]/40 text-[var(--foreground-muted)] hover:text-[var(--foreground)] text-xs sm:text-sm transition-all duration-150 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+											>
+												{prompt}
+											</button>
+										))}
+									</div>
+								</section>
+							)}
+						</main>
+
+						<ChatHistory
+							messages={messages}
+							streamingMessageId={streamingMessageId}
+							isLoading={_isLoading}
+							onStreamingComplete={handleStreamingComplete}
+						/>
+
+						<AnimatePresence>
+							{!isConfigOpen && (
+								<motion.div
+									initial={{ opacity: 0, y: 20 }}
+									animate={{ opacity: 1, y: 0 }}
+									exit={{ opacity: 0, y: 20 }}
+								>
+									<InputArea
+										onSendMessage={sendMessage}
+										onOpenConfig={handleOpenConfig}
+										onSystemMessage={handleSystemMessage}
+										isLoading={_isLoading}
+									/>
+								</motion.div>
+							)}
+						</AnimatePresence>
+					</div>
+				</div>
 			)}
 		</div>
 	);

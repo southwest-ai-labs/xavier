@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("InputArea browser fallback E2E Tests", () => {
-  test("should display FolderPlus button and handle browser file fallback without crashing", async ({
+test.describe("InputArea browser composer E2E Tests", () => {
+  test("should hide desktop-only folder button, hidden file input, and simulated mic in browser mode", async ({
     page,
   }) => {
     // Intercept health check and auth login
@@ -55,21 +55,14 @@ test.describe("InputArea browser fallback E2E Tests", () => {
       await loginButton.click();
     }
 
-    // Verify FolderPlus button is visible
-    const folderButton = page.locator('button[aria-label="Add project codebase"]');
-    await expect(folderButton).toBeVisible();
-
-    // Ensure hidden file input exists
-    const hiddenFileInput = page.locator('input[type="file"]');
-    await expect(hiddenFileInput).toBeAttached();
-
-    // Click FolderPlus button in browser mode (triggers file input click without throwing error)
-    await folderButton.click();
-
-    // Simulate file input change event with a directory (webkitdirectory requires directory path)
-    await hiddenFileInput.setInputFiles("./tests/e2e");
-
-    // Verify that system message appears in system chat / messages
-    await expect(page.locator("text=Carpeta seleccionada:")).toBeVisible();
+    // Verify browser mode omits desktop-only folder button, hidden file input, and simulated mic button
+    await expect(page.locator('[data-testid="command-input"]')).toBeVisible();
+    await expect(page.locator('[data-testid="command-input"]')).toHaveAttribute(
+      "placeholder",
+      "Ask Xavier anything",
+    );
+    await expect(page.locator('button[aria-label="Add project codebase"]')).toHaveCount(0);
+    await expect(page.locator('input[type="file"]')).toHaveCount(0);
+    await expect(page.locator('button[aria-label="Record audio"]')).toHaveCount(0);
   });
 });
