@@ -87,8 +87,12 @@ async fn async_main() -> Result<()> {
         std::process::exit(2);
     }
     let cli = Box::new(Cli::parse());
-    // Config inspection must work even when startup configuration is invalid.
-    if matches!(cli.cmd, Some(xavier_lib::cli::Command::Config(_))) {
+    // Config inspection must work even when startup configuration is invalid, and
+    // an agent hook must neither fail nor log because of it.
+    if matches!(
+        cli.cmd,
+        Some(xavier_lib::cli::Command::Config(_)) | Some(xavier_lib::cli::Command::Hook { .. })
+    ) {
         return cli.run().await;
     }
     let llm_config_command = matches!(
