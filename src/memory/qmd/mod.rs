@@ -963,6 +963,41 @@ mod tests {
         .expect("the load must finish without its caller");
     }
 
+    /// Each entry point starts from its own unloaded pool with one stored record.
+    #[tokio::test]
+    async fn every_search_entry_point_loads_the_pool_first() {
+        use crate::memory::store::{InMemoryMemoryStore, MemoryRecord, MemoryStore};
+        const WORKSPACE: &str = "lazy-search-test";
+        let store = Arc::new(InMemoryMemoryStore::new());
+        store
+            .put(MemoryRecord {
+                id: "stored".into(),
+                workspace_id: WORKSPACE.into(),
+                path: "notes/stored".into(),
+                content: "harbour lantern".into(),
+                embedding: vec![1.0, 0.0],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let unloaded = || async {
+            let memory = QmdMemory::new_lazy(WORKSPACE);
+            memory.set_store(store.clone()).await;
+            memory
+        };
+
+        let query = "harbour lantern";
+        let cached = unloaded().await;
+        let found = cached.search_with_cache_filtered(query, 5, None).await;
+        assert_eq!(found.unwrap().documents.len(), 1, "cached lexical search");
+        let embedding = query_with_embedding_filtered(&unloaded().await, query, 5, None).await;
+        assert_eq!(embedding.unwrap().documents.len(), 1, "embedding search");
+        let vector = search::vsearch_filtered(&unloaded().await, vec![1.0, 0.0], 5, None).await;
+        assert_eq!(vector.unwrap().len(), 1, "vector search");
+        let bm25 = search::bm25_search(&unloaded().await, query, 5).await;
+        assert_eq!(bm25.unwrap().len(), 1, "bm25 search");
+    }
+
     #[tokio::test]
     async fn expand_depth_finds_parent_of_freshly_written_doc() {
         let memory = QmdMemory::new(Arc::new(AsyncRwLock::new(Vec::new())));

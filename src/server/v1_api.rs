@@ -1676,6 +1676,9 @@ pub async fn v1_mesh_session_share(
     }
 }
 
+/// Characters kept of a best match that does not fit the hard cap on its own.
+const OVERSIZED_MEMORY_CHARS: usize = 2000;
+
 /// Helper function to enforce an 8KB hard cap on JSON response payloads.
 /// If the serialized response exceeds 8192 bytes, we set `truncated: true`
 /// and iteratively truncate the search results array until the payload size is within limits.
@@ -1915,18 +1918,29 @@ pub async fn v1_memories_search(
         crate::observability::token_accounting::SEARCH_STATS
             .record_search("full", total_full_bytes);
 
-        let response = V1MemorySearchResponse {
+        let best = results.first().map(|best| V1MemoryResponse {
+            memory: best.memory.chars().take(OVERSIZED_MEMORY_CHARS).collect(),
+            ..best.clone()
+        });
+        let cap = |response| {
+            apply_hard_cap_and_truncate(
+                response,
+                |r: &V1MemorySearchResponse| r.results.len(),
+                |r, len| r.results.truncate(len),
+                |r, t| r.truncated = Some(t),
+            )
+        };
+        let mut response = cap(V1MemorySearchResponse {
             status: "ok".to_string(),
             results,
             truncated: None,
             degraded: Some(degraded),
-        };
-        let response = apply_hard_cap_and_truncate(
-            response,
-            |r| r.results.len(),
-            |r, len| r.results.truncate(len),
-            |r, t| r.truncated = Some(t),
-        );
+        });
+        // A best match larger than the cap must not read as "nothing found".
+        if response.results.is_empty() {
+            response.results.extend(best);
+            response = cap(response);
+        }
         axum::response::IntoResponse::into_response(Json(response))
     }
 }
@@ -4287,6 +4301,45 @@ mod tests {
             results[0]["metadata"]["provenance"]["source_app"],
             "openclaw"
         );
+    }
+
+    #[tokio::test]
+    async fn v1_search_cuts_an_oversized_best_match_instead_of_dropping_it() {
+        let (state, workspace) = test_state().await;
+        workspace
+            .workspace
+            .memory
+            .add_document(
+                "notes/big".to_string(),
+                "harbour lantern ñ ".repeat(2_000),
+                serde_json::json!({}),
+            )
+            .await
+            .expect("add oversized document");
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/search")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "query": "harbour lantern", "limit": 3 }).to_string(),
+            ))
+            .expect("build search request");
+        let response = test_router(state, workspace)
+            .oneshot(request)
+            .await
+            .expect("run search request");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        assert!(body.len() <= 8192);
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+        assert_eq!(payload["truncated"], true);
+        let results = payload["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 1);
+        assert!(results[0]["memory"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("harbour lantern")));
     }
 
     #[tokio::test]

@@ -641,6 +641,7 @@ pub async fn bm25_search(
     query: &str,
     limit: usize,
 ) -> Result<Vec<MemoryDocument>> {
+    memory.ensure_loaded().await?;
     let normalized = normalize_query(query);
     let docs = memory.docs.read().await;
     let lq = super::scoring::LexicalQuery::new(&normalized);
