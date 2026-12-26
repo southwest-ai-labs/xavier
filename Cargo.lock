@@ -2890,6 +2890,7 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "codegraph-parser-common",
  "codegraph-types",
  "dirs 6.0.0",
  "globset",
@@ -2925,6 +2926,18 @@ dependencies = [
  "tree-sitter-typescript",
  "walkdir",
  "which",
+]
+
+[[package]]
+name = "codegraph-parser-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codegraph-types",
+ "serde_json",
+ "tree-sitter",
+ "tree-sitter-python",
+ "tree-sitter-rust",
 ]
 
 [[package]]
@@ -9587,9 +9600,8 @@ name = "parser-c"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codegraph-parser-common",
  "codegraph-types",
- "serde",
- "serde_json",
  "tree-sitter",
  "tree-sitter-c",
 ]
@@ -9599,9 +9611,8 @@ name = "parser-cpp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codegraph-parser-common",
  "codegraph-types",
- "serde",
- "serde_json",
  "tree-sitter",
  "tree-sitter-cpp",
 ]
@@ -9611,9 +9622,8 @@ name = "parser-go"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codegraph-parser-common",
  "codegraph-types",
- "serde",
- "serde_json",
  "tree-sitter",
  "tree-sitter-go",
 ]
@@ -9623,9 +9633,8 @@ name = "parser-java"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codegraph-parser-common",
  "codegraph-types",
- "serde",
- "serde_json",
  "tree-sitter",
  "tree-sitter-java",
 ]
@@ -9635,9 +9644,8 @@ name = "parser-python"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codegraph-parser-common",
  "codegraph-types",
- "serde",
- "serde_json",
  "tree-sitter",
  "tree-sitter-python",
 ]
@@ -9647,9 +9655,8 @@ name = "parser-rust"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codegraph-parser-common",
  "codegraph-types",
- "serde",
- "serde_json",
  "tree-sitter",
  "tree-sitter-rust",
 ]
@@ -9659,9 +9666,8 @@ name = "parser-ts"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codegraph-parser-common",
  "codegraph-types",
- "serde",
- "serde_json",
  "tree-sitter",
  "tree-sitter-typescript",
 ]

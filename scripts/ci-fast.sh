@@ -78,7 +78,7 @@ changed() { grep -qE "$1" <<<"$CHANGED"; }
 if changed '\.rs$|(^|/)Cargo\.(toml|lock)$|^\.cargo/|^\.config/nextest\.toml$'; then
     export CARGO_INCREMENTAL=0
     run clippy cargo "+$RUST_TOOLCHAIN" clippy --package xavier --all-targets --features ci-safe -- -D warnings || exit 1
-    run parsers cargo "+$RUST_TOOLCHAIN" check -p parser-rust -p parser-ts -p parser-python \
+    run parsers cargo "+$RUST_TOOLCHAIN" check -p codegraph-parser-common -p parser-rust -p parser-ts -p parser-python \
         -p parser-go -p parser-java -p parser-c -p parser-cpp --all-targets || exit 1
     run affected-tests env RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" \
         bash scripts/affected-tests.sh --base "$BASE" --no-clippy || exit 1

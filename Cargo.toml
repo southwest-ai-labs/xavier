@@ -101,6 +101,7 @@ members = [
     "crates/xavier-audit",
     "crates/xavier-audit-bridge",
     "crates/xavier-remediation",
+    "code-graph/parsers/parser-common",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
     "code-graph/parsers/parser-python",
