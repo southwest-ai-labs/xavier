@@ -1638,6 +1638,124 @@ mod space_token_tests {
         );
     }
 
+    /// Production router over a loaded index: a parent, its child and a survivor.
+    async fn deletion_app() -> (Router, CliState, tempfile::TempDir) {
+        use crate::cli::server::{build_app, AppDeps};
+        use xavier::memory::store::{MemoryRecord, MemoryStore};
+        use xavier::workspace::{WorkspaceContext, WorkspaceState};
+
+        let (state, tmp) = test_state().await;
+        for (id, path, parent) in [
+            ("doomed", "drop/parent", None),
+            ("doomed-child", "drop-child/part", Some("doomed")),
+            ("survivor", "keep/other", None),
+        ] {
+            state
+                .store
+                .put(MemoryRecord {
+                    id: id.to_string(),
+                    workspace_id: state.workspace_id.clone(),
+                    path: path.to_string(),
+                    content: format!("turquoise lighthouse {id}"),
+                    metadata: serde_json::json!({}),
+                    parent_id: parent.map(str::to_string),
+                    ..Default::default()
+                })
+                .await
+                .expect("seed record");
+        }
+        state.qmd_memory.set_store(Arc::clone(&state.store)).await;
+        state.qmd_memory.init().await.expect("load index");
+        assert_eq!(state.qmd_memory.all_documents().await.len(), 3);
+
+        let workspace = WorkspaceState::new_minimal(
+            state.workspace_id.clone(),
+            state.workspace_dir.clone(),
+            Arc::clone(&state.qmd_memory),
+            Arc::clone(&state.store),
+        )
+        .await;
+        let deps = AppDeps {
+            workspace_ctx: WorkspaceContext {
+                workspace_id: state.workspace_id.clone(),
+                workspace: Arc::new(workspace),
+            },
+            space_manager: None,
+            maloca_router: Router::new(),
+            event_bus_for_ws: state.event_bus.clone(),
+            no_ui: true,
+        };
+        (build_app(state.clone(), deps), state, tmp)
+    }
+
+    async fn search_body(app: &Router) -> String {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/memory/search")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {ROOT}"))
+                    .body(Body::from(r#"{"query":"turquoise lighthouse","limit":10}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    async fn assert_only_survivor_is_searchable(app: &Router, state: &CliState) {
+        let body = search_body(app).await;
+        assert!(body.contains("keep/other"), "{body}");
+        assert!(!body.contains("drop"), "deleted memory returned: {body}");
+        let left = state.qmd_memory.all_documents().await;
+        assert_eq!(left.len(), 1, "stats count the same index");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn deleted_memory_leaves_search_at_once_production_router() {
+        let _token = TokenGuard::set(ROOT);
+        let (app, state, _tmp) = deletion_app().await;
+        // Warm the search cache, so a stale cached answer would show as well.
+        assert!(search_body(&app).await.contains("drop/parent"));
+
+        let body = r#"{"id":"doomed"}"#;
+        let status = post_json_with_token(&app, "/memory/delete", ROOT, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_only_survivor_is_searchable(&app, &state).await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn pruned_memory_leaves_search_at_once_production_router() {
+        let _token = TokenGuard::set(ROOT);
+        let (app, state, tmp) = deletion_app().await;
+        // The prune handler opens the store the environment points at.
+        let db = tmp.path().join("vec_store.db");
+        let _db = EnvRestore::set("XAVIER_MEMORY_VEC_PATH", db.to_str().unwrap());
+        assert!(search_body(&app).await.contains("drop/parent"));
+
+        let body = r#"{"prefix":"drop/","dry_run":true}"#;
+        let status = post_json_with_token(&app, "/memory/prune", ROOT, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            state.qmd_memory.all_documents().await.len(),
+            3,
+            "a dry run must not touch the index"
+        );
+
+        let body = r#"{"prefix":"drop/"}"#;
+        let status = post_json_with_token(&app, "/memory/prune", ROOT, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_only_survivor_is_searchable(&app, &state).await;
+    }
+
     /// `POST` with a JSON body through the auth layer, for the production-router
     /// tests that need one.
     async fn post_json_with_token(app: &Router, path: &str, token: &str, body: &str) -> StatusCode {

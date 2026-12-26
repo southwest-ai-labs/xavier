@@ -1486,7 +1486,18 @@ pub async fn memory_prune_handler(
         .unwrap_or(false);
 
     match offline_prune(Some(&state.workspace_id), prefix, older_than_days, dry_run).await {
-        Ok(val) => json_response(StatusCode::OK, val),
+        Ok(val) => {
+            if !dry_run {
+                let ids: Vec<String> = val["pruned_ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| id.as_str().map(str::to_string))
+                    .collect();
+                evict_deleted_from_index(&state, &ids).await;
+            }
+            json_response(StatusCode::OK, val)
+        }
         Err(e) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             serde_json::json!({ "status": "error", "message": e.to_string() }),
@@ -1826,6 +1837,14 @@ pub async fn memory_pull_since_handler(
     }
 }
 
+/// Search and stats read the in-memory index, so rows deleted straight from the
+/// store must leave it too. The rows are already gone: a failure is only logged.
+async fn evict_deleted_from_index(state: &CliState, ids: &[String]) {
+    if let Err(error) = state.qmd_memory.index_remove_deleted(ids).await {
+        tracing::warn!(%error, "deleted memories may stay searchable until restart");
+    }
+}
+
 /// Delete handler.
 pub async fn delete_handler(
     State(state): State<CliState>,
@@ -1869,15 +1888,18 @@ pub async fn delete_handler(
         .delete(&state.workspace_id, id_or_path_str)
         .await
     {
-        Ok(Some(record)) => json_response(
-            StatusCode::OK,
-            serde_json::json!({
-                "status": "ok",
-                "deleted": true,
-                "id": record.id,
-                "path": record.path,
-            }),
-        ),
+        Ok(Some(record)) => {
+            evict_deleted_from_index(&state, std::slice::from_ref(&record.id)).await;
+            json_response(
+                StatusCode::OK,
+                serde_json::json!({
+                    "status": "ok",
+                    "deleted": true,
+                    "id": record.id,
+                    "path": record.path,
+                }),
+            )
+        }
         Ok(None) => json_response(
             StatusCode::NOT_FOUND,
             serde_json::json!({
