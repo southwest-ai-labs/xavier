@@ -1454,7 +1454,12 @@ pub fn validate_and_tokenize_hook(hook_cmd: &str) -> Result<Vec<String>, String>
 }
 
 /// Tokenizes a command line string into program and arguments respecting single and double quotes.
+/// On Windows a backslash is the path separator, so it only escapes a quote.
 pub fn tokenize_command(cmd: &str) -> Result<Vec<String>, String> {
+    tokenize_command_with(cmd, cfg!(windows))
+}
+
+fn tokenize_command_with(cmd: &str, windows_paths: bool) -> Result<Vec<String>, String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
@@ -1464,6 +1469,10 @@ pub fn tokenize_command(cmd: &str) -> Result<Vec<String>, String> {
 
     while let Some(c) = chars.next() {
         match c {
+            '\\' if windows_paths && chars.peek() != Some(&'"') => {
+                in_token = true;
+                current.push('\\');
+            }
             '\\' if !in_single_quote => {
                 in_token = true;
                 if let Some(next_c) = chars.next() {
@@ -3061,9 +3070,11 @@ mod tests {
 
         // A bare hook name resolves through PATHEXT (`.CMD` matches the
         // lowercase `.cmd` file even on a case-sensitive filesystem).
-        assert_eq!(
-            find_bare_program_in_path_dirs("deploy-hook", &dirs, &extensions),
-            Some(hook_cmd.clone())
+        let found = find_bare_program_in_path_dirs("deploy-hook", &dirs, &extensions)
+            .expect("the hook must resolve through PATHEXT");
+        assert!(
+            found.as_os_str().eq_ignore_ascii_case(hook_cmd.as_os_str()),
+            "{found:?}"
         );
         // Without `.CMD` in the extension list the same file does not resolve.
         assert_eq!(
@@ -3258,6 +3269,24 @@ mod tests {
         );
     }
 
+    /// An executable hook script for this platform.
+    fn write_hook(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let hook = dir.join("deploy.sh");
+            std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hook
+        }
+        #[cfg(not(unix))]
+        {
+            let hook = dir.join("deploy.cmd");
+            std::fs::write(&hook, format!("@echo off\r\n{body}\r\n")).unwrap();
+            hook
+        }
+    }
+
     #[tokio::test]
     async fn a_dispatched_hook_is_reported_dispatched_never_applied() {
         // #4264 H1: a hook that merely started is not a deploy that succeeded.
@@ -3270,13 +3299,7 @@ mod tests {
         env.set("XAVIER_DATA_DIR", temp_dir.path());
         env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
 
-        let hook = temp_dir.path().join("deploy.sh");
-        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let hook = write_hook(temp_dir.path(), "exit 0");
         env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
 
         let commit = MainCommitInfo {
@@ -4483,13 +4506,10 @@ mod tests {
         env.remove("XAVIER_UPDATE_CANDIDATE_PATH");
 
         let marker = temp_dir.path().join("hook-ran");
-        let hook = temp_dir.path().join("deploy.sh");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let hook = write_hook(
+            temp_dir.path(),
+            &format!("echo ran > \"{}\"", marker.display()),
+        );
         env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
 
         let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
@@ -4502,6 +4522,8 @@ mod tests {
             fs::set_permissions(&slot_b_bin, fs::Permissions::from_mode(0o755)).unwrap();
             std::os::unix::fs::symlink(&slot_b_bin, slot_mgr.active_binary_path()).unwrap();
         }
+        #[cfg(not(unix))]
+        fs::write(slot_mgr.active_slot_marker(), "slot_b").unwrap();
         assert!(!slot_mgr.slot_binary_path(BinarySlot::SlotA).exists());
 
         let sentinel = RollbackSentinel::with_config(SentinelConfig {
@@ -4998,6 +5020,9 @@ mod tests {
         server_handle.abort();
     }
 
+    // ETXTBSY is a Unix error; `replace_file_swaps_a_running_executable_and_leaves_no_temporaries`
+    // covers the running-executable case on Windows.
+    #[cfg(unix)]
     #[test]
     fn test_slots_blue_green_swap_etxtbsy_protection() {
         let temp_dir = tempfile::tempdir().unwrap();
@@ -5066,10 +5091,14 @@ mod tests {
 
         // Canary pre-flight must reject it
         let result = slot_mgr.verify_binary_preflight(&staged, &[], Duration::from_secs(3));
-        assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Canary pre-flight check failed"));
-        assert!(err_msg.contains("code Some(42)"));
+        if cfg!(unix) {
+            assert!(err_msg.contains("Canary pre-flight check failed"));
+            assert!(err_msg.contains("code Some(42)"));
+        } else {
+            // Not a valid executable image: it is rejected before it can run.
+            assert!(err_msg.contains("Failed to spawn canary process"));
+        }
     }
 
     #[tokio::test]
@@ -5184,6 +5213,7 @@ mod tests {
 
         // Setup dummy backup file for rollback
         fs::write(slot_mgr.backup_binary_path(), b"good binary").unwrap();
+        fs::write(slot_mgr.slot_binary_path(BinarySlot::SlotA), b"good binary").unwrap();
 
         // Simulate 3 consecutive rollbacks. Each iteration the candidate
         // is actually swapped in (active pointer on slot_b), as in the
@@ -5194,6 +5224,8 @@ mod tests {
             let _ = fs::remove_file(slot_mgr.active_binary_path());
             #[cfg(unix)]
             std::os::unix::fs::symlink(&slot_b_bin, slot_mgr.active_binary_path()).unwrap();
+            #[cfg(not(unix))]
+            fs::write(slot_mgr.active_slot_marker(), "slot_b").unwrap();
             sentinel
                 .start_probation(&format!("fail_sha_{}", i), "old_sha", "slot_b", "slot_a")
                 .unwrap();
@@ -5282,6 +5314,20 @@ mod tests {
         // Test empty strings
         assert!(validate_and_tokenize_hook("").is_err());
         assert!(validate_and_tokenize_hook("   \t  \n ").is_err());
+    }
+
+    #[test]
+    fn hook_paths_keep_their_backslashes_on_windows() {
+        let cmd = r#"C:\tools\deploy.cmd "D:\my apps\x" --say \"hi\""#;
+        assert_eq!(
+            tokenize_command_with(cmd, true).unwrap(),
+            vec![r"C:\tools\deploy.cmd", r"D:\my apps\x", "--say", "\"hi\""]
+        );
+        // Elsewhere a backslash still escapes the next character.
+        assert_eq!(
+            tokenize_command_with(r"/opt/my\ hook", false).unwrap(),
+            vec!["/opt/my hook"]
+        );
     }
 
     #[test]
