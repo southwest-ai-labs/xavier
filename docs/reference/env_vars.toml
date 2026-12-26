@@ -3163,7 +3163,7 @@ secret = false
 name = "VITE_TURNSTILE_SITE_KEY"
 type = "string"
 default = ""
-description = "Public Cloudflare Turnstile site key used by the panel login form. Leave unset to use Cloudflare's always-pass test key. Never put the Turnstile secret in a Vite variable."
+description = "Public Cloudflare Turnstile site key used by the panel login form. When unset or empty, Turnstile is disabled in the UI and no Cloudflare script is loaded. In production, pair this with `XAVIER_TURNSTILE_SECRET` on the backend (which fails closed if set without a token). Never put the Turnstile secret in a Vite variable."
 category = "Panel / UI"
 secret = false
 

@@ -27,19 +27,18 @@ describe("LoginPage (Passwordless Magic Link)", () => {
   it("renders email-only passwordless form correctly", () => {
     render(<LoginPage />);
 
-    expect(screen.getByText("XAVIER LOGIN")).toBeInTheDocument();
-    expect(
-      screen.getByText("Connect to the secure cognitive core"),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Xavier" })).toBeInTheDocument();
+    expect(screen.getByText("Sign in to your workspace")).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "INITIALIZE SESSION" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+
+    // Turnstile container is omitted when VITE_TURNSTILE_SITE_KEY is unset
+    expect(screen.queryByTestId("turnstile-container")).not.toBeInTheDocument();
 
     // Verify password and 2FA fields are strictly absent in magic link mode
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
     expect(screen.queryByText("Enter 2FA Code")).not.toBeInTheDocument();
-    expect(screen.queryByText("REGISTER NEW OPERATOR")).not.toBeInTheDocument();
+    expect(screen.queryByText("Create account")).not.toBeInTheDocument();
 
     // Verify toggle link to password & 2FA mode is present
     const toggleBtn = screen.getByText("Otros métodos de acceso (Contraseña / 2FA)");
@@ -48,11 +47,34 @@ describe("LoginPage (Passwordless Magic Link)", () => {
     // Switch to password mode
     fireEvent.click(toggleBtn);
     expect(screen.getByLabelText("Password")).toBeInTheDocument();
-    expect(screen.getByText("Register new operator")).toBeInTheDocument();
+    expect(screen.getByText("Create account")).toBeInTheDocument();
+    expect(screen.getByText("Forgot password?")).toBeInTheDocument();
+    expect(screen.queryByText(/Argon2id/i)).not.toBeInTheDocument();
 
     // Switch back to magic link mode
     fireEvent.click(screen.getByText("← Volver a acceso por Magic Link"));
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  });
+
+  it("collapses server settings by default, shows active host, and allows editing on expand", () => {
+    render(<LoginPage />);
+
+    const toggle = screen.getByRole("button", {
+      name: /Server settings · xavier-cloud\.swal\.network/i,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Xavier server URL")).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const urlInput = screen.getByLabelText("Xavier server URL");
+    expect(urlInput).toBeInTheDocument();
+
+    fireEvent.change(urlInput, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      screen.getByRole("button", { name: /Server settings · Same origin/i }),
+    ).toBeInTheDocument();
   });
 
   it("submits email to magic-link endpoint and shows redirect status on success", async () => {
@@ -72,9 +94,7 @@ describe("LoginPage (Passwordless Magic Link)", () => {
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "operator@xavier.local" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "INITIALIZE SESSION" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -112,9 +132,7 @@ describe("LoginPage (Passwordless Magic Link)", () => {
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "operator@xavier.local" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "INITIALIZE SESSION" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     await waitFor(() => {
       expect(

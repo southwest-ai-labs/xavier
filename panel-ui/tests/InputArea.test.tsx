@@ -171,7 +171,7 @@ describe("InputArea component unit tests", () => {
     expect(onSystemMessage).toHaveBeenCalledWith("❌ Error al escanear: Error: Scan failed");
   });
 
-  it("handles mic recording toggle and transcription simulation", () => {
+  it("does not render a simulated microphone button and shows honest placeholder", () => {
     render(
       <InputArea
         onSendMessage={onSendMessage}
@@ -180,23 +180,9 @@ describe("InputArea component unit tests", () => {
       />
     );
 
-    const micBtn = screen.getByRole("button", { name: "Record audio" });
-
-    // Click to start recording
-    fireEvent.click(micBtn);
-    expect(screen.getByRole("button", { name: "Stop recording" })).toBeInTheDocument();
-
-    // Click to stop recording and start transcription
-    fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
-    expect(screen.getByText("Transcribing")).toBeInTheDocument();
-
-    // Advance fake timers by 2000ms
-    act(() => {
-      vi.advanceTimersByTime(2000);
-    });
-
-    expect(screen.queryByText("Transcribing")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Record audio" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop recording" })).not.toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: "Command input" });
-    expect((input as HTMLInputElement).value).toContain("Audio transcript processed.");
+    expect(input).toHaveAttribute("placeholder", "Ask Xavier anything");
   });
 });

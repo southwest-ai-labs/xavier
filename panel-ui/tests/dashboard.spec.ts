@@ -52,7 +52,7 @@ test.describe("Dashboard and UI Islands", () => {
       localStorage.setItem("xavier_onboarding_completed", "true");
     });
     await page.fill('input[placeholder="XAVIER_TOKEN"]', "test-token");
-    await page.click('button:has-text("INITIALIZE SESSION")');
+    await page.click('button:has-text("Sign in")');
   });
 
   test("should toggle modules in TopStatusBar", async ({ page }) => {

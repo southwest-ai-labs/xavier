@@ -203,10 +203,10 @@ test.describe("Xavier Generative UI (OpenUI)", () => {
 
 		// 1. Login flow as the app executes it
 		await expect(
-			page.getByRole("heading", { name: "XAVIER LOGIN" }),
+			page.getByRole("heading", { name: "Xavier" }),
 		).toBeVisible();
 		await expect(
-			page.getByText("Connect to the secure cognitive core"),
+			page.getByText("Sign in to your workspace"),
 		).toBeVisible();
 
 		const otherMethodsBtn = page.getByText(
@@ -223,7 +223,7 @@ test.describe("Xavier Generative UI (OpenUI)", () => {
 		if (await passwordInput.isVisible()) {
 			await passwordInput.fill("password123");
 		}
-		await page.getByRole("button", { name: "INITIALIZE SESSION" }).click();
+		await page.getByRole("button", { name: "Sign in" }).click();
 
 		// 2. Command input in authenticated panel shell
 		const composer = page.getByTestId("command-input");

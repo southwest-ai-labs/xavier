@@ -155,7 +155,7 @@ test.describe("PureRAG Inverted Real-Time Explorer E2E", () => {
 
     await page.goto("/");
 
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible()) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       await page.fill('input[type="password"]', "password123");

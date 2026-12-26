@@ -34,7 +34,7 @@ test.describe("Agent Chat Interactions", () => {
       localStorage.setItem("xavier_onboarding_completed", "true");
     });
     await page.fill('input[placeholder="XAVIER_TOKEN"]', "test-token");
-    await page.click('button:has-text("INITIALIZE SESSION")');
+    await page.click('button:has-text("Sign in")');
 
     await expect(
       page.locator('[data-testid="command-input"], input[placeholder*="Ask anything"], input[placeholder="Initialize command sequence..."]'),

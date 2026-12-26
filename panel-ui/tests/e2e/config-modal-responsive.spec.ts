@@ -84,7 +84,7 @@ for (const vp of VIEWPORTS) {
       const settingsButton = page.locator('button[aria-label="Open Control Node"], button[title="Control Node"], button[data-testid="topbar-settings-btn"]');
 
       // If login is shown, log in
-      const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+      const loginButton = page.locator('button:has-text("Sign in")');
       if (await loginButton.isVisible().catch(() => false)) {
         await page.fill('input[type="email"]', "operator@xavier.local");
         const passwordInput = page.locator('input[type="password"]');

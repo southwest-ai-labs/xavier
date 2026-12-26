@@ -115,7 +115,7 @@ test.describe("TopStatusBar End-to-End Smoke Tests", () => {
     page,
   }) => {
     // Fill login details if on login page
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible()) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const otherMethodsBtn = page.locator('button:has-text("Otros métodos")');

@@ -57,7 +57,7 @@ test.describe("Shortcuts Modal Light Theme", () => {
     await page.waitForLoadState("domcontentloaded");
 
     // Auto-wait mechanism via expect for the login form if needed
-    const loginButton = page.locator('button:has-text("INITIALIZE SESSION")');
+    const loginButton = page.locator('button:has-text("Sign in")');
     if (await loginButton.isVisible({timeout: 1000}).catch(()=>false)) {
       await page.fill('input[type="email"]', "operator@xavier.local");
       const passwordInput = page.locator('input[type="password"]');
