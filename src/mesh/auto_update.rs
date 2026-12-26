@@ -3357,6 +3357,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
+        // Windows has no execute bit, so there the unstartable hook is a missing one.
+        #[cfg(not(unix))]
+        std::fs::remove_file(&hook).unwrap();
         env.set("XAVIER_UPDATE_HOOK", hook.display().to_string());
 
         let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
@@ -3416,6 +3419,10 @@ mod tests {
 
         let candidate = temp_dir.path().join("candidate.sh");
         std::fs::write(&candidate, "#!/bin/sh\necho 'xavier 0.2.28'\n").unwrap();
+        // Windows cannot run a script as a binary: any executable that answers
+        // `--version` passes the canary check.
+        #[cfg(not(unix))]
+        std::fs::copy(r"C:\Windows\System32\curl.exe", &candidate).unwrap();
         let hook = temp_dir.path().join("deploy.sh");
         std::fs::write(&hook, "#!/nonexistent/xavier-test-interpreter\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -4371,7 +4378,13 @@ mod tests {
     fn dead_pid_apply_lock_is_stolen() {
         // #4264 test pin (d): fresh-mtime lockfile with a dead pid is stolen.
         let temp_dir = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new("true")
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/C", "exit 0"])
+        } else {
+            ("true", &[])
+        };
+        let mut child = std::process::Command::new(program)
+            .args(args)
             .spawn()
             .expect("spawn short-lived child");
         let dead_pid = child.id();
