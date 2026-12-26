@@ -1,43 +1,46 @@
 # Xavier Architecture
 
-- **Last updated:** `2026-12-22`
-- **Current workspace version:** `1.3.0` (`v1.4.0` in progress on `integrate/v1.4-fase9-live-semantic`)
-- **Architectural references:** [`docs/SWAL/v1-plan/ADR-055-XAVIER-OS-V1-KERNEL.md`](SWAL/v1-plan/ADR-055-XAVIER-OS-V1-KERNEL.md), [`RFC-001`](SWAL/v1-plan/RFC-001-MULTIPROTOCOL-RUST-WORKSPACE.md), [`SPEC-002`](SWAL/v1-plan/SPEC-002-BOVEDA-ESPACIOS-CORTEX.md), [`SPEC-003`](SWAL/v1-plan/SPEC-003-AUDITORIA-DE-LA-INFORMACION.md).
+- **Last updated:** `2026-12-25`
+- **Current workspace version:** `1.3.0` (`ADR-056` core scope active)
+- **Architectural references:** [`ADR-056 (Core Scope & Retirement of Unused Crates)`](adr/ADR-056-core-scope.md), [`ADR-019 (Plugin-First Boundary)`](adr/ADR-019-plugin-first-boundary.md).
 - **Implementation status:** [`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md).
 - **Stack:** Rust (`1.95+`, edition `2021`) · SQLite + `sqlite-vec` + FTS5 · Tree-sitter AST · Axum HTTP/WS + MCP `2026-07-28` · React 19 + Tailwind v4 + Tauri v2 (`panel-ui/`).
 
 ## 1. Runtime Modules (`src/`)
 
+### Core Scope (`ADR-056`)
 ```text
 src/
-├── adapters/      — Inbound HTTP handlers (including Clavis) & outbound adapters
-├── auth2/         — Authentication, sessions, WebAuthn/TOTP, OAuth2
-├── billing/       — Plan catalog v1 and billing CLI client
-├── codebase/      — Code-graph integration (Tree-sitter AST, call chains, blast radius)
-├── clavis/        — Provider-key vault (`~/.xavier/vaults/xavier-clavis/`)
-├── cli/           — CLI subcommands (`http`, `mcp`, `audit`, `remediate`, `wiki`, `node`, etc.)
+├── cli/           — CLI subcommands (`http`, `mcp`, `code`, `audit`, `remediate`, `backup`, `config`)
+├── codebase/      — Code-graph integration (Tree-sitter AST, call chains, blast radius; stays in-process)
 ├── context/       — Progressive disclosure, checkpoints, skill controller
 ├── embedding/     — Local Ollama (default), OpenAI, optional ONNX/GLLM providers
-├── enterprise/    — Multi-tenant core, RBAC, audit, rate limits, API keys
-├── health/        — `/health`, `/ready`, WAL checks, subsystem capability reporting
-├── memory/        — `VecSqliteMemoryStore`, encrypted-at-rest (`XRK1`), quarantine, hybrid search
-├── mesh/          — Node identity, P2P mesh registry, replay store, Iroh transport glue
+├── health/        — `/health`, `/readiness`, WAL checks, subsystem capability reporting
+├── keystore/      — Keyring and at-rest key management
+├── memory/        — `VecSqliteMemoryStore`, encrypted-at-rest (`XRK1`), quarantine, hybrid search, graph hops
+├── notifications/ — SQLite-backed notification persistence and delivery channels
+├── observability/ — Structured logging, panic hook, metrics
 ├── pageindex_glue/— Integration layer for `xavier-pageindex`
-├── retrieval/     — `HybridRetrievalPipeline`, RRF, `LexicalWindowReranker`, HyDE
-├── security/      — Clearance levels, prompt-injection guard, secret redaction
+├── retrieval/     — `HybridRetrievalPipeline`, RRF, `LexicalWindowReranker`
+├── search/        — Search hooks, RRF fusion, HTTP/deterministic HyDE, reranker
+├── security/      — Clearance levels, prompt-injection guard, secret redaction, egress guards
 ├── server/        — Axum REST (`:8006`), MCP Streamable HTTP (`:8100`) & Stdio, Panel assets
-├── storage/       — SQLite WAL pragmas, connection manager, migrations
-└── wiki/          — Living wiki graph, linting, and optional VRAM prototype
+├── session/       — Session persistence, export/import, compaction
+├── settings/      — Canonical runtime config loader
+└── storage/       — SQLite WAL pragmas, connection manager, migrations
 ```
+
+### Non-Core Product Modules Still In-Tree (Candidates for Extraction/Redesign per `ADR-056`)
+Modules still present inside `src/` that fall outside the lean core and are scheduled to move to separate HTTP/MCP services or be redesigned on top of core primitives: `mesh/`, `espacio/`, `agents/` (swarm/multi-spawn/hormer), `data_commons/`, `market_v2/` (actively developed; not archived), `telecom/`, `maloca/`, `auth2/`, `enterprise/`, `coordination/`, `wiki/`, `chronicle/`, `training/`, `humanchallenge/`, `auto_improvement/`, `consolidation/`, `tgd/`, `governance/`, `billing/`, `telegram/`, `drive/`, `a2a/`, `polygon_anchor/`.
 
 ## 2. Multi-Crate Workspace (`crates/` + `code-graph/`)
 
 Xavier is organized as a multi-crate Cargo workspace (21 workspace members: 13 crates in `crates/` plus `code-graph` and 7 language parsers; 4 additional optional crates live in `crates/` under `[workspace].exclude` as path dependencies):
 
 - **Core Runtime Crates (always linked):** `xavier-crypto`, `xavier-core-logic`, `xavier-retrieval`, `xavier-auth-guard`, `xavier-ports`, `code-graph`.
-- **Optional / Supporting Workspace Crates:** `xavier-pageindex` (`pageindex` in `default`/`release-safe`), `xavier-plugin-protocol`, `xavier-wasm`, `xavier-vpack`, `xavier-market` (`market-v2`).
-- **Excluded Optional Product Crates (path dependencies via feature flags):** `xavier-embed-ort` (`embed-native`), `xavier-adapter-chain` (`chain-bridge`/`market-v2`), `xavier-adapter-remote` (`byo-remote`), `xavier-training-studio` (`experimental-training`).
 - **Audit & Remediation Crates (`v1-audit`, in `ci-safe`/`release-safe`):** `xavier-audit`, `xavier-audit-bridge`, `xavier-remediation`.
+- **Optional / Supporting Workspace Crates:** `xavier-pageindex` (`pageindex` in `default`/`release-safe`), `xavier-market` (`market-v2`, active), plus standalone/uncalled crates `xavier-plugin-protocol`, `xavier-wasm`, `xavier-vpack` (candidates for follow-up cleanup/extraction).
+- **Excluded Optional Product Crates (path dependencies via feature flags):** `xavier-embed-ort` (`embed-native`), `xavier-adapter-chain` (`chain-bridge`/`market-v2`), `xavier-adapter-remote` (`byo-remote`), `xavier-training-studio` (`experimental-training`).
 
 ## 3. Feature Maturity
 

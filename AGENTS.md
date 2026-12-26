@@ -50,7 +50,7 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 ### panel-ui / UI tasks (owner rule, 2026-11-06)
 
 - Package manager is **pnpm** (`pnpm install`, `pnpm run build`, `pnpm exec vitest run`, `pnpm exec playwright test`). Never `npm install` / `npx` installs that write a `package-lock.json`.
-- Base branch for UI work is **`integration/core-100`** (unless the task names another); open the PR against it.
+- Base branch for UI work is **`main`** (unless the task names another); open the PR against it.
 - One task = one outcome: touch only the files the task needs, one PR per gap, no drive-by refactors.
 - No fake DOM: never `page.setContent`, `innerHTML` or `page.evaluate` that injects markup to make a locator pass. Tests load the real route of the real app.
 - No invented backend: mock only endpoints that exist in the daemon (`src/**` routes) with their real response shapes (see the Rust structs / `panel-ui/src/api`, `panel-ui/src/types.ts`). If the UI needs an endpoint that does not exist, say so in the PR instead of inventing one.
