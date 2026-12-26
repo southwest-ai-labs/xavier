@@ -662,8 +662,6 @@ xavier/
 │   ├── xavier.sh
 │   └── xavier_client.ps1
 ├── src/
-│   ├── a2a/
-│   │   └── mod.rs
 │   ├── adapters/
 │   │   ├── inbound/
 │   │   │   ├── http/
@@ -1479,7 +1477,6 @@ xavier/
 │   ├── hormer_integration.rs
 │   ├── hormer_scale.rs
 │   ├── integration/
-│   │   ├── a2a_test.rs
 │   │   ├── agents_test.rs
 │   │   ├── auth_full_flow_test.rs
 │   │   ├── auth_register_test.rs

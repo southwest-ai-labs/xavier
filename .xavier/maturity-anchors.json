@@ -333,15 +333,6 @@
             }
           ],
           "test_anchors": [
-            "a2a::tests::client_registry_returns_registered_agent",
-            "a2a::tests::create_xavier_agent_card_exposes_expected_metadata",
-            "a2a::tests::handle_cancel_acknowledges_successful_cancellation",
-            "a2a::tests::handle_get_returns_missing_task_error",
-            "a2a::tests::handle_send_rejects_invalid_message_payload",
-            "a2a::tests::handle_send_returns_serialized_task",
-            "a2a::tests::handle_unknown_method_returns_method_not_found",
-            "a2a::tests::task_status_uses_protocol_friendly_serialization",
-            "a2a::tests::type_fields_serialize_as_json_type",
             "server::mcp::tests::all_tools_have_valid_schema"
           ],
           "memory_keywords": [
@@ -372,15 +363,6 @@
             }
           ],
           "test_anchors": [
-            "a2a::tests::client_registry_returns_registered_agent",
-            "a2a::tests::create_xavier_agent_card_exposes_expected_metadata",
-            "a2a::tests::handle_cancel_acknowledges_successful_cancellation",
-            "a2a::tests::handle_get_returns_missing_task_error",
-            "a2a::tests::handle_send_rejects_invalid_message_payload",
-            "a2a::tests::handle_send_returns_serialized_task",
-            "a2a::tests::handle_unknown_method_returns_method_not_found",
-            "a2a::tests::task_status_uses_protocol_friendly_serialization",
-            "a2a::tests::type_fields_serialize_as_json_type",
             "server::mcp::tests::all_tools_have_valid_schema"
           ],
           "memory_keywords": [
@@ -411,15 +393,6 @@
             }
           ],
           "test_anchors": [
-            "a2a::tests::client_registry_returns_registered_agent",
-            "a2a::tests::create_xavier_agent_card_exposes_expected_metadata",
-            "a2a::tests::handle_cancel_acknowledges_successful_cancellation",
-            "a2a::tests::handle_get_returns_missing_task_error",
-            "a2a::tests::handle_send_rejects_invalid_message_payload",
-            "a2a::tests::handle_send_returns_serialized_task",
-            "a2a::tests::handle_unknown_method_returns_method_not_found",
-            "a2a::tests::task_status_uses_protocol_friendly_serialization",
-            "a2a::tests::type_fields_serialize_as_json_type",
             "server::mcp::tests::all_tools_have_valid_schema"
           ],
           "memory_keywords": [
