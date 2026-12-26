@@ -304,7 +304,7 @@ As of **v1.3.0** (with `v1.4.0` in progress), Xavier separates **Production Core
 | `panel` / `panel-ui` | `default` | `panel-ui/`, `src/server/panel.rs` | React 19 + Tailwind v4 web dashboard and Tauri v2 desktop integration. |
 | `v1-audit` | `release-safe`, `ci-safe` | `crates/xavier-audit*`, `crates/xavier-remediation`, `src/cli/commands/{audit,remediate}.rs` | Information audit, semantic contradiction check, quarantine remediation (`xavier remediate`), and 4 read-only MCP audit tools. |
 
-*Core builds also include:* `headless` (Axum REST daemon + `self-manage`), `pageindex`, `mcp`, `panel`, and `notification-*` (in-app, webhook, email). `cli-interactive` (`xavier-tui`) and `telegram` are opt-in features (`release-safe` enables `telegram`).
+*Core builds also include:* `headless` (Axum REST daemon + `self-manage`), `pageindex`, `mcp`, `panel`, and `notification-*` (in-app, webhook, email). `cli-interactive` (`xavier-tui`), `telegram`, `chronicle`, and `postgres` are opt-in features (disabled in `default` and `release-safe`).
 
 ### 2. Opt-In Audit & Remediation Crates (`v1-audit`)
 

@@ -246,6 +246,7 @@ pub enum Command {
         task: Option<String>,
     },
     /// Subcomando para gestionar Chronicle
+    #[cfg(feature = "chronicle")]
     Chronicle {
         #[command(subcommand)]
         cmd: xavier::chronicle::cli::ChronicleCommand,

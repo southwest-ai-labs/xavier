@@ -22,6 +22,7 @@
 - **Project tools accept the repository `xavier mcp` was started in** without `XAVIER_CODE_EXTRA_ROOTS`.
 
 ### Removed
+- **Trimmed `release-safe` & `default` dependency graph (`ADR-056` Phase B3):** Removed `telegram` (`teloxide` + duplicate `reqwest 0.12`) from `release-safe` (remains opt-in via `--features telegram`), moved `mdns-sd` behind the opt-in `mesh` feature, and moved `chronicle` (`pulldown-cmark`) behind the opt-in `chronicle` feature.
 - **`xavier-plugin-protocol` unused crate and default `sqlx` Postgres coupling (`ADR-056` Phase B2):** Removed the unreferenced `crates/xavier-plugin-protocol` crate (external modules integrate via HTTP/MCP) and moved `sqlx` + `time` behind an opt-in `postgres` Cargo feature flag (off in `default`, `ci-safe`, and `release-safe`).
 - **12 unused workspace crates and 9 opt-in `v1-*` feature flags (`ADR-056`):** Removed `xavier-audit-semantic`, `xavier-cortex`, `xavier-decision-engine`, `xavier-decision-ondevice`, `xavier-ffi`, `xavier-net-router`, `xavier-social-vault`, `xavier-spaces`, `xavier-training-exporter`, `xavier-transport-iroh`, `xavier-v1-contracts`, and `xavier-v1-runtime`, along with feature flags `v1-decision`, `v1-spaces`, `v1-mesh`, `v1-vault`, `v1-cortex`, `v1-runtime`, `v1-ffi`, `v1-cognitive`, and `v1-all`. `v1-audit` remains with `xavier-audit`, `xavier-audit-bridge`, and `xavier-remediation`.
 - **Benchmark reports that did not support their claims**, together with result files and training scripts containing internal data. `docs/benchmark/README.md` lists what a published score needs.

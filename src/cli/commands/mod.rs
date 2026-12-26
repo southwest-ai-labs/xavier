@@ -434,6 +434,7 @@ Run `xavier code scan .` in the repository root."
             Command::Swarm { config, parallel } => {
                 spawn::run_swarm(config.clone(), *parallel).await
             }
+            #[cfg(feature = "chronicle")]
             Command::Chronicle { cmd } => {
                 xavier::chronicle::cli::handle_chronicle_command(cmd.clone()).await
             }
