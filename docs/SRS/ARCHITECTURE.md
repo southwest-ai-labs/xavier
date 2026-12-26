@@ -1,6 +1,6 @@
 # xavier — SRS Architecture map
 
-> **Version:** `1.4.0` · **License:** `AGPL-3.0` · **Protocol:** GitCore 3.8.0 · **Updated:** 2026-12-25
+> **Version:** `1.4.1` · **License:** `AGPL-3.0` · **Protocol:** GitCore 3.8.0 · **Updated:** 2026-12-25
 
 ## System context
 

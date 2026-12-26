@@ -1,6 +1,6 @@
 # Xavier CLI Reference
 
-Version: `1.4.0` (`AGPL-3.0`)
+Version: `1.4.1` (`AGPL-3.0`)
 
 ```bash
 xavier [COMMAND]

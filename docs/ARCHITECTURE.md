@@ -1,7 +1,7 @@
 # Xavier Architecture
 
 - **Last updated:** `2026-12-25`
-- **Current workspace version:** `1.4.0` (`ADR-056` core scope active)
+- **Current workspace version:** `1.4.1` (`ADR-056` core scope active)
 - **License:** `AGPL-3.0` (commercial licensing via `Xavier-Commercial-1.0`)
 - **Architectural references:** [`ADR-056 (Core Scope & Retirement of Unused Crates)`](adr/ADR-056-core-scope.md), [`ADR-019 (Plugin-First Boundary)`](adr/ADR-019-plugin-first-boundary.md).
 - **Implementation status:** [`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md).
