@@ -156,13 +156,14 @@ All examples below correspond to live Axum routes mounted in `src/cli/server.rs`
 
 ### Health — `GET /health`
 
-Returns server status, version, and uptime (unauthenticated).
+Returns server status, version, and per-component health (unauthenticated). `status` is `healthy`, `degraded`, or `unhealthy`; `degraded_reasons` names each component that is not healthy. Abridged:
 
 ```json
 {
-  "status": "ok",
+  "status": "healthy",
   "version": "1.4.0",
-  "uptime_seconds": 3600
+  "degraded_reasons": [],
+  "system": { "uptime_secs": 3600 }
 }
 ```
 
@@ -197,8 +198,7 @@ Contextual hybrid query combining keyword, semantic vector, and knowledge graph 
 ```json
 {
   "query": "How is authentication configured?",
-  "limit": 10,
-  "search_type": "hybrid"
+  "limit": 10
 }
 ```
 

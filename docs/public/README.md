@@ -10,7 +10,7 @@ Welcome to Xavier — Fast Vector Memory for AI Agents.
 
 ## Examples
 
-See the [examples directory](../examples/) for working CLI, HTTP, and MCP examples.
+See the [examples directory](../../examples/) for working CLI, HTTP, and MCP examples.
 
 ## Resources
 
