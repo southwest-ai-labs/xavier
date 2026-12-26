@@ -1,0 +1,530 @@
+[package]
+name = "xavier"
+version = "1.4.0"
+rust-version = "1.95"
+authors = ["BELA <bela@swal.dev>", "Xavier <xavier@swal.dev>"]
+edition = "2021"
+autobins = false
+# Test targets are listed explicitly (suite_*.rs group roots + standalone); see U7.
+autotests = false
+default-run = "xavier"
+description = "Xavier - Cognitive Memory Runtime for AI Agents (AGPL v3 + Commercial)"
+license = "AGPL-3.0"
+repository = "https://github.com/southwest-ai-labs/xavier"
+keywords = ["memory", "ai-agents", "vector-database", "rag", "embeddings"]
+categories = ["database", "science", "data-structures"]
+
+[package.metadata.deb]
+name = "xavier-server"
+maintainer = "BELA <bela@swal.dev>"
+copyright = "SWAL"
+license-file = ["LICENSE", "0"]
+extended-description = "Headless Xavier memory server (HTTP + MCP + CLI), without TUI or desktop panel."
+section = "database"
+priority = "optional"
+maintainer-scripts = "packaging/linux/deb/"
+assets = [
+    ["target/release/xavier", "usr/bin/xavier", "755"],
+    ["packaging/linux/xavier.service", "lib/systemd/system/xavier.service", "644"],
+    ["packaging/linux/xavier.env.example", "usr/share/xavier/xavier.env.example", "644"],
+    ["packaging/linux/setup-host.sh", "usr/share/xavier/setup-host.sh", "755"],
+    ["docs/DEPLOY/LINUX_SERVER.md", "usr/share/doc/xavier-server/LINUX_SERVER.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "xavier-server"
+summary = "Headless Xavier memory server"
+license = "AGPL-3.0-only"
+post_install_script = "packaging/linux/rpm/postinstall.sh"
+assets = [
+    { source = "target/release/xavier", dest = "/usr/bin/xavier", mode = "755" },
+    { source = "packaging/linux/xavier.service", dest = "/usr/lib/systemd/system/xavier.service", mode = "644" },
+    { source = "packaging/linux/xavier.env.example", dest = "/usr/share/xavier/xavier.env.example", mode = "644" },
+    { source = "packaging/linux/setup-host.sh", dest = "/usr/share/xavier/setup-host.sh", mode = "755" },
+    { source = "docs/DEPLOY/LINUX_SERVER.md", dest = "/usr/share/doc/xavier-server/LINUX_SERVER.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+shadow-utils = "*"
+
+[package.metadata.tarpaulin]
+out = ["Html", "Xml"]
+output-dir = "coverage"
+exclude-files = ["tests/*", "benches/*"]
+
+[package.metadata.enterprise]
+brand = "Xavier"
+compatibility_alias = "xavier"
+open_source_license = "AGPL-3.0"
+commercial_license = "Xavier-Commercial-1.0"
+
+enterprise_contact = "iberi22"
+support_model = "dual-license-open-core"
+enterprise_reserved_features = [
+    "advanced-rrf",
+    "enterprise-embeddings",
+    "advanced-audit-logging",
+    "priority-support-queue",
+]
+
+[lib]
+name = "xavier"
+path = "src/lib.rs"
+
+[workspace]
+# NOTE (mitigación auditoría DX 2026-09): `panel-ui/src-tauri` está EXCLUIDO
+# del workspace raíz. Tauri exige librerías GUI de escritorio (webkit2gtk,
+# gtk3, libsoup...) que rompen `cargo check/test --workspace` en servidores
+# headless, VPS y CI. El frontend Tauri se compila desde su propio directorio.
+exclude = [
+    "panel-ui/src-tauri",
+    # Optional product crates: still usable as path dependencies through their features.
+    "crates/xavier-adapter-chain",
+    "crates/xavier-adapter-remote",
+    "crates/xavier-training-studio",
+    "crates/xavier-embed-ort",
+]
+# NOTE (flujo ágil): evita que `cargo check/test/build` sin `-p` compile todos los crates
+# del workspace en local. CI sigue usando `--workspace` o `-p <crate>` explícito.
+default-members = ["."]
+members = [
+    "crates/xavier-crypto",
+    "code-graph",
+    "crates/xavier-core-logic",
+    "crates/xavier-market",
+    "crates/xavier-pageindex",
+    "crates/xavier-wasm",
+    "crates/xavier-ports",
+    "crates/xavier-vpack",
+    "crates/xavier-auth-guard",
+    "crates/xavier-retrieval",
+    "crates/xavier-audit",
+    "crates/xavier-audit-bridge",
+    "crates/xavier-remediation",
+    "code-graph/parsers/parser-rust",
+    "code-graph/parsers/parser-ts",
+    "code-graph/parsers/parser-python",
+    "code-graph/parsers/parser-go",
+    "code-graph/parsers/parser-java",
+    "code-graph/parsers/parser-c",
+    "code-graph/parsers/parser-cpp",
+]
+
+# BeautifulRust (MIT) — Capa 1 lints, mitigación auditoría Rust 2026-12-10
+# (Xavier: projects/swal/decisions/2026-12-10-plan-mitigacion-auditoria-rust).
+# Attribution: layer-1 lint selection adapted from the MIT-licensed
+# "Beautiful Rust" guidance. This root manifest is both the `xavier`
+# package and the workspace root: [lints.clippy] governs this package now;
+# [workspace.lints.clippy] mirrors it so member crates can opt in with
+# `[lints] workspace = true` in Capa 2. Only lints verified green under
+# `scripts/cargo-agent.sh clippy` (-D warnings) stay enabled (trial runs
+# 2026-12-10: dbg_macro fired 0 times).
+#
+# Enabled in Capa 2 (2026-12-10): `todo` (the 3 `#[ignore]`d suite_05
+# placeholder tests now use `unimplemented!("pending integration harness")`)
+# and `undocumented_unsafe_blocks` (the 5 trial hits in connection_manager.rs,
+# qmd/mod.rs, sqlite_vec_store/vector.rs, secrets/exec.rs and test_support.rs
+# now carry leading `// SAFETY:` comments).
+#
+# Deferred (real counts from the trial clippy runs above, plus grep proxies
+# labelled as such; they stay commented here instead of edited in):
+# - allow_attributes_without_reason: fired at 143 unique locations in the
+#   trial log (cargo tallies: lib 104 errors, lib test 259, together with
+#   the unsafe lint above). Needs a `reason = "..."` annotation pass.
+# - unwrap_used: grep proxy 9,125 `.unwrap()` calls in src/+crates/+
+#   code-graph/ (tests included; clippy.toml already allows unwrap in
+#   tests). Enable for new crates / incremental non-test rollout.
+# - missing_docs (rust): grep proxy ~8,962 pub items in src/. New crates
+#   first; tree-wide enable is a mass-documentation pass.
+# - missing_errors_doc: grep proxy ~4,411 pub fns returning Result in
+#   src/. Same staged rollout as missing_docs.
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+# allow_attributes_without_reason = "warn"  # Capa 2: 143 trial hits
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+# allow_attributes_without_reason = "warn"  # Capa 2
+
+[features]
+chain-bridge = ["dep:xavier-adapter-chain"]
+byo-remote = ["dep:xavier-adapter-remote"]
+# Information audit & remediation: additive opt-in flag, NOT in `default`.
+v1-audit = ["dep:xavier-audit", "dep:xavier-audit-bridge", "xavier-audit-bridge/sqlite", "dep:xavier-remediation", "xavier-remediation/sqlite"]
+# V1.0 Core (Lean, Audited, Cross-Platform)
+default = ["headless", "sqlite-vec", "code-graph", "pageindex", "mcp", "panel", "notification-in-app", "notification-webhook", "notification-email"]
+
+# Core feature aliases
+sqlite-vec = []
+code-graph = []
+mcp = []
+panel = ["panel-ui"]
+
+# Opt-in experimental flags (disabled by default in V1.0 Core)
+experimental-tokenomics = []
+experimental-telecom = []
+experimental-humanchallenge = []
+experimental-training = ["dep:xavier-training-studio"]
+experimental-wiki-vram = []
+# Server build: HTTP + MCP + CLI only, no TUI and no panel routes. Build it with
+# `--no-default-features --features headless` (see docs/DEPLOY/LINUX_SERVER.md).
+embed-native = ["dep:xavier-embed-ort"]
+headless = ["self-manage", "pageindex"]
+panel-ui = []
+notification-in-app = []
+notification-webhook = []
+notification-email = []
+data-commons = ["post-quantum"]
+post-quantum = ["oqs"]
+cli-interactive = ["ratatui", "crossterm"]
+# All features that are safe to run on host CI (no GUI/Winit issues)
+ci-safe = ["self-manage", "pageindex", "test-utils", "espacio-mesh", "v1-deferred-routes", "telegram", "v1-audit", "chronicle"]
+release-safe = ["self-manage", "pageindex", "espacio-mesh", "v1-audit"]
+# Route groups of features deferred to V1.1 (ADR-052): off in default and release builds.
+v1-deferred-routes = []
+# Tree retrieval (standalone crate); pure Rust, no native libs.
+pageindex = ["dep:xavier-pageindex"]
+pageindex-pdf = ["pageindex", "xavier-pageindex/pdf-outline"]
+# Binds libpdfium at runtime (see XAVIER_PAGEINDEX_PDFIUM_LIB); never in default/ci-safe.
+pageindex-pdfium = ["pageindex-pdf", "xavier-pageindex/pdf-layout"]
+# Marketplace v2 beta (persistent listings and receipts). Off by default; the
+# routes are mounted only when XAVIER_MARKET_V2=beta is also set at runtime.
+market-v2 = ["dep:xavier-market", "dep:xavier-adapter-chain"]
+self-manage = []
+# NOTE (build-speed Phase 0): the dead gpu-search feature was removed —
+# nothing in src/tests/benches/crates referenced it. Re-add only with a caller.
+test-utils = []
+bench-runners = []
+tauri = ["dep:tauri", "tauri/wry"]
+telegram = ["teloxide/macros", "teloxide/webhooks-axum", "teloxide/ctrlc_handler"]
+local-gllm = ["dep:gllm", "gllm/wgpu"]
+local-gllm-cuda = ["dep:gllm", "gllm/cuda"]
+# Enterprise features: Cortex Enterprise Cloud integration
+enterprise = []
+mesh = ["dep:iroh", "dep:mdns-sd"]
+dao-evm = ["dep:alloy"]
+espacio-mesh = []
+postgres = ["dep:sqlx", "dep:time"]
+chronicle = ["dep:pulldown-cmark"]
+
+[[bench]]
+name = "embedding_benchmark"
+path = "benches/embedding_benchmark.rs"
+harness = false
+
+[[bench]]
+name = "hybrid_search"
+path = "benches/hybrid_search.rs"
+harness = false
+
+[[bench]]
+name = "retrieval_hormer"
+path = "benches/retrieval_hormer.rs"
+harness = false
+
+[[bench]]
+name = "entity_graph_benchmark"
+path = "benches/entity_graph_benchmark.rs"
+harness = false
+
+[[bench]]
+name = "api_v1"
+path = "benches/api_v1.rs"
+harness = false
+
+[[bench]]
+name = "minhash_bench"
+path = "benches/minhash_bench.rs"
+harness = false
+
+[[bench]]
+name = "cortex"
+path = "benches/cortex.rs"
+harness = false
+
+[[bench]]
+name = "mcp_benchmark"
+path = "benches/mcp_benchmark.rs"
+harness = false
+
+[[bench]]
+name = "embedding_bench"
+path = "benches/embedding_bench.rs"
+harness = false
+
+[[bench]]
+name = "vector_search"
+path = "benches/vector_search.rs"
+harness = false
+
+[dependencies]
+xavier-crypto = { path = "crates/xavier-crypto" }
+xavier-core-logic = { path = "crates/xavier-core-logic" }
+xavier-retrieval = { path = "crates/xavier-retrieval" }
+xavier-auth-guard = { path = "crates/xavier-auth-guard" }
+xavier-adapter-remote = { path = "crates/xavier-adapter-remote", optional = true }
+xavier-adapter-chain = { path = "crates/xavier-adapter-chain", optional = true }
+xavier-audit = { path = "crates/xavier-audit", optional = true }
+xavier-audit-bridge = { path = "crates/xavier-audit-bridge", optional = true }
+xavier-remediation = { path = "crates/xavier-remediation", optional = true }
+xavier-ports = { path = "crates/xavier-ports" }
+xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }
+xavier-market = { path = "crates/xavier-market", optional = true }
+xavier-embed-ort = { path = "crates/xavier-embed-ort", optional = true }
+xavier-pageindex = { path = "crates/xavier-pageindex", default-features = false, features = ["sqlite", "markdown"], optional = true }
+code-graph = { path = "./code-graph" }
+maloca-core = { path = "vendor/maloca-core" }
+anyhow = "1.0.102"
+git2 = { version = "0.21", default-features = false }
+async-trait = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+gllm = { version = "0.10.6", default-features = false, optional = true }
+teloxide = { version = "0.17", default-features = false, features = ["rustls"], optional = true }
+tauri = { version = "2.11.1", default-features = false, optional = true }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+toml = "0.8"
+colored = "2.1"
+urlencoding = "2"
+thiserror = "2.0.18"
+flate2 = "1.0"
+tokio = { version = "1.52.2", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+# Used by the MCP Streamable HTTP (SSE) transport to build the keepalive stream.
+# Also a transitive dependency of axum, so no extra version is pulled in.
+futures-util = "0.3"
+ulid = "1.1"
+uuid = { version = "1.23", features = ["v4", "serde"] }
+dirs = "6.0"
+sysinfo = "0.40"
+
+# Constant-time comparison for security tokens
+subtle = "2.6"
+hkdf = "0.13"
+zeroize = "1"
+
+# HTTP Server
+axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["catch-panic", "cors", "trace"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
+
+# CLI arguments
+clap = { version = "4", features = ["derive"] }
+pulldown-cmark = { version = "0.13.4", optional = true }
+
+# TUI Dashboard
+ratatui = { version = "0.30", optional = true, features = ["serde"] }
+crossterm = { version = "0.29", optional = true }
+
+# Observability & Metrics
+autometrics = { version = "3.0", features = ["prometheus-exporter"] }
+
+# Time
+jiff = { version = "0.2", features = ["serde"] }
+croner = { version = "4.0", default-features = false, features = ["jiff"] }
+# State management
+rayon = "1.10"
+parking_lot = "0.12"
+rusqlite = { version = "0.42", features = ["bundled", "load_extension", "functions", "backup", "fallible_uint"] }
+jsonwebtoken = { version = "10.3", features = ["rust_crypto"] }
+totp-rs = { version = "6.0", features = ["gen_secret", "otpauth"] }
+qrcode = "0.14"
+rsa = "0.9"
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", "time", "json", "uuid"] }
+time = { version = "0.3", optional = true, default-features = false }
+
+# File traversal
+walkdir = "2"
+libc = "0.2"
+notify = "8.2.0"
+
+# Hardware Security
+keyring = "4"
+
+# For WASM web deployment
+
+# URL parsing (Origin validation for MCP 2026-07-28)
+url = "2"
+
+# Security - Pattern matching
+regex = "1.10"
+
+
+# Security - Prompt Injection Detection
+sha2 = "0.11"
+minisign-verify = "0.2"
+
+# Security - Phrase matching (Aho-Corasick)
+aho-corasick = "1.1"
+xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
+
+unicode-normalization = "0.1"
+
+# Embedding cache (LRU + TTL)
+moka = { version = "0.12", features = ["future"] }
+
+# E2E Encryption for cloud tier
+aes-gcm = "0.10"
+argon2 = "0.6"
+rand = "0.8"
+rand_chacha = "0.3"
+r2d2 = "0.8"
+r2d2_sqlite = "0.37"
+
+# HTTP body utilities for webhook handling
+http-body-util = "0.1"
+serde_yaml = { version = "0.9", package = "serde_norway" }
+dialoguer = "0.12.0"
+oqs = { version = "0.11.0", features = ["kems", "sigs", "serde"], optional = true }
+bip39 = { version = "2.2.2", features = ["rand", "spanish"] }
+ed25519-dalek = { version = "2.2.0", features = ["rand_core", "serde"] }
+bech32 = "0.12.0"
+bincode = { version = "2.0.1", features = ["serde"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets", "reusable_secrets", "getrandom"] }
+sqlite-vec = "0.1.0"
+mdns-sd = { version = "0.21", optional = true }
+# Iroh provides QUIC-based P2P transport with automatic NAT traversal (the mesh
+# roadmap's "Phase 2"). Feature-gated under `mesh` so the default
+# build stays lean; the IrohTransport is the preferred P2P backend going forward.
+iroh = { version = "1.0", optional = true }
+alloy = { version = "=2.7.0", optional = true, default-features = true, features = ["providers", "consensus", "signers", "signer-local", "contract", "rpc-types-eth", "reqwest", "network"] }
+ciborium = "0.2.2"
+zstd = "0.14.0"
+zip = { version = "9.0.0", features = ["deflate-flate2"] }
+image = "0.25"
+
+# Skill controller: atomic writes via temp file/symlink + rename (D8)
+tempfile = "3.27.0"
+
+[dev-dependencies]
+minisign = "0.7"
+tokio = { version = "1.52.2", features = ["full", "test-util"] }
+serial_test = "3.2"
+mockito = "1.6"
+proptest = "1.11.0"
+criterion = "0.5"
+axum = { version = "0.8", features = ["ws"] }
+tower = "0.5"
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+
+[[bin]]
+name = "xavier"
+path = "src/main.rs"
+test = false
+
+[[bin]]
+name = "xavier-tui"
+path = "src/main_tui.rs"
+required-features = ["cli-interactive"]
+
+[[bin]]
+name = "backfill_embeddings"
+path = "src/bin/backfill_embeddings.rs"
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = "debuginfo"
+
+# Dev/test profiles (build-speed Phase 0). Mirrors the per-machine
+# ~/.cargo/config.toml of the main dev box so CI gets the same behaviour:
+# line-tables-only debuginfo (smaller test binaries, faster links) and
+# optimized dependencies (crypto/KDF/SQLite-heavy tests run 10-50x faster
+# than at opt-level 0). Our own crate stays at opt-level 0 with debug
+# assertions/overflow checks on.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+opt-level = 2
+debug = false
+
+[profile.bench]
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = "debuginfo"
+
+[[test]]
+name = "suite_01"
+path = "tests/suite_01.rs"
+
+[[test]]
+name = "suite_02"
+path = "tests/suite_02.rs"
+
+[[test]]
+name = "suite_03"
+path = "tests/suite_03.rs"
+
+[[test]]
+name = "suite_04"
+path = "tests/suite_04.rs"
+
+[[test]]
+name = "suite_05"
+path = "tests/suite_05.rs"
+
+[[test]]
+name = "suite_06"
+path = "tests/suite_06.rs"
+
+[[test]]
+name = "suite_07"
+path = "tests/suite_07.rs"
+
+[[test]]
+name = "suite_08"
+path = "tests/suite_08.rs"
+
+[[test]]
+name = "suite_09"
+path = "tests/suite_09.rs"
+
+[[test]]
+name = "suite_10"
+path = "tests/suite_10.rs"
+
+[[test]]
+name = "suite_11"
+path = "tests/suite_11.rs"
+
+[[test]]
+name = "suite_12"
+path = "tests/suite_12.rs"
+
+[[test]]
+name = "suite_13"
+path = "tests/suite_13.rs"
+
+[[test]]
+name = "mcp_session_edge_test"
+path = "tests/mcp_session_edge_test.rs"
+
+[[test]]
+name = "memory_prune_test"
+path = "tests/memory_prune_test.rs"
+
+[[test]]
+name = "mesh_full_simulation_test"
+path = "tests/mesh_full_simulation_test.rs"

@@ -1,0 +1,157 @@
+import { ChevronDown, Plus } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import {
+	type ConversationWidth,
+	useChatPreferences,
+} from "../hooks/useChatPreferences";
+import type { ThreadSummary } from "../types";
+
+interface ChatThreadSwitcherProps {
+	threads: ThreadSummary[];
+	selectedThreadId: string | null;
+	activeThread: ThreadSummary | null;
+	onSelectThread: (threadId: string) => void;
+	onCreateThread: () => void;
+	isLoading?: boolean;
+}
+
+const WIDTH_CLASSES: Record<ConversationWidth, string> = {
+	narrow: "max-w-xl",
+	default: "max-w-3xl",
+	wide: "max-w-5xl",
+};
+
+export default React.memo(function ChatThreadSwitcher({
+	threads,
+	selectedThreadId,
+	activeThread,
+	onSelectThread,
+	onCreateThread,
+	isLoading = false,
+}: ChatThreadSwitcherProps) {
+	const { conversationWidth } = useChatPreferences();
+	const widthClass = WIDTH_CLASSES[conversationWidth] || WIDTH_CLASSES.default;
+
+	const [isOpen, setIsOpen] = useState(false);
+	const containerRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		if (!isOpen) return;
+
+		const handlePointerDown = (event: MouseEvent) => {
+			if (
+				containerRef.current &&
+				!containerRef.current.contains(event.target as Node)
+			) {
+				setIsOpen(false);
+			}
+		};
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setIsOpen(false);
+			}
+		};
+
+		document.addEventListener("mousedown", handlePointerDown);
+		document.addEventListener("keydown", handleKeyDown);
+		return () => {
+			document.removeEventListener("mousedown", handlePointerDown);
+			document.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [isOpen]);
+
+	const activeLabel = activeThread?.title?.trim() || "New Session";
+
+	return (
+		<div
+			className={`w-full ${widthClass} mx-auto px-4 pt-2 pb-1 relative z-30 shrink-0`}
+		>
+			<div ref={containerRef} className="relative inline-block">
+				<button
+					type="button"
+					onClick={() => setIsOpen((prev) => !prev)}
+					disabled={isLoading}
+					aria-expanded={isOpen}
+					aria-haspopup="menu"
+					data-testid="thread-switcher-btn"
+					className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--surface-card)]/90 border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-[var(--foreground)] font-mono text-xs transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+				>
+					<span className="text-[var(--foreground-muted)]">Threads:</span>
+					<span className="max-w-[200px] truncate font-medium">
+						{activeLabel}
+					</span>
+					<ChevronDown
+						className={`w-3.5 h-3.5 text-[var(--foreground-muted)] transition-transform duration-150 ${
+							isOpen ? "rotate-180" : ""
+						}`}
+						aria-hidden="true"
+					/>
+				</button>
+
+				{isOpen && (
+					<div
+						role="menu"
+						aria-label="Conversation threads"
+						data-testid="thread-switcher-menu"
+						className="absolute left-0 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-2xl p-1.5 flex flex-col gap-1 backdrop-blur-xl z-40"
+					>
+						<div className="max-h-60 overflow-y-auto flex flex-col gap-0.5">
+							{threads.length === 0 ? (
+								<div className="px-3 py-2 text-xs text-[var(--foreground-muted)] font-mono">
+									No saved threads yet
+								</div>
+							) : (
+								threads.map((thread) => {
+									const isSelected = thread.id === selectedThreadId;
+									const title = thread.title?.trim() || "Untitled Session";
+									return (
+										<button
+											key={thread.id}
+											type="button"
+											role="menuitemradio"
+											aria-checked={isSelected}
+											onClick={() => {
+												onSelectThread(thread.id);
+												setIsOpen(false);
+											}}
+											className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs text-left transition-colors cursor-pointer ${
+												isSelected
+													? "bg-[var(--surface-active)] text-[var(--foreground)] border-l-2 border-[var(--accent)] font-medium"
+													: "text-[var(--foreground-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+											}`}
+										>
+											<span className="truncate">{title}</span>
+											{isSelected && (
+												<span
+													className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0"
+													aria-hidden="true"
+												/>
+											)}
+										</button>
+									);
+								})
+							)}
+						</div>
+
+						<div className="my-1 border-t border-[var(--border-subtle)]" />
+
+						<button
+							type="button"
+							role="menuitem"
+							data-testid="new-thread-btn"
+							onClick={() => {
+								onCreateThread();
+								setIsOpen(false);
+							}}
+							className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[var(--accent)] hover:bg-[var(--surface-hover)] font-mono text-xs font-medium text-left transition-colors cursor-pointer"
+						>
+							<Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+							<span>New Session</span>
+						</button>
+					</div>
+				)}
+			</div>
+		</div>
+	);
+});

@@ -1,0 +1,41 @@
+//! Domain audit trail model
+//!
+//! Provides the implementation and data structures for this module's
+//! responsibilities within the Xavier cognitive memory system.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: String,
+    pub timestamp: jiff::Timestamp,
+    pub component: String,
+    pub event_type: String,
+    pub severity: AuditSeverity,
+    pub message: String,
+    pub metadata: serde_json::Value,
+    pub hash: String,
+    pub prev_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditSeverity {
+    Critical,
+    High,
+    Medium,
+    Low,
+    Info,
+}
+
+impl AuditSeverity {
+    /// As str.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AuditSeverity::Critical => "critical",
+            AuditSeverity::High => "high",
+            AuditSeverity::Medium => "medium",
+            AuditSeverity::Low => "low",
+            AuditSeverity::Info => "info",
+        }
+    }
+}

@@ -1,0 +1,142 @@
+target/
+*.rlib
+*.rmeta
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.log
+.env
+.env.*
+shell.nix
+build.sh
+node_modules/
+package-lock.json
+*.tsbuildinfo
+dist/
+web/dist/
+panel-ui/dist/
+panel-ui/build/
+panel-ui/node_modules/
+docs/site/.astro/
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+*.iml
+coverage/
+*.profraw
+*.prof
+*.bench
+benchmark_results/
+target_x86/
+target_verify/
+target-verify-failures/
+*.tmp
+*.temp
+data/
+logs/
+scripts/__pycache__/
+
+# Agent prompt files (never commit)
+PROMPT_*.md
+
+# Temp/junk files (never commit)
+test_payload.json
+file_35---*.txt
+*---*.txt
+*_original.rs
+*_backup.rs
+closed_issues.json
+issues_output.json
+optimization-result.json
+SUBAGENT-OUT/
+feedback/
+
+# Runtime state
+state/auth-profiles.json
+state/*.json
+
+# Python cache
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Local dev databases
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+metrics.db*
+xavier_memory.db*
+code_graph.db*
+
+# Internal agent indexing caches & test results
+scratch/
+.xavier/*
+!.xavier/maturity-anchors.json
+**/.xavier/*
+!**/.xavier/maturity-anchors.json
+.chronicle/
+**/test-results/
+.cursor/
+.hermes/
+
+# SWAL preflight + skill registry (generated)
+.atl/
+.gitcore/skill-registry.json
+panel-ui/.env
+.env.*.local
+
+# ===== WAVE-8.09: data hygiene (WAL/SHM/bak quarantine) =====
+data/*.db.bak
+data/*.db-shm
+data/*.db-wal
+data/*.sqlite3-shm
+data/*.sqlite3-wal
+
+# Agent scratch / build artifacts at repo root (never commit)
+/*.o
+/*.rcgu.*
+/patch_*.py
+/patch_*.rs
+
+# Local-only personal configs (untracked 2026-09-23 hygiene)
+.mcp.json
+.cursorrules
+
+# Generated docs (regenerable locally via chronicle / src-generator)
+docs/auto-docs/
+docs/source/
+
+# SvelteKit build output (any package)
+.svelte-kit/
+
+# pageindex e2e harness outputs
+scripts/pageindex-e2e/work/
+scripts/pageindex-e2e/token
+scripts/pageindex-e2e/*_results.json
+scripts/pageindex-e2e/pages_cache.json
+scripts/pageindex-e2e/nav_*.json
+scripts/pageindex-e2e/nav_logs/
+scripts/pageindex-e2e/__pycache__/
+
+# Runtime state / untracked runtime config (#2801, D11). The tracked template is
+# config/xavier.config.example.json; xavier.config.json is seeded from it.
+config/xavier.config.json
+config/.xavier-state/
+.xavier-state/
+sessions/
+
+# Token-bearing MCP configs (auto-generated)
+scripts/subagents/mcp/GENERATED/
+
+# Locks of the crates excluded from the workspace (the root Cargo.lock is the source)
+crates/*/Cargo.lock
+
+# Local benchmark output (may contain private memories)
+benches/results/

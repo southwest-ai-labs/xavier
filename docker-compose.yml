@@ -1,0 +1,89 @@
+services:
+  # Xavier Memory Server (standalone - no pplx-embed dependency)
+  xavier:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Published image: the `docker-publish` job in .github/workflows/release.yml
+    # pushes ghcr.io/<owner>/xavier:<version> and :latest on every v* tag.
+    # Override the tag with XAVIER_IMAGE_TAG, e.g. XAVIER_IMAGE_TAG=0.2.25.
+    image: ghcr.io/southwest-ai-labs/xavier:${XAVIER_IMAGE_TAG:-latest}
+    container_name: xavier
+    # Docker Desktop (macOS/Windows) resolves host.docker.internal on its own;
+    # on Linux the name only exists when mapped to the host gateway, which the
+    # default Ollama URLs below rely on.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8006:8006"
+    environment:
+      - XAVIER_PORT=8006
+      - XAVIER_HOST=0.0.0.0
+      - XAVIER_CODE_GRAPH_DB_PATH=/data/code_graph.db
+      - XAVIER_TOKEN=${XAVIER_TOKEN:?Set XAVIER_TOKEN in .env before starting Docker}
+      - XAVIER_DEV_MODE=${XAVIER_DEV_MODE:-false}
+      - XAVIER_MEMORY_BACKEND=${XAVIER_MEMORY_BACKEND:-vec}
+      - XAVIER_WORKSPACE_DIR=/data/workspaces
+      - RUST_LOG=${RUST_LOG:-info}
+      - XAVIER_LOG_LEVEL=${XAVIER_LOG_LEVEL:-info}
+      # SQLite-vec paths (used when XAVIER_MEMORY_BACKEND=vec)
+      - XAVIER_MEMORY_SQLITE_PATH=/data/memory-store.sqlite3
+      - XAVIER_MEMORY_VEC_PATH=/data/vec-store.sqlite3
+      # Embeddings: Use local Ollama (no Docker network dependency)
+      # host.docker.internal reaches the host through extra_hosts above; point
+      # XAVIER_EMBEDDING_URL elsewhere (e.g. a LAN Ollama) to override.
+      - XAVIER_EMBEDDING_URL=${XAVIER_EMBEDDING_URL:-http://host.docker.internal:11434/api/embed}
+      - XAVIER_EMBEDDING_MODEL=${XAVIER_EMBEDDING_MODEL:-nomic-embed-text}
+      # LLM: Use local Ollama fallback
+      - XAVIER_LOCAL_LLM_URL=${XAVIER_LOCAL_LLM_URL:-http://host.docker.internal:11434/v1}
+      - XAVIER_LOCAL_LLM_MODEL=${XAVIER_LOCAL_LLM_MODEL:-}
+      # Model Provider (local, gemini, openai, minimax, anthropic)
+      - XAVIER_MODEL_PROVIDER=${XAVIER_MODEL_PROVIDER:-local}
+      # Embedding provider mode (local Ollama by default; set local-gllm for in-process ONNX)
+      - XAVIER_EMBEDDING_PROVIDER_MODE=${XAVIER_EMBEDDING_PROVIDER_MODE:-local}
+      - XAVIER_GLLM_MODEL=${XAVIER_GLLM_MODEL:-all-mpnet-base-v2}
+      # Model routing (optional overrides)
+      - XAVIER_ROUTER_RETRIEVED_MODEL=${XAVIER_ROUTER_RETRIEVED_MODEL:-}
+      - XAVIER_ROUTER_COMPLEX_MODEL=${XAVIER_ROUTER_COMPLEX_MODEL:-}
+      # CRITICAL: Disable HyDE (avoids extra embedding calls)
+      - XAVIER_DISABLE_HYDE=${XAVIER_DISABLE_HYDE:-1}
+      # Xavier sync check settings
+      - XAVIER_SYNC_INTERVAL_MS=${XAVIER_SYNC_INTERVAL_MS:-300000}
+      - XAVIER_SYNC_LAG_THRESHOLD_MS=${XAVIER_SYNC_LAG_THRESHOLD_MS:-30000}
+      - XAVIER_SYNC_SAVE_OK_RATE_THRESHOLD=${XAVIER_SYNC_SAVE_OK_RATE_THRESHOLD:-0.95}
+      - XAVIER_SYNC_MAX_RETRIES=${XAVIER_SYNC_MAX_RETRIES:-3}
+      - XAVIER_SYNC_RETRY_DELAY_MS=${XAVIER_SYNC_RETRY_DELAY_MS:-1000}
+      - XAVIER_WORKSPACE_ID=default
+    volumes:
+      - xavier_data:/data
+      - xavier_logs:/logs
+      # Portable workspace mount for smoke tests
+      - ./:/mnt/workspaces/xavier:ro
+    networks:
+      - xavier_network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8006/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    labels:
+      - "xavier.version=${XAVIER_IMAGE_TAG:-latest}"
+      - "xavier.service=memory"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  xavier_network:
+    name: xavier_network
+    driver: bridge
+
+volumes:
+  xavier_data:
+    name: xavier_data
+  xavier_logs:
+    name: xavier_logs

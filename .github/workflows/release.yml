@@ -1,0 +1,361 @@
+name: Release & Multi-Platform Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-binaries:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary_name: xavier
+            archive_format: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            binary_name: xavier
+            archive_format: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary_name: xavier.exe
+            archive_format: zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+          targets: ${{ matrix.target }}
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config libsqlite3-dev
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build Release Binary
+        env:
+          # Ensure portable target dir (overrides local .cargo/config if present)
+          CARGO_TARGET_DIR: target
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            # cli-interactive builds xavier-tui.exe, required by both Windows installers.
+            cargo build --locked --release --target ${{ matrix.target }} --features release-safe,cli-interactive --bin xavier --bin xavier-tui
+          else
+            cargo build --locked --release --target ${{ matrix.target }} --features release-safe --bin xavier
+          fi
+        shell: bash
+
+      - name: Package Binary Artifacts (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+          BIN_PATH="$TARGET_DIR/${{ matrix.target }}/release/${{ matrix.binary_name }}"
+          if [ ! -f "$BIN_PATH" ]; then echo "Binary not found at $BIN_PATH (TARGET_DIR=$TARGET_DIR)"; ls -R "$TARGET_DIR" | head -50; exit 1; fi
+          REF_SAFE="${GITHUB_REF_NAME//\//-}"  # a branch dispatch (fix/x) must not create subdirectories
+          ARCHIVE_NAME="xavier-${REF_SAFE}-${{ matrix.target }}.tar.gz"
+          tar -czf "dist/${ARCHIVE_NAME}" -C "$(dirname "$BIN_PATH")" "${{ matrix.binary_name }}"
+          cd dist && (sha256sum "${ARCHIVE_NAME}" 2>/dev/null || shasum -a 256 "${ARCHIVE_NAME}") > "${ARCHIVE_NAME}.sha256"
+        shell: bash
+
+      - name: Setup pnpm (Windows)
+        if: runner.os == 'Windows'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.24.0
+
+      - name: Setup Node.js (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install JS dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: pnpm install --frozen-lockfile
+        shell: pwsh
+
+      - name: Build Panel UI (Windows)
+        if: runner.os == 'Windows'
+        run: pnpm --filter xavier-panel-ui run build
+        shell: pwsh
+
+      - name: Install Installer Tools (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install wixtoolset innosetup -y
+          echo "C:\Program Files (x86)\WiX Toolset v3.11\bin" >> $env:GITHUB_PATH
+          echo "C:\Program Files (x86)\Inno Setup 6" >> $env:GITHUB_PATH
+        shell: pwsh
+
+      - name: Build Windows Installers (WiX msi & Inno Setup iscc candle)
+        if: runner.os == 'Windows'
+        run: |
+          # Runs WiX (candle/light/heat) and Inno Setup (iscc) to produce XavierInstaller.msi and XavierSetup.exe in dist/
+          $Version = if ("${{ github.ref_name }}" -like "v*") {
+            "${{ github.ref_name }}".Substring(1)
+          } else {
+            (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          }
+          if (-not $Version) { Write-Error "Could not resolve version from tag or Cargo.toml"; exit 1 }
+          & ./installer/build-installer.ps1 -Version $Version -TargetTriple ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) { Write-Error "build-installer.ps1 failed with exit code $LASTEXITCODE"; exit $LASTEXITCODE }
+          foreach ($name in @("XavierInstaller.msi", "XavierSetup.exe")) {
+            # build-installer.ps1 leaves the session in installer/: resolve from the workspace root.
+            $p = Join-Path $env:GITHUB_WORKSPACE (Join-Path "dist" $name)
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
+              Write-Error "Expected installer $p was not produced or is empty"
+              exit 1
+            }
+          }
+        shell: pwsh
+
+      - name: Package Binary Artifacts (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Force -Path dist
+          $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+          $BinPath = "$TargetDir/${{ matrix.target }}/release/${{ matrix.binary_name }}"
+          if (-not (Test-Path $BinPath)) { Write-Error "Binary not found at $BinPath (TargetDir=$TargetDir)"; Get-ChildItem -Recurse $TargetDir | Select-Object -First 20 | Out-String | Write-Host; exit 1 }
+          $RefSafe = $env:GITHUB_REF_NAME -replace "/", "-"  # a branch dispatch (fix/x) must not create subdirectories
+          $ArchiveName = "xavier-$RefSafe-${{ matrix.target }}.zip"
+          Compress-Archive -Path $BinPath -DestinationPath "dist/$ArchiveName"
+          $Hash = (Get-FileHash "dist/$ArchiveName" -Algorithm SHA256).Hash.ToLower()
+          "$Hash *$ArchiveName" | Out-File -FilePath "dist/$ArchiveName.sha256" -Encoding ASCII
+          Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in '.msi', '.exe' } | ForEach-Object {
+            $InstHash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$InstHash *$($_.Name)" | Out-File -FilePath "$($_.FullName).sha256" -Encoding ASCII
+          }
+        shell: pwsh
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binaries-${{ matrix.target }}
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-desktop:
+    name: Desktop (AppImage + deb)
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/desktop.yml
+
+  server-packages:
+    name: Headless server packages
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/server-packages.yml
+    with:
+      version: ${{ github.ref_name }}
+      publish: true
+
+  contracts-evm-pin:
+    name: Contracts EVM version pinned
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Assert every Foundry project pins evm_version
+        run: |
+          status=0
+          for f in mesh/contracts/foundry.toml mesh/governance/foundry.toml; do
+            value=$(sed -n 's/^[[:space:]]*evm_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$f")
+            if [ -z "$value" ]; then
+              echo "::error::$f does not pin evm_version"
+              status=1
+            else
+              echo "$f pins evm_version = \"$value\""
+            fi
+          done
+          exit "$status"
+
+      - name: Assert no compiled contract build is tracked
+        run: |
+          tracked=$(git ls-files mesh | grep -E '/(out|cache)/' || true)
+          if [ -n "$tracked" ]; then
+            echo "::error::compiled contract artifacts are tracked in the repository:"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "No compiled contract artifacts are tracked"
+
+  ci-gate:
+    name: Require green CI on the released commit
+    runs-on: ubuntu-latest
+    permissions:
+      checks: read
+      contents: read
+    # This job requires a completed "CI Gate" AND "Full Ledger Verification"
+    # check-run on github.sha. A docs-only commit (CHANGELOG.md, docs/**) is
+    # excluded from ci.yml's push paths, so that SHA has neither and this gate
+    # fails. If HEAD is a docs-only commit with no CI run, tag the release
+    # commit or dispatch ci.yml for that SHA first.
+    steps:
+      - name: Check that "CI Gate" succeeded for ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          conclusion=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=CI%20Gate" \
+            --jq '[.check_runs[] | select(.status == "completed")] | sort_by(.completed_at) | last | .conclusion // "missing"')
+          echo "CI Gate on $SHA: $conclusion"
+          [ "$conclusion" = "success" ] || { echo "::error::CI Gate is not green on $SHA"; exit 1; }
+
+      - name: Check that "Full Ledger Verification" succeeded for ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          conclusion=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=Full%20Ledger%20Verification" \
+            --jq '[.check_runs[] | select(.status == "completed")] | sort_by(.completed_at) | last | .conclusion // "missing"')
+          echo "Full Ledger Verification on $SHA: $conclusion"
+          [ "$conclusion" = "success" ] || { echo "::error::Full Ledger Verification is not green on $SHA"; exit 1; }
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [ci-gate, build-binaries, build-desktop, server-packages, contracts-evm-pin]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # Only tagged releases publish; workflow_dispatch on a branch builds/verifies binaries without creating a release.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.ci-gate.result == 'success' && needs.build-binaries.result == 'success' && needs.contracts-evm-pin.result == 'success' && needs.build-desktop.result == 'success' && needs.server-packages.result == 'success' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download all built binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Write SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          files=$(find . -maxdepth 1 -type f ! -name '*.sha256' ! -name 'SHA256SUMS.txt*' -printf '%f\n' | sort)
+          if [ -z "$files" ]; then
+            echo "::error::no release artifacts were downloaded"
+            exit 1
+          fi
+          printf '%s\n' "$files" | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Sign SHA256SUMS.txt (minisign)
+        working-directory: release-assets
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::MINISIGN_SECRET_KEY is not set"; exit 1; }
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig \
+            -t "xavier ${{ github.ref_name }} ${{ github.sha }}"
+          rm -f "$RUNNER_TEMP/minisign.key"
+          minisign -V -P RWRBGHxtA7gdtA0Iyo7pJSqKroh5scTi2qrZPJ03GMwt6JWCkE5I+FJd -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
+
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release-assets/SHA256SUMS.txt
+
+      - name: Take the release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          awk -v h="## [${TAG#v}]" 'index($0, h) == 1 {on=1; next} on && /^## \[/ {exit} on' \
+            CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "::error::CHANGELOG.md has no entry for $TAG"; exit 1; }
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          files: release-assets/*
+          draft: false
+          # The updater follows "latest"; a tag such as v1.5.0-rc.1 must not become it.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: ${{ runner.temp }}/notes.md
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker-publish:
+    name: Publish Docker Image to GHCR
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract version from tag
+        id: version
+        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            XAVIER_VERSION=${{ steps.version.outputs.VERSION }}
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ steps.version.outputs.VERSION }}
+            ghcr.io/${{ github.repository }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+

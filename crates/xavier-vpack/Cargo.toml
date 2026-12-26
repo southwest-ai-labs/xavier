@@ -1,0 +1,30 @@
+[package]
+name = "xavier-vpack"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "SealedVectorPack v2: dual-layer hybrid post-quantum vector pack encryption (X25519+ML-KEM, XChaCha20-Poly1305 -> AES-256-GCM cascade, Ed25519+ML-DSA-65) and GF(256) SplitMultipath dispersal."
+
+[features]
+default = []
+# Enable native NIST FIPS 203/204 adapters once ml-kem and ml-dsa are pinned in offline Cargo cache.
+pq-native = ["dep:ml-kem", "dep:ml-dsa"]
+
+[dependencies]
+xavier-ports = { path = "../xavier-ports" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+sha2 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+zeroize = { version = "1", features = ["derive"] }
+hex = "0.4"
+base64 = "0.22"
+
+# Optional post-quantum crates (aligned with apps/swal-vault/native/crypto-pq)
+ml-kem = { version = "0.2", optional = true }
+ml-dsa = { version = "=0.1.1", optional = true }

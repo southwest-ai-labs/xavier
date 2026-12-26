@@ -1,0 +1,23 @@
+//! Domain model for agents
+//!
+//! Provides the implementation and data structures for this module's
+//! responsibilities within the Xavier cognitive memory system.
+use serde::{Deserialize, Serialize};
+
+/// Active agent entry tracked by the lifecycle registry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentEntry {
+    pub agent_id: String,
+    pub session_id: String,
+    pub last_heartbeat: jiff::Timestamp,
+    pub metadata: AgentMetadata,
+}
+
+/// Additional agent metadata accepted during registration.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AgentMetadata {
+    pub name: Option<String>,
+    pub capabilities: Vec<String>,
+    pub role: Option<String>,
+    pub endpoint: Option<String>,
+}
