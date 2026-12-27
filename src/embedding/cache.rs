@@ -334,7 +334,7 @@ impl EmbeddingCache {
             let now = jiff::Timestamp::now();
             let ttl_secs = (self.config.ttl_hours as i64) * 3600;
             if let Ok(parsed_ts) = parsed
-                .to_zoned(jiff::tz::TimeZone::UTC)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
                 .map(|z| z.timestamp())
             {
                 if now.duration_since(parsed_ts).as_secs() > ttl_secs {

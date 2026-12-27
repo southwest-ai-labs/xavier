@@ -299,7 +299,7 @@ fn parse_since_arg(value: Option<&str>) -> Result<Timestamp> {
                 format!("invalid --since value '{raw}', expected YYYY-MM-DD or RFC3339")
             })?;
             let ts = date
-                .to_zoned(jiff::tz::TimeZone::UTC)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
                 .map_err(|e| anyhow!("failed to build timestamp for '{raw}': {e}"))?
                 .timestamp();
             Ok(ts)
