@@ -243,7 +243,12 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
 
   // Auto-scroll message stream to bottom when active messages change
   useEffect(() => {
-    if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === "function") {
+    if (
+      messageList &&
+      activeChannelId !== undefined &&
+      messagesEndRef.current &&
+      typeof messagesEndRef.current.scrollIntoView === "function"
+    ) {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
   }, [messageList, activeChannelId]);
@@ -329,8 +334,10 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
     >
       {/* Sidebar Overlay for Mobile Layout */}
       {isSidebarOpenMobile && (
-        <div
-          className="fixed inset-0 bg-black/60 z-30 md:hidden"
+        <button
+          type="button"
+          aria-label="Close sidebar"
+          className="fixed inset-0 bg-black/60 z-30 md:hidden border-0 p-0"
           onClick={() => setIsSidebarOpenMobile(false)}
         />
       )}

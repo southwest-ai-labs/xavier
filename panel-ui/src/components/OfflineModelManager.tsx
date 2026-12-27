@@ -155,6 +155,7 @@ export function OfflineModelManager({ token }: OfflineModelManagerProps) {
           />
         </div>
         <button
+          type="button"
           onClick={loadData}
           disabled={loading || downloading || savingConfig}
           aria-label="Refrescar modelos offline"

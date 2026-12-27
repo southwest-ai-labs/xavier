@@ -319,9 +319,9 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
               No peer data
             </p>
           )}
-          {telemetry.peers.map((peer, idx) => (
+          {telemetry.peers.map((peer) => (
             <div
-              key={peer.node_id + idx}
+              key={`${peer.node_id}-${peer.provider}`}
               className="flex items-center justify-between p-2 rounded-lg bg-[var(--surface,#ebe8e1)] dark:bg-white/5 border border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/5 font-mono text-[10px]"
             >
               <div className="flex items-center gap-2">

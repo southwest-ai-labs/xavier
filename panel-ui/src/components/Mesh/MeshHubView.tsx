@@ -515,8 +515,8 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             </div>
 
             <div className="flex-1 p-4 space-y-3 overflow-y-auto min-h-[320px]">
-              {chatLog.map((msg, index) => (
-                <ChatMessageItem key={`${msg.sender}-${index}`} msg={msg} />
+              {chatLog.map((msg) => (
+                <ChatMessageItem key={`${msg.sender}-${msg.time}-${msg.text}`} msg={msg} />
               ))}
             </div>
 
