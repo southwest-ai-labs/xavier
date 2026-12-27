@@ -49,6 +49,7 @@ export interface TelecomHubViewProps {
   token?: string;
   onClose?: () => void;
   initialTab?: TelecomTab;
+  embedded?: boolean;
 }
 
 const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
@@ -215,6 +216,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
   token = "",
   onClose,
   initialTab = "direct",
+  embedded = false,
 }) => {
   const [activeTab, setActiveTab] = useState<TelecomTab>(initialTab);
   const { rooms, messages, sendMessageOptimistic, markRoomAsRead } = useTelecomRooms();
@@ -310,14 +312,20 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
   );
 
   return (
-    <div className="relative w-full h-screen font-sans bg-[var(--background)] text-[var(--foreground)] flex flex-col overflow-hidden">
+    <div
+      className={`relative w-full ${embedded ? "h-full" : "h-screen"} font-sans bg-[var(--background)] text-[var(--foreground)] flex flex-col overflow-hidden`}
+    >
       {/* Top Status Bar */}
-      <div className="relative z-50">
-        <TopStatusBar isModalOpen={false} />
-      </div>
+      {!embedded && (
+        <div className="relative z-50">
+          <TopStatusBar isModalOpen={false} />
+        </div>
+      )}
 
       {/* View Header */}
-      <header className="relative z-40 border-b border-[var(--border-subtle)] bg-[var(--surface-card)] backdrop-blur-md px-4 py-3 flex flex-wrap items-center justify-between gap-4 mt-14 sm:mt-16">
+      <header
+        className={`relative z-40 border-b border-[var(--border-subtle)] bg-[var(--surface-card)] backdrop-blur-md px-4 py-3 flex flex-wrap items-center justify-between gap-4 ${embedded ? "" : "mt-14 sm:mt-16"}`}
+      >
         <div className="flex items-center gap-3">
           {onClose && (
             <button

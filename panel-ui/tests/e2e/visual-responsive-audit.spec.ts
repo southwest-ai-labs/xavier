@@ -286,14 +286,36 @@ for (const vp of VIEWPORTS) {
       await page.goto("/");
       await page.waitForLoadState("domcontentloaded");
 
-      // Verify main tabs are present
-      const chatTab = page.locator('[data-testid="chat-tab"]');
-      const pureragTab = page.locator('[data-testid="purerag-tab"]');
-      const brain2Tab = page.locator('[data-testid="brain2-tab"]');
+      // Verify main tabs are present (on mobile viewports, open the slide-over drawer first)
+      const openMobileDrawerIfNeeded = async () => {
+        if (vp.width < 768) {
+          const trigger = page.getByTestId("mobile-menu-trigger");
+          await expect(trigger).toBeVisible();
+          await trigger.click();
+          await expect(page.getByTestId("mobile-sidebar-drawer")).toBeVisible();
+        }
+      };
 
+      const closeMobileDrawerIfOpen = async () => {
+        if (vp.width < 768) {
+          const closeBtn = page.getByRole("button", { name: "Close navigation menu" });
+          if (await closeBtn.isVisible().catch(() => false)) {
+            await closeBtn.click();
+          }
+        }
+      };
+
+      const navScope = vp.width < 768 ? page.getByTestId("mobile-sidebar-drawer") : page;
+      const tabPrefix = vp.width < 768 ? "mobile-" : "";
+      const chatTab = navScope.locator(`[data-testid="${tabPrefix}chat-tab"]`);
+      const pureragTab = navScope.locator(`[data-testid="${tabPrefix}purerag-tab"]`);
+      const brain2Tab = navScope.locator(`[data-testid="${tabPrefix}brain2-tab"]`);
+
+      await openMobileDrawerIfNeeded();
       await expect(chatTab).toBeVisible();
       await expect(pureragTab).toBeVisible();
       await expect(brain2Tab).toBeVisible();
+      await closeMobileDrawerIfOpen();
 
       // Measure layout geometry and potential collisions
       const layoutAnalysis = await page.evaluate(() => {
@@ -353,16 +375,19 @@ for (const vp of VIEWPORTS) {
       await capture("01_main_chat");
 
       // 2. Switch to PURERAG Tab
+      await openMobileDrawerIfNeeded();
       await pureragTab.click();
       await page.waitForTimeout(400); // allow transition
       await capture("02_purerag_tab");
 
       // 3. Switch to Brain 2 VRAM Tab
+      await openMobileDrawerIfNeeded();
       await brain2Tab.click();
       await page.waitForTimeout(400); // allow transition
       await capture("03_brain2_tab");
 
       // Switch back to Chat
+      await openMobileDrawerIfNeeded();
       await chatTab.click();
       await page.waitForTimeout(300);
 
@@ -404,9 +429,18 @@ for (const vp of VIEWPORTS) {
       }
 
       // 7. Open Config / Settings Modal
-      const settingsBtn = page.locator('button[data-testid="topbar-settings-btn"]');
-      await expect(settingsBtn).toBeVisible();
-      await settingsBtn.click();
+      if (vp.width < 768) {
+        const mobileMenuBtn = page.getByTestId("mobile-menu-trigger");
+        await expect(mobileMenuBtn).toBeVisible();
+        await mobileMenuBtn.click();
+        const mobileSettingsBtn = page.getByTestId("mobile-sidebar-settings-btn");
+        await expect(mobileSettingsBtn).toBeVisible();
+        await mobileSettingsBtn.click();
+      } else {
+        const settingsBtn = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
+        await expect(settingsBtn).toBeVisible();
+        await settingsBtn.click();
+      }
 
       const modalClose = page.locator('button[aria-label="Cerrar ventana de configuración"]');
       await expect(modalClose).toBeVisible();
