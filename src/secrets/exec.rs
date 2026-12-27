@@ -260,6 +260,9 @@ async fn run_child_with_lease(spec: &SecretExecSpec, lease: SecretLease) -> Chil
     let mut cmd = tokio::process::Command::new(&spec.command);
     cmd.kill_on_drop(true);
     cmd.args(&spec.args);
+    for name in crate::security::child_env::daemon_secret_env_names() {
+        cmd.env_remove(name);
+    }
     cmd.env(&spec.env_var, secret_buf.as_str());
     cmd.stderr(Stdio::null());
 
@@ -567,5 +570,133 @@ mod tests {
         assert_eq!(wait_for_audit_pair(&f.project_id, &f.key).await, (1, 1));
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert_eq!(audit_counts(&f.project_id, &f.key).await, (1, 1));
+    }
+
+    static ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// RAII guard that restores modified process environment variables on drop.
+    struct EnvRestoreGuard {
+        previous: Vec<(String, Option<std::ffi::OsString>)>,
+    }
+
+    impl EnvRestoreGuard {
+        fn set(vars: &[(&str, &str)]) -> Self {
+            let mut previous = Vec::with_capacity(vars.len());
+            for &(key, value) in vars {
+                previous.push((key.to_string(), std::env::var_os(key)));
+                std::env::set_var(key, value);
+            }
+            Self { previous }
+        }
+    }
+
+    impl Drop for EnvRestoreGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.previous.drain(..).rev() {
+                match value {
+                    Some(v) => std::env::set_var(&key, v),
+                    None => std::env::remove_var(&key),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_exec_strips_daemon_secret_env_vars() {
+        let _lock = ENV_TEST_LOCK.lock().await;
+        let _env = EnvRestoreGuard::set(&[
+            ("XAVIER_TOKEN", "inert-daemon-token"),
+            ("XAVIER_JWT_SECRET", "inert-jwt-secret"),
+            ("TEST_PROVIDER_API_KEY", "inert-provider-key"),
+            ("XAVIER_EXEC_NON_SECRET_MARKER", "keep-me"),
+        ]);
+
+        let f = setup(Some(CANARY)).await;
+        let out = f.path("daemon-env-check.txt");
+        let script = format!(
+            "printf 'INJECTED=%s\\nXAVIER_TOKEN=%s\\nXAVIER_JWT_SECRET=%s\\nTEST_PROVIDER_API_KEY=%s\\nNON_SECRET=%s\\n' \
+             \"${{{CANARY_VAR}:-}}\" \"${{XAVIER_TOKEN:-}}\" \"${{XAVIER_JWT_SECRET:-}}\" \
+             \"${{TEST_PROVIDER_API_KEY:-}}\" \"${{XAVIER_EXEC_NON_SECRET_MARKER:-}}\""
+        );
+        let spec = spec(&f.key, "sh", &["-c", &script], 30).with_stdout_path(&out);
+
+        let outcome = f.run(&spec).await.expect("exec");
+
+        assert!(outcome.success);
+        let printed = std::fs::read_to_string(&out).expect("child stdout");
+        assert_eq!(
+            printed,
+            format!(
+                "INJECTED={CANARY}\n\
+                 XAVIER_TOKEN=\n\
+                 XAVIER_JWT_SECRET=\n\
+                 TEST_PROVIDER_API_KEY=\n\
+                 NON_SECRET=keep-me\n"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn test_exec_preserves_leased_env_var_matching_daemon_pattern() {
+        let _lock = ENV_TEST_LOCK.lock().await;
+        let _env = EnvRestoreGuard::set(&[
+            ("XAVIER_SECRET", "inert-parent-xavier-secret"),
+            ("XAVIER_TOKEN", "inert-daemon-token"),
+            ("TEST_LEASED_API_KEY", "inert-parent-api-key"),
+        ]);
+
+        let f = setup(Some(CANARY)).await;
+
+        // Default env_var "XAVIER_SECRET" matches is_daemon_secret, yet must still
+        // receive the leased value while other daemon vars remain stripped.
+        let out_default = f.path("leased-default.txt");
+        let spec_default = SecretExecSpec::new(
+            &f.key,
+            "XAVIER_SECRET",
+            "sh",
+            vec![
+                "-c".to_string(),
+                "printf 'XAVIER_SECRET=%s\\nXAVIER_TOKEN=%s\\nTEST_LEASED_API_KEY=%s\\n' \
+                 \"${XAVIER_SECRET:-}\" \"${XAVIER_TOKEN:-}\" \"${TEST_LEASED_API_KEY:-}\""
+                    .to_string(),
+            ],
+            30,
+            &f.key,
+        )
+        .with_stdout_path(&out_default);
+
+        let outcome_default = f.run(&spec_default).await.expect("exec default");
+        assert!(outcome_default.success);
+        let printed_default = std::fs::read_to_string(&out_default).expect("child stdout");
+        assert_eq!(
+            printed_default,
+            format!("XAVIER_SECRET={CANARY}\nXAVIER_TOKEN=\nTEST_LEASED_API_KEY=\n")
+        );
+
+        // Explicitly leasing a *_API_KEY variable must inject the leased value
+        // rather than inheriting or stripping it.
+        let out_api_key = f.path("leased-api-key.txt");
+        let spec_api_key = SecretExecSpec::new(
+            &f.key,
+            "TEST_LEASED_API_KEY",
+            "sh",
+            vec![
+                "-c".to_string(),
+                "printf 'TEST_LEASED_API_KEY=%s\\nXAVIER_SECRET=%s\\nXAVIER_TOKEN=%s\\n' \
+                 \"${TEST_LEASED_API_KEY:-}\" \"${XAVIER_SECRET:-}\" \"${XAVIER_TOKEN:-}\""
+                    .to_string(),
+            ],
+            30,
+            &f.key,
+        )
+        .with_stdout_path(&out_api_key);
+
+        let outcome_api_key = f.run(&spec_api_key).await.expect("exec api key");
+        assert!(outcome_api_key.success);
+        let printed_api_key = std::fs::read_to_string(&out_api_key).expect("child stdout");
+        assert_eq!(
+            printed_api_key,
+            format!("TEST_LEASED_API_KEY={CANARY}\nXAVIER_SECRET=\nXAVIER_TOKEN=\n")
+        );
     }
 }
