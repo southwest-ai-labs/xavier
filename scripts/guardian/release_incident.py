@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 
 def classify(event: dict, decision: dict, incident: dict | None = None) -> dict:
     kind = "source_revert"
-    event_target = event.get("target", "")
     event_kind = event.get("kind", "")
 
     if "tag" in event:
@@ -65,7 +64,7 @@ def main():
 
     try:
         args = parser.parse_args()
-    except Exception as e:
+    except Exception:
         sys.stderr.write("Malformed input arguments\n")
         sys.exit(2)
 
@@ -88,7 +87,7 @@ def main():
         else:
             print(json.dumps(result))
         sys.exit(0)
-    except Exception as e:
+    except Exception:
         sys.stderr.write("Malformed input\n")
         sys.exit(2)
 

@@ -88,7 +88,7 @@ def main():
         with open(args.state, 'r', encoding='utf-8') as f:
             state = json.load(f)
 
-    except Exception as e:
+    except Exception:
         sys.stderr.write("malformed input\n")
         sys.exit(2)
 
