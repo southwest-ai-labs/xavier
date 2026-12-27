@@ -148,31 +148,129 @@ pub fn rerank_with_pipeline(
     Ok((ordered_docs, response))
 }
 
-/// Live search entry point shared by HTTP `/memory/search`, `/v1/memory/search`
-/// and the MCP memory tools.
+/// Requested retrieval mode passed by HTTP, MCP, and CLI callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestedSearchMode {
+    /// Combined BM25 + dense vector + Adaptive RRF retrieval (default).
+    #[default]
+    Hybrid,
+    /// Lexical BM25-only retrieval (skips embedding/vector leg; not degraded).
+    Bm25,
+    /// Dense vector cosine similarity retrieval; degrades to BM25 if embeddings are unavailable.
+    Semantic,
+}
+
+impl RequestedSearchMode {
+    /// Parse a user-supplied mode string (`"hybrid"`, `"bm25"`, `"lexical"`, `"semantic"`, `"vector"`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hybrid" => Some(Self::Hybrid),
+            "bm25" | "lexical" => Some(Self::Bm25),
+            "semantic" | "vector" => Some(Self::Semantic),
+            _ => None,
+        }
+    }
+
+    /// Canonical wire representation (`"hybrid"`, `"bm25"`, or `"semantic"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Hybrid => "hybrid",
+            Self::Bm25 => "bm25",
+            Self::Semantic => "semantic",
+        }
+    }
+
+    /// Map to the store-level `HybridSearchMode` used by federated repository stores.
+    pub fn to_store_mode(&self) -> crate::memory::store::HybridSearchMode {
+        match self {
+            Self::Hybrid => crate::memory::store::HybridSearchMode::Both,
+            Self::Bm25 => crate::memory::store::HybridSearchMode::Text,
+            Self::Semantic => crate::memory::store::HybridSearchMode::Vector,
+        }
+    }
+}
+
+/// Live search entry point shared by HTTP `/memory/search`, `/v1/memories/search`,
+/// `/headless/memory/search`, and the MCP memory tools.
 pub async fn search_pipelined(
     memory: &QmdMemory,
     query: &str,
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> anyhow::Result<PipelinedSearch> {
+    search_pipelined_with_mode(memory, query, limit, filters, RequestedSearchMode::Hybrid).await
+}
+
+/// Mode-aware live search entry point executing `hybrid`, `bm25`, or `semantic` retrieval.
+pub async fn search_pipelined_with_mode(
+    memory: &QmdMemory,
+    query: &str,
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+    requested_mode: RequestedSearchMode,
+) -> anyhow::Result<PipelinedSearch> {
     // Lazy workspaces load their docs from the persistent store on first use;
     // a store failure is a backend error and must propagate, never look like
     // an empty result set.
     memory.ensure_loaded().await?;
-    let (docs, mode) = memory
-        .search_filtered_with_mode(query, limit, filters)
-        .await?;
-    let hybrid_signal = mode == SearchMode::Hybrid;
-    let embedder_was_configured = embedder_configured();
-    finish_pipelined_search(
-        query,
-        docs,
-        mode,
-        hybrid_signal,
-        embedder_was_configured,
-        None,
-    )
+
+    match requested_mode {
+        RequestedSearchMode::Hybrid => {
+            let (docs, mode) = memory
+                .search_filtered_with_mode(query, limit, filters)
+                .await?;
+            let hybrid_signal = mode == SearchMode::Hybrid;
+            let embedder_was_configured = embedder_configured();
+            finish_pipelined_search(
+                query,
+                docs,
+                mode,
+                hybrid_signal,
+                embedder_was_configured,
+                None,
+            )
+        }
+        RequestedSearchMode::Bm25 => {
+            let docs = memory.bm25_search(query, limit, filters).await?;
+            // Caller explicitly requested lexical BM25: not a degradation even
+            // if an embedder happens to be configured.
+            finish_pipelined_search(query, docs, SearchMode::Lexical, false, false, None)
+        }
+        RequestedSearchMode::Semantic => {
+            let timeout_ms = std::env::var("XAVIER_EMBEDDING_FALLBACK_BUDGET_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(2000);
+            let query_vector = match tokio::time::timeout(
+                std::time::Duration::from_millis(timeout_ms),
+                crate::memory::qmd::reader::generate_embedding(query),
+            )
+            .await
+            {
+                Ok(Ok(v)) if !v.is_empty() => Some(v),
+                _ => None,
+            };
+
+            if let Some(vec) = query_vector {
+                let docs = memory.vsearch_filtered(vec, limit, filters).await?;
+                finish_pipelined_search(query, docs, SearchMode::Semantic, true, true, None)
+            } else {
+                let docs = memory.bm25_search(query, limit, filters).await?;
+                finish_pipelined_search(
+                    query,
+                    docs,
+                    SearchMode::Lexical,
+                    false,
+                    true,
+                    Some(
+                        "semantic search requested but embedding/vector backend unavailable; degraded to lexical/BM25"
+                            .to_string(),
+                    ),
+                )
+            }
+        }
+    }
 }
 
 fn finish_pipelined_search(

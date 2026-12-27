@@ -280,10 +280,15 @@ fn build_search_result_row(
     source_space: Option<&str>,
     include_embeddings: bool,
 ) -> serde_json::Value {
+    let kind = metadata
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
     let mut row = serde_json::json!({
         "id": id,
         "path": path,
         "content": content,
+        "kind": kind,
         "metadata": metadata,
         "score": score,
         "vector_score": vector_score,
@@ -360,19 +365,69 @@ pub async fn search_handler(
     }
 
     let effective_query = sec_result.effective_input();
-    let limit = payload.limit.clamp(1, 100);
+    let requested_search_mode = match payload.search_mode.as_deref() {
+        None => xavier::memory::hybrid_retrieval::RequestedSearchMode::Hybrid,
+        Some(raw) => match xavier::memory::hybrid_retrieval::RequestedSearchMode::parse(raw) {
+            Some(parsed) => parsed,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({
+                        "results": [],
+                        "query": payload.query,
+                        "count": 0,
+                        "error": format!("Invalid search_mode '{raw}': expected one of hybrid, bm25, semantic"),
+                        "workspace_id": scoped.workspace_id,
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    let limit = xavier::memory::search_coordinator::clamp_search_limit(Some(payload.limit));
 
     // F2.2: techo de lectura derivado de la identidad (F1). Sin extensión se
     // asume el default del sistema (`Internal`), nunca un nivel elevado.
     let requester_level = requester
         .map(|axum::extract::Extension(level)| level)
         .unwrap_or_else(xavier::security::clearance::default_clearance);
+    let (subject, role) = identity
+        .map(|axum::extract::Extension(id)| (id.subject, id.role))
+        .unwrap_or_else(|| ("anonymous".to_string(), "none".to_string()));
     info!(
         "Search request: query={}, limit={}, clearance={:?}",
         effective_query, limit, requester_level
     );
 
+    let coordinated_req = xavier::memory::search_coordinator::CoordinatedSearchRequest {
+        query: effective_query.to_string(),
+        limit: Some(limit),
+        fetch_limit: None,
+        filters: payload.filters.clone(),
+        active_zones: payload.active_zones.clone(),
+        infer_zones: payload
+            .infer_zones
+            .unwrap_or(xavier::memory::search_coordinator::DEFAULT_INFER_ZONES),
+        primary_only: payload.primary_only,
+        include_activity: payload.include_activity,
+        search_mode: requested_search_mode,
+        depth: 0,
+        requester_clearance: requester_level,
+        audit: Some(xavier::memory::search_coordinator::SearchAuditContext {
+            subject,
+            role,
+            route: "/memory/search".to_string(),
+            operation: "search".to_string(),
+        }),
+        record_access: true,
+    };
+
     if !wrapper.repos.is_empty() {
+        let effective_filters =
+            xavier::memory::search_coordinator::MemorySearchCoordinator::resolve_filters(
+                &coordinated_req,
+            );
+        let store_mode = requested_search_mode.to_store_mode();
         let mut per_store = Vec::new();
         if wrapper.include_legacy {
             per_store.push(serde_json::json!({"store": "legacy", "status": "not_implemented"}));
@@ -385,14 +440,13 @@ pub async fn search_handler(
             {
                 Ok(store) => {
                     per_store.push(serde_json::json!({"store": repo, "status": "ok"}));
-                    let filters = payload.filters.clone();
                     use xavier::memory::store::MemoryStore;
                     if let Ok(results) = store
                         .hybrid_search(
                             &scoped.workspace_id,
                             effective_query,
-                            xavier::memory::store::HybridSearchMode::Both,
-                            filters.as_ref(),
+                            store_mode,
+                            Some(&effective_filters),
                             limit,
                         )
                         .await
@@ -469,45 +523,26 @@ pub async fn search_handler(
             "hidden_by_clearance": hidden_by_clearance,
             "workspace_id": scoped.workspace_id,
             "linked_skipped": [],
+            "search_mode": requested_search_mode.as_str(),
+            "degraded": false,
         }))
         .into_response();
     }
 
-    let mut filters = payload.filters.clone().unwrap_or_default();
-    // El cliente no puede pedir por encima de su propio techo.
-    if filters.clearances.is_some() {
-        filters.clearances = Some(xavier::security::clearance::intersect_clearance_filter(
-            filters.clearances.as_deref(),
-            requester_level,
-        ));
-    }
-    // Top-level convenience flag mirrors `filters.include_activity`; excludes
-    // telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto
-    // activity/insight records) from general search unless opted back in.
-    if let Some(include_activity) = payload.include_activity {
-        filters.include_activity = Some(include_activity);
-    }
-    let zones = payload
-        .active_zones
-        .clone()
-        .unwrap_or_else(|| xavier::memory::schema::parse_zones_from_prompt(effective_query));
-    filters.zones = Some(zones);
-
-    let engine = xavier::memory::query_engine::MemoryQueryEngine::new();
-    let query_req = xavier::memory::query_engine::SearchQuery {
-        query: effective_query.to_string(),
-        limit,
-        filters: Some(filters),
-        ..Default::default()
-    };
-    // Link filters run after the search: over-fetch so a filtered page fills.
-    let linked_req = xavier::memory::query_engine::SearchQuery {
-        limit: xavier::espacio::linked_fetch_limit(limit),
-        ..query_req.clone()
-    };
     let own_space = space.as_ref().map(|e| e.0.space_id.clone());
+    let memory_manager = scoped
+        .space
+        .as_ref()
+        .or_else(|| workspace.as_ref().map(|e| &e.0))
+        .map(|ws| ws.workspace.memory_manager.as_ref());
 
-    let search_response = match engine.search(&scoped.qmd, query_req).await {
+    let coordinated = match xavier::memory::search_coordinator::MemorySearchCoordinator::search(
+        &scoped.qmd,
+        memory_manager,
+        coordinated_req.clone(),
+    )
+    .await
+    {
         Ok(res) => res,
         Err(e) => {
             info!("Search error: {}", e);
@@ -529,24 +564,26 @@ pub async fn search_handler(
                 .into_response();
         }
     };
-    let search_degraded = search_response.degraded;
-    let search_degraded_reason = search_response.degraded_reason.clone();
-    let search_mode = search_response.search_mode.clone();
-    let search_reranker_adapter = search_response.reranker_adapter.clone();
-    let search_intent = search_response.intent;
-    let mut search_results: Vec<serde_json::Value> = search_response
-        .results
+    let search_degraded = coordinated.degraded;
+    let search_degraded_reason = coordinated.degraded_reason.clone();
+    let search_mode = coordinated.search_mode.as_str().to_string();
+    let search_reranker_adapter = coordinated.reranker_adapter.clone();
+    let search_intent = Some(coordinated.intent);
+    let mut hidden_by_clearance = coordinated.hidden_by_clearance;
+    let mut search_results: Vec<serde_json::Value> = coordinated
+        .docs
         .into_iter()
-        .map(|item| {
+        .map(|doc| {
+            let embedding = (!doc.embedding.is_empty()).then_some(doc.embedding.as_slice());
             build_search_result_row(
-                &item.id,
-                &item.path,
-                &item.content,
-                &item.metadata,
-                item.score,
-                item.vector_score,
-                item.lexical_score,
-                item.embedding.as_deref(),
+                doc.id.as_deref().unwrap_or_default(),
+                &doc.path,
+                &doc.content,
+                &doc.metadata,
+                doc.score,
+                None,
+                None,
+                embedding,
                 own_space.as_deref(),
                 include_embeddings,
             )
@@ -560,28 +597,38 @@ pub async fn search_handler(
         if let (Some(own), Some(Extension(manager))) = (&own_space, manager.as_ref()) {
             let resolved = xavier::espacio::link::resolve_linked(manager, own).await;
             linked_skipped = resolved.skipped;
+            let linked_fetch = xavier::espacio::linked_fetch_limit(limit);
             for lm in resolved.searchable {
-                let Ok(res) = engine
-                    .search(&lm.ctx.workspace.memory, linked_req.clone())
-                    .await
+                let mut linked_req = coordinated_req.clone();
+                linked_req.fetch_limit = Some(linked_fetch);
+                linked_req.audit = None;
+                linked_req.record_access = false;
+                let Ok(res) = xavier::memory::search_coordinator::MemorySearchCoordinator::search(
+                    &lm.ctx.workspace.memory,
+                    None,
+                    linked_req,
+                )
+                .await
                 else {
                     linked_skipped
                         .push(serde_json::json!({"space": lm.space_id, "reason": "SearchFailed"}));
                     continue;
                 };
-                for item in res.results {
-                    if !lm.link.allows(&item.path, &item.metadata) {
+                hidden_by_clearance += res.hidden_by_clearance;
+                for doc in res.docs {
+                    if !lm.link.allows(&doc.path, &doc.metadata) {
                         continue;
                     }
+                    let embedding = (!doc.embedding.is_empty()).then_some(doc.embedding.as_slice());
                     search_results.push(build_search_result_row(
-                        &item.id,
-                        &item.path,
-                        &item.content,
-                        &item.metadata,
-                        item.score,
-                        item.vector_score,
-                        item.lexical_score,
-                        item.embedding.as_deref(),
+                        doc.id.as_deref().unwrap_or_default(),
+                        &doc.path,
+                        &doc.content,
+                        &doc.metadata,
+                        doc.score,
+                        None,
+                        None,
+                        embedding,
                         Some(lm.space_id.as_str()),
                         include_embeddings,
                     ));
@@ -595,33 +642,6 @@ pub async fn search_handler(
             search_results.truncate(limit);
         }
     }
-
-    // F2.2: techo de lectura — el material por encima del nivel del solicitante
-    // no se lista (la búsqueda no revela existencia; solo se cuenta).
-    let (search_results, hidden_by_clearance) =
-        xavier::security::clearance::split_by_clearance(requester_level, search_results, |item| {
-            xavier::security::clearance::level_from_metadata(
-                item.get("metadata").unwrap_or(&serde_json::Value::Null),
-            )
-        });
-
-    // F3.2: la lectura queda auditada (hash de la query, nunca el texto crudo).
-    let (subject, role) = identity
-        .map(|axum::extract::Extension(id)| (id.subject, id.role))
-        .unwrap_or_else(|| ("anonymous".to_string(), "none".to_string()));
-    xavier::security::clearance_audit::record(
-        &xavier::security::clearance_audit::ClearanceReadAudit::new(
-            subject,
-            role,
-            requester_level,
-            "/memory/search",
-            "search",
-            effective_query,
-            search_results.len(),
-            hidden_by_clearance,
-            true,
-        ),
-    );
 
     axum::Json(serde_json::json!({
         "results": search_results,
@@ -2242,9 +2262,7 @@ pub async fn memory_query_handler(
 pub async fn search_memories_filtered(
     query: &str,
     limit: usize,
-    clusters: Vec<String>,
-    levels: Vec<String>,
-    offline_ok: bool,
+    options: CliSearchOptions,
 ) -> anyhow::Result<()> {
     use crate::cli::config::{
         auth_failed_error, auth_failed_message, classify_error_response, classify_transport_error,
@@ -2252,29 +2270,14 @@ pub async fn search_memories_filtered(
     };
 
     let query = secure_cli_input("search query", query, 4_096)?;
-    let limit = limit.clamp(1, 100);
+    let limit = xavier::memory::search_coordinator::clamp_search_limit(Some(limit));
     let token = xavier_token();
     let base_url = resolve_base_url();
     let url = format!("{}/memory/search", base_url);
 
-    let parsed_levels = levels
-        .iter()
-        .map(|l| xavier::memory::schema::MemoryLevel::parse(l))
-        .collect::<Vec<_>>();
-
-    let filters = xavier::memory::schema::MemoryQueryFilters {
-        cluster_ids: if clusters.is_empty() {
-            None
-        } else {
-            Some(clusters)
-        },
-        levels: if parsed_levels.is_empty() {
-            None
-        } else {
-            Some(parsed_levels)
-        },
-        ..xavier::memory::schema::MemoryQueryFilters::default()
-    };
+    let (filters, active_zones) = options.to_filters_and_zones()?;
+    let request_body = options.to_http_search_body(&query, limit, false)?;
+    let offline_ok = options.offline_ok;
 
     let client = crate::cli::commands::CLI_HTTP_CLIENT.clone();
 
@@ -2285,11 +2288,7 @@ pub async fn search_memories_filtered(
             "X-Workspace-Id",
             crate::cli::utils::resolve_active_workspace(),
         )
-        .json(&serde_json::json!({
-            "query": query,
-            "limit": limit,
-            "filters": filters
-        }))
+        .json(&request_body)
         .send()
         .await;
 
@@ -2297,27 +2296,42 @@ pub async fn search_memories_filtered(
         query: &str,
         limit: usize,
         filters: &xavier::memory::schema::MemoryQueryFilters,
+        active_zones: Option<Vec<xavier::memory::schema::ContextZone>>,
+        include_activity: bool,
     ) -> anyhow::Result<()> {
         match load_spawn_memory().await {
             Ok(memory) => {
-                let engine = xavier::memory::query_engine::MemoryQueryEngine::new();
-                let query_req = xavier::memory::query_engine::SearchQuery {
+                let req = xavier::memory::search_coordinator::CoordinatedSearchRequest {
                     query: query.to_string(),
-                    limit,
+                    limit: Some(limit),
                     filters: Some(filters.clone()),
+                    active_zones,
+                    include_activity: include_activity.then_some(true),
                     ..Default::default()
                 };
-                match engine.search(&memory, query_req).await {
+                match xavier::memory::search_coordinator::MemorySearchCoordinator::search(
+                    &memory, None, req,
+                )
+                .await
+                {
                     Ok(res) => {
                         println!("\n[OFFLINE] Search results for: {}", query);
                         let json_results = serde_json::json!({
-                            "results": res.results.iter().map(|item| {
+                            "search_mode": res.search_mode.as_str(),
+                            "degraded": res.degraded,
+                            "results": res.docs.iter().map(|doc| {
+                                let kind = doc
+                                    .metadata
+                                    .get("kind")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("unknown");
                                 serde_json::json!({
-                                    "id": item.id,
-                                    "path": item.path,
-                                    "content": item.content,
-                                    "metadata": item.metadata,
-                                    "score": item.score,
+                                    "id": doc.id.as_deref().unwrap_or_default(),
+                                    "path": doc.path,
+                                    "content": doc.content,
+                                    "kind": kind,
+                                    "metadata": doc.metadata,
+                                    "score": doc.score,
                                 })
                             }).collect::<Vec<_>>()
                         });
@@ -2357,7 +2371,14 @@ pub async fn search_memories_filtered(
                         println!(
                             "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline database index..."
                         );
-                        offline_search(&query, limit, &filters).await
+                        offline_search(
+                            &query,
+                            limit,
+                            &filters,
+                            active_zones,
+                            options.include_activity,
+                        )
+                        .await
                     } else {
                         eprintln!("{}", auth_failed_message(status));
                         Err(auth_failed_error(status))
@@ -2367,13 +2388,27 @@ pub async fn search_memories_filtered(
                     println!(
                         "⚠️ Server HTTP {status} ({body}). Falling back to local offline database index..."
                     );
-                    offline_search(&query, limit, &filters).await
+                    offline_search(
+                        &query,
+                        limit,
+                        &filters,
+                        active_zones,
+                        options.include_activity,
+                    )
+                    .await
                 }
                 CliHttpOutcome::ConnectionRefused { detail } => {
                     println!(
                         "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."
                     );
-                    offline_search(&query, limit, &filters).await
+                    offline_search(
+                        &query,
+                        limit,
+                        &filters,
+                        active_zones,
+                        options.include_activity,
+                    )
+                    .await
                 }
             }
         }
@@ -2388,7 +2423,14 @@ pub async fn search_memories_filtered(
                     "⚠️ Server offline or request failed. Falling back to local offline database index..."
                 );
             }
-            offline_search(&query, limit, &filters).await
+            offline_search(
+                &query,
+                limit,
+                &filters,
+                active_zones,
+                options.include_activity,
+            )
+            .await
         }
     }
 }

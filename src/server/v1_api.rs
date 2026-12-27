@@ -99,6 +99,12 @@ pub struct V1MemoryResponse {
     /// (hybrid search can rank it), `pending` when only lexical match applies.
     #[serde(default)]
     pub embedding_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// Derive the vector index state for a stored document.
@@ -137,6 +143,21 @@ pub struct V1SearchRequest {
     pub filters: Option<MemoryQueryFilters>,
     pub active_zones: Option<Vec<ContextZone>>,
     pub mode: Option<String>,
+    /// Explicit override for `filters.primary_only` (default `true` across all surfaces).
+    #[serde(default)]
+    pub primary_only: Option<bool>,
+    /// Whether to apply `parse_zones_from_prompt` when `active_zones` is omitted (default `true`).
+    #[serde(default)]
+    pub infer_zones: Option<bool>,
+    /// Convenience override for `filters.include_activity` (default `false`).
+    #[serde(default)]
+    pub include_activity: Option<bool>,
+    /// Requested retrieval mode: `"hybrid"` (default), `"bm25"`, or `"semantic"`.
+    #[serde(default)]
+    pub search_mode: Option<String>,
+    /// Optional override for the 8192-byte JSON response cap.
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -147,6 +168,8 @@ pub struct V1MemorySearchResponse {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub degraded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -170,6 +193,8 @@ pub struct V1MemorySearchSnippetResponse {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub degraded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -177,6 +202,8 @@ pub struct V1MemoryIdResult {
     pub id: String,
     pub score: f32,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -187,6 +214,8 @@ pub struct V1MemorySearchIdsResponse {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub degraded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -1701,11 +1730,15 @@ pub async fn v1_mesh_session_share(
 /// Characters kept of a best match that does not fit the hard cap on its own.
 const OVERSIZED_MEMORY_CHARS: usize = 2000;
 
-/// Helper function to enforce an 8KB hard cap on JSON response payloads.
-/// If the serialized response exceeds 8192 bytes, we set `truncated: true`
+/// Default hard cap in bytes on V1 JSON search response payloads.
+const DEFAULT_V1_SEARCH_MAX_BYTES: usize = 8192;
+
+/// Helper function to enforce a configurable hard cap (default 8KB) on JSON response payloads.
+/// If the serialized response exceeds `max_bytes`, we set `truncated: true`
 /// and iteratively truncate the search results array until the payload size is within limits.
 fn apply_hard_cap_and_truncate<T>(
     mut response: T,
+    max_bytes: usize,
     get_results_len: impl Fn(&T) -> usize,
     truncate_results: impl Fn(&mut T, usize),
     set_truncated: impl Fn(&mut T, bool),
@@ -1714,7 +1747,7 @@ where
     T: serde::Serialize,
 {
     let mut serialized = serde_json::to_vec(&response).unwrap_or_default();
-    if serialized.len() <= 8192 {
+    if serialized.len() <= max_bytes {
         return response;
     }
 
@@ -1725,7 +1758,7 @@ where
         len -= 1;
         truncate_results(&mut response, len);
         serialized = serde_json::to_vec(&response).unwrap_or_default();
-        if serialized.len() <= 8192 {
+        if serialized.len() <= max_bytes {
             break;
         }
     }
@@ -1736,14 +1769,35 @@ where
 pub async fn v1_memories_search(
     Extension(workspace): Extension<WorkspaceContext>,
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
+    identity: Option<
+        Extension<crate::adapters::inbound::http::middleware::clearance::RequesterIdentity>,
+    >,
     Json(payload): Json<V1SearchRequest>,
 ) -> impl IntoResponse {
-    let limit = payload.limit.unwrap_or(10);
+    let requested_search_mode = match payload.search_mode.as_deref() {
+        None => crate::memory::hybrid_retrieval::RequestedSearchMode::Hybrid,
+        Some(raw) => match crate::memory::hybrid_retrieval::RequestedSearchMode::parse(raw) {
+            Some(parsed) => parsed,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "status": "error",
+                        "error": format!("Invalid search_mode '{raw}': expected one of hybrid, bm25, semantic"),
+                        "results": [],
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
 
-    let mut filters = payload.filters.clone().unwrap_or_default();
-    // Filtered inside the search: dropping derived documents from an already
-    // limited page left it short or empty.
-    filters.primary_only = Some(true);
+    let limit = crate::memory::search_coordinator::clamp_search_limit(payload.limit);
+    let max_bytes = payload
+        .max_bytes
+        .unwrap_or(DEFAULT_V1_SEARCH_MAX_BYTES)
+        .max(256);
+
     let search_memory = workspace.workspace.memory.clone();
     let search_docs = search_memory.doc_count().await;
     tracing::debug!(
@@ -1755,23 +1809,44 @@ pub async fn v1_memories_search(
         "v1 search start"
     );
 
-    let zones = payload
-        .active_zones
-        .clone()
-        .unwrap_or_else(|| crate::memory::schema::parse_zones_from_prompt(&payload.query));
-    if !zones.is_empty() {
-        filters.zones = Some(zones);
-    }
+    // F2.2: techo de lectura derivado de la identidad (F1). Sin extensión se
+    // asume el default del sistema (`Internal`), nunca un nivel elevado.
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    let (subject, role) = identity
+        .map(|Extension(id)| (id.subject, id.role))
+        .unwrap_or_else(|| ("anonymous".to_string(), "none".to_string()));
 
-    let search_result = match query_with_embedding_filtered(
+    let coordinated = match crate::memory::search_coordinator::MemorySearchCoordinator::search(
         &workspace.workspace.memory,
-        &payload.query,
-        limit,
-        Some(&filters),
+        Some(&workspace.workspace.memory_manager),
+        crate::memory::search_coordinator::CoordinatedSearchRequest {
+            query: payload.query.clone(),
+            limit: payload.limit,
+            fetch_limit: None,
+            filters: payload.filters.clone(),
+            active_zones: payload.active_zones.clone(),
+            infer_zones: payload
+                .infer_zones
+                .unwrap_or(crate::memory::search_coordinator::DEFAULT_INFER_ZONES),
+            primary_only: payload.primary_only,
+            include_activity: payload.include_activity,
+            search_mode: requested_search_mode,
+            depth: 0,
+            requester_clearance: requester_level,
+            audit: Some(crate::memory::search_coordinator::SearchAuditContext {
+                subject,
+                role,
+                route: "/v1/memories/search".to_string(),
+                operation: "search".to_string(),
+            }),
+            record_access: true,
+        },
     )
     .await
     {
-        Ok(result) => result,
+        Ok(res) => res,
         Err(err) => {
             // Backend errors must not look like a successful empty search.
             return (
@@ -1786,72 +1861,29 @@ pub async fn v1_memories_search(
                 .into_response();
         }
     };
-    let (search_docs, pipeline_response) =
-        match crate::memory::hybrid_retrieval::rerank_with_pipeline(
-            crate::memory::hybrid_retrieval::global_pipeline(),
-            &payload.query,
-            search_result.documents,
-            !search_result.degraded,
-        ) {
-            Ok((docs, response)) => (docs, response),
-            Err(err) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({
-                        "status": "error",
-                        "error": format!("hybrid retrieval pipeline failed: {err}"),
-                        "degraded": true,
-                        "results": [],
-                    })),
-                )
-                    .into_response();
-            }
-        };
-    let degraded = search_result.degraded || pipeline_response.degraded;
-    let search_result = crate::memory::qmd_memory::search::EmbeddingSearchResult {
-        documents: search_docs,
-        degraded,
-    };
 
-    // F2.2: techo de lectura derivado de la identidad (F1). Sin extensión se
-    // asume el default del sistema (`Internal`), nunca un nivel elevado.
-    let requester_level = requester
-        .map(|Extension(level)| level)
-        .unwrap_or_else(crate::security::clearance::default_clearance);
-    let documents = search_result
-        .documents
-        .into_iter()
-        .filter(|doc| is_primary_memory(&doc.metadata))
-        .filter(|doc| {
-            crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            )
-        })
-        .collect::<Vec<_>>();
-
-    // Phase 1 access instrumentation (D6): only documents the requester can
-    // actually see count as evidence of utility. Recording happens AFTER the
-    // primary-memory and clearance filters, so a memory the caller cannot read
-    // never gains utility and is never shielded from a prune by that probe.
-    // Recorded here (and not in `MemoryStore::get`) so internal reads from
-    // consolidation, GC, backup and ingestion do not bias the signal.
-    crate::memory::access::record_user_access(
-        &workspace.workspace.memory_manager,
-        &workspace.workspace.memory,
-        &documents,
-    )
-    .await;
+    let degraded = coordinated.degraded;
+    let search_mode_str = coordinated.search_mode.as_str().to_string();
+    let documents = coordinated.docs;
 
     let mode = payload.mode.as_deref().unwrap_or("full");
 
     if mode == "ids" {
         let results = documents
             .into_iter()
-            .map(|doc| V1MemoryIdResult {
-                id: doc.id.unwrap_or_default(),
-                score: doc.score,
-                path: doc.path,
+            .map(|doc| {
+                let kind = doc
+                    .metadata
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                V1MemoryIdResult {
+                    id: doc.id.unwrap_or_default(),
+                    score: doc.score,
+                    path: doc.path,
+                    kind: Some(kind),
+                }
             })
             .collect::<Vec<_>>();
 
@@ -1860,9 +1892,11 @@ pub async fn v1_memories_search(
             results,
             truncated: None,
             degraded: Some(degraded),
+            search_mode: Some(search_mode_str),
         };
         let response = apply_hard_cap_and_truncate(
             response,
+            max_bytes,
             |r| r.results.len(),
             |r, len| r.results.truncate(len),
             |r, t| r.truncated = Some(t),
@@ -1912,9 +1946,11 @@ pub async fn v1_memories_search(
             mode: "snippet".to_string(),
             truncated: None,
             degraded: Some(degraded),
+            search_mode: Some(search_mode_str),
         };
         let response = apply_hard_cap_and_truncate(
             response,
+            max_bytes,
             |r| r.results.len(),
             |r, len| {
                 r.results.truncate(len);
@@ -1927,12 +1963,23 @@ pub async fn v1_memories_search(
         // mode="full" (default / backward compatible)
         let results = documents
             .into_iter()
-            .map(|doc| V1MemoryResponse {
-                embedding_status: embedding_status_of(&doc).to_string(),
-                id: doc.id.unwrap_or_default(),
-                memory: doc.content,
-                user_id: Some(doc.path),
-                metadata: doc.metadata,
+            .map(|doc| {
+                let kind = doc
+                    .metadata
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                V1MemoryResponse {
+                    embedding_status: embedding_status_of(&doc).to_string(),
+                    id: doc.id.unwrap_or_default(),
+                    memory: doc.content,
+                    path: Some(doc.path.clone()),
+                    user_id: Some(doc.path),
+                    score: Some(doc.score),
+                    kind: Some(kind),
+                    metadata: doc.metadata,
+                }
             })
             .collect::<Vec<_>>();
 
@@ -1947,6 +1994,7 @@ pub async fn v1_memories_search(
         let cap = |response| {
             apply_hard_cap_and_truncate(
                 response,
+                max_bytes,
                 |r: &V1MemorySearchResponse| r.results.len(),
                 |r, len| r.results.truncate(len),
                 |r, t| r.truncated = Some(t),
@@ -1957,6 +2005,7 @@ pub async fn v1_memories_search(
             results,
             truncated: None,
             degraded: Some(degraded),
+            search_mode: Some(search_mode_str),
         });
         // A best match larger than the cap must not read as "nothing found".
         if response.results.is_empty() {
@@ -2417,6 +2466,13 @@ pub async fn v1_memories_list(
                         memory: doc.content.clone(),
                         user_id: Some(doc.path.clone()),
                         metadata: doc.metadata.clone(),
+                        path: Some(doc.path.clone()),
+                        score: None,
+                        kind: doc
+                            .metadata
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
                     });
                 }
                 total += 1;
@@ -2581,7 +2637,14 @@ pub async fn v1_memories_get(
                     embedding_status: embedding_status_of(&doc).to_string(),
                     id: doc.id.unwrap_or_default(),
                     memory: final_content,
+                    path: Some(doc.path.clone()),
                     user_id: Some(doc.path),
+                    score: None,
+                    kind: doc
+                        .metadata
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                     metadata: doc.metadata,
                 }
             }))
