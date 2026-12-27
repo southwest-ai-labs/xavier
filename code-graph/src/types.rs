@@ -320,61 +320,6 @@ fn normalize_signature(sig: &str) -> String {
     sig.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-#[cfg(test)]
-mod stable_id_tests {
-    use super::*;
-
-    #[test]
-    fn test_is_function_like() {
-        assert!(SymbolKind::Function.is_function_like());
-        assert!(SymbolKind::Method.is_function_like());
-        assert!(!SymbolKind::Struct.is_function_like());
-        assert!(!SymbolKind::Class.is_function_like());
-        assert!(!SymbolKind::Variable.is_function_like());
-    }
-
-    #[test]
-    fn structural_id_stable_across_line_moves() {
-        let mut a = Symbol {
-            name: "helper".into(),
-            kind: SymbolKind::Function,
-            lang: Language::Rust,
-            file_path: "lib.rs".into(),
-            start_line: 1,
-            end_line: 3,
-            signature: Some("fn helper()".into()),
-            parent: None,
-            ..Default::default()
-        };
-        let id1 = a.deterministic_id("default");
-        a.start_line = 40;
-        a.end_line = 42;
-        let id2 = a.deterministic_id("default");
-        assert_eq!(id1, id2, "moving a symbol must keep structural stable_id");
-    }
-
-    #[test]
-    fn parent_and_signature_disambiguate() {
-        let base = Symbol {
-            name: "run".into(),
-            kind: SymbolKind::Method,
-            lang: Language::Rust,
-            file_path: "svc.rs".into(),
-            signature: Some("fn run(&self)".into()),
-            parent: Some("Service".into()),
-            ..Default::default()
-        };
-        let other = Symbol {
-            parent: Some("Other".into()),
-            ..base.clone()
-        };
-        assert_ne!(
-            base.deterministic_id("default"),
-            other.deterministic_id("default")
-        );
-    }
-}
-
 /// Reference to a symbol (caller/callee)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)]
@@ -430,4 +375,59 @@ pub struct QueryResult {
 #[async_trait::async_trait]
 pub trait SymbolEmbedder: Send + Sync {
     async fn embed(&self, text: &str) -> Result<Vec<f32>, crate::error::GraphError>;
+}
+
+#[cfg(test)]
+mod stable_id_tests {
+    use super::*;
+
+    #[test]
+    fn test_is_function_like() {
+        assert!(SymbolKind::Function.is_function_like());
+        assert!(SymbolKind::Method.is_function_like());
+        assert!(!SymbolKind::Struct.is_function_like());
+        assert!(!SymbolKind::Class.is_function_like());
+        assert!(!SymbolKind::Variable.is_function_like());
+    }
+
+    #[test]
+    fn structural_id_stable_across_line_moves() {
+        let mut a = Symbol {
+            name: "helper".into(),
+            kind: SymbolKind::Function,
+            lang: Language::Rust,
+            file_path: "lib.rs".into(),
+            start_line: 1,
+            end_line: 3,
+            signature: Some("fn helper()".into()),
+            parent: None,
+            ..Default::default()
+        };
+        let id1 = a.deterministic_id("default");
+        a.start_line = 40;
+        a.end_line = 42;
+        let id2 = a.deterministic_id("default");
+        assert_eq!(id1, id2, "moving a symbol must keep structural stable_id");
+    }
+
+    #[test]
+    fn parent_and_signature_disambiguate() {
+        let base = Symbol {
+            name: "run".into(),
+            kind: SymbolKind::Method,
+            lang: Language::Rust,
+            file_path: "svc.rs".into(),
+            signature: Some("fn run(&self)".into()),
+            parent: Some("Service".into()),
+            ..Default::default()
+        };
+        let other = Symbol {
+            parent: Some("Other".into()),
+            ..base.clone()
+        };
+        assert_ne!(
+            base.deterministic_id("default"),
+            other.deterministic_id("default")
+        );
+    }
 }
