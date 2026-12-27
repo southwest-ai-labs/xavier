@@ -373,10 +373,14 @@ export default function RoadmapGraphView({
 								</button>
 							)}
 							<div className="flex flex-col">
-								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
+								<label
+									htmlFor="roadmap-start-date"
+									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
+								>
 									Start Date
 								</label>
 								<input
+									id="roadmap-start-date"
 									type="date"
 									value={startDate}
 									onChange={(e) => setStartDate(e.target.value)}
@@ -384,10 +388,14 @@ export default function RoadmapGraphView({
 								/>
 							</div>
 							<div className="flex flex-col">
-								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
+								<label
+									htmlFor="roadmap-end-date"
+									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
+								>
 									End Date
 								</label>
 								<input
+									id="roadmap-end-date"
 									type="date"
 									value={endDate}
 									onChange={(e) => setEndDate(e.target.value)}
@@ -395,10 +403,14 @@ export default function RoadmapGraphView({
 								/>
 							</div>
 							<div className="flex flex-col">
-								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
+								<label
+									htmlFor="roadmap-milestone"
+									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
+								>
 									Milestone
 								</label>
 								<select
+									id="roadmap-milestone"
 									value={selectedMilestone}
 									onChange={(e) => setSelectedMilestone(e.target.value)}
 									className="h-7 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-emerald-500 transition-colors w-32"
