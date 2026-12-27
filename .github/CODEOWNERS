@@ -1,14 +1,5 @@
-# Default repository owner
-* @iberi22
-
-# Governance, CI/CD, and agent policy
+# CI/CD and repository configuration
 /.github/ @iberi22
-/.swal/ @iberi22
-/.husky/ @iberi22
-/AGENTS.md @iberi22
-/REVIEW.md @iberi22
-/scripts/check-secrets.sh @iberi22
-/scripts/verify-pipeline.sh @iberi22
 
 # Security-critical modules
 /src/auth2/ @iberi22
