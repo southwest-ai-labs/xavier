@@ -673,9 +673,15 @@ pub async fn v1_mesh_health(
     Json(dashboard).into_response()
 }
 
+/// Set by `auth_middleware` when a handshake also presents this node's token.
+/// The route is public because a joining node cannot hold that token (#4260).
+#[derive(Debug, Clone, Copy)]
+pub struct NodeTokenHolder;
+
 /// V1 mesh handshake.
 pub async fn v1_mesh_handshake(
     Extension(_workspace): Extension<WorkspaceContext>,
+    token_holder: Option<Extension<NodeTokenHolder>>,
     Json(payload): Json<MeshHandshake>,
 ) -> impl IntoResponse {
     // License check
@@ -794,8 +800,10 @@ pub async fn v1_mesh_handshake(
             #[derive(Debug)]
             enum HandshakeWriteOutcome {
                 Mismatch,
+                Unpaired,
                 Done,
             }
+            let holds_token = token_holder.is_some();
             let handshake_node_id = payload.node_id.clone();
             let handshake_public_key_hex = payload.public_key_hex.clone();
             let handshake_outcome = tokio::task::spawn_blocking(move || {
@@ -834,7 +842,11 @@ pub async fn v1_mesh_handshake(
                             "Registered paired peer {} in PeerRegistry",
                             handshake_node_id
                         );
+                    } else if !holds_token {
+                        return HandshakeWriteOutcome::Unpaired;
                     }
+                } else if !auto_register && !holds_token {
+                    return HandshakeWriteOutcome::Unpaired;
                 }
 
                 if auto_register {
@@ -864,6 +876,16 @@ pub async fn v1_mesh_handshake(
                         Json(serde_json::json!({
                             "accepted": false,
                             "reason": "Public key mismatch for registered peer"
+                        })),
+                    )
+                        .into_response();
+                }
+                Ok(HandshakeWriteOutcome::Unpaired) => {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({
+                            "accepted": false,
+                            "reason": "Pairing secret required for an unknown peer"
                         })),
                     )
                         .into_response();
@@ -5306,6 +5328,36 @@ mod tests {
         // Single use: the consumer persisted the removal to the same file.
         let resp = post_handshake(&app, Some(secret)).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// #4260: the route takes no node token, so an unknown node needs a secret.
+    #[tokio::test]
+    async fn v1_mesh_handshake_refuses_an_unknown_peer_without_a_secret() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        std::env::set_var("XAVIER_WORKSPACE_DIR", tmp.path().join("workspace"));
+        std::env::set_var("XAVIER_CONFIG_DIR", &config_dir);
+        std::env::set_var("XAVIER_CONFIG_PATH", tier1_mesh_license_path(tmp.path()));
+
+        let (_state, workspace) = test_state().await;
+        let public = Router::new()
+            .route("/v1/mesh/handshake", post(v1_mesh_handshake))
+            .layer(Extension(workspace));
+        let with_token = public.clone().layer(Extension(NodeTokenHolder));
+
+        assert_eq!(
+            post_handshake(&public, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            post_handshake(&with_token, None).await.status(),
+            StatusCode::OK
+        );
+        assert!(
+            !config_dir.join("mesh_peers.json").exists(),
+            "a handshake without a secret must not register anyone"
+        );
     }
 
     /// The handshake `xavier mesh join` sends, built by `MeshTransport`.
