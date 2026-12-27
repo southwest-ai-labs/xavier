@@ -1,4 +1,4 @@
-# scripts/sync-knowledge.ps1
+﻿# scripts/sync-knowledge.ps1
 # Sincronización rápida de la Base de Conocimiento de Xavier (Cloud Capsule o Git Delta)
 
 param(

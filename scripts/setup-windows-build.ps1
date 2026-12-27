@@ -1,4 +1,4 @@
-# scripts/setup-windows-build.ps1
+﻿# scripts/setup-windows-build.ps1
 # Script de preparación del entorno nativo de compilación en Windows 11
 
 $ErrorActionPreference = "Continue"

@@ -1,4 +1,4 @@
-# scripts/monitor-codegraph.ps1
+﻿# scripts/monitor-codegraph.ps1
 # Monitor continuo del proceso de indexación de CodeGraph, compilación a VRAM y suspensión
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
