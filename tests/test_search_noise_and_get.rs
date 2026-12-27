@@ -575,6 +575,193 @@ async fn add_then_get_by_path_round_trips() {
     assert_eq!(resp.status(), axum::http::StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn legacy_http_get_and_delete_enforce_slicing_workspace_clearance_and_entity_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = create_test_cli_state(&temp).await;
+
+    // Build an isolated WorkspaceContext distinct from state.store to verify workspace scoping.
+    let ws_dir = tempfile::tempdir().unwrap();
+    let mut ws_cfg = xavier::workspace::WorkspaceConfig {
+        id: "ws-legacy-parity".to_string(),
+        token: "tok-ws-legacy".to_string(),
+        plan: xavier::workspace::PlanTier::Personal,
+        memory_backend: xavier::memory::store::MemoryBackend::File,
+        storage_limit_bytes: Some(10 * 1024 * 1024),
+        request_limit: Some(10_000),
+        request_unit_limit: Some(20_000),
+        embedding_provider_mode: xavier::workspace::EmbeddingProviderMode::BringYourOwn,
+        managed_google_embeddings: false,
+        sync_policy: xavier::workspace::SyncPolicy::CloudMirror,
+        protocol: Default::default(),
+        dedup: xavier::settings::types::DedupSettings::default(),
+    };
+    ws_cfg.protocol.storage.backend = xavier::memory::store::MemoryBackend::File;
+    let ws_state = xavier::workspace::WorkspaceState::new_for_space(
+        ws_cfg,
+        xavier::agents::RuntimeConfig::default(),
+        ws_dir.path().join("workspace"),
+        ws_dir.path().join("store"),
+    )
+    .await
+    .expect("WorkspaceState::new_for_space");
+    let ws_ctx = xavier::workspace::WorkspaceContext {
+        workspace_id: "ws-legacy-parity".to_string(),
+        workspace: std::sync::Arc::new(ws_state),
+    };
+
+    let md = "# Intro\nAlpha section\n# Details\nBravo lifecycle section\n";
+    let slash_path = "notes/legacy/parity";
+    let doc_id = ws_ctx
+        .workspace
+        .memory
+        .add_document_typed_with_embedding(
+            slash_path.to_string(),
+            md.to_string(),
+            serde_json::json!({ "clearance": "INTERNAL" }),
+            None,
+            Some(Vec::new()),
+        )
+        .await
+        .expect("seed ws_ctx memory");
+    ws_ctx
+        .workspace
+        .index_memory_entities(
+            &doc_id,
+            "Alice uses Xavier LegacyParityService.",
+            &serde_json::json!({}),
+        )
+        .await
+        .expect("index entities");
+
+    let secret_id = ws_ctx
+        .workspace
+        .memory
+        .add_document_typed_with_embedding(
+            "classified/top-item".to_string(),
+            "Secret body".to_string(),
+            serde_json::json!({ "clearance": "SECRET" }),
+            None,
+            Some(Vec::new()),
+        )
+        .await
+        .expect("seed secret memory");
+
+    std::env::set_var("XAVIER_TOKEN", "legacy-parity-token");
+
+    let build_router = |clearance: xavier::security::clearance::ClearanceLevel| {
+        Router::new()
+            .route("/memory/get", get(get_handler))
+            .route(
+                "/memory/delete",
+                post(xavier::cli::handlers::memory::delete_handler),
+            )
+            .layer(axum::Extension(clearance))
+            .layer(axum::Extension(ws_ctx.clone()))
+            .with_state(state.clone())
+    };
+
+    // 1. GET /memory/get supports sections + range slicing identically to v1.
+    let resp = build_router(xavier::security::clearance::ClearanceLevel::Internal)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/memory/get?path=notes/legacy/parity&sections=2&range=0-16")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["content"], "# Details\nBravo ");
+    assert_eq!(json["workspace_id"], "ws-legacy-parity");
+
+    // 2. Traversal is rejected with 400 BAD_REQUEST.
+    let resp = build_router(xavier::security::clearance::ClearanceLevel::TopSecret)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/memory/get?path=notes/../secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+
+    // 3. POST /memory/delete enforces clearance and does NOT delete when forbidden.
+    let resp = build_router(xavier::security::clearance::ClearanceLevel::Internal)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/memory/delete")
+                .header("content-type", "application/json")
+                .header("x-xavier-token", "legacy-parity-token")
+                .body(Body::from(
+                    serde_json::json!({ "id": secret_id }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+    assert!(
+        ws_ctx
+            .workspace
+            .memory
+            .get(&secret_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "forbidden POST /memory/delete must leave memory intact"
+    );
+
+    // 4. POST /memory/delete with sufficient clearance deletes inside WorkspaceContext,
+    //    evicts search index, and removes entity graph entries.
+    let resp = build_router(xavier::security::clearance::ClearanceLevel::Internal)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/memory/delete")
+                .header("content-type", "application/json")
+                .header("x-xavier-token", "legacy-parity-token")
+                .body(Body::from(
+                    serde_json::json!({ "path": slash_path }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["deleted"], true);
+    assert_eq!(json["id"], doc_id);
+    assert!(
+        ws_ctx
+            .workspace
+            .memory
+            .get(&doc_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "deleted memory must be evicted from search index"
+    );
+    let entities = ws_ctx.workspace.entity_graph.all_entities().await;
+    assert!(
+        entities.iter().all(|e| e.memory_count == 0),
+        "POST /memory/delete must clean up entity graph entries"
+    );
+}
+
 /// Minimal percent-encoding for query values used by these tests (paths use
 /// `/` which must stay literal for axum's `Query` extractor to parse the
 /// rest of the query string correctly when combined with other params; here

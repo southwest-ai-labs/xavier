@@ -2435,40 +2435,22 @@ pub async fn v1_memories_list(
     })
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct V1GetParams {
+    #[serde(default)]
     pub range: Option<String>,
+    #[serde(default)]
     pub sections: Option<String>,
+    /// Optional slash-delimited memory path fallback when callers prefer query encoding.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
-fn split_markdown_by_sections(content: &str) -> Vec<(String, String)> {
-    let mut sections = Vec::new();
-    let mut current_title = "Introduction".to_string();
-    let mut current_content = String::new();
-
-    for line in content.lines() {
-        if line.starts_with('#') {
-            if !current_content.trim().is_empty() {
-                sections.push((current_title.clone(), current_content.clone()));
-            }
-            current_title = line.trim_start_matches('#').trim().to_string();
-            current_content = line.to_string();
-            current_content.push('\n');
-        } else {
-            current_content.push_str(line);
-            current_content.push('\n');
-        }
-    }
-
-    if !current_content.trim().is_empty() {
-        sections.push((current_title, current_content));
-    }
-
-    if sections.is_empty() && !content.trim().is_empty() {
-        sections.push(("General".to_string(), content.to_string()));
-    }
-
-    sections
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+pub struct V1DeleteParams {
+    /// Optional slash-delimited memory path fallback when callers prefer query encoding.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 fn split_markdown_by_sections_with_levels(content: &str) -> Vec<(String, String, usize)> {
@@ -2522,72 +2504,55 @@ pub async fn v1_memories_get(
     Path(id): Path<String>,
     Query(params): Query<V1GetParams>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
-    }
-
     let requester_level = requester
         .map(|Extension(level)| level)
         .unwrap_or_else(crate::security::clearance::default_clearance);
 
-    match workspace.workspace.memory.get(&id).await {
-        Ok(Some(doc)) if is_primary_memory(&doc.metadata) => {
-            if !crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            ) {
-                return crate::error::ApiError::forbidden(
-                    "Access denied by classification clearance",
-                )
-                .into_ok_response();
-            }
-            let mut final_content = doc.content.clone();
-            if let Some(ref s) = params.sections {
-                let sections_list = split_markdown_by_sections(&final_content);
-                let mut joined_content = String::new();
-                for idx_str in s.split(',') {
-                    if let Ok(idx) = idx_str.trim().parse::<usize>() {
-                        if idx > 0 && idx <= sections_list.len() {
-                            joined_content.push_str(&sections_list[idx - 1].1);
-                        }
-                    }
-                }
-                final_content = joined_content;
-            }
+    let key = params
+        .path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or(id.as_str());
 
-            if let Some(ref r) = params.range {
-                let content_chars: Vec<char> = final_content.chars().collect();
-                let total_chars = content_chars.len();
-                let mut parts = r.split('-');
-                let start = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let end = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(total_chars);
-                let start = start.min(total_chars);
-                let end = end.min(total_chars).max(start);
-                final_content = content_chars[start..end].iter().collect();
-            }
+    let options = crate::app::memory_lifecycle_service::MemoryGetOptions {
+        primary_only: true,
+        slice: crate::app::memory_lifecycle_service::MemorySliceOptions {
+            sections: params.sections,
+            range: params.range,
+        },
+    };
 
-            Json(serde_json::json!({
-                "status": "ok",
-                "memory": V1MemoryResponse {
-                    embedding_status: embedding_status_of(&doc).to_string(),
-                    id: doc.id.unwrap_or_default(),
-                    memory: final_content,
-                    user_id: Some(doc.path),
-                    metadata: doc.metadata,
-                }
-            }))
-            .into_response()
+    match crate::app::memory_lifecycle_service::get_memory(
+        &workspace,
+        requester_level,
+        key,
+        &options,
+    )
+    .await
+    {
+        Ok(res) => Json(serde_json::json!({
+            "status": "ok",
+            "memory": V1MemoryResponse {
+                embedding_status: res.embedding_status.to_string(),
+                id: res.id,
+                memory: res.content,
+                user_id: Some(res.path),
+                metadata: res.metadata,
+            }
+        }))
+        .into_response(),
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::InvalidKey(_)) => {
+            crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::Forbidden(msg)) => {
+            crate::error::ApiError::forbidden(msg).into_ok_response()
+        }
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::NotFound(_)) => {
+            crate::error::ApiError::not_found("Memory not found").into_ok_response()
+        }
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::Internal(msg)) => {
+            crate::error::ApiError::internal(msg).into_ok_response()
+        }
     }
 }
 
@@ -2838,29 +2803,40 @@ pub async fn v1_memories_update(
 /// V1 memories delete.
 pub async fn v1_memories_delete(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
+    Query(params): Query<V1DeleteParams>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
-    }
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
 
-    match workspace.workspace.memory.delete(&id).await {
-        Ok(Some(doc)) => {
-            if let Some(memory_id) = doc.id.clone().or_else(|| Some(doc.path.clone())) {
-                if let Err(error) = workspace.workspace.remove_memory_entities(&memory_id).await {
-                    tracing::warn!(%error, memory_id = %memory_id, "failed to remove entity graph memory index");
-                }
-            }
-            Json(serde_json::json!({
-                "status": "ok",
-                "message": "Memory deleted successfully"
-            }))
-            .into_response()
+    let key = params
+        .path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or(id.as_str());
+
+    match crate::app::memory_lifecycle_service::delete_memory(&workspace, requester_level, key)
+        .await
+    {
+        Ok(_) => Json(serde_json::json!({
+            "status": "ok",
+            "message": "Memory deleted successfully"
+        }))
+        .into_response(),
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::InvalidKey(_)) => {
+            crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::Forbidden(msg)) => {
+            crate::error::ApiError::forbidden(msg).into_ok_response()
+        }
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::NotFound(_)) => {
+            crate::error::ApiError::not_found("Memory not found").into_ok_response()
+        }
+        Err(crate::app::memory_lifecycle_service::MemoryLifecycleError::Internal(msg)) => {
+            crate::error::ApiError::internal(msg).into_ok_response()
+        }
     }
 }
 
