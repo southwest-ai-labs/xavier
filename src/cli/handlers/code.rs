@@ -1395,32 +1395,19 @@ fn find_results_json(symbols: Vec<code_graph::types::Symbol>) -> Vec<serde_json:
         .collect()
 }
 
-/// Bridge between Xavier's Embedder and code_graph's SymbolEmbedder
-pub struct XavierSymbolEmbedder {
-    embedder: std::sync::Arc<dyn xavier::embedding::Embedder>,
-}
+pub use xavier::codebase::code_search::XavierSymbolEmbedder;
 
-impl XavierSymbolEmbedder {
-    pub fn new(embedder: std::sync::Arc<dyn xavier::embedding::Embedder>) -> Self {
-        Self { embedder }
-    }
-}
-
-#[async_trait::async_trait]
-impl code_graph::types::SymbolEmbedder for XavierSymbolEmbedder {
-    async fn embed(&self, text: &str) -> Result<Vec<f32>, code_graph::GraphError> {
-        self.embedder
-            .encode(text)
-            .await
-            .map_err(|e| code_graph::GraphError::Database(e.to_string()))
-    }
-}
-
-/// Code search handler (BM25, semantic, or hybrid mode).
+/// Code search handler (BM25, FTS, semantic, or hybrid mode).
 pub async fn code_search_handler(
     State(state): State<CliState>,
     axum::Json(payload): axum::Json<CodeSearchPayload>,
-) -> impl axum::response::IntoResponse {
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use xavier::codebase::code_search::{
+        clamp_code_search_limit, execute_code_search, resolve_repo_graph, CodeSearchMode,
+        CodeSearchRepoScope, RepoGraphResolution, VALID_CODE_SEARCH_MODES,
+    };
+
     let sec_result = state
         .security
         .process_input(&payload.query)
@@ -1448,7 +1435,8 @@ pub async fn code_search_handler(
                 "confidence": sec_result.detection_confidence,
                 "attack_type": sec_result.attack_type,
             }
-        }));
+        }))
+        .into_response();
     }
 
     let query = sec_result
@@ -1457,67 +1445,220 @@ pub async fn code_search_handler(
         .unwrap_or(&sec_result.original_input)
         .to_string();
 
-    let limit = payload.limit.clamp(1, 100);
-    let mode = payload.mode.to_lowercase();
-    info!(
-        "Code search request: query={}, mode={}, limit={}",
-        query, mode, limit
-    );
-
-    let code_graph = state.code_graph.read().await;
-    let symbol_embedder = XavierSymbolEmbedder::new(state.embedder.clone());
-
-    let result = match mode.as_str() {
-        "bm25" | "fts" => code_graph.query.search(&query, limit),
-        "semantic" => {
-            code_graph
-                .query
-                .semantic_search(&query, &symbol_embedder, limit)
-                .await
-        }
-        _ => {
-            code_graph
-                .query
-                .hybrid_search(&query, &symbol_embedder, limit)
-                .await
+    let requested_mode = match CodeSearchMode::parse(&payload.mode) {
+        Ok(mode) => mode,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({
+                    "status": "error",
+                    "error": "invalid_mode",
+                    "message": message,
+                    "valid_modes": VALID_CODE_SEARCH_MODES,
+                })),
+            )
+                .into_response();
         }
     };
 
-    match result {
-        Ok(query_res) => {
-            let results: Vec<_> = query_res
-                .symbols
-                .into_iter()
-                .map(|symbol| {
-                    serde_json::json!({
-                        "id": symbol.id,
-                        "stable_id": symbol.stable_id,
-                        "path": symbol.file_path,
-                        "symbol": symbol.name,
-                        "symbol_type": format!("{:?}", symbol.kind),
-                        "language": format!("{:?}", symbol.lang),
-                        "line": symbol.start_line,
-                        "end_line": symbol.end_line,
-                        "signature": symbol.signature,
-                        "parent": symbol.parent,
-                        "complexity": symbol.complexity,
-                    })
-                })
-                .collect();
+    let limit = clamp_code_search_limit(payload.limit);
+    info!(
+        "Code search request: query={}, mode={}, limit={}, repo_scoped={}",
+        query,
+        requested_mode.as_str(),
+        limit,
+        payload.repo.is_some()
+    );
 
-            axum::Json(serde_json::json!({
+    if let Some(repo) = payload.repo.as_ref() {
+        let scope = CodeSearchRepoScope {
+            project_id: repo.project_id.clone(),
+            root: repo.root.clone(),
+            indexed_commit: repo.indexed_commit.clone(),
+        };
+        match resolve_repo_graph(&scope) {
+            RepoGraphResolution::Invalid(message) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({
+                        "status": "error",
+                        "error": "invalid_repo_scope",
+                        "message": message,
+                        "query": query,
+                        "mode": requested_mode.as_str(),
+                        "requested_mode": requested_mode.as_str(),
+                        "effective_mode": requested_mode.as_str(),
+                        "count": 0,
+                        "results": [],
+                        "degraded": true,
+                    })),
+                )
+                    .into_response();
+            }
+            RepoGraphResolution::Missing {
+                project_id,
+                root,
+                indexed_commit,
+                warning,
+                repo: resolved,
+            } => {
+                let mut body = serde_json::json!({
+                    "status": "ok",
+                    "query": query,
+                    "mode": requested_mode.as_str(),
+                    "requested_mode": requested_mode.as_str(),
+                    "effective_mode": requested_mode.as_str(),
+                    "count": 0,
+                    "query_time_ms": 0,
+                    "results": [],
+                    "degraded": true,
+                    "degraded_reason": "missing",
+                    "warning": warning,
+                    "project_id": project_id,
+                    "root": root,
+                    "indexed_commit": indexed_commit,
+                });
+                if let Some(r) = resolved {
+                    body["repo"] = r.to_json();
+                }
+                return axum::Json(body).into_response();
+            }
+            RepoGraphResolution::Empty { repo: r, warning } => {
+                return axum::Json(serde_json::json!({
+                    "status": "ok",
+                    "query": query,
+                    "mode": requested_mode.as_str(),
+                    "requested_mode": requested_mode.as_str(),
+                    "effective_mode": requested_mode.as_str(),
+                    "count": 0,
+                    "query_time_ms": 0,
+                    "results": [],
+                    "degraded": true,
+                    "degraded_reason": "empty",
+                    "warning": warning,
+                    "repo": r.to_json(),
+                    "project_id": r.project_id,
+                    "root": r.root.to_string_lossy(),
+                    "indexed_commit": r.indexed_commit,
+                }))
+                .into_response();
+            }
+            RepoGraphResolution::Error { repo: r, message } => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(serde_json::json!({
+                        "status": "error",
+                        "message": message,
+                        "query": query,
+                        "count": 0,
+                        "results": [],
+                        "degraded": true,
+                        "repo": r.to_json(),
+                        "project_id": r.project_id,
+                        "root": r.root.to_string_lossy(),
+                        "indexed_commit": r.indexed_commit,
+                    })),
+                )
+                    .into_response();
+            }
+            RepoGraphResolution::Ready {
+                repo: r,
+                query: repo_query,
+            } => {
+                return match execute_code_search(
+                    &repo_query,
+                    &query,
+                    requested_mode,
+                    limit,
+                    Some(state.embedder.clone()),
+                )
+                .await
+                {
+                    Ok(outcome) => {
+                        let results: Vec<_> = outcome.symbols.iter().map(|s| s.to_json()).collect();
+                        let mut body = serde_json::json!({
+                            "status": "ok",
+                            "query": query,
+                            "mode": outcome.effective_mode.as_str(),
+                            "requested_mode": outcome.requested_mode.as_str(),
+                            "effective_mode": outcome.effective_mode.as_str(),
+                            "count": results.len(),
+                            "query_time_ms": outcome.query_time_ms,
+                            "results": results,
+                            "degraded": outcome.degraded_reason.is_some() || r.stale,
+                            "repo": r.to_json(),
+                            "project_id": r.project_id,
+                            "root": r.root.to_string_lossy(),
+                            "indexed_commit": r.indexed_commit,
+                        });
+                        if let Some(reason) = outcome.degraded_reason {
+                            body["degraded_reason"] = serde_json::json!(reason);
+                            if let Some(warning) = outcome.warning {
+                                body["warning"] = serde_json::json!(warning);
+                            }
+                        } else if r.stale {
+                            body["degraded_reason"] = serde_json::json!("stale");
+                            body["warning"] = serde_json::json!(format!(
+                                "Stale CodeGraph index for '{}': indexed={} HEAD={}. Run `xavier code sync --git`.",
+                                r.root.display(),
+                                r.indexed_commit,
+                                r.head
+                            ));
+                        }
+                        axum::Json(body).into_response()
+                    }
+                    Err(error) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(serde_json::json!({
+                            "status": "error",
+                            "message": error.to_string(),
+                        })),
+                    )
+                        .into_response(),
+                };
+            }
+        }
+    }
+
+    let code_graph = state.code_graph.read().await;
+    match execute_code_search(
+        &code_graph.query,
+        &query,
+        requested_mode,
+        limit,
+        Some(state.embedder.clone()),
+    )
+    .await
+    {
+        Ok(outcome) => {
+            let results: Vec<_> = outcome.symbols.iter().map(|s| s.to_json()).collect();
+            let mut body = serde_json::json!({
                 "status": "ok",
                 "query": query,
-                "mode": mode,
+                "mode": outcome.effective_mode.as_str(),
+                "requested_mode": outcome.requested_mode.as_str(),
+                "effective_mode": outcome.effective_mode.as_str(),
                 "count": results.len(),
-                "query_time_ms": query_res.query_time_ms,
+                "query_time_ms": outcome.query_time_ms,
                 "results": results,
-            }))
+            });
+            if let Some(reason) = outcome.degraded_reason {
+                body["degraded"] = serde_json::json!(true);
+                body["degraded_reason"] = serde_json::json!(reason);
+                if let Some(warning) = outcome.warning {
+                    body["warning"] = serde_json::json!(warning);
+                }
+            }
+            axum::Json(body).into_response()
         }
-        Err(error) => axum::Json(serde_json::json!({
-            "status": "error",
-            "message": error.to_string(),
-        })),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({
+                "status": "error",
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
     }
 }
 

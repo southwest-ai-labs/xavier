@@ -87,3 +87,6 @@ mod agents_routes_e2e;
 
 #[path = "sessions_context_routes_e2e.rs"]
 mod sessions_context_routes_e2e;
+
+#[path = "cross_surface_parity_e2e.rs"]
+mod cross_surface_parity_e2e;
