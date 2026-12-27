@@ -506,7 +506,7 @@ Share benchmarks, logs, feedbacks, operational telemetry among service nodes to 
 - **Category:** Mesh
 - **Priority:** Medium
 - **SRS Status:** `verified` (**100%** — WAVE-4.04 PR #1753, E2E green)
-- **Files:** `src/mesh/private_mesh.rs`, `src/clavis/manager.rs`, `src/secrets/lending.rs`
+- **Files:** `src/mesh/private_mesh.rs`, `src/coordination/secrets.rs`, `src/secrets/lending.rs`
 - **Features:** `feat-mesh-private-wallet`
 - **Design:** `docs/design/F9-MESH-SWAL-PUBLICO-PRIVADO.md` §3.7
 
@@ -676,17 +676,17 @@ Information groups with ACL read/write/audit enforced on ALL reads, audited. `Gr
 - **Priority:** High
 - **SRS Status:** `implemented`
 - **Features:** `feat-clavis-lease`
-- **Files:** `src/clavis/manager.rs`, `src/clavis/mod.rs`, `src/secrets/lending.rs`
+- **Files:** `src/coordination/agent_registry.rs`, `src/coordination/secrets.rs`
 - **Docs:** Docs — Clavis auto-lend on task_start with TTL
 
 ### Description
-`KeyLeaseManager` intercepts `ModelProviderClient` and auto-lends ephemeral leases when a task starts. TTL 900s default, `on_task_start` creates `lease_<agent>_<task>_<uuid>` tokens, `on_task_end` revokes, `intercept_headers` injects `X-Clavis-Lease`.
+`KeyLendingEngine` lends short-lived keys to an agent. `on_task_start` renews the agent's leases and `on_task_complete` revokes them.
 
 ### Acceptance criteria
-- [x] `KeyLeaseManager::on_task_start` creates N tokens for required secrets
-- [x] `resolve` validates expiry, `cleanup_expired` prunes
-- [x] `global_manager` singleton via `OnceLock`
-- [x] Tests `test_clavis_lease_on_task_start`, `test_clavis_task_end_revokes`, `test_clavis_intercept_headers`
+- [x] `on_task_start` renews the leases the agent already holds
+- [x] `on_task_complete` revokes them, also when the task fails
+- [x] `cleanup_expired` prunes expired leases
+- [x] Tests `test_on_task_start_renews_lease`, `test_agent_task_lifecycle_hooks`
 
 ---
 
