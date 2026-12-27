@@ -302,7 +302,7 @@ export default function AppSidebar({
 							: "sidebar-settings-btn"
 					}
 					title="Settings"
-					aria-label="Open Control Node"
+					aria-label={isCompact ? "Settings" : undefined}
 					className={`flex items-center ${
 						isCompact ? "justify-center px-2" : "gap-2.5 px-2.5"
 					} py-1.5 rounded-lg text-[13px] font-medium text-[var(--foreground-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors duration-150 cursor-pointer`}
