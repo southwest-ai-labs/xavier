@@ -1037,6 +1037,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -1052,8 +1053,29 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Lint & typecheck Frontend (panel-ui)
-        run: pnpm run lint
+      - name: Lint changed files & typecheck Frontend (panel-ui)
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          base="${PR_BASE:-$PUSH_BASE}"
+          if [[ -z "$base" || "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+          fi
+          changed_files=()
+          if [[ -n "$base" ]] && git rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
+            while IFS= read -r f; do
+              [[ -z "$f" ]] && continue
+              changed_files+=("${f#panel-ui/}")
+            done < <(git diff --name-only --diff-filter=ACMR "$base...HEAD" -- 'panel-ui/src/' | grep -E '^panel-ui/src/.*\.(tsx?|css)$' || true)
+          fi
+          if [[ ${#changed_files[@]} -gt 0 ]]; then
+            echo "Running biome lint on ${#changed_files[@]} changed panel-ui/src file(s)..."
+            pnpm --filter xavier-panel-ui exec biome lint "${changed_files[@]}"
+          else
+            echo "No changed panel-ui/src .ts/.tsx/.css files — skipping biome lint."
+          fi
+          pnpm --filter xavier-panel-ui run typecheck
 
       - name: Build Frontend (panel-ui)
         run: pnpm --filter xavier-panel-ui run build

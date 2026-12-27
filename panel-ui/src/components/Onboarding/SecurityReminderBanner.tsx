@@ -10,11 +10,7 @@ export interface SecurityReminderBannerProps {
 
 function getStatusBadge(health: string, t: (key: string) => string) {
 	const normalized = health.toLowerCase();
-	if (
-		normalized === "ok" ||
-		normalized === "online" ||
-		normalized === "healthy"
-	) {
+	if (normalized === "ok" || normalized === "online" || normalized === "healthy") {
 		return {
 			label: t("onboarding.securityBanner.statusOnline"),
 			dotClass: "bg-emerald-500",
@@ -52,7 +48,8 @@ export const SecurityReminderBanner = React.memo(
 		const status = getStatusBadge(health, t);
 
 		return (
-			<section
+			<div
+				role="region"
 				aria-label={t("onboarding.securityBanner.message")}
 				data-testid="security-2fa-banner"
 				className="w-full bg-[var(--surface)]/90 border-y border-[var(--border-subtle)] px-4 sm:px-6 py-2 z-30 shrink-0"
@@ -103,7 +100,7 @@ export const SecurityReminderBanner = React.memo(
 						</button>
 					</div>
 				</div>
-			</section>
+			</div>
 		);
 	},
 );

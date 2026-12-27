@@ -37,12 +37,7 @@ export interface AuditEvent {
 	severity: AuditEventSeverity;
 	participantId: string;
 	channelId: string;
-	clearanceLevel:
-		| "Public"
-		| "Internal"
-		| "Confidential"
-		| "Secret"
-		| "TopSecret";
+	clearanceLevel: "Public" | "Internal" | "Confidential" | "Secret" | "TopSecret";
 	action: string;
 	outcome: "GRANTED" | "BLOCKED" | "VERIFIED" | "FAILED";
 	details: string;
@@ -77,8 +72,7 @@ const MOCK_AUDIT_EVENTS: AuditEvent[] = [
 		clearanceLevel: "TopSecret",
 		action: "verify_wallet_signature",
 		outcome: "VERIFIED",
-		details:
-			"Ed25519 wallet signature verified successfully against challenge hash.",
+		details: "Ed25519 wallet signature verified successfully against challenge hash.",
 		signaturePreview: "0x8f3a...91bc (64 bytes Ed25519)",
 		ipAddress: "10.240.0.12",
 		metadata: {
@@ -97,8 +91,7 @@ const MOCK_AUDIT_EVENTS: AuditEvent[] = [
 		clearanceLevel: "Confidential",
 		action: "authorize_join",
 		outcome: "BLOCKED",
-		details:
-			"Join attempt rejected: Insufficient clearance level (Public < Confidential required).",
+		details: "Join attempt rejected: Insufficient clearance level (Public < Confidential required).",
 		ipAddress: "192.168.1.105",
 		metadata: {
 			requiredClearance: "Confidential",
@@ -116,8 +109,7 @@ const MOCK_AUDIT_EVENTS: AuditEvent[] = [
 		clearanceLevel: "Secret",
 		action: "authorize_transmit",
 		outcome: "GRANTED",
-		details:
-			"Participant clearance level Secret validated for encrypted file payload transmission.",
+		details: "Participant clearance level Secret validated for encrypted file payload transmission.",
 		ipAddress: "10.240.0.18",
 		metadata: {
 			payloadType: "encrypted_file",
@@ -135,8 +127,7 @@ const MOCK_AUDIT_EVENTS: AuditEvent[] = [
 		clearanceLevel: "Secret",
 		action: "verify_wallet_signature",
 		outcome: "FAILED",
-		details:
-			"Invalid signature payload: Challenge payload signature verification mismatch.",
+		details: "Invalid signature payload: Challenge payload signature verification mismatch.",
 		signaturePreview: "0x0011...dead (Corrupted)",
 		ipAddress: "172.16.0.44",
 		metadata: {
@@ -155,8 +146,7 @@ const MOCK_AUDIT_EVENTS: AuditEvent[] = [
 		clearanceLevel: "Internal",
 		action: "token_expiration_check",
 		outcome: "BLOCKED",
-		details:
-			"Participant identity token expired at 1700000000 epoch timestamp.",
+		details: "Participant identity token expired at 1700000000 epoch timestamp.",
 		ipAddress: "10.240.0.99",
 		metadata: {
 			expiresAt: 1700000000,
@@ -194,22 +184,13 @@ export const AuditEventItem = React.memo(function AuditEventItem({
 		switch (event.outcome) {
 			case "GRANTED":
 			case "VERIFIED":
-				return (
-					<ShieldCheck
-						className="w-4 h-4 text-emerald-400"
-						aria-hidden="true"
-					/>
-				);
+				return <ShieldCheck className="w-4 h-4 text-emerald-400" aria-hidden="true" />;
 			case "BLOCKED":
 				return <Ban className="w-4 h-4 text-rose-400" aria-hidden="true" />;
 			case "FAILED":
-				return (
-					<ShieldAlert className="w-4 h-4 text-red-400" aria-hidden="true" />
-				);
+				return <ShieldAlert className="w-4 h-4 text-red-400" aria-hidden="true" />;
 			default:
-				return (
-					<CheckCircle2 className="w-4 h-4 text-cyan-400" aria-hidden="true" />
-				);
+				return <CheckCircle2 className="w-4 h-4 text-cyan-400" aria-hidden="true" />;
 		}
 	};
 
@@ -302,15 +283,8 @@ export const AuditEventItem = React.memo(function AuditEventItem({
 
 				<div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] font-mono text-[var(--foreground)]/50">
 					<div className="flex items-center gap-3">
-						<span>
-							Participant:{" "}
-							<code className="text-[var(--foreground)]/80">
-								{event.participantId}
-							</code>
-						</span>
-						<span>
-							Channel: <code className="text-cyan-400">{event.channelId}</code>
-						</span>
+						<span>Participant: <code className="text-[var(--foreground)]/80">{event.participantId}</code></span>
+						<span>Channel: <code className="text-cyan-400">{event.channelId}</code></span>
 					</div>
 
 					{onSelectEvent && (
@@ -365,10 +339,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 			}
 
 			// Category filter
-			if (
-				filterCategory === "clearance" &&
-				evt.eventType !== "clearance_check"
-			) {
+			if (filterCategory === "clearance" && evt.eventType !== "clearance_check") {
 				return false;
 			}
 			if (
@@ -377,31 +348,19 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 			) {
 				return false;
 			}
-			if (
-				filterCategory === "blocked" &&
-				evt.outcome !== "BLOCKED" &&
-				evt.outcome !== "FAILED"
-			) {
+			if (filterCategory === "blocked" && evt.outcome !== "BLOCKED" && evt.outcome !== "FAILED") {
 				return false;
 			}
 
 			// Search query match
 			if (searchQuery.trim()) {
 				const query = searchQuery.toLowerCase();
-				const matchParticipant = evt.participantId
-					.toLowerCase()
-					.includes(query);
+				const matchParticipant = evt.participantId.toLowerCase().includes(query);
 				const matchChannel = evt.channelId.toLowerCase().includes(query);
 				const matchAction = evt.action.toLowerCase().includes(query);
 				const matchDetails = evt.details.toLowerCase().includes(query);
 				const matchId = evt.id.toLowerCase().includes(query);
-				return (
-					matchParticipant ||
-					matchChannel ||
-					matchAction ||
-					matchDetails ||
-					matchId
-				);
+				return matchParticipant || matchChannel || matchAction || matchDetails || matchId;
 			}
 
 			return true;
@@ -410,28 +369,17 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 
 	const stats = useMemo(() => {
 		const total = events.length;
-		const blocked = events.filter(
-			(e) => e.outcome === "BLOCKED" || e.outcome === "FAILED",
-		).length;
-		const signatures = events.filter(
-			(e) => e.eventType === "wallet_signature_validation",
-		).length;
-		const clearances = events.filter(
-			(e) => e.eventType === "clearance_check",
-		).length;
+		const blocked = events.filter((e) => e.outcome === "BLOCKED" || e.outcome === "FAILED").length;
+		const signatures = events.filter((e) => e.eventType === "wallet_signature_validation").length;
+		const clearances = events.filter((e) => e.eventType === "clearance_check").length;
 		return { total, blocked, signatures, clearances };
 	}, [events]);
 
 	const handleExportLogs = useCallback(() => {
-		const dataStr =
-			"data:text/json;charset=utf-8," +
-			encodeURIComponent(JSON.stringify(events, null, 2));
+		const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(events, null, 2));
 		const downloadAnchor = document.createElement("a");
 		downloadAnchor.setAttribute("href", dataStr);
-		downloadAnchor.setAttribute(
-			"download",
-			`telecom_security_audit_${Date.now()}.json`,
-		);
+		downloadAnchor.setAttribute("download", `telecom_security_audit_${Date.now()}.json`);
 		document.body.appendChild(downloadAnchor);
 		downloadAnchor.click();
 		downloadAnchor.remove();
@@ -503,36 +451,20 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 				aria-label="Security Metrics Summary"
 			>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">
-						Total Events
-					</span>
-					<span className="text-lg font-mono font-bold text-[var(--foreground)]">
-						{stats.total}
-					</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Total Events</span>
+					<span className="text-lg font-mono font-bold text-[var(--foreground)]">{stats.total}</span>
 				</div>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">
-						Clearance Checks
-					</span>
-					<span className="text-lg font-mono font-bold text-emerald-400">
-						{stats.clearances}
-					</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Clearance Checks</span>
+					<span className="text-lg font-mono font-bold text-emerald-400">{stats.clearances}</span>
 				</div>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">
-						Signature Validations
-					</span>
-					<span className="text-lg font-mono font-bold text-cyan-400">
-						{stats.signatures}
-					</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Signature Validations</span>
+					<span className="text-lg font-mono font-bold text-cyan-400">{stats.signatures}</span>
 				</div>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">
-						Blocked Attempts
-					</span>
-					<span className="text-lg font-mono font-bold text-rose-400">
-						{stats.blocked}
-					</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Blocked Attempts</span>
+					<span className="text-lg font-mono font-bold text-rose-400">{stats.blocked}</span>
 				</div>
 			</section>
 
@@ -555,7 +487,6 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 
 				{/* Category Filter Pills */}
 				<div
-					role="toolbar"
 					className="flex flex-wrap items-center gap-1.5 bg-[var(--surface-card)] p-1 rounded-xl border border-[var(--border-subtle)]"
 					aria-label="Filter events by category"
 				>
@@ -622,10 +553,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 				>
 					{filteredEvents.length === 0 ? (
 						<div className="p-8 text-center text-[var(--foreground)]/40 space-y-2">
-							<ShieldAlert
-								className="w-8 h-8 mx-auto text-[var(--foreground)]/20"
-								aria-hidden="true"
-							/>
+							<ShieldAlert className="w-8 h-8 mx-auto text-[var(--foreground)]/20" aria-hidden="true" />
 							<p className="text-xs">
 								{events.length === 0
 									? "No telecom audit events have been recorded yet."
@@ -652,10 +580,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 					>
 						<div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
 							<div className="flex items-center gap-2">
-								<KeyRound
-									className="w-4 h-4 text-[#39ff14]"
-									aria-hidden="true"
-								/>
+								<KeyRound className="w-4 h-4 text-[#39ff14]" aria-hidden="true" />
 								<h2 className="text-xs font-semibold font-mono text-[var(--foreground)]">
 									Event Inspector ({selectedEvent.id})
 								</h2>
@@ -672,46 +597,28 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 
 						<div className="space-y-3 text-xs font-mono">
 							<div>
-								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">
-									Timestamp
-								</span>
-								<span className="text-[var(--foreground)]/90">
-									{selectedEvent.timestamp}
-								</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Timestamp</span>
+								<span className="text-[var(--foreground)]/90">{selectedEvent.timestamp}</span>
 							</div>
 
 							<div>
-								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">
-									Action
-								</span>
-								<span className="text-[#39ff14] font-bold">
-									{selectedEvent.action}
-								</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Action</span>
+								<span className="text-[#39ff14] font-bold">{selectedEvent.action}</span>
 							</div>
 
 							<div>
-								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">
-									Participant Identity
-								</span>
-								<span className="text-cyan-300">
-									{selectedEvent.participantId}
-								</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Participant Identity</span>
+								<span className="text-cyan-300">{selectedEvent.participantId}</span>
 							</div>
 
 							<div>
-								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">
-									Channel Target
-								</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Channel Target</span>
 								<span className="text-cyan-300">{selectedEvent.channelId}</span>
 							</div>
 
 							<div>
-								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">
-									Clearance Level
-								</span>
-								<span className="text-purple-300">
-									{selectedEvent.clearanceLevel}
-								</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Clearance Level</span>
+								<span className="text-purple-300">{selectedEvent.clearanceLevel}</span>
 							</div>
 
 							{selectedEvent.signaturePreview && (
@@ -726,9 +633,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 							)}
 
 							<div>
-								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">
-									Event Details
-								</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Event Details</span>
 								<p className="p-2.5 rounded bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)] text-[var(--foreground)]/80 font-sans text-xs leading-relaxed">
 									{selectedEvent.details}
 								</p>

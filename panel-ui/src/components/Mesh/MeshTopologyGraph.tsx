@@ -118,11 +118,7 @@ const getStatusDot = (status: "online" | "degraded" | "offline") => {
  * 🎯 Why: Typing in the offboarding confirm input caused state updates that forced the entire graph list to re-render N items.
  * 📊 Impact: O(1) rendering for master nodes during unrelated state changes.
  */
-const MasterNodeCard = React.memo(function MasterNodeCard({
-	node,
-}: {
-	node: TopologyNode;
-}) {
+const MasterNodeCard = React.memo(function MasterNodeCard({ node }: { node: TopologyNode }) {
 	return (
 		<div className="relative p-4 rounded-xl bg-black/80 border border-[#39ff14]/40 shadow-[0_0_15px_rgba(57,255,20,0.15)] min-w-[240px] flex flex-col items-center space-y-2">
 			<div className="w-12 h-12 rounded-full bg-[#39ff14]/10 border border-[#39ff14]/30 flex items-center justify-center text-[#39ff14]">
@@ -131,9 +127,7 @@ const MasterNodeCard = React.memo(function MasterNodeCard({
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
 					{node.alias}
-					<span
-						className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`}
-					/>
+					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -143,9 +137,7 @@ const MasterNodeCard = React.memo(function MasterNodeCard({
 				<span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-[#39ff14]/20 text-[#39ff14] border border-[#39ff14]/30">
 					Master
 				</span>
-				<span
-					className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border ${getClearanceBadgeClass(node.clearance)}`}
-				>
+				<span className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border ${getClearanceBadgeClass(node.clearance)}`}>
 					{node.clearance}
 				</span>
 				<span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white/5 text-white/60 border border-white/10 flex items-center gap-1">
@@ -164,11 +156,7 @@ const MasterNodeCard = React.memo(function MasterNodeCard({
  * 🎯 Why: Reduce redundant O(N) re-renders when parent states (like confirm modal input text) change.
  * 📊 Impact: O(1) rendering for storage nodes during unrelated state updates.
  */
-const StorageNodeCard = React.memo(function StorageNodeCard({
-	node,
-}: {
-	node: TopologyNode;
-}) {
+const StorageNodeCard = React.memo(function StorageNodeCard({ node }: { node: TopologyNode }) {
 	return (
 		<div className="relative p-4 rounded-xl bg-black/70 border border-cyan-500/30 shadow-[0_0_12px_rgba(6,182,212,0.1)] min-w-[220px] flex flex-col items-center space-y-2">
 			<div className="w-10 h-10 rounded-full bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
@@ -177,9 +165,7 @@ const StorageNodeCard = React.memo(function StorageNodeCard({
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
 					{node.alias}
-					<span
-						className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`}
-					/>
+					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -189,9 +175,7 @@ const StorageNodeCard = React.memo(function StorageNodeCard({
 				<span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
 					Storage
 				</span>
-				<span
-					className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border ${getClearanceBadgeClass(node.clearance)}`}
-				>
+				<span className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border ${getClearanceBadgeClass(node.clearance)}`}>
 					{node.clearance}
 				</span>
 				<span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white/5 text-white/60 border border-white/10 flex items-center gap-1">
@@ -225,9 +209,7 @@ const EmployeeNodeCard = React.memo(function EmployeeNodeCard({
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
 					{node.alias}
-					<span
-						className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`}
-					/>
+					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -237,9 +219,7 @@ const EmployeeNodeCard = React.memo(function EmployeeNodeCard({
 				<span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">
 					{node.role}
 				</span>
-				<span
-					className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border ${getClearanceBadgeClass(node.clearance)}`}
-				>
+				<span className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border ${getClearanceBadgeClass(node.clearance)}`}>
 					{node.clearance}
 				</span>
 				<span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white/5 text-white/60 border border-white/10 flex items-center gap-1">

@@ -12,8 +12,7 @@ import {
 	Sparkles,
 	X,
 } from "lucide-react";
-import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { ChatAttachment, ClearanceLevel } from "./DirectChatView";
 
 export interface ContextItem {
@@ -41,8 +40,7 @@ const AVAILABLE_CONTEXTS: ContextItem[] = [
 		id: "ctx-rag-mesh-spec",
 		title: "SWAL Mesh Protocol & Telecom Specifications",
 		kind: "rag",
-		summary:
-			"Iroh QUIC wire frame definitions, X25519 bilateral key exchange & ChaCha20-Poly1305 frame packaging.",
+		summary: "Iroh QUIC wire frame definitions, X25519 bilateral key exchange & ChaCha20-Poly1305 frame packaging.",
 		content: `# SWAL Mesh Protocol Specification\n- Layer: Transport QUIC via Iroh\n- Framing: ML-DSA-65 / Ed25519 BIP39 Node ID\n- Ciphersuite: ChaCha20-Poly1305 AEAD with BLAKE3 nonce sequencing\n- Sync: Loro CRDT per-space vault storage`,
 		tokens: 420,
 		score: 0.96,
@@ -53,8 +51,7 @@ const AVAILABLE_CONTEXTS: ContextItem[] = [
 		id: "ctx-rag-dao-governance",
 		title: "DAO Governance & Maintenance Policy Ledger",
 		kind: "rag",
-		summary:
-			"Consensus thresholds, quorum rules, and multi-node maintenance lifecycle requirements.",
+		summary: "Consensus thresholds, quorum rules, and multi-node maintenance lifecycle requirements.",
 		content: `# DAO Maintenance Policy\n- Minimum Quorum: 60% active node validators\n- Approval Threshold: Simple majority (>50% votesFor)\n- Node Endorsement: Required for kernel upgrades and DB migration schemas`,
 		tokens: 280,
 		score: 0.89,
@@ -65,8 +62,7 @@ const AVAILABLE_CONTEXTS: ContextItem[] = [
 		id: "ctx-code-espacio-store",
 		title: "EspacioStore::open_isolated_vault AST & Signatures",
 		kind: "code",
-		summary:
-			"Rust symbol definitions for opening dedicated per-space SQLite vaults at data/db/spaces/{id}/espacio.sqlite.",
+		summary: "Rust symbol definitions for opening dedicated per-space SQLite vaults at data/db/spaces/{id}/espacio.sqlite.",
 		content: `pub struct EspacioStore {\n    pool: SqlitePool,\n    space_id: String,\n    clearance_ceiling: ClearanceLevel,\n}\n\nimpl EspacioStore {\n    pub async fn open_vault(path: &Path) -> Result<Self, StorageError> {\n        // Initializes dedicated space-isolated SQLite\n    }\n}`,
 		tokens: 195,
 		score: 0.94,
@@ -77,8 +73,7 @@ const AVAILABLE_CONTEXTS: ContextItem[] = [
 		id: "ctx-graphs-codegraph-ast",
 		title: "AST Symbol Graph: Telecom Pipeline & Gateways",
 		kind: "graphs",
-		summary:
-			"Cross-file call graph mapping execute_code_tool -> clearance_gate -> chunk_assembler.",
+		summary: "Cross-file call graph mapping execute_code_tool -> clearance_gate -> chunk_assembler.",
 		content: `graph TD\n  execute_code_tool --> clearance_gate\n  clearance_gate --> chunk_assembler\n  chunk_assembler --> wire_protocol_send\n  wire_protocol_send --> sqlite_vec_audit`,
 		tokens: 160,
 		score: 0.85,
@@ -96,11 +91,8 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 }) => {
 	const [searchQuery, setSearchQuery] = useState("");
 	const [selectedKind, setSelectedKind] = useState<string>("all");
-	const [selectedContext, setSelectedContext] = useState<ContextItem | null>(
-		null,
-	);
-	const [selectedClearance, setSelectedClearance] =
-		useState<ClearanceLevel>(defaultClearance);
+	const [selectedContext, setSelectedContext] = useState<ContextItem | null>(null);
+	const [selectedClearance, setSelectedClearance] = useState<ClearanceLevel>(defaultClearance);
 
 	useEffect(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
@@ -114,7 +106,8 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 
 	const filteredContexts = useMemo(() => {
 		return contexts.filter((item) => {
-			const matchesKind = selectedKind === "all" || item.kind === selectedKind;
+			const matchesKind =
+				selectedKind === "all" || item.kind === selectedKind;
 			const matchesSearch =
 				item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
 				item.summary.toLowerCase().includes(searchQuery.toLowerCase());
@@ -181,8 +174,8 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 							Compartir Contexto de Memoria Xavier
 						</h3>
 						<p className="text-xs text-white/50 mt-0.5">
-							Selecciona fragmentos RAG, símbolos del CodeGraph o
-							especificaciones para vincular a la conversación bilateral.
+							Selecciona fragmentos RAG, símbolos del CodeGraph o especificaciones
+							para vincular a la conversación bilateral.
 						</p>
 					</div>
 					<button
@@ -262,19 +255,16 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 					{filteredContexts.length === 0 ? (
 						<div className="h-full flex flex-col items-center justify-center text-center p-8 text-white/40 text-xs">
 							<Layers className="w-8 h-8 mb-2 opacity-30" />
-							<span>
-								No se encontraron contextos que coincidan con la búsqueda.
-							</span>
+							<span>No se encontraron contextos que coincidan con la búsqueda.</span>
 						</div>
 					) : (
 						filteredContexts.map((ctx) => {
 							const isSelected = selectedContext?.id === ctx.id;
 							return (
-								<button
-									type="button"
+								<div
 									key={ctx.id}
 									onClick={() => setSelectedContext(ctx)}
-									className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
+									className={`p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
 										isSelected
 											? "bg-emerald-500/10 border-emerald-500/40 shadow-lg shadow-emerald-950/40"
 											: "bg-slate-900/60 border-white/5 hover:border-white/20 hover:bg-slate-900/90"
@@ -286,8 +276,8 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 												ctx.kind === "rag"
 													? "bg-emerald-500/20 text-emerald-400"
 													: ctx.kind === "code"
-														? "bg-cyan-500/20 text-cyan-400"
-														: "bg-purple-500/20 text-purple-400"
+													? "bg-cyan-500/20 text-cyan-400"
+													: "bg-purple-500/20 text-purple-400"
 											}`}
 										>
 											{ctx.kind === "rag" ? (
@@ -329,12 +319,10 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 													: "border-white/20 bg-black/40"
 											}`}
 										>
-											{isSelected && (
-												<Check className="w-3.5 h-3.5 stroke-[3]" />
-											)}
+											{isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
 										</div>
 									</div>
-								</button>
+								</div>
 							);
 						})
 					)}

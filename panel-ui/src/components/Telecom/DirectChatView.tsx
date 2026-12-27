@@ -27,14 +27,11 @@ import React, {
 	useRef,
 	useState,
 } from "react";
-import {
-	type TelecomFrame,
-	useTelecomSocket,
-} from "../../hooks/useTelecomSocket";
-import FileSandboxModal from "./FileSandboxModal";
 import FileTransferDrawer from "./FileTransferDrawer";
-import { parseFileTransferFrame } from "./fileTransferUtils";
+import FileSandboxModal from "./FileSandboxModal";
 import ShareContextModal from "./ShareContextModal";
+import { useTelecomSocket, type TelecomFrame } from "../../hooks/useTelecomSocket";
+import { parseFileTransferFrame } from "./fileTransferUtils";
 
 /** Receipt status for 1-to-1 direct chat messages */
 export type ReceiptStatus = "sending" | "sent" | "delivered" | "read";
@@ -200,7 +197,7 @@ export const MessageItem = React.memo(function MessageItem({
 				);
 			case "read":
 				return (
-					<span role="img" title="Read" aria-label="Read receipt confirmed">
+					<span title="Read" aria-label="Read receipt confirmed">
 						<CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
 					</span>
 				);
@@ -353,10 +350,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 		"idle" | "transferring" | "paused" | "verifying" | "completed" | "failed"
 	>("idle");
 	const [transferProgress, setTransferProgress] = useState(0);
-	const [transferChunks, setTransferChunks] = useState({
-		received: 0,
-		total: 0,
-	});
+	const [transferChunks, setTransferChunks] = useState({ received: 0, total: 0 });
 	const [transferFile, setTransferFile] = useState<File | null>(null);
 
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -370,16 +364,9 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 		const update = parseFileTransferFrame(frame);
 		if (update) {
 			if (update.status) setTransferStatus(update.status);
-			if (update.chunkProgress !== undefined)
-				setTransferProgress(update.chunkProgress);
-			if (
-				update.receivedChunks !== undefined &&
-				update.totalChunks !== undefined
-			) {
-				setTransferChunks({
-					received: update.receivedChunks,
-					total: update.totalChunks,
-				});
+			if (update.chunkProgress !== undefined) setTransferProgress(update.chunkProgress);
+			if (update.receivedChunks !== undefined && update.totalChunks !== undefined) {
+				setTransferChunks({ received: update.receivedChunks, total: update.totalChunks });
 			}
 		}
 	}, []);
@@ -531,11 +518,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 						</div>
 						<p className="text-[10px] text-[var(--foreground)]/70 flex items-center gap-1 mt-0.5">
 							<span
-								className={
-									peer.online
-										? "text-emerald-400"
-										: "text-[var(--foreground)]/50"
-								}
+								className={peer.online ? "text-emerald-400" : "text-[var(--foreground)]/50"}
 							>
 								{peer.online
 									? "Online · Direct Link Active"
@@ -775,9 +758,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 					<button
 						type="button"
 						onClick={handleSend}
-						disabled={
-							!inputText.trim() && !selectedFile && !selectedContextAttachment
-						}
+						disabled={!inputText.trim() && !selectedFile && !selectedContextAttachment}
 						aria-label="Send direct message"
 						className="p-2.5 rounded-lg bg-emerald-500 text-zinc-950 hover:bg-emerald-400 disabled:opacity-40 disabled:hover:bg-emerald-500 transition-colors flex-shrink-0"
 					>
@@ -859,9 +840,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 
 						<div className="space-y-3 text-xs font-mono">
 							<div className="p-3 rounded-xl bg-slate-950 border border-white/10 space-y-1">
-								<span className="text-white/40 block">
-									Archivo SQLite Dedicado:
-								</span>
+								<span className="text-white/40 block">Archivo SQLite Dedicado:</span>
 								<span className="text-emerald-400 font-bold break-all">
 									data/db/spaces/{roomId}/espacio.sqlite
 								</span>
@@ -869,44 +848,27 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 
 							<div className="grid grid-cols-2 gap-2">
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-white/40 block text-[10px]">
-										Cifrado Wire:
-									</span>
-									<span className="text-emerald-300 font-semibold">
-										ChaCha20-Poly1305
-									</span>
+									<span className="text-white/40 block text-[10px]">Cifrado Wire:</span>
+									<span className="text-emerald-300 font-semibold">ChaCha20-Poly1305</span>
 								</div>
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-white/40 block text-[10px]">
-										Key Exchange:
-									</span>
-									<span className="text-cyan-300 font-semibold">
-										X25519 Ephemeral
-									</span>
+									<span className="text-white/40 block text-[10px]">Key Exchange:</span>
+									<span className="text-cyan-300 font-semibold">X25519 Ephemeral</span>
 								</div>
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-white/40 block text-[10px]">
-										Rol Bilateral:
-									</span>
-									<span className="text-purple-300 font-semibold">
-										Member (Active)
-									</span>
+									<span className="text-white/40 block text-[10px]">Rol Bilateral:</span>
+									<span className="text-purple-300 font-semibold">Member (Active)</span>
 								</div>
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-white/40 block text-[10px]">
-										Clearance Ceiling:
-									</span>
-									<span className="text-amber-300 font-semibold">
-										{clearanceLevel}
-									</span>
+									<span className="text-white/40 block text-[10px]">Clearance Ceiling:</span>
+									<span className="text-amber-300 font-semibold">{clearanceLevel}</span>
 								</div>
 							</div>
 
 							<div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[11px] leading-relaxed">
-								Esta bóveda almacena exclusivamente el historial cifrado,
-								gobernanza y contextos compartidos entre los dos nodos
-								enlazados. No se mezcla con el workspace global ni replica fuera
-								del canal bilateral.
+								Esta bóveda almacena exclusivamente el historial cifrado, gobernanza y
+								contextos compartidos entre los dos nodos enlazados. No se mezcla con el
+								workspace global ni replica fuera del canal bilateral.
 							</div>
 						</div>
 

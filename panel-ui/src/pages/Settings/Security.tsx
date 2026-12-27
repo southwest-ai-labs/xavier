@@ -206,9 +206,7 @@ function TokensSection() {
 		>
 			<div className="flex items-center justify-between">
 				<div>
-					<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">
-						API Tokens
-					</h3>
+					<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">API Tokens</h3>
 					<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30 mt-0.5">
 						Manage tokens for accessing the Xavier API
 					</p>
@@ -551,9 +549,7 @@ function AuditLogSection() {
 		>
 			<div className="flex items-center justify-between">
 				<div>
-					<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">
-						Audit Log
-					</h3>
+					<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">Audit Log</h3>
 					<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30 mt-0.5">
 						Recent security-relevant events. Persistence pending backend.
 					</p>
@@ -653,9 +649,7 @@ function ProxySection() {
 				</div>
 				<div className="flex items-center justify-between p-3 rounded-lg bg-[var(--foreground)]/[0.02] dark:bg-white/[0.02] border border-[var(--border-subtle)] dark:border-white/[0.05]">
 					<div>
-						<p className="text-xs text-[var(--foreground)]/70 dark:text-white/70">
-							Enforce HTTPS Only
-						</p>
+						<p className="text-xs text-[var(--foreground)]/70 dark:text-white/70">Enforce HTTPS Only</p>
 						<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30">
 							Reject all non-TLS outbound connections
 						</p>
@@ -672,9 +666,7 @@ function ProxySection() {
 				</div>
 				<div className="flex items-center justify-between p-3 rounded-lg bg-[var(--foreground)]/[0.02] dark:bg-white/[0.02] border border-[var(--border-subtle)] dark:border-white/[0.05]">
 					<div>
-						<p className="text-xs text-[var(--foreground)]/70 dark:text-white/70">
-							TPM Hardware Encryption
-						</p>
+						<p className="text-xs text-[var(--foreground)]/70 dark:text-white/70">TPM Hardware Encryption</p>
 						<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30">
 							Use platform TPM for token storage (if available)
 						</p>

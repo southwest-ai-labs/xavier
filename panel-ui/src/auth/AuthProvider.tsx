@@ -16,11 +16,7 @@
 import type React from "react";
 import { createContext, useEffect } from "react";
 import { create } from "zustand";
-import {
-	AuthApiError,
-	authClient,
-	type RefreshResponse,
-} from "../api/authClient";
+import { AuthApiError, authClient, type RefreshResponse } from "../api/authClient";
 import {
 	authorizedFetch,
 	bindApiToken,
@@ -218,8 +214,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			);
 			throw new Error("API origin changed during login; credentials discarded");
 		}
-		if (response.access_token)
-			bindApiToken(response.access_token, requestOrigin);
+		if (response.access_token) bindApiToken(response.access_token, requestOrigin);
 		else clearApiTokenBinding();
 		writeRt(response.refresh_token, requestOrigin);
 		set({
@@ -257,13 +252,10 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 				"Session token was issued by a different server; refusing to send it.",
 			);
 		}
-		const provenance: SessionVerificationProvenance =
-			options?.provenance ?? "session";
+		const provenance: SessionVerificationProvenance = options?.provenance ?? "session";
 		if (provenance === "desktop" && !isTrustedDesktopOrigin(issuingOrigin)) {
 			// Desktop tokens are local credentials bound to the captured native sidecar origin.
-			return reject(
-				"Desktop credentials may only be sent to the native local sidecar.",
-			);
+			return reject("Desktop credentials may only be sent to the native local sidecar.");
 		}
 		const cleanToken = sessionToken.trim();
 		let safeToken = "";
@@ -279,9 +271,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			safeToken = sanitizeTokenForCurrentOrigin(cleanToken);
 		}
 		if (!safeToken) {
-			return reject(
-				"Session token belongs to a different server; refusing to send it.",
-			);
+			return reject("Session token belongs to a different server; refusing to send it.");
 		}
 		set({ sessionError: null });
 		try {
@@ -307,10 +297,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					set({ isVerifyingSession: false });
 					return false;
 				}
-				if (
-					data &&
-					(data.status === "authenticated" || data.user_id || data.email)
-				) {
+				if (data && (data.status === "authenticated" || data.user_id || data.email)) {
 					const now = Math.floor(Date.now() / 1000);
 					const verifiedEmail = data.email || email || "operator@xavier.local";
 					const user: User = {
@@ -325,10 +312,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					writeRt(safeToken, issuingOrigin);
 					try {
 						localStorage.setItem("xavier_onboarding_completed", "true");
-						localStorage.setItem(
-							"xavier_security_onboarding_completed",
-							"true",
-						);
+						localStorage.setItem("xavier_security_onboarding_completed", "true");
 					} catch {}
 					set({
 						user,
@@ -364,8 +348,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 						set({ isVerifyingSession: false });
 						return false;
 					}
-					if (loginRes.access_token)
-						bindApiToken(loginRes.access_token, issuingOrigin);
+					if (loginRes.access_token) bindApiToken(loginRes.access_token, issuingOrigin);
 					else clearApiTokenBinding();
 					writeRt(loginRes.refresh_token, issuingOrigin);
 					set({
@@ -399,12 +382,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 	login: async (email, password, totpCode, turnstileToken) => {
 		const requestOrigin = getEffectiveApiOrigin();
 		try {
-			const response = await authClient.login(
-				email,
-				password,
-				totpCode,
-				turnstileToken,
-			);
+			const response = await authClient.login(email, password, totpCode, turnstileToken);
 			if (getEffectiveApiOrigin() !== requestOrigin) {
 				discardCredentialsFromOrigin(
 					response.access_token,
@@ -413,12 +391,9 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 					get,
 					set,
 				);
-				throw new Error(
-					"API origin changed during login; credentials discarded",
-				);
+				throw new Error("API origin changed during login; credentials discarded");
 			}
-			if (response.access_token)
-				bindApiToken(response.access_token, requestOrigin);
+			if (response.access_token) bindApiToken(response.access_token, requestOrigin);
 			else clearApiTokenBinding();
 			writeRt(response.refresh_token, requestOrigin);
 			set({
@@ -496,13 +471,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			const nextToken = response.access_token ?? response.token ?? null;
 			const nextRt = response.refresh_token ?? response.token ?? null;
 			if (getEffectiveApiOrigin() !== requestOrigin) {
-				discardCredentialsFromOrigin(
-					nextToken,
-					nextRt,
-					requestOrigin,
-					get,
-					set,
-				);
+				discardCredentialsFromOrigin(nextToken, nextRt, requestOrigin, get, set);
 				return;
 			}
 			if (!nextToken) {
@@ -526,10 +495,7 @@ const useAuthStore = create<AuthStore>((set, get) => ({
 			// If refresh fails, allow a stored desktop token to authenticate ONLY after
 			// backend /auth/status verification (never synthesize admin role client-side)
 			// and ONLY against a loopback origin: it is a local desktop credential.
-			if (
-				typeof window !== "undefined" &&
-				isTrustedDesktopOrigin(requestOrigin)
-			) {
+			if (typeof window !== "undefined" && isTrustedDesktopOrigin(requestOrigin)) {
 				let desktopToken: string | null = null;
 				try {
 					const raw = localStorage.getItem("xavier_desktop_token");

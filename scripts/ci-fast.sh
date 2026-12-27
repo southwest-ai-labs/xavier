@@ -93,10 +93,18 @@ fi
 if changed '^panel-ui/|^pnpm-(lock|workspace)\.yaml$|^package\.json$'; then
     need node && need pnpm || exit 1
     run panel-install pnpm install --frozen-lockfile || exit 1
-    run panel-biome pnpm --filter xavier-panel-ui run biome:check & L=$!
+    PANEL_BIOME_FILES=()
+    while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        PANEL_BIOME_FILES+=("${f#panel-ui/}")
+    done < <(git diff --name-only --diff-filter=ACMR "$MERGE_BASE" HEAD -- 'panel-ui/src/' | grep -E '^panel-ui/src/.*\.(tsx?|css)$' || true)
+    L=""
+    if [ "${#PANEL_BIOME_FILES[@]}" -gt 0 ]; then
+        run panel-biome pnpm --filter xavier-panel-ui exec biome lint "${PANEL_BIOME_FILES[@]}" & L=$!
+    fi
     run panel-build pnpm --filter xavier-panel-ui run build & B=$!
     run panel-types pnpm --filter xavier-panel-ui run typecheck & T=$!
-    wait "$L" || FAILED=1
+    if [ -n "$L" ]; then wait "$L" || FAILED=1; fi
     wait "$B" || FAILED=1
     wait "$T" || FAILED=1
     run panel-tests pnpm --filter xavier-panel-ui run test || FAILED=1

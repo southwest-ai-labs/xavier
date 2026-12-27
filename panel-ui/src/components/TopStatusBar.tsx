@@ -176,7 +176,8 @@ export default React.memo(function TopStatusBar({
 				);
 			}
 		} catch (err: unknown) {
-			const msg = err instanceof Error ? err.message : "Sync operation failed";
+			const msg =
+				err instanceof Error ? err.message : "Sync operation failed";
 			if (typeof window !== "undefined" && window.dispatchEvent) {
 				window.dispatchEvent(
 					new CustomEvent("xavier-error-toast", {
@@ -219,7 +220,9 @@ export default React.memo(function TopStatusBar({
 			>
 				{/* Left: Mobile Drawer Toggle + Active View Title */}
 				<div className="flex items-center gap-2.5 min-w-0">
-					{onOpenMobileMenu && <MobileMenuTrigger onClick={onOpenMobileMenu} />}
+					{onOpenMobileMenu && (
+						<MobileMenuTrigger onClick={onOpenMobileMenu} />
+					)}
 					<span
 						data-testid="header-view-title"
 						className="text-[15px] font-semibold tracking-tight text-[var(--foreground)] truncate"

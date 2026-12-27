@@ -139,10 +139,7 @@ export default React.memo(function InputArea({
 					title={isLoading ? "Sending command" : "Send command"}
 				>
 					{isLoading ? (
-						<LoadingSpinner
-							size={20}
-							className="text-[var(--foreground-muted)]"
-						/>
+						<LoadingSpinner size={20} className="text-[var(--foreground-muted)]" />
 					) : (
 						<Send className="w-5 h-5 ml-1" aria-hidden="true" />
 					)}

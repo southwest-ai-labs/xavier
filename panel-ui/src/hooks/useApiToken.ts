@@ -25,8 +25,8 @@ import { useAuthStore } from "../auth/AuthProvider";
  * @returns {string} The operator's session token (JWT) or empty string when unauthenticated.
  */
 export function useApiToken(): string {
-	const token = useAuthStore((state) => state.token);
-	return sanitizeTokenForCurrentOrigin(token);
+  const token = useAuthStore((state) => state.token);
+  return sanitizeTokenForCurrentOrigin(token);
 }
 
 /**
@@ -37,8 +37,8 @@ export function useApiToken(): string {
  * @returns {string} The operator's session token (JWT) or empty string when unauthenticated.
  */
 export function getApiTokenSync(): string {
-	const stateToken = useAuthStore.getState().token;
-	return sanitizeTokenForCurrentOrigin(stateToken);
+  const stateToken = useAuthStore.getState().token;
+  return sanitizeTokenForCurrentOrigin(stateToken);
 }
 
 export default useApiToken;
