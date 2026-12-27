@@ -544,7 +544,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-rate-limit"
                   type="number"
                   defaultValue={30}
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div>
@@ -558,7 +558,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-msg-prefix"
                   type="text"
                   defaultValue="[Xavier]"
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div>
@@ -572,7 +572,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-retry-attempts"
                   type="number"
                   defaultValue={3}
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div className="p-3 rounded-lg bg-amber-500/5 border border-amber-500/15 flex items-start gap-2">

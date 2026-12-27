@@ -72,6 +72,30 @@ body {
   color: var(--foreground, #e5e7eb);
 }
 
+/* Global keyboard focus indicator (WCAG 2.2 SC 2.4.7 / G195 / C15) */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+}
+
+@supports not selector(:focus-visible) {
+  @layer base {
+    :focus {
+      outline: 2px solid var(--border-focus);
+      outline-offset: 2px;
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+
 .glass {
   background: var(--surface-card, rgba(255, 255, 255, 0.03));
   backdrop-filter: blur(25px);
