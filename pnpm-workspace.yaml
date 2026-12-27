@@ -4,6 +4,8 @@ packages:
   - 'vendor/packages/*'
 
 overrides:
+  # force-graph and d3-zoom must share one copy, or the graph view crashes.
+  d3-selection: '^3.0.1'
   undici: '^7.29.0'
   esbuild: '^0.28.1'
   sharp: '^0.35.5'
