@@ -14,6 +14,7 @@ import {
   Sparkles,
   Wifi,
 } from "lucide-react";
+import { StatusIndicator } from "../ui/StatusIndicator";
 
 /**
  * Interface representing a P2P chat channel (Direct Peer Chat or Network Room).
@@ -646,11 +647,12 @@ const DirectPeerItem = React.memo(function DirectPeerItem({
     >
       <div className="flex items-center gap-2 truncate">
         <div className="relative flex-shrink-0">
-          <User className={`w-3.5 h-3.5 ${isActive ? "text-emerald-400" : "text-zinc-500"}`} />
-          <span
-            className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#0c0c0e] ${
-              peer.online ? "bg-emerald-400" : "bg-zinc-600"
-            }`}
+          <User className={`w-3.5 h-3.5 ${isActive ? "text-emerald-400" : "text-zinc-500"}`} aria-hidden="true" />
+          <StatusIndicator
+            status={peer.online ? "online" : "offline"}
+            showLabel={false}
+            size="xs"
+            className="absolute -bottom-1 -right-1 rounded-full bg-[var(--surface)]"
           />
         </div>
         <div className="truncate text-left">

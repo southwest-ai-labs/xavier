@@ -64,8 +64,15 @@ describe("IntrospectionTab", () => {
     window.HTMLElement.prototype.scrollIntoView = vi.fn();
 
     render(<IntrospectionTab />);
+    const meters = await screen.findAllByRole("meter");
+    expect(meters[0]).toHaveAttribute("aria-valuemin", "0");
+    expect(meters[0]).toHaveAttribute("aria-valuemax", "5");
+    expect(meters[0]).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByText("0/5")).toBeTruthy();
+
     fireEvent.click(await screen.findByText("Entrar"));
     expect(await screen.findByText("What could fail?")).toBeTruthy();
+    expect(screen.getByText("1/5")).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText(/Escribe tu respuesta/), { target: { value: "Latency" } });
     fireEvent.keyDown(screen.getByPlaceholderText(/Escribe tu respuesta/), { key: "Enter" });

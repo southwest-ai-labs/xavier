@@ -14,6 +14,7 @@ import {
 import React, { useCallback, useEffect, useState } from "react";
 import { authorizedFetch } from "../api/client";
 import { getApiTokenSync } from "../hooks/useApiToken";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 export interface ConnectedPeerInfo {
   node_id: string;
@@ -338,7 +339,7 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
                     {peer.latency_ms}ms
                   </span>
                 )}
-                <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-[#39ff14]" />
+                <StatusIndicator status="connected" size="xs" />
               </div>
             </div>
           ))}

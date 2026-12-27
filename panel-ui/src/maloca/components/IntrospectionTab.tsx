@@ -78,17 +78,32 @@ const RECOMMENDED_TECHNIQUE: Record<ChallengeType, Technique> = {
 };
 
 function DepthDots({ score }: { score: number }) {
-  const filled = Math.round(score * 5);
+  const filled = Math.max(0, Math.min(5, Math.round(score * 5)));
   return (
-    <div className="flex gap-1 items-center">
-      {Array.from({ length: 5 }).map((_, i) => (
-        <div
-          key={i}
-          className={`w-2 h-2 rounded-full transition-colors ${
-            i < filled ? "bg-emerald-400" : "bg-white/15"
-          }`}
-        />
-      ))}
+    <div
+      role="meter"
+      aria-label="Profundidad de introspección"
+      aria-valuemin={0}
+      aria-valuemax={5}
+      aria-valuenow={filled}
+      aria-valuetext={`${filled}/5`}
+      className="inline-flex gap-1.5 items-center"
+    >
+      <div className="flex gap-1 items-center" aria-hidden="true">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div
+            key={i}
+            className={`w-2 h-2 rounded-full border transition-colors ${
+              i < filled
+                ? "bg-emerald-500 dark:bg-emerald-400 border-emerald-500 dark:border-emerald-400"
+                : "bg-transparent border-[var(--foreground-muted)]/60"
+            }`}
+          />
+        ))}
+      </div>
+      <span className="text-[10px] font-mono font-medium text-[var(--foreground-muted)]">
+        {filled}/5
+      </span>
     </div>
   );
 }

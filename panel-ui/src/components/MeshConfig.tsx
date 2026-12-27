@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 interface MeshConfigProps {
   token: string;
@@ -284,8 +285,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <p className="text-sm font-medium text-white/90">
                         {peer.alias || "Xavier Node"}
                       </p>
-                      <span
-                        className={`w-2 h-2 rounded-full ${peer.last_seen_at ? "bg-[#39ff14] shadow-[0_0_8px_#39ff14]" : "bg-white/10"}`}
+                      <StatusIndicator
+                        status={peer.last_seen_at ? "online" : "offline"}
+                        size="xs"
                       />
                     </div>
                     <code className="text-[10px] text-white/30 font-mono">

@@ -23,6 +23,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../../api/client";
 import useTelecomRooms, { TelecomRoom, TelecomMessage } from "../../hooks/useTelecomRooms";
+import { StatusIndicator } from "../ui/StatusIndicator";
 import { MeshPeer } from "../../types";
 import PeerDiscoveryCard from "./PeerDiscoveryCard";
 import VoiceNotePlayer from "./VoiceNotePlayer";
@@ -93,10 +94,11 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
           {(room.category || "direct") === "peers" && <Network className="w-4 h-4" aria-hidden="true" />}
         </div>
         {room.online !== undefined && (
-          <span
-            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 ${
-              room.online ? "bg-emerald-400" : "bg-slate-500"
-            }`}
+          <StatusIndicator
+            status={room.online ? "online" : "offline"}
+            showLabel={false}
+            size="xs"
+            className="absolute -bottom-0.5 -right-0.5 rounded-full bg-[var(--surface)]"
           />
         )}
       </div>
