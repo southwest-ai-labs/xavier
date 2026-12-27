@@ -17,6 +17,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { authorizedFetch, getEffectiveApiOrigin } from "../api/client";
 import { XAVIER_CLOUD_HOSTNAME, XAVIER_CLOUD_URL } from "../config/cloud";
 import { MAGIC_LINK_ORIGIN } from "../config/magicLink";
+import { FormError } from "./ui/FormError";
+import { InlineAlert } from "./ui/InlineAlert";
 
 export interface CloudSyncStatus {
   connected: boolean;
@@ -481,17 +483,23 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
 
       {/* Notifications / Toast */}
       {syncMessage && (
-        <div className="my-3 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-mono flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
+        <InlineAlert
+          variant="status"
+          className="my-3 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-mono flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{syncMessage}</span>
-        </div>
+        </InlineAlert>
       )}
 
       {syncError && (
-        <div className="my-3 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-mono flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
+        <InlineAlert
+          variant="error"
+          className="my-3 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-mono flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{syncError}</span>
-        </div>
+        </InlineAlert>
       )}
 
       {/* Action Buttons */}
@@ -594,22 +602,24 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
                     placeholder="operator@swal.network"
+                    aria-invalid={Boolean(loginError)}
+                    aria-describedby={loginError ? "cloud-sync-login-error" : undefined}
                     className="w-full pl-9 pr-3 py-2 text-xs font-mono bg-slate-50 dark:bg-black/50 border border-slate-200 dark:border-white/10 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
 
-              {loginError && (
-                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-mono">
-                  {loginError}
-                </div>
-              )}
+              <FormError
+                id="cloud-sync-login-error"
+                message={loginError}
+                className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-mono"
+              />
 
-              {loginSuccess && (
-                <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-mono break-all">
-                  {loginSuccess}
-                </div>
-              )}
+              <InlineAlert
+                variant="status"
+                message={loginSuccess}
+                className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-mono break-all"
+              />
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

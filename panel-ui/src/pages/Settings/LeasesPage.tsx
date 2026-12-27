@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../../api/client";
 import LeaseCard from "../../components/LeaseCard";
+import { InlineAlert } from "../../components/ui/InlineAlert";
 import type { SecretLease } from "../../types";
 
 interface LeasesPageProps {
@@ -77,10 +78,13 @@ export default function LeasesPage({ token }: LeasesPageProps) {
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center gap-3 text-red-400 text-xs">
-          <ShieldAlert className="w-4 h-4" />
+        <InlineAlert
+          variant="error"
+          className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center gap-3 text-red-400 text-xs"
+        >
+          <ShieldAlert className="w-4 h-4" aria-hidden="true" />
           {error}
-        </div>
+        </InlineAlert>
       )}
 
       {leases.length === 0 ? (

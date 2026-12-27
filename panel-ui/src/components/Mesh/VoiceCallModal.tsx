@@ -11,6 +11,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
+import { InlineAlert } from "../ui/InlineAlert";
 
 export type CallDirection = "incoming" | "outgoing";
 export type WebRTCConnectionState =
@@ -221,13 +222,19 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
 
         {/* Microphone Access Error Notice (Anti-Hallucination Guard) */}
         {micError && (
-          <div className="w-full mb-4 p-3 rounded-xl bg-red-950/60 border border-red-800/60 text-red-300 text-xs text-left flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <InlineAlert
+            variant="error"
+            className="w-full mb-4 p-3 rounded-xl bg-red-950/60 border border-red-800/60 text-red-300 text-xs text-left flex items-start gap-2.5"
+          >
+            <AlertCircle
+              className="w-4 h-4 text-red-400 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
             <div className="flex-1">
               <p className="font-medium text-red-200">Microphone Issue</p>
               <p className="text-[11px] text-red-300/90 mt-0.5">{micError}</p>
             </div>
-          </div>
+          </InlineAlert>
         )}
 
         {/* Action Controls */}

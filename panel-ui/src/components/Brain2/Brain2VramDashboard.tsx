@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { InlineAlert } from "../ui/InlineAlert";
 import {
   Brain,
   Cpu,
@@ -466,11 +467,11 @@ export function Brain2VramDashboard({ token }: Brain2VramDashboardProps) {
           </button>
         </div>
 
-        {searchError && (
-          <div className="p-3 rounded-xl bg-red-950/40 border border-red-500/30 text-red-300 text-xs font-mono">
-            {searchError}
-          </div>
-        )}
+        <InlineAlert
+          variant="error"
+          message={searchError}
+          className="p-3 rounded-xl bg-red-950/40 border border-red-500/30 text-red-300 text-xs font-mono"
+        />
 
         {/* Results List */}
         <div className="rounded-xl bg-black/40 border border-white/10 p-3.5 space-y-2">

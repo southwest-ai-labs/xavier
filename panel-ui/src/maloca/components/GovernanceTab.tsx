@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { malocaApi, Proposal } from "../api";
 import { Landmark, Vote, Target, CheckCircle2, Clock, XCircle, BarChart3 } from "lucide-react";
 import ColabAuthButton from "../../components/ColabAuthButton";
+import { InlineAlert } from "../../components/ui/InlineAlert";
 
 export function GovernanceTab() {
   const [proposals, setProposals] = useState<Proposal[]>([]);
@@ -34,9 +35,12 @@ export function GovernanceTab() {
 
   if (error) {
     return (
-      <div className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono">
+      <InlineAlert
+        variant="error"
+        className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono"
+      >
         Consensus Error: {error}
-      </div>
+      </InlineAlert>
     );
   }
 

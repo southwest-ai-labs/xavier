@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
+import { InlineAlert } from "../../components/ui/InlineAlert";
 import {
   Brain,
   ChevronRight,
@@ -368,8 +369,11 @@ function IntrospectionChat({
         )}
 
         {error && (
-          <div className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-lg px-3 py-2">
-            <AlertTriangle size={14} />
+          <InlineAlert
+            variant="error"
+            className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-lg px-3 py-2"
+          >
+            <AlertTriangle size={14} aria-hidden="true" />
             <span className="flex-1">{error}</span>
             {!session && (
               <button
@@ -381,7 +385,7 @@ function IntrospectionChat({
                 Reintentar
               </button>
             )}
-          </div>
+          </InlineAlert>
         )}
 
         <div ref={bottomRef} />
@@ -554,13 +558,16 @@ export function IntrospectionTab() {
         )}
 
         {error && (
-          <div className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-xl px-4 py-3 mb-4">
-            <AlertTriangle size={14} />
+          <InlineAlert
+            variant="error"
+            className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-xl px-4 py-3 mb-4"
+          >
+            <AlertTriangle size={14} aria-hidden="true" />
             <span className="flex-1">{error}</span>
             <button type="button" onClick={() => void fetchAvailable()} className="underline hover:text-red-300">
               Reintentar
             </button>
-          </div>
+          </InlineAlert>
         )}
 
         {!loading && challenges.length === 0 && !error && (

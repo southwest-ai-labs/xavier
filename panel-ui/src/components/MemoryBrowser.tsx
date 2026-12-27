@@ -13,6 +13,7 @@ import { ApiClient } from "../api/client";
 import { useDebounce } from "../hooks/useDebounce";
 import type { MemoryEntry } from "../types";
 import MemoryDetailModal from "./MemoryDetailModal";
+import { InlineAlert } from "./ui/InlineAlert";
 
 const PAGE_SIZE = 20;
 
@@ -253,7 +254,11 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
       </div>
 
       {/* Error */}
-      {error && <div className="text-red-500 text-sm">Error: {error}</div>}
+      {error && (
+        <InlineAlert variant="error" className="text-red-500 text-sm">
+          Error: {error}
+        </InlineAlert>
+      )}
 
       {/* Loading */}
       {loading && <div className="text-slate-500 dark:text-white/40 text-sm">Searching...</div>}

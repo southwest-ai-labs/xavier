@@ -1,6 +1,7 @@
 import { Check, Database, ShieldAlert, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiClient, type DataCommonsConfig } from "../api/client";
+import { InlineAlert } from "./ui/InlineAlert";
 
 export default function DataCommonsConfigUI({ token }: { token: string }) {
 	const [config, setConfig] = useState<DataCommonsConfig>({
@@ -74,10 +75,13 @@ export default function DataCommonsConfigUI({ token }: { token: string }) {
 				</div>
 
 				{error && (
-					<div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center gap-3">
-						<ShieldAlert className="w-5 h-5 text-red-400" />
+					<InlineAlert
+						variant="error"
+						className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center gap-3"
+					>
+						<ShieldAlert className="w-5 h-5 text-red-400" aria-hidden="true" />
 						<span className="text-sm text-red-200">{error}</span>
-					</div>
+					</InlineAlert>
 				)}
 
 				<div className="space-y-6">

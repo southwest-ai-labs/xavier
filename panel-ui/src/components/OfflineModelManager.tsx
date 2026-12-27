@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
+import { InlineAlert } from "./ui/InlineAlert";
 
 interface OfflineModelManagerProps {
   token: string;
@@ -167,17 +168,23 @@ export function OfflineModelManager({ token }: OfflineModelManagerProps) {
       </div>
 
       {error && (
-        <div className="flex items-start gap-3 bg-red-950/30 border border-red-500/20 rounded-xl p-4 text-red-400">
-          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+        <InlineAlert
+          variant="error"
+          className="flex items-start gap-3 bg-red-950/30 border border-red-500/20 rounded-xl p-4 text-red-400"
+        >
+          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
           <p className="text-xs font-semibold">{error}</p>
-        </div>
+        </InlineAlert>
       )}
 
       {successMsg && (
-        <div className="flex items-start gap-3 bg-emerald-950/30 border border-emerald-500/20 rounded-xl p-4 text-emerald-400">
-          <Check className="w-5 h-5 shrink-0 mt-0.5" />
+        <InlineAlert
+          variant="status"
+          className="flex items-start gap-3 bg-emerald-950/30 border border-emerald-500/20 rounded-xl p-4 text-emerald-400"
+        >
+          <Check className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
           <p className="text-xs font-semibold">{successMsg}</p>
-        </div>
+        </InlineAlert>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

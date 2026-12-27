@@ -202,83 +202,117 @@ export function ErrorToast({
     });
   };
 
-  if (items.length === 0) {
-    return null;
-  }
+  const assertiveItems = items.filter(
+    (item) =>
+      (item.type !== "success" && item.type !== "info") ||
+      item.cooldownSeconds !== undefined,
+  );
+  const politeItems = items.filter(
+    (item) =>
+      (item.type === "success" || item.type === "info") &&
+      item.cooldownSeconds === undefined,
+  );
+
+  const renderToastItem = (item: ToastItem) => {
+    const isRateLimit =
+      item.type === "rate-limit" || item.cooldownSeconds !== undefined;
+    const isSuccess = item.type === "success";
+    const isInfo = item.type === "info";
+
+    let borderBgStyle = "bg-[#0a0a0a]/90 border-amber-500/20 text-amber-200";
+    let icon = "⚠️";
+    let iconColor = "text-amber-400";
+    let dismissLabel = "Dismiss error";
+
+    if (isRateLimit) {
+      borderBgStyle = "bg-[#130d04]/95 border-amber-500/40 text-amber-200";
+      icon = "⏱️";
+      dismissLabel = "Dismiss rate limit notice";
+    } else if (isSuccess) {
+      borderBgStyle = "bg-[#051a10]/95 border-emerald-500/40 text-emerald-200";
+      icon = "✓";
+      iconColor = "text-emerald-400 font-bold";
+      dismissLabel = "Dismiss notification";
+    } else if (isInfo) {
+      dismissLabel = "Dismiss notification";
+    }
+
+    return (
+      <motion.div
+        key={item.id}
+        initial={{ opacity: 0, y: 20, scale: 0.95 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, x: -20, scale: 0.95 }}
+        transition={{ duration: 0.2 }}
+        aria-atomic="true"
+        className={`pointer-events-auto flex items-center justify-between gap-3 p-3 rounded-xl backdrop-blur-md shadow-xl text-xs font-mono border ${borderBgStyle}`}
+        data-testid="error-toast-item"
+      >
+        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+          <span
+            className={`${iconColor} shrink-0 select-none`}
+            aria-hidden="true"
+          >
+            {icon}
+          </span>
+          <span className="truncate">{item.message}</span>
+          {item.cooldownSeconds !== undefined &&
+            item.cooldownSeconds !== null && (
+              <span
+                data-testid="rate-limit-cooldown-badge"
+                className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30"
+              >
+                Cooldown: {item.cooldownSeconds}s
+              </span>
+            )}
+          {item.remaining !== undefined && item.remaining !== null && (
+            <span
+              data-testid="rate-limit-remaining-badge"
+              className="text-[10px] text-amber-400/80"
+            >
+              Remaining: {item.remaining}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => dismissItem(item.id)}
+          className="text-amber-400/50 hover:text-amber-200 transition-colors p-1 rounded-md shrink-0"
+          aria-label={dismissLabel}
+        >
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </motion.div>
+    );
+  };
 
   return (
     <div
-      aria-live="assertive"
       className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm pointer-events-none"
-      data-testid="error-toast-container"
+      data-testid={items.length > 0 ? "error-toast-container" : undefined}
     >
-      <AnimatePresence>
-        {items.map((item) => {
-          const isRateLimit =
-            item.type === "rate-limit" || item.cooldownSeconds !== undefined;
-          const isSuccess = item.type === "success";
-
-          let borderBgStyle = "bg-[#0a0a0a]/90 border-amber-500/20 text-amber-200";
-          let icon = "⚠️";
-          let iconColor = "text-amber-400";
-
-          if (isRateLimit) {
-            borderBgStyle = "bg-[#130d04]/95 border-amber-500/40 text-amber-200";
-            icon = "⏱️";
-          } else if (isSuccess) {
-            borderBgStyle = "bg-[#051a10]/95 border-emerald-500/40 text-emerald-200";
-            icon = "✓";
-            iconColor = "text-emerald-400 font-bold";
-          }
-
-          return (
-            <motion.div
-              key={item.id}
-              initial={{ opacity: 0, y: 20, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, x: -20, scale: 0.95 }}
-              transition={{ duration: 0.2 }}
-              className={`pointer-events-auto flex items-center justify-between gap-3 p-3 rounded-xl backdrop-blur-md shadow-xl text-xs font-mono border ${borderBgStyle}`}
-              data-testid="error-toast-item"
-            >
-              <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-                <span
-                  className={`${iconColor} shrink-0 select-none`}
-                  aria-hidden="true"
-                >
-                  {icon}
-                </span>
-                <span className="truncate">{item.message}</span>
-                {item.cooldownSeconds !== undefined &&
-                  item.cooldownSeconds !== null && (
-                    <span
-                      data-testid="rate-limit-cooldown-badge"
-                      className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30"
-                    >
-                      Cooldown: {item.cooldownSeconds}s
-                    </span>
-                  )}
-                {item.remaining !== undefined && item.remaining !== null && (
-                  <span
-                    data-testid="rate-limit-remaining-badge"
-                    className="text-[10px] text-amber-400/80"
-                  >
-                    Remaining: {item.remaining}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => dismissItem(item.id)}
-                className="text-amber-400/50 hover:text-amber-200 transition-colors p-1 rounded-md shrink-0"
-                aria-label="Dismiss error"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </motion.div>
-          );
-        })}
-      </AnimatePresence>
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-relevant="additions text"
+        data-testid="error-toast-assertive-region"
+        className="flex flex-col gap-2"
+      >
+        {assertiveItems.length > 0 && (
+          <AnimatePresence>{assertiveItems.map(renderToastItem)}</AnimatePresence>
+        )}
+      </div>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-relevant="additions text"
+        data-testid="error-toast-polite-region"
+        className="flex flex-col gap-2"
+      >
+        {politeItems.length > 0 && (
+          <AnimatePresence>{politeItems.map(renderToastItem)}</AnimatePresence>
+        )}
+      </div>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import type React from "react";
 
 interface TwoFactorInputProps {
+  id?: string;
   value: string;
   onChange: (value: string) => void;
   /**
@@ -11,12 +12,19 @@ interface TwoFactorInputProps {
    * a backup code here silently truncated to 6 digits and could never match.
    */
   length?: number;
+  "aria-invalid"?: React.AriaAttributes["aria-invalid"];
+  "aria-describedby"?: string;
+  "aria-label"?: string;
 }
 
 export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
+  id,
   value,
   onChange,
   length = 6,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
+  "aria-label": ariaLabel,
 }) => {
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.replace(/\D/g, "").slice(0, length);
@@ -28,6 +36,7 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
       {Array.from({ length }).map((_, i) => (
         <div
           key={i}
+          aria-hidden="true"
           className={`w-10 h-12 border ${
             value.length === i ? "border-[var(--border-focus)]" : "border-[var(--border-subtle)]"
           } bg-[var(--surface)] rounded-lg flex items-center justify-center text-lg font-bold text-[var(--accent)]`}
@@ -36,12 +45,16 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
         </div>
       ))}
       <input
+        id={id}
         type="text"
         value={value}
         onChange={handleChange}
         className="absolute opacity-0 w-0 h-0"
         autoFocus
         maxLength={length}
+        aria-invalid={ariaInvalid}
+        aria-describedby={ariaDescribedBy}
+        aria-label={ariaLabel ?? "Two-factor authentication code"}
       />
     </div>
   );

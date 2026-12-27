@@ -64,6 +64,9 @@ export const SecurityReminderBanner = React.memo(
 							{t("onboarding.securityBanner.message")}
 						</span>
 						<span
+							role="status"
+							aria-live="polite"
+							aria-atomic="true"
 							data-testid="security-banner-status"
 							className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--surface-card)] border border-[var(--border-subtle)] font-mono text-[11px]"
 						>

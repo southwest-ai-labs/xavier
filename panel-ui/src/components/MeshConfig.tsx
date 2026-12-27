@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
+import { InlineAlert } from "./ui/InlineAlert";
 
 interface MeshConfigProps {
   token: string;
@@ -254,10 +255,13 @@ export default function MeshConfig({ token }: MeshConfigProps) {
       <section className="space-y-4">
         <h3 className="text-sm font-medium text-white/80">Trusted Peers</h3>
         {error && (
-          <div className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs">
-            <AlertTriangle className="w-4 h-4" />
+          <InlineAlert
+            variant="error"
+            className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs"
+          >
+            <AlertTriangle className="w-4 h-4" aria-hidden="true" />
             {error}
-          </div>
+          </InlineAlert>
         )}
 
         <div className="space-y-3">

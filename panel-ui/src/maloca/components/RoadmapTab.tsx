@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { InlineAlert } from "../../components/ui/InlineAlert";
 import { Map, ChevronDown, ChevronRight } from "lucide-react";
 import { malocaApi, RoadmapResponse, RoadmapSummary, RoadmapWave } from "../api";
 
@@ -120,9 +121,12 @@ export function RoadmapTab() {
 
   if (error) {
     return (
-      <div className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono">
+      <InlineAlert
+        variant="error"
+        className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono"
+      >
         Failed to fetch roadmap: {error}
-      </div>
+      </InlineAlert>
     );
   }
 

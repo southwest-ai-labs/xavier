@@ -263,11 +263,18 @@ export default React.memo(function NotificationsDropdown({
 						<span className="text-xs font-semibold text-[var(--foreground)] tracking-wide">
 							Notifications
 						</span>
-						{unreadCount > 0 && (
-							<span className="px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold rounded-full">
-								{unreadCount}
-							</span>
-						)}
+						<span
+							role="status"
+							aria-live="polite"
+							aria-atomic="true"
+							className={
+								unreadCount > 0
+									? "px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold rounded-full"
+									: "sr-only"
+							}
+						>
+							{unreadCount > 0 ? unreadCount : ""}
+						</span>
 					</div>
 					<div className="flex items-center gap-1">
 						{unreadCount > 0 && (
@@ -330,7 +337,13 @@ export default React.memo(function NotificationsDropdown({
 				</div>
 
 				{/* Notifications list */}
-				<div className="flex-1 overflow-y-auto p-2">
+				<div
+					role="log"
+					aria-live="polite"
+					aria-relevant="additions"
+					aria-label="Notifications"
+					className="flex-1 overflow-y-auto p-2"
+				>
 					<AnimatePresence>
 						{isLoading ? (
 							<div className="space-y-2" data-testid="notification-skeletons">

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { InlineAlert } from "../../components/ui/InlineAlert";
 import {
   malocaApi,
   MarketListing,
@@ -227,17 +228,31 @@ export function MarketplaceView() {
 
       {/* Action Banners */}
       {actionMessage && (
-        <div className="p-3 bg-[color-mix(in_srgb,var(--accent)_5%,transparent)] border border-[color-mix(in_srgb,var(--accent)_40%,transparent)] rounded-xl text-[var(--accent)] text-xs font-mono flex items-center gap-2">
-          <CheckCircle2 size={16} className="text-[var(--accent)] shrink-0" />
+        <InlineAlert
+          variant="status"
+          className="p-3 bg-[color-mix(in_srgb,var(--accent)_5%,transparent)] border border-[color-mix(in_srgb,var(--accent)_40%,transparent)] rounded-xl text-[var(--accent)] text-xs font-mono flex items-center gap-2"
+        >
+          <CheckCircle2
+            size={16}
+            className="text-[var(--accent)] shrink-0"
+            aria-hidden="true"
+          />
           <span>{actionMessage}</span>
-        </div>
+        </InlineAlert>
       )}
 
       {error && (
-        <div className="p-3 bg-rose-950/40 border border-rose-600/40 rounded-xl text-rose-300 text-xs font-mono flex items-center gap-2">
-          <AlertCircle size={16} className="text-rose-400 shrink-0" />
+        <InlineAlert
+          variant="error"
+          className="p-3 bg-rose-950/40 border border-rose-600/40 rounded-xl text-rose-300 text-xs font-mono flex items-center gap-2"
+        >
+          <AlertCircle
+            size={16}
+            className="text-rose-400 shrink-0"
+            aria-hidden="true"
+          />
           <span>{error}</span>
-        </div>
+        </InlineAlert>
       )}
 
       {/* --- SUBVIEW: BUYER CATALOGUE --- */}

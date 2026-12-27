@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import ParticleBackground from "../components/ParticleBackground";
 import { PasswordInput } from "../components/PasswordInput";
 import { TwoFactorInput } from "../components/TwoFactorInput";
+import { FormError } from "../components/ui/FormError";
+import { InlineAlert } from "../components/ui/InlineAlert";
 import { useAuth } from "../hooks/useAuth";
 import {
   getApiUrl,
@@ -221,6 +223,8 @@ export const LoginPage: React.FC = () => {
                 required
                 autoComplete="email"
                 disabled={isLoading}
+                aria-invalid={Boolean(displayedError)}
+                aria-describedby={displayedError ? "login-magic-error" : undefined}
               />
             </div>
 
@@ -233,20 +237,17 @@ export const LoginPage: React.FC = () => {
               />
             )}
 
-            {displayedError && (
-              <div
-                role="alert"
-                className="text-red-400 text-xs bg-red-500/10 border border-red-500/20 px-3 py-2.5 rounded-lg leading-relaxed"
-              >
-                {displayedError}
-              </div>
-            )}
+            <FormError
+              id="login-magic-error"
+              message={displayedError}
+              className="text-red-400 text-xs bg-red-500/10 border border-red-500/20 px-3 py-2.5 rounded-lg leading-relaxed"
+            />
 
-            {status && (
-              <div className="text-emerald-400 text-xs bg-emerald-500/10 border border-emerald-500/25 px-3 py-2.5 rounded-lg text-center">
-                {status}
-              </div>
-            )}
+            <InlineAlert
+              variant="status"
+              message={status}
+              className="text-emerald-400 text-xs bg-emerald-500/10 border border-emerald-500/25 px-3 py-2.5 rounded-lg text-center"
+            />
 
             <div className="pt-1">
               <button
@@ -295,6 +296,8 @@ export const LoginPage: React.FC = () => {
                 required
                 autoComplete="email"
                 disabled={isLoading}
+                aria-invalid={Boolean(displayedError)}
+                aria-describedby={displayedError ? "login-password-error" : undefined}
               />
             </div>
 
@@ -308,6 +311,8 @@ export const LoginPage: React.FC = () => {
               autoComplete="current-password"
               required
               disabled={isLoading}
+              aria-invalid={Boolean(displayedError)}
+              aria-describedby={displayedError ? "login-password-error" : undefined}
             />
 
             {requires2FA && (
@@ -320,9 +325,12 @@ export const LoginPage: React.FC = () => {
                   Enter 2FA Code
                 </p>
                 <TwoFactorInput
+                  id="login-totp-input"
                   value={totpCode}
                   onChange={setTotpCode}
                   length={8}
+                  aria-invalid={Boolean(displayedError)}
+                  aria-describedby={displayedError ? "login-password-error" : undefined}
                 />
                 <p className="text-xs text-[var(--foreground-muted,#8c909b)] text-center">
                   6-digit authenticator code, or an 8-digit backup code
@@ -339,14 +347,11 @@ export const LoginPage: React.FC = () => {
               />
             )}
 
-            {displayedError && (
-              <div
-                role="alert"
-                className="text-red-400 text-xs bg-red-500/10 border border-red-500/20 px-3 py-2.5 rounded-lg leading-relaxed"
-              >
-                {displayedError}
-              </div>
-            )}
+            <FormError
+              id="login-password-error"
+              message={displayedError}
+              className="text-red-400 text-xs bg-red-500/10 border border-red-500/20 px-3 py-2.5 rounded-lg leading-relaxed"
+            />
 
             <div className="pt-1">
               <button
