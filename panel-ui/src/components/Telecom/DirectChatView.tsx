@@ -27,6 +27,7 @@ import React, {
 	useRef,
 	useState,
 } from "react";
+import { IconButton } from "../ui/IconButton";
 import FileTransferDrawer from "./FileTransferDrawer";
 import FileSandboxModal from "./FileSandboxModal";
 import ShareContextModal from "./ShareContextModal";
@@ -197,7 +198,7 @@ export const MessageItem = React.memo(function MessageItem({
 				);
 			case "read":
 				return (
-					<span title="Read" aria-label="Read receipt confirmed">
+					<span title="Read" role="img" aria-label="Read receipt confirmed">
 						<CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
 					</span>
 				);
@@ -571,17 +572,16 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 							placeholder="Search in encrypted chat..."
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
-							className="w-full bg-[var(--background)] border border-[var(--border-subtle)] text-xs rounded-lg pl-8 pr-8 py-1.5 text-[var(--foreground)] placeholder-zinc-500 focus:outline-none focus:border-emerald-500/50 font-mono"
+							className="w-full bg-[var(--background)] border border-[var(--border-subtle)] text-xs rounded-lg pl-8 pr-9 py-1.5 text-[var(--foreground)] placeholder-zinc-500 focus:outline-none focus:border-emerald-500/50 font-mono"
 						/>
 						{searchQuery && (
-							<button
-								type="button"
+							<IconButton
 								onClick={() => setSearchQuery("")}
 								aria-label="Clear message search"
-								className="absolute right-2 text-[var(--foreground)]/50 hover:text-[var(--foreground)]/90 p-1"
+								className="absolute right-1.5 text-[var(--foreground)]/50 hover:text-[var(--foreground)]/90"
 							>
 								<X className="w-3.5 h-3.5" aria-hidden="true" />
-							</button>
+							</IconButton>
 						)}
 					</div>
 				</div>

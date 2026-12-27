@@ -111,12 +111,16 @@ export const PureRagDetailCard: React.FC<PureRagDetailCardProps> = ({
         </div>
 
         <IconButton
-          label={copied ? "Contenido copiado" : "Copiar contenido"}
-          tooltip={copied ? "Contenido copiado" : "Copiar contenido"}
+          aria-label={copied ? "Contenido copiado" : "Copiar contenido"}
+          title={copied ? "Contenido copiado" : "Copiar contenido"}
           onClick={handleCopy}
           className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-[var(--border-subtle)] text-[var(--foreground)]/70 hover:text-[var(--foreground)] transition-all shrink-0"
         >
-          {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+          {copied ? (
+            <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+          ) : (
+            <Copy className="w-4 h-4" aria-hidden="true" />
+          )}
         </IconButton>
       </div>
 

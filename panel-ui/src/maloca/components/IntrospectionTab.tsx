@@ -409,12 +409,12 @@ function IntrospectionChat({
               disabled={loading}
             />
             <IconButton
-              label="Enviar mensaje"
+              aria-label="Enviar mensaje"
               onClick={sendTurn}
               disabled={!input.trim() || loading}
               className="self-end p-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
             >
-              <Send size={16} />
+              <Send size={16} aria-hidden="true" />
             </IconButton>
           </div>
         </div>

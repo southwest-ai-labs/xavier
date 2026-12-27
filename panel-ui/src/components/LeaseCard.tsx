@@ -55,12 +55,12 @@ export default function LeaseCard({ lease, onRevoke }: LeaseCardProps) {
           </div>
         </div>
         <IconButton
-          label="Revoke lease"
-          tooltip="Revoke Lease"
+          aria-label="Revoke lease"
+          title="Revoke Lease"
           onClick={() => onRevoke(lease.lease_id)}
           className="p-2 text-white/20 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
         >
-          <Trash2 className="w-4 h-4" />
+          <Trash2 className="w-4 h-4" aria-hidden="true" />
         </IconButton>
       </div>
 

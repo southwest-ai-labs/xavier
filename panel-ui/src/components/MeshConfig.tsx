@@ -191,13 +191,13 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                           {generatedCode.code}
                         </code>
                         <IconButton
-                          label="Copy pairing code"
+                          aria-label="Copy pairing code"
                           onClick={() =>
                             navigator.clipboard.writeText(generatedCode.code)
                           }
                           className="p-2 text-white/40 hover:text-white transition-colors"
                         >
-                          <Copy className="w-4 h-4" />
+                          <Copy className="w-4 h-4" aria-hidden="true" />
                         </IconButton>
                       </div>
                     </div>
@@ -345,11 +345,11 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                     </select>
                   </div>
                   <IconButton
-                    label="Remove peer"
+                    aria-label="Remove peer"
                     onClick={() => handleRemovePeer(peer.node_id)}
                     className="p-2 text-white/10 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </IconButton>
                 </div>
               </div>

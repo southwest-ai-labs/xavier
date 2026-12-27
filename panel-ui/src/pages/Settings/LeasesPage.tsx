@@ -69,12 +69,15 @@ export default function LeasesPage({ token }: LeasesPageProps) {
           </p>
         </div>
         <IconButton
-          label="Refresh leases"
-          tooltip="Refresh Leases"
+          aria-label="Refresh leases"
+          title="Refresh Leases"
           onClick={fetchLeases}
           className="p-2 text-white/20 hover:text-[#39ff14] hover:bg-[#39ff14]/10 rounded-lg transition-all"
         >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+          <RefreshCw
+            className={`w-4 h-4 ${loading ? "animate-spin" : ""}`}
+            aria-hidden="true"
+          />
         </IconButton>
       </div>
 

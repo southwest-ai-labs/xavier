@@ -37,13 +37,13 @@ export const PureRagTopSearchBar: React.FC<PureRagTopSearchBarProps> = ({
           />
           {query && (
             <IconButton
-              label="Limpiar búsqueda"
-              tooltip="Limpiar búsqueda"
+              aria-label="Limpiar búsqueda"
+              title="Limpiar búsqueda"
               onClick={onClear}
               data-testid="purerag-clear-button"
               className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--foreground)]/50 hover:text-[var(--foreground)] p-1 rounded-md transition-colors"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </IconButton>
           )}
         </div>

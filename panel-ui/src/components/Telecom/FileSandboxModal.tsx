@@ -202,29 +202,29 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 
 						{isContext && (
 							<IconButton
-								label={copied ? "Payload copied" : "Copy payload"}
-								tooltip={copied ? "Payload copied" : "Copy payload"}
+								aria-label={copied ? "Payload copied" : "Copy payload"}
+								title={copied ? "Payload copied" : "Copy payload"}
 								onClick={handleCopy}
 								className="p-2 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 transition-colors"
 							>
 								{copied ? (
-									<Check className="w-4 h-4 text-emerald-400" />
+									<Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
 								) : (
-									<Copy className="w-4 h-4" />
+									<Copy className="w-4 h-4" aria-hidden="true" />
 								)}
 							</IconButton>
 						)}
 
 						<IconButton
-							label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-							tooltip={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+							aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+							title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
 							onClick={() => setIsFullscreen(!isFullscreen)}
 							className="p-2 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 transition-colors"
 						>
 							{isFullscreen ? (
-								<Minimize2 className="w-4 h-4" />
+								<Minimize2 className="w-4 h-4" aria-hidden="true" />
 							) : (
-								<Maximize2 className="w-4 h-4" />
+								<Maximize2 className="w-4 h-4" aria-hidden="true" />
 							)}
 						</IconButton>
 

@@ -66,12 +66,12 @@ export default React.memo(function DraggableWidget({
           </span>
         </div>
         <IconButton
-          label="Remove widget"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => onRemove(widget.id)}
-          className="text-white/30 hover:text-red-400 p-0.5 pointer-events-auto transition-colors z-50 rounded bg-white/5 hover:bg-red-400/10"
+          aria-label={`Remove ${widget.artifact.title}`}
+          className="text-white/30 hover:text-red-400 pointer-events-auto z-50 rounded bg-white/5 hover:bg-red-400/10"
         >
-          <X className="w-3.5 h-3.5" />
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
         </IconButton>
       </div>
 

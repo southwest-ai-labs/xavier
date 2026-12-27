@@ -15,11 +15,12 @@ import {
   Zap,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 import { useFeature } from "../lib/buildFeatures";
 import { IconButton } from "./ui/IconButton";
+import { Switch } from "./ui/Switch";
 
 interface MessagingConfigModalProps {
   onClose: () => void;
@@ -169,7 +170,6 @@ function StatusDot({ status }: { status: ConnectionStatus }) {
 
 function PermissionsPanel() {
   const [perms, setPerms] = useState(MOCK_PERMISSIONS);
-  const idPrefix = useId();
   const labels: Record<string, { label: string; desc: string }> = {
     receive_messages: {
       label: "Receive Messages",
@@ -197,37 +197,31 @@ function PermissionsPanel() {
       <h4 className="text-[10px] uppercase tracking-widest text-black/40 dark:text-white/30 mb-3">
         Channel Permissions
       </h4>
-      {Object.entries(perms).map(([key, val]) => {
-        const labelId = `${idPrefix}-${key}`;
-        return (
-          <div
-            key={key}
-            className="flex items-center justify-between p-2.5 rounded-lg bg-black/[0.02] dark:bg-white/[0.02] border border-black/[0.05] dark:border-white/[0.05] hover:border-black/10 dark:border-white/10 transition-colors"
-          >
-            <div>
-              <p id={labelId} className="text-xs text-black/70 dark:text-white/70">
-                {labels[key]?.label}
-              </p>
-              <p className="text-[10px] text-black/40 dark:text-white/30 mt-0.5">
-                {labels[key]?.desc}
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={val}
-              aria-labelledby={labelId}
-              onClick={() => setPerms((p) => ({ ...p, [key]: !p[key] }))}
-              className={`relative w-9 h-5 rounded-full transition-all duration-300 flex-shrink-0 ml-3 ${val ? "bg-[#39ff14]/20 border border-[#39ff14]/30" : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"}`}
-            >
-              <div
-                aria-hidden="true"
-                className={`absolute top-0.5 w-4 h-4 rounded-full transition-all duration-300 ${val ? "left-[calc(100%-18px)] bg-[#39ff14]" : "left-0.5 bg-white dark:bg-white/30"}`}
-              />
-            </button>
+      {Object.entries(perms).map(([key, val]) => (
+        <div
+          key={key}
+          className="flex items-center justify-between p-2.5 rounded-lg bg-black/[0.02] dark:bg-white/[0.02] border border-black/[0.05] dark:border-white/[0.05] hover:border-black/10 dark:border-white/10 transition-colors"
+        >
+          <div>
+            <p className="text-xs text-black/70 dark:text-white/70">{labels[key]?.label}</p>
+            <p className="text-[10px] text-black/40 dark:text-white/30 mt-0.5">
+              {labels[key]?.desc}
+            </p>
           </div>
-        );
-      })}
+          <Switch
+            checked={val}
+            onCheckedChange={(checked) => setPerms((p) => ({ ...p, [key]: checked }))}
+            aria-label={labels[key]?.label ?? key}
+            className="ml-3"
+            trackClassName={
+              val
+                ? "bg-[#39ff14]/20 border border-[#39ff14]/30"
+                : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"
+            }
+            thumbClassName={val ? "bg-[#39ff14]" : "bg-white dark:bg-white/30"}
+          />
+        </div>
+      ))}
     </div>
   );
 }
@@ -435,12 +429,12 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                         }))
                       }
                       placeholder={field.placeholder}
-                      className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 focus:border-[#39ff14]/30 focus:shadow-[0_0_10px_rgba(57,255,20,0.08)] text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none transition-all font-mono pr-16"
+                      className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 focus:border-[#39ff14]/30 focus:shadow-[0_0_10px_rgba(57,255,20,0.08)] text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none transition-all font-mono pr-20"
                     />
-                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1">
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                       {field.type === "password" && (
                         <IconButton
-                          label={
+                          aria-label={
                             revealed[field.key]
                               ? `Hide ${field.label}`
                               : `Show ${field.label}`
@@ -452,24 +446,23 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                               [field.key]: !r[field.key],
                             }))
                           }
-                          className="p-1 text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60 transition-colors"
+                          className="text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60"
                         >
                           {revealed[field.key] ? (
-                            <EyeOff className="w-3.5 h-3.5" />
+                            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
                           ) : (
-                            <Eye className="w-3.5 h-3.5" />
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           )}
                         </IconButton>
                       )}
                       {values[field.key] && (
-                        <button
-                          type="button"
+                        <IconButton
                           aria-label={`Copy ${field.label}`}
                           onClick={() => handleCopy(values[field.key])}
-                          className="p-1 text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60 transition-colors"
+                          className="text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60"
                         >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        </IconButton>
                       )}
                     </div>
                   </div>

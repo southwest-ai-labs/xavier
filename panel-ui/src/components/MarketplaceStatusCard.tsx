@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ShoppingBag, ArrowRight, RefreshCw } from "lucide-react";
 import { malocaApi } from "../maloca/api";
+import { IconButton } from "./ui/IconButton";
 
 // The node whose consent tier this card shows. Matches the default node in MarketplaceView.
 const CONSENT_NODE_ID = "local-node";
@@ -18,7 +19,7 @@ export function MarketplaceStatusCard({
   const [consentStatus, setConsentStatus] = useState<string>("off");
   const [loading, setLoading] = useState(true);
 
-  const fetchStatus = async () => {
+  const fetchStatus = useCallback(async () => {
     setLoading(true);
     try {
       const listings = await malocaApi.getMarketplaceListings().catch(() => []);
@@ -35,11 +36,11 @@ export function MarketplaceStatusCard({
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void fetchStatus();
-  }, []);
+  }, [fetchStatus]);
 
   const handleOpen = () => {
     if (onOpenMarketplace) {
@@ -61,15 +62,14 @@ export function MarketplaceStatusCard({
             Marketplace v2
           </span>
         </div>
-        <button
-          type="button"
+        <IconButton
           onClick={() => void fetchStatus()}
-          className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+          className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] cursor-pointer"
           title="Refresh Status"
           aria-label="Refresh Status"
         >
-          <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-        </button>
+          <RefreshCw size={12} className={loading ? "animate-spin" : ""} aria-hidden="true" />
+        </IconButton>
       </div>
 
       <div className="grid grid-cols-2 gap-2 mb-3">

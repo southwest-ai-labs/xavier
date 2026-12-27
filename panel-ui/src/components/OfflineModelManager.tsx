@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
+import { IconButton } from "./ui/IconButton";
 
 interface OfflineModelManagerProps {
   token: string;
@@ -157,6 +158,7 @@ export function OfflineModelManager({ token }: OfflineModelManagerProps) {
           </h3>
         </div>
         <button
+          type="button"
           onClick={loadData}
           disabled={loading || downloading || savingConfig}
           aria-label="Refrescar modelos offline"
@@ -384,14 +386,13 @@ const LocalDirItem = React.memo(function LocalDirItem({
         <Folder className="w-3.5 h-3.5 text-[var(--foreground)]/40 dark:text-white/40 shrink-0" />
         {dir}
       </span>
-      <button
-        type="button"
+      <IconButton
         onClick={() => onRemove(dir)}
         aria-label={`Eliminar directorio ${dir}`}
-        className="p-1 text-[var(--foreground)]/40 dark:text-white/40 hover:text-red-400 rounded-lg hover:bg-red-500/10 transition-all"
+        className="text-[var(--foreground)]/40 dark:text-white/40 hover:text-red-400 rounded-lg hover:bg-red-500/10 transition-all"
       >
-        <Trash2 className="w-3.5 h-3.5" />
-      </button>
+        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+      </IconButton>
     </div>
   );
 });

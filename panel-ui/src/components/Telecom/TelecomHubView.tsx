@@ -27,6 +27,7 @@ import { MeshPeer } from "../../types";
 import PeerDiscoveryCard from "./PeerDiscoveryCard";
 import VoiceNotePlayer from "./VoiceNotePlayer";
 import TopStatusBar from "../TopStatusBar";
+import { IconButton } from "../ui/IconButton";
 
 export type TelecomTab = "direct" | "groups" | "peers";
 
@@ -71,7 +72,7 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
     <button
       type="button"
       onClick={handleClick}
-      aria-selected={isSelected}
+      aria-pressed={isSelected}
       className={`w-full text-left p-3 rounded-xl transition-all flex items-start gap-3 border ${
         isSelected
           ? "bg-[#39ff14]/10 border-[#39ff14]/40 text-[var(--foreground)] shadow-[0_0_12px_rgba(57,255,20,0.1)]"
@@ -455,13 +456,12 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
               {activeTab === "groups" && "Active Group Telecom Rooms"}
               {activeTab === "peers" && "Known Peer Node Endpoints"}
             </span>
-            <button
-              type="button"
+            <IconButton
               aria-label={`Add new ${activeTab} channel`}
-              className="p-1 rounded-lg bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 text-[var(--foreground)]/60 hover:text-[var(--foreground)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
+              className="rounded-lg bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 text-[var(--foreground)]/60 hover:text-[var(--foreground)] focus-visible:ring-[#39ff14]"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </IconButton>
           </div>
 
           {/* Rooms List */}

@@ -2,6 +2,7 @@ import { Globe, RefreshCw, Server, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { getApiUrl, normalizeApiBaseUrl } from "../../api/client";
+import { IconButton } from "../ui/IconButton";
 
 export interface NodeConnectionModalProps {
   isOpen: boolean;
@@ -115,14 +116,13 @@ export function NodeConnectionModal({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
+              <IconButton
                 onClick={onClose}
-                className="text-[var(--foreground)]/40 hover:text-[var(--foreground)] transition-colors"
+                className="text-[var(--foreground)]/40 hover:text-[var(--foreground)]"
                 aria-label="Close modal"
               >
-                <X className="w-4 h-4" />
-              </button>
+                <X className="w-4 h-4" aria-hidden="true" />
+              </IconButton>
             </div>
 
             <div className="space-y-4">
