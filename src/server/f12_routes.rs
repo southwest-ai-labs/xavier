@@ -56,6 +56,8 @@ pub struct F12State {
     pub local_node: Option<LocalNode>,
     /// Persistent offline queue for failed private sync deliveries.
     pub offline_queue: Arc<crate::mesh::p2p::fallback::OfflineQueue>,
+    /// Wakes the background offline-queue drain worker when a message is enqueued.
+    offline_queue_notify: Arc<tokio::sync::Notify>,
     receiver: tokio::sync::watch::Receiver<ReceiverStatus>,
 }
 
@@ -257,6 +259,7 @@ impl F12State {
             private_sync: None,
             local_node: None,
             offline_queue,
+            offline_queue_notify: Arc::new(tokio::sync::Notify::new()),
             receiver: tokio::sync::watch::channel(ReceiverStatus::Disabled).1,
         }
     }
@@ -667,57 +670,19 @@ fn start_private_sync(
     let registry_drain = registry.clone();
     let data_dir_drain = data_dir.clone();
     let offline_queue = state.offline_queue.clone();
+    let offline_queue_notify = state.offline_queue_notify.clone();
     let drain_transport = transport.clone();
     runtime.spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
-        loop {
-            interval.tick().await;
-            let Ok(pending) = offline_queue.dequeue_retryable(16) else {
-                continue;
-            };
-            for msg in pending {
-                #[derive(Deserialize)]
-                struct QueuedSync {
-                    peer: crate::mesh::peer::PeerInfo,
-                    recipient_public_key: Vec<u8>,
-                    payload: PrivateSyncPayload,
-                }
-                let Ok(mut item) = serde_json::from_slice::<QueuedSync>(&msg.payload) else {
-                    let _ = offline_queue.mark_delivered(&msg.id);
-                    continue;
-                };
-                // Refresh peer's iroh_addr from registry in case the peer restarted on a new port.
-                match private_mesh_locked(&registry_drain, &data_dir_drain) {
-                    Ok(reg) => {
-                        if let Some(mesh) = reg.private_mesh.as_ref() {
-                            if let Some(latest) = mesh
-                                .all_nodes()
-                                .iter()
-                                .find(|n| n.node_id == item.peer.node_id)
-                            {
-                                if !latest.iroh_addr.trim().is_empty() {
-                                    item.peer.iroh_addr = Some(latest.iroh_addr.clone());
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "offline queue: private mesh registry unavailable");
-                    }
-                }
-                match drain_transport
-                    .send_private_sync(&item.peer, &item.recipient_public_key, &item.payload)
-                    .await
-                {
-                    Ok(ack) if ack.accepted => {
-                        let _ = offline_queue.mark_delivered(&msg.id);
-                    }
-                    _ => {
-                        let _ = offline_queue.mark_retry_failed(&msg.id);
-                    }
-                }
-            }
-        }
+        run_offline_queue_drain(
+            offline_queue,
+            offline_queue_notify,
+            registry_drain,
+            data_dir_drain,
+            drain_transport,
+            #[cfg(test)]
+            None,
+        )
+        .await;
     });
     runtime.spawn(async move {
         let SyncTransport::P2pIroh(iroh) = &*transport else {
@@ -749,6 +714,192 @@ fn start_private_sync(
     _store: Arc<dyn crate::memory::store::MemoryStore>,
 ) -> F12State {
     state
+}
+
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+const OFFLINE_QUEUE_BATCH_SIZE: usize = 16;
+
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+const OFFLINE_QUEUE_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+const OFFLINE_QUEUE_MIN_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Looks up the latest non-empty `iroh_addr` for `peer_node_id` on the blocking pool.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+fn resolve_peer_iroh_addr_blocking(
+    registry: &Mutex<F12Registries>,
+    data_dir: &FsPath,
+    peer_node_id: &NodeId,
+) -> Option<String> {
+    match private_mesh_locked(registry, data_dir) {
+        Ok(reg) => reg
+            .private_mesh
+            .as_ref()
+            .and_then(|mesh| mesh.all_nodes().iter().find(|n| n.node_id == *peer_node_id))
+            .map(|latest| latest.iroh_addr.clone())
+            .filter(|addr| !addr.trim().is_empty()),
+        Err(e) => {
+            tracing::warn!(error = %e, "offline queue: private mesh registry unavailable");
+            None
+        }
+    }
+}
+
+/// Event-driven offline queue drain worker.
+///
+/// Parks on `notify.notified()` with zero SQLite queries when the queue is empty,
+/// sleeps until `next_due_at` when messages are in exponential backoff, and runs
+/// all SQLite and registry operations on Tokio's blocking pool.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+async fn run_offline_queue_drain(
+    offline_queue: Arc<crate::mesh::p2p::fallback::OfflineQueue>,
+    notify: Arc<tokio::sync::Notify>,
+    registry: Arc<Mutex<F12Registries>>,
+    data_dir: PathBuf,
+    transport: Arc<SyncTransport>,
+    #[cfg(test)] on_poll: Option<Arc<std::sync::atomic::AtomicUsize>>,
+) {
+    let mut last_cleanup: Option<tokio::time::Instant> = None;
+
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let should_cleanup =
+            last_cleanup.is_none_or(|t| t.elapsed() >= OFFLINE_QUEUE_CLEANUP_INTERVAL);
+        if should_cleanup {
+            last_cleanup = Some(tokio::time::Instant::now());
+        }
+
+        let queue_for_step = offline_queue.clone();
+        #[cfg(test)]
+        let on_poll_step = on_poll.clone();
+        let step = tokio::task::spawn_blocking(move || {
+            if should_cleanup {
+                let _ = queue_for_step.cleanup_expired();
+                let _ = queue_for_step.cleanup_exhausted();
+            }
+            #[cfg(test)]
+            if let Some(counter) = &on_poll_step {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let pending = queue_for_step.dequeue_retryable(OFFLINE_QUEUE_BATCH_SIZE)?;
+            let next_due = if pending.is_empty() {
+                queue_for_step.next_due_at()?
+            } else {
+                None
+            };
+            Ok::<_, crate::mesh::p2p::fallback::FallbackError>((pending, next_due))
+        })
+        .await;
+
+        let (pending, mut next_due) = match step {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "offline queue drain query failed");
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                }
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "offline queue drain blocking task failed");
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                }
+                continue;
+            }
+        };
+
+        let batch_len = pending.len();
+        for msg in pending {
+            #[derive(Deserialize)]
+            struct QueuedSync {
+                peer: crate::mesh::peer::PeerInfo,
+                recipient_public_key: Vec<u8>,
+                payload: PrivateSyncPayload,
+            }
+            let Ok(mut item) = serde_json::from_slice::<QueuedSync>(&msg.payload) else {
+                let queue_for_mark = offline_queue.clone();
+                let msg_id = msg.id.clone();
+                let _ = tokio::task::spawn_blocking(move || queue_for_mark.mark_delivered(&msg_id))
+                    .await;
+                continue;
+            };
+            // Refresh peer's iroh_addr from registry in case the peer restarted on a new port.
+            let registry_for_lookup = registry.clone();
+            let data_dir_for_lookup = data_dir.clone();
+            let peer_node_id = item.peer.node_id.clone();
+            if let Ok(Some(latest_addr)) = tokio::task::spawn_blocking(move || {
+                resolve_peer_iroh_addr_blocking(
+                    &registry_for_lookup,
+                    &data_dir_for_lookup,
+                    &peer_node_id,
+                )
+            })
+            .await
+            {
+                item.peer.iroh_addr = Some(latest_addr);
+            }
+            let queue_for_mark = offline_queue.clone();
+            let msg_id = msg.id.clone();
+            match transport
+                .send_private_sync(&item.peer, &item.recipient_public_key, &item.payload)
+                .await
+            {
+                Ok(ack) if ack.accepted => {
+                    let _ =
+                        tokio::task::spawn_blocking(move || queue_for_mark.mark_delivered(&msg_id))
+                            .await;
+                }
+                _ => {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        queue_for_mark.mark_retry_failed(&msg_id)
+                    })
+                    .await;
+                }
+            }
+        }
+
+        if batch_len == OFFLINE_QUEUE_BATCH_SIZE {
+            continue;
+        }
+
+        if batch_len > 0 {
+            let queue_for_due = offline_queue.clone();
+            next_due = tokio::task::spawn_blocking(move || queue_for_due.next_due_at())
+                .await
+                .ok()
+                .and_then(|res| res.ok())
+                .flatten();
+        }
+
+        match next_due {
+            None => {
+                notified.await;
+            }
+            Some(due_epoch_secs) => {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let wait = if due_epoch_secs > now_secs {
+                    std::time::Duration::from_secs(due_epoch_secs - now_secs)
+                } else {
+                    OFFLINE_QUEUE_MIN_RETRY_WAIT
+                };
+                let deadline = tokio::time::Instant::now() + wait;
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = tokio::time::sleep_until(deadline) => {}
+                }
+            }
+        }
+    }
 }
 
 /// Records the receiver address on the local node's registry entry, if any, so
@@ -1251,52 +1402,62 @@ pub async fn private_mesh_sync(
         return (StatusCode::UNAUTHORIZED, "wallet ownership proof rejected").into_response();
     }
 
-    let target = registry!(state.with_private_mesh(|mesh| {
-        match mesh.sync_target(&req.wallet_id, &req.target_node) {
-            Ok(t) => Ok(t),
-            Err(PrivateSyncError::CrossWallet {
-                source_wallet,
-                target_wallet,
-            }) => {
-                let has_cross_grant = mesh.all_networks().iter().any(|net| {
-                    net.acl.grants.iter().any(|g| {
-                        g.target_node == req.target_node
-                            && g.is_active()
-                            && matches!(
-                                g.permission,
-                                crate::enterprise::rbac::Permission::Write
-                                    | crate::enterprise::rbac::Permission::Manage
-                            )
-                    })
-                });
-                if has_cross_grant {
-                    if let Some(node) = mesh
-                        .all_nodes()
-                        .iter()
-                        .find(|n| n.node_id.as_str() == req.target_node)
-                        .cloned()
-                    {
-                        if let Some(pk) = mesh.node_public_key(&req.target_node) {
-                            Ok(crate::mesh::private_mesh::PrivateSyncTarget {
-                                node,
-                                public_key: pk,
-                            })
-                        } else {
-                            Err(PrivateSyncError::MissingPublicKey(req.target_node.clone()))
-                        }
-                    } else {
-                        Err(PrivateSyncError::NodeNotFound(req.target_node.clone()))
-                    }
-                } else {
+    let wallet_id = req.wallet_id.clone();
+    let target_node = req.target_node.clone();
+    let target =
+        match persist_offloaded(state.clone(), "resolve private sync target", move |state| {
+            state.with_private_mesh(
+                move |mesh| match mesh.sync_target(&wallet_id, &target_node) {
+                    Ok(t) => Ok(t),
                     Err(PrivateSyncError::CrossWallet {
                         source_wallet,
                         target_wallet,
-                    })
-                }
-            }
-            Err(e) => Err(e),
-        }
-    }));
+                    }) => {
+                        let has_cross_grant = mesh.all_networks().iter().any(|net| {
+                            net.acl.grants.iter().any(|g| {
+                                g.target_node == target_node
+                                    && g.is_active()
+                                    && matches!(
+                                        g.permission,
+                                        crate::enterprise::rbac::Permission::Write
+                                            | crate::enterprise::rbac::Permission::Manage
+                                    )
+                            })
+                        });
+                        if has_cross_grant {
+                            if let Some(node) = mesh
+                                .all_nodes()
+                                .iter()
+                                .find(|n| n.node_id.as_str() == target_node)
+                                .cloned()
+                            {
+                                if let Some(pk) = mesh.node_public_key(&target_node) {
+                                    Ok(crate::mesh::private_mesh::PrivateSyncTarget {
+                                        node,
+                                        public_key: pk,
+                                    })
+                                } else {
+                                    Err(PrivateSyncError::MissingPublicKey(target_node.clone()))
+                                }
+                            } else {
+                                Err(PrivateSyncError::NodeNotFound(target_node.clone()))
+                            }
+                        } else {
+                            Err(PrivateSyncError::CrossWallet {
+                                source_wallet,
+                                target_wallet,
+                            })
+                        }
+                    }
+                    Err(e) => Err(e),
+                },
+            )
+        })
+        .await
+        {
+            Ok(value) => value,
+            Err(response) => return *response,
+        };
     let target = match target {
         Ok(target) => target,
         Err(e) => {
@@ -1389,11 +1550,15 @@ pub async fn private_mesh_sync(
                 recipient_public_key: &target.public_key,
                 payload: &payload,
             }) {
-                if state
-                    .offline_queue
-                    .enqueue(&peer.node_id.0, serialized, None)
-                    .is_ok()
-                {
+                let offline_queue = state.offline_queue.clone();
+                let peer_id = peer.node_id.0.clone();
+                let enqueued = tokio::task::spawn_blocking(move || {
+                    offline_queue.enqueue(&peer_id, serialized, None)
+                })
+                .await
+                .is_ok_and(|res| res.is_ok());
+                if enqueued {
+                    state.offline_queue_notify.notify_one();
                     return (
                         StatusCode::ACCEPTED,
                         Json(PrivateSyncApiResponse {
@@ -4074,6 +4239,92 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::OK);
         }
+    }
+
+    #[tokio::test]
+    async fn test_offline_queue_drain_idle_zero_polls_and_wakes_on_enqueue() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        tokio::time::pause();
+
+        let state = test_state();
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let transport = Arc::new(SyncTransport::P2P(
+            crate::mesh::transport::MeshTransport::new(Arc::new(NodeIdentity::generate())),
+        ));
+
+        let drain_handle = tokio::spawn(run_offline_queue_drain(
+            state.offline_queue.clone(),
+            state.offline_queue_notify.clone(),
+            state.registry.clone(),
+            state.data_dir.clone(),
+            transport,
+            Some(poll_count.clone()),
+        ));
+
+        // Let the initial startup check complete and park on `notify.notified()`.
+        for _ in 0..100 {
+            if poll_count.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // Give the task a chance to park after its initial blocking query returns.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        let polls_before_idle = poll_count.load(Ordering::SeqCst);
+        assert_eq!(
+            polls_before_idle, 1,
+            "expected a single startup check before parking on empty queue"
+        );
+
+        // Advance 60 simulated seconds with an empty queue: zero dequeue_retryable polls.
+        for _ in 0..60 {
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            poll_count.load(Ordering::SeqCst),
+            polls_before_idle,
+            "idle drain loop must execute zero dequeue_retryable polls over 60 simulated seconds"
+        );
+
+        // Enqueue a message and notify: the drain worker must wake promptly without waiting on timers.
+        state
+            .offline_queue
+            .enqueue(
+                "peer-wake",
+                b"corrupt-payload-for-fast-drain".to_vec(),
+                None,
+            )
+            .unwrap();
+        state.offline_queue_notify.notify_one();
+
+        for _ in 0..100 {
+            if poll_count.load(Ordering::SeqCst) > polls_before_idle
+                && state.offline_queue.count().unwrap() == 0
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert!(
+            poll_count.load(Ordering::SeqCst) > polls_before_idle,
+            "drain worker must wake promptly after enqueue + notify"
+        );
+        assert_eq!(
+            state.offline_queue.count().unwrap(),
+            0,
+            "drain worker must process the newly enqueued item after waking"
+        );
+
+        drain_handle.abort();
     }
 }
 
