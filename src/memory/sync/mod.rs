@@ -377,11 +377,25 @@ impl PeerMemorySync {
         workspace_id: &str,
         since: SystemTime,
     ) -> SyncResult<SyncSession> {
+        self.push_to_with_clearance(peer_url, workspace_id, since, ClearanceLevel::TopSecret)
+            .await
+    }
+
+    /// One-shot push bounded by caller clearance: send only local chunks newer
+    /// than `since` whose effective clearance is within `max_clearance`.
+    pub async fn push_to_with_clearance(
+        &self,
+        peer_url: &str,
+        workspace_id: &str,
+        since: SystemTime,
+        max_clearance: ClearanceLevel,
+    ) -> SyncResult<SyncSession> {
         let start = std::time::Instant::now();
-        let diffs = crate::memory::sync::push_pull::collect_changes_since(
+        let diffs = crate::memory::sync::push_pull::collect_changes_since_with_clearance(
             &*self.store,
             workspace_id,
             since,
+            max_clearance,
         )
         .await
         .map_err(SyncError::Other)?;
