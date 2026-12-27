@@ -55,8 +55,10 @@ impl NodeProcess {
             // Each node gets its own HOME so nodes never share conversation DBs.
             .env("HOME", self.home_dir.path())
             // Test peers are trusted: allow pulling records at the default
-            // `Internal` clearance (the production default ceiling is lower).
+            // `Internal` clearance (the production default ceiling is lower)
+            // and allow loopback peers for local multi-node E2E sync.
             .env("XAVIER_SYNC_CLEARANCE_CEILING", "internal")
+            .env("XAVIER_ALLOWED_SYNC_PEERS", "127.0.0.1")
             .env("XAVIER_STATE_DIR", self.home_dir.path())
             .env("XAVIER_DATA_DIR", self.home_dir.path().join("data"))
             .env(

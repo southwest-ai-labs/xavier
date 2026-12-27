@@ -1637,7 +1637,7 @@ pub async fn v1_mesh_session_share(
     };
 
     if let Err(msg) =
-        crate::adapters::inbound::http::handlers::sync::validate_peer_url(&peer.endpoint_url)
+        crate::adapters::inbound::http::handlers::sync::validate_peer_url(&peer.endpoint_url).await
     {
         return (
             StatusCode::BAD_REQUEST,
