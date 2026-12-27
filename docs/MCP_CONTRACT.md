@@ -58,6 +58,7 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `mem_search` | No | Yes | Search memory with semantic + lexical hybrid search |
 | `memory_add` | Yes | No | Add a new memory entry with metadata and zone tagging |
 | `memory_context` | No | Yes | Page-in full/partial content for specific memory ids (preferred progressive-d... |
+| `memory_delete` | Yes | No | Delete a memory entry by path |
 | `memory_export` | Yes | No | Export all memories as JSON |
 | `memory_prune` | No | Yes | Prune stale or duplicate memories by kind, age, or path prefix |
 | `memory_save` | No | Yes | Save a memory document (text) with optional metadata and namespace |

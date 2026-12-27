@@ -197,6 +197,7 @@ pub async fn mcp_tools_handler() -> impl axum::response::IntoResponse {
             "tools": [
                 {"name": "memory_search", "description": "Search memory with semantic + lexical hybrid search"},
                 {"name": "memory_add", "description": "Add a new memory entry with metadata and zone tagging"},
+                {"name": "memory_delete", "description": "Delete a memory entry by path"},
                 {"name": "memory_stats", "description": "Get memory statistics and counts"},
                 {"name": "memory_export", "description": "Export all memories as JSON"},
                 {"name": "code_scan", "description": "Scan a codebase and index symbols into the code graph"},

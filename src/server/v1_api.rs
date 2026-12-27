@@ -2515,14 +2515,6 @@ fn split_markdown_by_sections_with_levels(content: &str) -> Vec<(String, String,
     sections
 }
 
-fn is_valid_v1_memory_id(id: &str) -> bool {
-    !id.trim().is_empty()
-        && !id.starts_with('/')
-        && !id.contains('\\')
-        && !id.chars().any(char::is_control)
-        && !id.split('/').any(|segment| segment == "..")
-}
-
 /// V1 memories get.
 pub async fn v1_memories_get(
     Extension(workspace): Extension<WorkspaceContext>,
@@ -2530,7 +2522,10 @@ pub async fn v1_memories_get(
     Path(id): Path<String>,
     Query(params): Query<V1GetParams>,
 ) -> impl IntoResponse {
-    if !is_valid_v1_memory_id(&id) {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
         return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
@@ -2580,15 +2575,15 @@ pub async fn v1_memories_get(
                 final_content = content_chars[start..end].iter().collect();
             }
 
-            let embedding_status = embedding_status_of(&doc).to_string();
-            let record_id = doc.id.unwrap_or_default();
             Json(serde_json::json!({
                 "status": "ok",
-                "id": record_id,
-                "path": doc.path,
-                "content": final_content,
-                "metadata": doc.metadata,
-                "embedding_status": embedding_status,
+                "memory": V1MemoryResponse {
+                    embedding_status: embedding_status_of(&doc).to_string(),
+                    id: doc.id.unwrap_or_default(),
+                    memory: final_content,
+                    user_id: Some(doc.path),
+                    metadata: doc.metadata,
+                }
             }))
             .into_response()
         }
@@ -2847,7 +2842,10 @@ pub async fn v1_memories_delete(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if !is_valid_v1_memory_id(&id) {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
         return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
@@ -4146,9 +4144,12 @@ mod tests {
             .expect("failed to read get (after update) response body");
         let payload: serde_json::Value = serde_json::from_slice(&body)
             .expect("failed to parse get (after update) response JSON");
-        assert_eq!(payload["id"].as_str(), Some(memory_id.as_str()));
-        assert_eq!(payload["content"].as_str(), Some("updated content"));
-        assert_eq!(payload["metadata"]["revision"].as_u64(), Some(2));
+        assert_eq!(payload["memory"]["id"].as_str(), Some(memory_id.as_str()));
+        assert_eq!(
+            payload["memory"]["memory"].as_str(),
+            Some("updated content")
+        );
+        assert_eq!(payload["memory"]["metadata"]["revision"].as_u64(), Some(2));
 
         // 5. Search Memory
         let search_req = Request::builder()
@@ -5119,7 +5120,7 @@ mod tests {
             .await
             .expect("read body");
         let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
-        let content = val["content"].as_str().expect("string");
+        let content = val["memory"]["memory"].as_str().expect("string");
         assert!(content.contains("Chapter 1: Introduction"));
         assert!(!content.contains("Chapter 2: Summary"));
 
@@ -5138,7 +5139,7 @@ mod tests {
             .await
             .expect("read body");
         let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
-        let content = val["content"].as_str().expect("string");
+        let content = val["memory"]["memory"].as_str().expect("string");
         assert!(!content.contains("Chapter 1: Introduction"));
         assert!(content.contains("Chapter 2: Summary"));
 
@@ -5157,7 +5158,7 @@ mod tests {
             .await
             .expect("read body");
         let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
-        let content = val["content"].as_str().expect("string");
+        let content = val["memory"]["memory"].as_str().expect("string");
         assert_eq!(content, "Chapter 1: In");
 
         // 4. Test GET /v1/memories/{id}/outline
