@@ -3,7 +3,7 @@ title: "Starlight Documentation Site"
 description: "Astro + Starlight documentation site for Xavier public-facing docs"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-06-13
+**Status:** `stable` | **Last Tested:** 2026-06-13
 
 ## Overview
 A comprehensive public-facing documentation platform built with Astro and Starlight. This site serves as the user-facing and developer-facing hub for learning Xavier, hosting quickstarts, deployment strategies, and complete API/architecture documentation.
