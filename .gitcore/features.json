@@ -2642,20 +2642,19 @@
     },
     "feat-clavis-lease": {
       "id": "feat-clavis-lease",
-      "name": "Clavis KeyLeaseManager + on_task_start",
+      "name": "Automatic key leases per agent task",
       "category": "security",
       "status": "stable",
       "progress_pct": 100,
-      "description": "KeyLeaseManager auto-lend on task_start with TTL 900s, intercept headers",
+      "description": "KeyLendingEngine leases follow the agent task: renewed on task start, revoked on completion",
       "steps": [
-        "KeyLeaseManager on_task_start",
-        "on_task_end revoke",
-        "resolve + cleanup_expired",
-        "global_manager OnceLock"
+        "Renew leases on task start",
+        "Revoke leases on task completion",
+        "Prune expired leases"
       ],
       "tests": [
-        "test_clavis_lease_on_task_start",
-        "test_clavis_intercept_headers"
+        "test_on_task_start_renews_lease",
+        "test_agent_task_lifecycle_hooks"
       ],
       "passes": true,
       "verified_by": "wave-4",
@@ -2666,10 +2665,11 @@
         "REQ-034"
       ],
       "user_stories": [],
-      "implemented_in": "src/clavis/manager.rs",
+      "implemented_in": "src/coordination/agent_registry.rs",
       "files": [
-        "src/clavis/manager.rs",
-        "src/clavis/mod.rs"
+        "src/coordination/agent_registry.rs",
+        "src/coordination/secrets.rs",
+        "tests/agent_task_lifecycle_tests.rs"
       ],
       "tier": "v1_core"
     },
