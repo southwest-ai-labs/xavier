@@ -65,5 +65,7 @@ mod billing_cloud_usage_e2e;
 mod billing_status_test;
 #[path = "config_cli.rs"]
 mod config_cli;
+#[path = "http_error_status_parity_e2e.rs"]
+mod http_error_status_parity_e2e;
 #[path = "llm_routes_e2e.rs"]
 mod llm_routes_e2e;

@@ -24,12 +24,54 @@ use crate::settings::XavierSettings;
 /// Classified outcome of a CLI → Xavier HTTP call (before parsing the body).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliHttpOutcome {
+    /// Request blocked by server security policy (HTTP 403 with blocked payload).
+    SecurityBlocked { status: u16, reason: String },
     /// Token rejected by the server (HTTP 401 or 403).
     AuthFailed { status: u16 },
     /// TCP/connect failure (server down, refused, DNS, etc.).
     ConnectionRefused { detail: String },
     /// HTTP response that is neither success nor auth failure.
     HttpError { status: u16, body: String },
+}
+
+/// Extract a security-block reason from a parsed JSON response body when the
+/// server rejected the request due to security policy (`blocked == true` or
+/// `status == "blocked"`).
+pub fn security_block_reason_from_value(parsed: &serde_json::Value) -> Option<String> {
+    let is_blocked = parsed.get("blocked").and_then(|v| v.as_bool()) == Some(true)
+        || parsed.get("status").and_then(|v| v.as_str()) == Some("blocked");
+    if !is_blocked {
+        return None;
+    }
+    let reason = parsed
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("security_policy_violation");
+    let attack_type = parsed
+        .pointer("/detection/attack_type")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    Some(match attack_type {
+        Some(attack) => format!("{reason} ({attack})"),
+        None => reason.to_string(),
+    })
+}
+
+/// Extract a security-block reason from a raw JSON response body string.
+pub fn security_block_reason(body: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    security_block_reason_from_value(&parsed)
+}
+
+/// Actionable message printed when the server blocks a request by security policy.
+pub fn security_blocked_message(status: u16, reason: &str) -> String {
+    format!("SECURITY_BLOCKED (HTTP {status}): Request blocked by security policy: {reason}")
+}
+
+/// Hard error returned when the server blocks a request by security policy.
+pub fn security_blocked_error(status: u16, reason: &str) -> anyhow::Error {
+    anyhow!("{}", security_blocked_message(status, reason))
 }
 
 /// Actionable message printed on AUTH_FAILED (and used in `anyhow` errors).
@@ -49,6 +91,14 @@ pub fn is_auth_failure(status: reqwest::StatusCode) -> bool {
 
 /// Classify a successful `reqwest` response that is not `2xx`.
 pub fn classify_error_response(status: reqwest::StatusCode, body: String) -> CliHttpOutcome {
+    if status == reqwest::StatusCode::FORBIDDEN {
+        if let Some(reason) = security_block_reason(&body) {
+            return CliHttpOutcome::SecurityBlocked {
+                status: status.as_u16(),
+                reason,
+            };
+        }
+    }
     if is_auth_failure(status) {
         CliHttpOutcome::AuthFailed {
             status: status.as_u16(),

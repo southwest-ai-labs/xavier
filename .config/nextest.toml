@@ -64,7 +64,7 @@ filter = 'binary(=suite_12) & test(/^(security_clavis_router_e2e|security_secret
 test-group = "serial"
 
 [[profile.default.overrides]]
-filter = 'binary(=suite_13) & test(/^(tgd_prune_gate_test)::/)'
+filter = 'binary(=suite_13) & test(/^(tgd_prune_gate_test|http_error_status_parity_e2e)::/)'
 test-group = "serial"
 
 [[profile.ci.overrides]]
@@ -116,7 +116,7 @@ filter = 'binary(=suite_12) & test(/^(security_clavis_router_e2e|security_secret
 test-group = "serial"
 
 [[profile.ci.overrides]]
-filter = 'binary(=suite_13) & test(/^(tgd_prune_gate_test)::/)'
+filter = 'binary(=suite_13) & test(/^(tgd_prune_gate_test|http_error_status_parity_e2e)::/)'
 test-group = "serial"
 
 
