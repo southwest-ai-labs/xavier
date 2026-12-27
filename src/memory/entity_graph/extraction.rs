@@ -18,43 +18,56 @@ pub(super) static EMAIL_RE: LazyLock<Regex> =
 pub(super) static URL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"https?://[^\s]+").expect("valid URL regex"));
 
-pub(super) static RELATION_PATTERNS: &[(&str, &str, f32)] = &[
-    (
-        r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+works?\s+at\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
-        "works_at",
-        0.95,
-    ),
-    (
-        r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+knows?\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
-        "knows",
-        0.9,
-    ),
-    (
-        r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+uses?\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
-        "uses",
-        0.85,
-    ),
-    (
-        r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+is\s+a[n]?\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
-        "is_a",
-        0.8,
-    ),
-    (
-        r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+part\s+of\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
-        "part_of",
-        0.9,
-    ),
-    (
-        r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+located\s+in\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
-        "located_in",
-        0.9,
-    ),
-    (
-        r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+related\s+to\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
-        "related_to",
-        0.7,
-    ),
-];
+pub(super) static RELATION_PATTERNS: LazyLock<Vec<(Regex, &'static str, f32)>> = LazyLock::new(
+    || {
+        [
+            (
+                r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+works?\s+at\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
+                "works_at",
+                0.95,
+            ),
+            (
+                r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+knows?\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
+                "knows",
+                0.9,
+            ),
+            (
+                r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+uses?\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
+                "uses",
+                0.85,
+            ),
+            (
+                r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+is\s+a[n]?\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
+                "is_a",
+                0.8,
+            ),
+            (
+                r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+part\s+of\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
+                "part_of",
+                0.9,
+            ),
+            (
+                r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+located\s+in\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
+                "located_in",
+                0.9,
+            ),
+            (
+                r"(?i)\b(?P<source>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)\s+related\s+to\s+(?P<target>[A-Z][\w-]*(?:\s+[A-Z][\w-]*)*)",
+                "related_to",
+                0.7,
+            ),
+        ]
+        .into_iter()
+        .map(|(pattern, relation_type, score)| {
+            (
+                Regex::new(pattern).expect("valid relation pattern regex"),
+                relation_type,
+                score,
+            )
+        })
+        .collect()
+    },
+);
 
 pub(super) static COMMON_WORDS: &[&str] = &[
     "the", "this", "that", "these", "those", "and", "or", "but", "for", "with", "from", "into",
@@ -63,6 +76,13 @@ pub(super) static COMMON_WORDS: &[&str] = &[
 
 /// Extract entities.
 pub(super) fn extract_entities(text: &str) -> Vec<ExtractedEntity> {
+    extract_entities_and_relations(text).0
+}
+
+/// Extract entities and explicit relation candidates in a single pass.
+pub(super) fn extract_entities_and_relations(
+    text: &str,
+) -> (Vec<ExtractedEntity>, Vec<RawRelation>) {
     let mut seen = HashSet::new();
     let mut entities = Vec::new();
     let explicit_relations = extract_relation_candidates(text);
@@ -123,7 +143,7 @@ pub(super) fn extract_entities(text: &str) -> Vec<ExtractedEntity> {
         }
     }
 
-    entities
+    (entities, explicit_relations)
 }
 
 /// Guess entity type.
@@ -171,8 +191,7 @@ pub(super) fn extract_relation_candidates(text: &str) -> Vec<RawRelation> {
     }
 
     let mut relations = Vec::new();
-    for (pattern, relation_type, score) in RELATION_PATTERNS {
-        let re = Regex::new(pattern).expect("valid relation pattern regex");
+    for (re, relation_type, score) in RELATION_PATTERNS.iter() {
         for cap in re.captures_iter(text) {
             let Some(source) = cap.name("source").map(|m| m.as_str().trim()) else {
                 continue;
