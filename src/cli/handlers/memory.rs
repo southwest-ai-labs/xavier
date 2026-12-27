@@ -2245,12 +2245,15 @@ pub async fn search_memories_filtered(
     clusters: Vec<String>,
     levels: Vec<String>,
     offline_ok: bool,
+    json: bool,
 ) -> anyhow::Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
     use crate::cli::config::{
         auth_failed_error, auth_failed_message, classify_error_response, classify_transport_error,
         CliHttpOutcome,
     };
 
+    let started = std::time::Instant::now();
     let query = secure_cli_input("search query", query, 4_096)?;
     let limit = limit.clamp(1, 100);
     let token = xavier_token();
@@ -2293,10 +2296,20 @@ pub async fn search_memories_filtered(
         .send()
         .await;
 
+    let emit_warn = |msg: String| {
+        if json {
+            eprintln!("{msg}");
+        } else {
+            println!("{msg}");
+        }
+    };
+
     async fn offline_search(
         query: &str,
         limit: usize,
         filters: &xavier::memory::schema::MemoryQueryFilters,
+        json: bool,
+        started: std::time::Instant,
     ) -> anyhow::Result<()> {
         match load_spawn_memory().await {
             Ok(memory) => {
@@ -2309,9 +2322,10 @@ pub async fn search_memories_filtered(
                 };
                 match engine.search(&memory, query_req).await {
                     Ok(res) => {
-                        println!("\n[OFFLINE] Search results for: {}", query);
-                        let json_results = serde_json::json!({
-                            "results": res.results.iter().map(|item| {
+                        let items: Vec<serde_json::Value> = res
+                            .results
+                            .iter()
+                            .map(|item| {
                                 serde_json::json!({
                                     "id": item.id,
                                     "path": item.path,
@@ -2319,22 +2333,48 @@ pub async fn search_memories_filtered(
                                     "metadata": item.metadata,
                                     "score": item.score,
                                 })
-                            }).collect::<Vec<_>>()
-                        });
-                        println!("{}", serde_json::to_string_pretty(&json_results)?);
+                            })
+                            .collect();
+                        if json {
+                            print_ok_envelope(
+                                "search",
+                                started,
+                                serde_json::json!({
+                                    "query": query,
+                                    "count": items.len(),
+                                    "offline": true,
+                                    "results": items,
+                                }),
+                            )?;
+                        } else {
+                            println!("\n[OFFLINE] Search results for: {}", query);
+                            let json_results = serde_json::json!({ "results": items });
+                            println!("{}", serde_json::to_string_pretty(&json_results)?);
+                        }
                         Ok(())
                     }
                     Err(e) => {
-                        println!("❌ Local search failed: {}", e);
+                        if json {
+                            eprintln!("❌ Local search failed: {}", e);
+                        } else {
+                            println!("❌ Local search failed: {}", e);
+                        }
                         Err(anyhow::anyhow!("local offline search failed: {e}"))
                     }
                 }
             }
             Err(e) => {
-                println!(
-                    "❌ Failed to initialize local offline database store: {}",
-                    e
-                );
+                if json {
+                    eprintln!(
+                        "❌ Failed to initialize local offline database store: {}",
+                        e
+                    );
+                } else {
+                    println!(
+                        "❌ Failed to initialize local offline database store: {}",
+                        e
+                    );
+                }
                 Err(anyhow::anyhow!("offline store init failed: {e}"))
             }
         }
@@ -2342,9 +2382,18 @@ pub async fn search_memories_filtered(
 
     match response {
         Ok(resp) if resp.status().is_success() => {
-            let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            println!("\nSearch results for: {}", query);
-            println!("{}", serde_json::to_string_pretty(&body)?);
+            let mut body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if json {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.entry("query".to_string())
+                        .or_insert_with(|| serde_json::json!(query));
+                    obj.insert("offline".to_string(), serde_json::json!(false));
+                }
+                print_ok_envelope("search", started, body)?;
+            } else {
+                println!("\nSearch results for: {}", query);
+                println!("{}", serde_json::to_string_pretty(&body)?);
+            }
             Ok(())
         }
         Ok(resp) => {
@@ -2354,46 +2403,47 @@ pub async fn search_memories_filtered(
                 CliHttpOutcome::AuthFailed { status } => {
                     if offline_ok {
                         eprintln!("{}", auth_failed_message(status));
-                        println!(
-                            "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline database index..."
+                        emit_warn(
+                            "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline database index...".to_string(),
                         );
-                        offline_search(&query, limit, &filters).await
+                        offline_search(&query, limit, &filters, json, started).await
                     } else {
                         eprintln!("{}", auth_failed_message(status));
                         Err(auth_failed_error(status))
                     }
                 }
                 CliHttpOutcome::HttpError { status, body } => {
-                    println!(
+                    emit_warn(format!(
                         "⚠️ Server HTTP {status} ({body}). Falling back to local offline database index..."
-                    );
-                    offline_search(&query, limit, &filters).await
+                    ));
+                    offline_search(&query, limit, &filters, json, started).await
                 }
                 CliHttpOutcome::ConnectionRefused { detail } => {
-                    println!(
+                    emit_warn(format!(
                         "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."
-                    );
-                    offline_search(&query, limit, &filters).await
+                    ));
+                    offline_search(&query, limit, &filters, json, started).await
                 }
             }
         }
         Err(e) => {
             let outcome = classify_transport_error(&e);
             if let CliHttpOutcome::ConnectionRefused { detail } = &outcome {
-                println!(
+                emit_warn(format!(
                     "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."
-                );
+                ));
             } else {
-                println!(
-                    "⚠️ Server offline or request failed. Falling back to local offline database index..."
+                emit_warn(
+                    "⚠️ Server offline or request failed. Falling back to local offline database index...".to_string(),
                 );
             }
-            offline_search(&query, limit, &filters).await
+            offline_search(&query, limit, &filters, json, started).await
         }
     }
 }
 
 /// Add memory hierarchical.
+#[allow(clippy::too_many_arguments)]
 pub async fn add_memory_hierarchical(
     content: &str,
     title: Option<&str>,
@@ -2402,7 +2452,11 @@ pub async fn add_memory_hierarchical(
     level: Option<&str>,
     relation: Option<&str>,
     path: Option<&str>,
+    json: bool,
 ) -> anyhow::Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
+
+    let started = std::time::Instant::now();
     if let Some(p) = path {
         if p.trim().is_empty() {
             anyhow::bail!("Invalid argument 'path': path cannot be empty");
@@ -2459,9 +2513,26 @@ pub async fn add_memory_hierarchical(
         .send()
         .await;
 
+    let emit_warn = |msg: String| {
+        if json {
+            eprintln!("{msg}");
+        } else {
+            println!("{msg}");
+        }
+    };
+
     match response {
         Ok(resp) if resp.status().is_success() => {
-            println!("Memory added successfully via HTTP API!");
+            if json {
+                let mut data: serde_json::Value =
+                    resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("offline".to_string(), serde_json::json!(false));
+                }
+                print_ok_envelope("add", started, data)?;
+            } else {
+                println!("Memory added successfully via HTTP API!");
+            }
             Ok(())
         }
         Ok(resp) => {
@@ -2474,11 +2545,11 @@ pub async fn add_memory_hierarchical(
                 );
                 return Err(crate::cli::config::auth_failed_error(status.as_u16()));
             }
-            println!(
+            emit_warn(format!(
                 "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
                 status.as_u16(),
                 body_text
-            );
+            ));
             offline_add_memory(
                 &content,
                 title.as_deref(),
@@ -2487,14 +2558,16 @@ pub async fn add_memory_hierarchical(
                 level,
                 relation,
                 path,
+                json,
+                started,
             )
             .await
         }
         Err(e) => {
-            println!(
+            emit_warn(format!(
                 "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
                 e
-            );
+            ));
             offline_add_memory(
                 &content,
                 title.as_deref(),
@@ -2503,12 +2576,15 @@ pub async fn add_memory_hierarchical(
                 level,
                 relation,
                 path,
+                json,
+                started,
             )
             .await
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn offline_add_memory(
     content: &str,
     title: Option<&str>,
@@ -2517,7 +2593,11 @@ async fn offline_add_memory(
     level: Option<&str>,
     relation: Option<&str>,
     path: Option<&str>,
+    json: bool,
+    started: std::time::Instant,
 ) -> anyhow::Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
+
     match load_spawn_memory().await {
         Ok(memory) => {
             let path = path
@@ -2539,25 +2619,55 @@ async fn offline_add_memory(
             };
 
             match memory
-                .add_document_typed(path, content.to_string(), metadata, Some(typed_payload))
+                .add_document_typed(
+                    path.clone(),
+                    content.to_string(),
+                    metadata,
+                    Some(typed_payload),
+                )
                 .await
             {
                 Ok(id) => {
-                    println!("✅ Memory added successfully offline to local SQLite-Vec database!");
-                    println!("Document ID: {id}");
+                    if json {
+                        print_ok_envelope(
+                            "add",
+                            started,
+                            serde_json::json!({
+                                "id": id,
+                                "path": path,
+                                "offline": true,
+                            }),
+                        )?;
+                    } else {
+                        println!(
+                            "✅ Memory added successfully offline to local SQLite-Vec database!"
+                        );
+                        println!("Document ID: {id}");
+                    }
                     Ok(())
                 }
                 Err(err) => {
-                    println!("❌ Local write failed: {}", err);
+                    if json {
+                        eprintln!("❌ Local write failed: {}", err);
+                    } else {
+                        println!("❌ Local write failed: {}", err);
+                    }
                     Err(anyhow::anyhow!("local offline write failed: {err}"))
                 }
             }
         }
         Err(e) => {
-            println!(
-                "❌ Failed to initialize local offline database store: {}",
-                e
-            );
+            if json {
+                eprintln!(
+                    "❌ Failed to initialize local offline database store: {}",
+                    e
+                );
+            } else {
+                println!(
+                    "❌ Failed to initialize local offline database store: {}",
+                    e
+                );
+            }
             Err(anyhow::anyhow!("offline store init failed: {e}"))
         }
     }
