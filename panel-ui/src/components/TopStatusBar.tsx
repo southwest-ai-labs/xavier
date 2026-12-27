@@ -10,16 +10,16 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import React, { useEffect, useRef, useState } from "react";
-import {
-	ApiClient,
-	authorizedFetch,
-	getApiUrl,
-	getRemoteUrl,
-	setRemoteUrl,
-} from "../api/client";
+import { useShallow } from "zustand/react/shallow";
+import { ApiClient, getRemoteUrl, setRemoteUrl } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 import { getApiTokenSync } from "../hooks/useApiToken";
 import { useNotificationStream } from "../hooks/useNotificationStream";
+import {
+	refreshHeaderTelemetry,
+	useHeaderTelemetryStore,
+	useHeaderTelemetrySubscription,
+} from "../stores/headerTelemetryStore";
 import { MobileMenuTrigger } from "./AppSidebar";
 import type { MainTab } from "./ConfigModal";
 import FounderNodeStatusCard from "./FounderNodeStatusCard";
@@ -37,9 +37,6 @@ export interface TopStatusBarProps {
 
 declare const __APP_VERSION__: string;
 
-const isTauri =
-	typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-
 function getToken(): string {
 	return getApiTokenSync();
 }
@@ -50,28 +47,35 @@ export default React.memo(function TopStatusBar({
 	onOpenConfig,
 	onOpenMobileMenu,
 }: TopStatusBarProps) {
-	const { user } = useAuthStore();
-	const [memoryCount, setMemoryCount] = useState(0);
-	const { unreadCount: streamUnreadCount } = useNotificationStream();
-	const [internalLoading, setInternalLoading] = useState(true);
-	const isLoading =
-		propIsLoading !== undefined ? propIsLoading : internalLoading;
+	useHeaderTelemetrySubscription();
 
-	const [metrics, setMetrics] = useState({
-		cpu_percent: 0,
-		ram_used_gb: 0,
-		ram_total_gb: 0,
-	});
+	const { user } = useAuthStore();
+	const { unreadCount: streamUnreadCount } = useNotificationStream();
+	const {
+		memoryCount,
+		metrics,
+		nodeStatus,
+		retryCount,
+		liveVersion,
+		isLoading: telemetryLoading,
+	} = useHeaderTelemetryStore(
+		useShallow((state) => ({
+			memoryCount: state.memoryCount,
+			metrics: state.metrics,
+			nodeStatus: state.nodeStatus,
+			retryCount: state.retryCount,
+			liveVersion: state.liveVersion,
+			isLoading: state.isLoading,
+		})),
+	);
+	const isLoading =
+		propIsLoading !== undefined ? propIsLoading : telemetryLoading;
+
 	const [showHealthPopover, setShowHealthPopover] = useState(false);
 	const [showFounderCard, setShowFounderCard] = useState(false);
 	const [showNotifications, setShowNotifications] = useState(false);
-	const [nodeStatus, setNodeStatus] = useState<
-		"connected" | "disconnected" | "retrying"
-	>("connected");
-	const [retryCount, setRetryCount] = useState(0);
 	const [remoteUrl, setRemoteUrlState] = useState<string>(getRemoteUrl());
 	const [showNodeModal, setShowNodeModal] = useState(false);
-	const [liveVersion, setLiveVersion] = useState<string | null>(null);
 
 	// Manual Memory Sync state
 	const [isSyncing, setIsSyncing] = useState(false);
@@ -112,89 +116,38 @@ export default React.memo(function TopStatusBar({
 	}, []);
 
 	useEffect(() => {
-		const fetchMetrics = async () => {
+		let cancelled = false;
+		let unlisten: (() => void | Promise<void>) | undefined;
+
+		const safeUnlisten = (fn?: () => void | Promise<void>) => {
+			if (!fn) return;
 			try {
-				const res = await fetch(getApiUrl("/health"));
-				if (res.ok) {
-					setNodeStatus("connected");
-					setRetryCount(0);
-					const data = await res.json();
-					if (data.version) {
-						setLiveVersion(data.version);
-					}
-					if (data.system) {
-						const cpu_percent = data.system.cpu_usage ?? 0;
-						const ram_percent = data.system.ram_usage_percent ?? 0;
-						const deviceMemory =
-							(navigator as unknown as { deviceMemory?: number })
-								.deviceMemory || 8;
-						const ram_used_gb = (ram_percent / 100) * deviceMemory;
-						setMetrics({
-							cpu_percent,
-							ram_used_gb,
-							ram_total_gb: deviceMemory,
-						});
-					}
-				} else {
-					setNodeStatus("disconnected");
-					setRetryCount((prev) => prev + 1);
-				}
-			} catch (err) {
-				console.debug("Error fetching metrics from /health:", err);
-				setNodeStatus("disconnected");
-				setRetryCount((prev) => prev + 1);
+				void Promise.resolve(fn()).catch(() => {});
+			} catch {
+				// Ignore teardown errors when Tauri internals are unavailable
 			}
-
-			if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-				try {
-					const { invoke } = await import("@tauri-apps/api/core");
-					const met = await invoke<{
-						cpu_percent: number;
-						ram_used_gb: number;
-						ram_total_gb: number;
-					}>("get_realtime_metrics");
-					if (met) setMetrics(met);
-				} catch (err) {
-					console.debug("Error fetching realtime metrics via Tauri:", err);
-				}
-			}
-
-			try {
-				const res = await authorizedFetch("/v1/memories?limit=1", {
-					token: getToken(),
-				});
-				if (res.ok) {
-					const data = await res.json();
-					if (data.pagination?.total !== undefined) {
-						setMemoryCount(data.pagination.total);
-					}
-				}
-			} catch (err) {
-				console.debug("Error fetching memories count:", err);
-			}
-
-			setInternalLoading(false);
 		};
 
-		void fetchMetrics();
-		const metricsInterval = setInterval(fetchMetrics, 3000);
-
-		let unlisten: (() => void) | undefined;
-		if (isTauri) {
+		if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
 			import("@tauri-apps/api/event")
 				.then(({ listen }) => {
-					listen("new-notification", () => {
-						void fetchMetrics();
-					}).then((fn) => {
-						unlisten = fn;
+					return listen("new-notification", () => {
+						void refreshHeaderTelemetry();
 					});
+				})
+				.then((fn) => {
+					if (cancelled) {
+						safeUnlisten(fn);
+					} else {
+						unlisten = fn;
+					}
 				})
 				.catch((err) => console.debug("Error listening for events:", err));
 		}
 
 		return () => {
-			clearInterval(metricsInterval);
-			if (unlisten) unlisten();
+			cancelled = true;
+			safeUnlisten(unlisten);
 		};
 	}, []);
 

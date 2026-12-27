@@ -132,6 +132,43 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
 		"footer.rights": "© 2026 Xavier. SouthWest AI Labs.",
 		"footer.badge": "Local-first",
+
+		"onboarding.title": "Local Quickstart",
+		"onboarding.stepProgress": "Step {step} of {total} · {subtitle}",
+		"onboarding.skipSetup": "Skip setup",
+		"onboarding.skipForNow": "Skip for now",
+		"onboarding.back": "Back",
+		"onboarding.continue": "Continue",
+		"onboarding.finish": "Finish",
+		"onboarding.saving": "Saving...",
+		"onboarding.hardware.subtitle": "Choose how Xavier runs local models",
+		"onboarding.hardware.gpuTitle": "GPU Acceleration",
+		"onboarding.hardware.gpuDetected":
+			"Recommended for fast local inference. WebGL GPU detected.",
+		"onboarding.hardware.gpuNotDetected":
+			"Recommended for fast local inference. No supported GPU detected.",
+		"onboarding.hardware.cpuTitle": "CPU Fallback",
+		"onboarding.hardware.cpuDesc":
+			"Runs on system RAM ({ram} GB detected). Best for low-power mode.",
+		"onboarding.hardware.cpuDescUnknownRam":
+			"Runs on system RAM. Best for low-power mode.",
+		"onboarding.hardware.settingsNote":
+			"You can change hardware settings anytime in Settings.",
+		"onboarding.hardware.checking": "Checking local node hardware...",
+		"onboarding.telegram.subtitle": "Connect Telegram notifications (optional)",
+		"onboarding.telegram.label": "Telegram Bot Token",
+		"onboarding.telegram.placeholder": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+		"onboarding.telegram.helper":
+			"Optional. Leave blank to skip. Required to receive notifications and interact via Telegram.",
+		"onboarding.securityBanner.message":
+			"Protect your local node with two-factor authentication",
+		"onboarding.securityBanner.setupCta": "Set up 2FA",
+		"onboarding.securityBanner.dismiss": "Dismiss banner",
+		"onboarding.securityBanner.daemonLabel": "Daemon: {status}",
+		"onboarding.securityBanner.statusOnline": "Online",
+		"onboarding.securityBanner.statusOffline": "Offline",
+		"onboarding.securityBanner.statusChecking": "Checking",
+		"onboarding.securityBanner.statusDegraded": "Degraded",
 	},
 
 	es: {
@@ -235,6 +272,45 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
 		"footer.rights": "© 2026 Xavier. SouthWest AI Labs.",
 		"footer.badge": "Local-first",
+
+		"onboarding.title": "Inicio Rápido Local",
+		"onboarding.stepProgress": "Paso {step} de {total} · {subtitle}",
+		"onboarding.skipSetup": "Omitir configuración",
+		"onboarding.skipForNow": "Omitir por ahora",
+		"onboarding.back": "Atrás",
+		"onboarding.continue": "Continuar",
+		"onboarding.finish": "Finalizar",
+		"onboarding.saving": "Guardando...",
+		"onboarding.hardware.subtitle":
+			"Elige cómo ejecuta Xavier los modelos locales",
+		"onboarding.hardware.gpuTitle": "Aceleración GPU",
+		"onboarding.hardware.gpuDetected":
+			"Recomendado para inferencia local rápida. GPU WebGL detectada.",
+		"onboarding.hardware.gpuNotDetected":
+			"Recomendado para inferencia local rápida. No se detectó una GPU compatible.",
+		"onboarding.hardware.cpuTitle": "Respaldo CPU",
+		"onboarding.hardware.cpuDesc":
+			"Se ejecuta en la RAM del sistema ({ram} GB detectados). Ideal para bajo consumo.",
+		"onboarding.hardware.cpuDescUnknownRam":
+			"Se ejecuta en la RAM del sistema. Ideal para bajo consumo.",
+		"onboarding.hardware.settingsNote":
+			"Puedes cambiar los ajustes de hardware en cualquier momento en Configuración.",
+		"onboarding.hardware.checking": "Comprobando hardware del nodo local...",
+		"onboarding.telegram.subtitle":
+			"Conectar notificaciones de Telegram (opcional)",
+		"onboarding.telegram.label": "Token de Bot de Telegram",
+		"onboarding.telegram.placeholder": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+		"onboarding.telegram.helper":
+			"Opcional. Déjalo vacío para omitir. Necesario para recibir notificaciones e interactuar vía Telegram.",
+		"onboarding.securityBanner.message":
+			"Protege tu nodo local con autenticación en dos pasos",
+		"onboarding.securityBanner.setupCta": "Configurar 2FA",
+		"onboarding.securityBanner.dismiss": "Descartar aviso",
+		"onboarding.securityBanner.daemonLabel": "Daemon: {status}",
+		"onboarding.securityBanner.statusOnline": "En línea",
+		"onboarding.securityBanner.statusOffline": "Sin conexión",
+		"onboarding.securityBanner.statusChecking": "Comprobando",
+		"onboarding.securityBanner.statusDegraded": "Degradado",
 	},
 
 	zh: {

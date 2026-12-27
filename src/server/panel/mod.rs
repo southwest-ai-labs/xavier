@@ -9,7 +9,7 @@ pub mod storage;
 pub mod threads;
 pub mod types;
 
-pub use assets::{panel_asset, panel_index};
+pub use assets::{panel_asset, panel_index, panel_ui_root};
 pub use chat::process_chat;
 pub use storage::{
     get_graph, list_bookmarks, list_widgets, save_bookmark, save_graph, save_widget,

@@ -1,101 +1,130 @@
-import { Cpu, Monitor, Server, Zap } from "lucide-react";
+import { Check, Cpu, Zap } from "lucide-react";
+import { useTranslation } from "../../i18n";
 import type { SystemInfo } from "./OnboardingFlow";
+
+export interface HardwareStepProps {
+	systemInfo: SystemInfo;
+	useGpu: boolean;
+	isScanning?: boolean;
+	onChangeUseGpu: (val: boolean) => void;
+}
 
 export function HardwareStep({
 	systemInfo,
 	useGpu,
+	isScanning = false,
 	onChangeUseGpu,
-	onNext,
-}: {
-	systemInfo: SystemInfo;
-	useGpu: boolean;
-	onChangeUseGpu: (val: boolean) => void;
-	onNext: () => void;
-}) {
+}: HardwareStepProps) {
+	const { t } = useTranslation();
+
+	const cpuDesc =
+		systemInfo.total_ram_gb > 0
+			? t("onboarding.hardware.cpuDesc", {
+					ram: Math.round(systemInfo.total_ram_gb),
+				})
+			: t("onboarding.hardware.cpuDescUnknownRam");
+
 	return (
-		<div className="space-y-6 animate-in fade-in duration-500">
-			<div className="text-center space-y-2">
-				<h2 className="text-2xl font-bold text-white">NEURAL_EXECUTION_PLAN</h2>
-				<p className="text-emerald-500/70 text-sm">
-					Hardware allocation for LLM inference
-				</p>
-			</div>
-
-			<div className="grid grid-cols-2 gap-4">
-				{/* GPU Option */}
+		<div className="space-y-4">
+			<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+				{/* GPU Acceleration Card */}
 				<button
 					type="button"
+					data-testid="hardware-card-gpu"
+					aria-pressed={useGpu}
 					onClick={() => onChangeUseGpu(true)}
-					className={`w-full text-left p-4 rounded border cursor-pointer transition-all duration-300 ${
+					className={`text-left p-5 rounded-xl bg-[var(--surface-card)] transition-all duration-150 flex flex-col justify-between gap-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
 						useGpu
-							? "bg-emerald-950/40 border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.2)]"
-							: "bg-black border-neutral-800 hover:border-emerald-900"
-					} ${!systemInfo.has_gpu && "opacity-50"}`}
-				>
-					<div className="flex justify-between items-start mb-2">
-						<Monitor
-							className={`w-6 h-6 ${useGpu ? "text-emerald-400" : "text-neutral-500"}`}
-						/>
-						{systemInfo.has_gpu && <Zap className="w-4 h-4 text-amber-400" />}
-					</div>
-					<h3
-						className={`font-bold ${useGpu ? "text-white" : "text-neutral-300"}`}
-					>
-						GPU Accleration
-					</h3>
-					<p className="text-xs text-neutral-500 mt-1">
-						Recommended for fast inference.
-					</p>
-					{!systemInfo.has_gpu && (
-						<p className="text-xs text-red-400 mt-2">
-							No supported GPU detected
-						</p>
-					)}
-				</button>
-
-				{/* CPU Option */}
-				<button
-					type="button"
-					onClick={() => onChangeUseGpu(false)}
-					className={`w-full text-left p-4 rounded border cursor-pointer transition-all duration-300 ${
-						!useGpu
-							? "bg-emerald-950/40 border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.2)]"
-							: "bg-black border-neutral-800 hover:border-emerald-900"
+							? "border-2 border-emerald-500 shadow-sm"
+							: "border border-[var(--border-subtle)] hover:border-[var(--foreground-muted)]/50"
 					}`}
 				>
-					<div className="flex justify-between items-start mb-2">
-						<Cpu
-							className={`w-6 h-6 ${!useGpu ? "text-emerald-400" : "text-neutral-500"}`}
-						/>
-						<Server className="w-4 h-4 text-emerald-600" />
+					<div className="flex items-start justify-between w-full">
+						<div
+							className={`w-10 h-10 rounded-xl flex items-center justify-center border ${
+								useGpu
+									? "bg-emerald-500/15 border-emerald-500/30 text-emerald-500 dark:text-emerald-400"
+									: "bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--foreground-muted)]"
+							}`}
+						>
+							<Zap className="w-5 h-5" aria-hidden="true" />
+						</div>
+						<span
+							aria-hidden="true"
+							className={`w-5 h-5 rounded-full flex items-center justify-center transition-colors ${
+								useGpu
+									? "bg-emerald-500 text-emerald-950"
+									: "border border-[var(--border-subtle)] bg-[var(--surface)]"
+							}`}
+						>
+							{useGpu && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+						</span>
 					</div>
-					<h3
-						className={`font-bold ${!useGpu ? "text-white" : "text-neutral-300"}`}
-					>
-						CPU Fallback
-					</h3>
-					<p className="text-xs text-neutral-500 mt-1">
-						Slower, uses System RAM ({systemInfo.total_ram_gb.toFixed(0)} GB).
-					</p>
+
+					<div>
+						<h3 className="text-base font-medium text-[var(--foreground)]">
+							{t("onboarding.hardware.gpuTitle")}
+						</h3>
+						<p className="text-xs sm:text-sm text-[var(--foreground-muted)] mt-1.5 leading-relaxed">
+							{systemInfo.has_gpu
+								? t("onboarding.hardware.gpuDetected")
+								: t("onboarding.hardware.gpuNotDetected")}
+						</p>
+					</div>
 				</button>
-			</div>
 
-			<div className="bg-neutral-950 p-4 border border-emerald-900/30 rounded text-sm text-emerald-300/80">
-				<p>
-					Xavier will configure the internal settings to use{" "}
-					<strong>{useGpu ? "gpu-fast-model" : "cpu-fast-model"}</strong>. You
-					can change this later in settings.
-				</p>
-			</div>
-
-			<div className="flex justify-end pt-4">
+				{/* CPU Fallback Card */}
 				<button
 					type="button"
-					onClick={onNext}
-					className="px-6 py-2 bg-emerald-600 hover:bg-emerald-500 text-black font-bold rounded transition-colors"
+					data-testid="hardware-card-cpu"
+					aria-pressed={!useGpu}
+					onClick={() => onChangeUseGpu(false)}
+					className={`text-left p-5 rounded-xl bg-[var(--surface-card)] transition-all duration-150 flex flex-col justify-between gap-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)] ${
+						!useGpu
+							? "border-2 border-emerald-500 shadow-sm"
+							: "border border-[var(--border-subtle)] hover:border-[var(--foreground-muted)]/50"
+					}`}
 				>
-					CONFIRM_ALLOCATION
+					<div className="flex items-start justify-between w-full">
+						<div
+							className={`w-10 h-10 rounded-xl flex items-center justify-center border ${
+								!useGpu
+									? "bg-emerald-500/15 border-emerald-500/30 text-emerald-500 dark:text-emerald-400"
+									: "bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--foreground-muted)]"
+							}`}
+						>
+							<Cpu className="w-5 h-5" aria-hidden="true" />
+						</div>
+						<span
+							aria-hidden="true"
+							className={`w-5 h-5 rounded-full flex items-center justify-center transition-colors ${
+								!useGpu
+									? "bg-emerald-500 text-emerald-950"
+									: "border border-[var(--border-subtle)] bg-[var(--surface)]"
+							}`}
+						>
+							{!useGpu && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+						</span>
+					</div>
+
+					<div>
+						<h3 className="text-base font-medium text-[var(--foreground)]">
+							{t("onboarding.hardware.cpuTitle")}
+						</h3>
+						<p className="text-xs sm:text-sm text-[var(--foreground-muted)] mt-1.5 leading-relaxed">
+							{cpuDesc}
+						</p>
+					</div>
 				</button>
+			</div>
+
+			<div className="flex items-center justify-between gap-2 text-xs text-[var(--foreground-muted)]">
+				<p>{t("onboarding.hardware.settingsNote")}</p>
+				{isScanning && (
+					<span className="font-mono text-[11px] shrink-0">
+						{t("onboarding.hardware.checking")}
+					</span>
+				)}
 			</div>
 		</div>
 	);

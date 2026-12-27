@@ -1,68 +1,80 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
-import React from "react";
-import { FirstLoginSecurityOnboarding } from "../src/components/Onboarding/FirstLoginSecurityOnboarding";
-import { useAuthStore } from "../src/auth/AuthProvider";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SecurityReminderBanner } from "../src/components/Onboarding/SecurityReminderBanner";
+import { setLocale } from "../src/i18n";
 
-vi.mock("../src/auth/TwoFactorSetup", () => ({
-  TwoFactorSetup: () => <div data-testid="mock-two-factor-setup">TwoFactorSetup Component</div>,
-}));
+describe("SecurityReminderBanner", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		setLocale("en");
+	});
 
-describe("FirstLoginSecurityOnboarding", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    useAuthStore.setState({
-      token: "mock-jwt-token",
-      isAuthenticated: true,
-      user: {
-        id: "swal-tenant-alpha",
-        email: "founder@swal.network",
-        name: "founder",
-        role: "admin",
-        created_at: 1000,
-        updated_at: 1000,
-      },
-    });
-  });
+	afterEach(() => {
+		cleanup();
+		setLocale("en");
+	});
 
-  it("renders welcome header and security recommendation on first login", () => {
-    const onComplete = vi.fn();
-    render(<FirstLoginSecurityOnboarding onComplete={onComplete} />);
+	it("renders localized English copy with live daemon status and no hardcoded model string", () => {
+		const onSetup2FA = vi.fn();
+		const onDismiss = vi.fn();
 
-    expect(screen.getByText("Bienvenido a Xavier OS")).toBeInTheDocument();
-    expect(screen.getByText("Configuración Inicial de Seguridad y Operador")).toBeInTheDocument();
-    expect(screen.getByText("founder@swal.network")).toBeInTheDocument();
-    expect(screen.getByText("swal-tenant-alpha")).toBeInTheDocument();
-    expect(screen.getByText("Gemma 2 768d (In-Process)")).toBeInTheDocument();
-    expect(screen.getByText("Recomendación de Seguridad")).toBeInTheDocument();
-    expect(screen.getByTestId("onboarding-setup-2fa-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("onboarding-skip-2fa-btn")).toBeInTheDocument();
-  });
+		render(
+			<SecurityReminderBanner
+				health="online"
+				onSetup2FA={onSetup2FA}
+				onDismiss={onDismiss}
+			/>,
+		);
 
-  it("completes onboarding and records completion in localStorage when skipping", () => {
-    const onComplete = vi.fn();
-    render(<FirstLoginSecurityOnboarding onComplete={onComplete} />);
+		expect(
+			screen.getByText("Protect your local node with two-factor authentication"),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("security-banner-status")).toHaveTextContent(
+			"Daemon: Online",
+		);
+		expect(screen.queryByText(/Gemma 2 768d/i)).not.toBeInTheDocument();
+		expect(
+			screen.getByTestId("security-banner-setup-2fa-btn"),
+		).toHaveTextContent("Set up 2FA");
+	});
 
-    const skipBtn = screen.getByTestId("onboarding-skip-2fa-btn");
-    fireEvent.click(skipBtn);
+	it("renders localized Spanish copy when xavier_locale is set to es", () => {
+		setLocale("es");
+		render(
+			<SecurityReminderBanner
+				health="offline"
+				onSetup2FA={vi.fn()}
+				onDismiss={vi.fn()}
+			/>,
+		);
 
-    expect(localStorage.getItem("xavier_security_onboarding_completed")).toBe("true");
-    expect(onComplete).toHaveBeenCalledTimes(1);
-  });
+		expect(
+			screen.getByText("Protege tu nodo local con autenticación en dos pasos"),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("security-banner-status")).toHaveTextContent(
+			"Daemon: Sin conexión",
+		);
+		expect(
+			screen.getByTestId("security-banner-setup-2fa-btn"),
+		).toHaveTextContent("Configurar 2FA");
+	});
 
-  it("transitions to 2FA setup when clicking 'Configurar 2FA Ahora'", () => {
-    const onComplete = vi.fn();
-    render(<FirstLoginSecurityOnboarding onComplete={onComplete} />);
+	it("invokes onSetup2FA and onDismiss handlers when clicked", () => {
+		const onSetup2FA = vi.fn();
+		const onDismiss = vi.fn();
 
-    const setupBtn = screen.getByTestId("onboarding-setup-2fa-btn");
-    fireEvent.click(setupBtn);
+		render(
+			<SecurityReminderBanner
+				health="ok"
+				onSetup2FA={onSetup2FA}
+				onDismiss={onDismiss}
+			/>,
+		);
 
-    expect(screen.getByTestId("mock-two-factor-setup")).toBeInTheDocument();
-    expect(screen.getByTestId("onboarding-abort-2fa-btn")).toBeInTheDocument();
+		fireEvent.click(screen.getByTestId("security-banner-setup-2fa-btn"));
+		expect(onSetup2FA).toHaveBeenCalledTimes(1);
 
-    // Clicking abort from within 2FA setup marks onboarding completed and returns
-    fireEvent.click(screen.getByTestId("onboarding-abort-2fa-btn"));
-    expect(localStorage.getItem("xavier_security_onboarding_completed")).toBe("true");
-    expect(onComplete).toHaveBeenCalledTimes(1);
-  });
+		fireEvent.click(screen.getByTestId("security-banner-dismiss-btn"));
+		expect(onDismiss).toHaveBeenCalledTimes(1);
+	});
 });
