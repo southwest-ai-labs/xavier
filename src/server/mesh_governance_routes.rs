@@ -153,13 +153,22 @@ impl MeshGovernanceState {
 
 /// Builds the Axum Router for mesh DAO governance routes.
 pub fn router(state: MeshGovernanceState) -> Router {
+    let edit_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_edit_config()
+        }),
+    );
     Router::new()
-        .route("/v1/mesh/dao/proposals", post(create_proposal_handler))
+        .route(
+            "/v1/mesh/dao/proposals",
+            post(create_proposal_handler).layer(edit_gate.clone()),
+        )
         .route("/v1/mesh/dao/proposals", get(list_proposals_handler))
         .route("/v1/mesh/dao/proposals/{id}/vote", post(cast_vote_handler))
+        .route("/v1/mesh/dao/endorsements", get(list_endorsements_handler))
         .route(
             "/v1/mesh/dao/endorsements",
-            get(list_endorsements_handler).post(register_endorsement_handler),
+            post(register_endorsement_handler).layer(edit_gate),
         )
         .with_state(state)
 }
@@ -168,21 +177,8 @@ pub fn router(state: MeshGovernanceState) -> Router {
 /// Creates a new governance proposal.
 pub async fn create_proposal_handler(
     State(state): State<MeshGovernanceState>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Json(payload): Json<CreateProposalRequest>,
 ) -> impl IntoResponse {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "status": "error",
-                    "message": "Insufficient permissions to create proposal"
-                })),
-            )
-                .into_response();
-        }
-    }
     if payload.title.trim().is_empty() || payload.description.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -421,21 +417,8 @@ pub async fn list_endorsements_handler(
 /// Registers a node endorsement badge (avales).
 pub async fn register_endorsement_handler(
     State(state): State<MeshGovernanceState>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Json(payload): Json<NodeEndorsement>,
 ) -> impl IntoResponse {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "status": "error",
-                    "message": "Insufficient permissions to register endorsement"
-                })),
-            )
-                .into_response();
-        }
-    }
     if payload.node_id.trim().is_empty() || payload.badge.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -461,9 +444,20 @@ pub async fn register_endorsement_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::auth::{Claims, UserRole};
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tower::util::ServiceExt;
+
+    fn with_role(mut req: Request<Body>, role: UserRole) -> Request<Body> {
+        req.extensions_mut().insert(Claims::new(
+            format!("test-{role:?}"),
+            format!("test-{role:?}@example.invalid"),
+            role,
+            jiff::Span::new().hours(1),
+        ));
+        req
+    }
 
     #[tokio::test]
     async fn test_mesh_dao_governance_voting() {
@@ -480,20 +474,23 @@ mod tests {
         let unendorsed = crate::mesh::node::NodeIdentity::generate();
 
         // 2. Create proposal with required endorsement "core_maintainer"
-        let create_req = Request::builder()
-            .method("POST")
-            .uri("/v1/mesh/dao/proposals")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "title": "Upgrade Mesh Protocol",
-                    "description": "Proposal to mandate 1-node-1-vote democratic consensus",
-                    "category": "protocol_upgrade",
-                    "required_endorsement": "core_maintainer"
-                })
-                .to_string(),
-            ))
-            .unwrap();
+        let create_req = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/dao/proposals")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "title": "Upgrade Mesh Protocol",
+                        "description": "Proposal to mandate 1-node-1-vote democratic consensus",
+                        "category": "protocol_upgrade",
+                        "required_endorsement": "core_maintainer"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            UserRole::Admin,
+        );
 
         let create_res = app.clone().oneshot(create_req).await.unwrap();
         assert_eq!(create_res.status(), StatusCode::CREATED);
@@ -635,5 +632,107 @@ mod tests {
         assert_eq!(final_prop.for_votes, 3);
         assert_eq!(final_prop.total_votes, 5);
         assert!(final_prop.quorum_reached);
+    }
+
+    #[tokio::test]
+    async fn admin_governance_routes_fail_closed_without_admin_claims() {
+        let state = MeshGovernanceState::new();
+        let app = router(state);
+
+        let prop_body = serde_json::json!({
+            "title": "RBAC Proposal",
+            "description": "Enforce admin-only proposal creation",
+            "category": "policy",
+            "required_endorsement": "core"
+        })
+        .to_string();
+
+        let endorse_body = serde_json::json!({
+            "node_id": "node-rbac-1",
+            "badge": "core"
+        })
+        .to_string();
+
+        for role in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+            let mut prop_req = Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/dao/proposals")
+                .header("content-type", "application/json")
+                .body(Body::from(prop_body.clone()))
+                .unwrap();
+            if let Some(r) = role {
+                prop_req = with_role(prop_req, r);
+            }
+            let resp = app.clone().oneshot(prop_req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "POST /v1/mesh/dao/proposals must reject role {role:?}"
+            );
+
+            let mut endorse_req = Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/dao/endorsements")
+                .header("content-type", "application/json")
+                .body(Body::from(endorse_body.clone()))
+                .unwrap();
+            if let Some(r) = role {
+                endorse_req = with_role(endorse_req, r);
+            }
+            let resp = app.clone().oneshot(endorse_req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "POST /v1/mesh/dao/endorsements must reject role {role:?}"
+            );
+        }
+
+        // Admin succeeds on both admin routes
+        let admin_prop = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/dao/proposals")
+                .header("content-type", "application/json")
+                .body(Body::from(prop_body))
+                .unwrap(),
+            UserRole::Admin,
+        );
+        assert_eq!(
+            app.clone().oneshot(admin_prop).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+
+        let admin_endorse = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/dao/endorsements")
+                .header("content-type", "application/json")
+                .body(Body::from(endorse_body))
+                .unwrap(),
+            UserRole::Admin,
+        );
+        assert_eq!(
+            app.clone().oneshot(admin_endorse).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+
+        // Read-only listing routes remain accessible to Readonly and User
+        for role in [UserRole::Readonly, UserRole::User] {
+            for uri in ["/v1/mesh/dao/proposals", "/v1/mesh/dao/endorsements"] {
+                let req = with_role(
+                    Request::builder()
+                        .method("GET")
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                    role,
+                );
+                assert_eq!(
+                    app.clone().oneshot(req).await.unwrap().status(),
+                    StatusCode::OK,
+                    "GET {uri} must remain accessible to {role:?}"
+                );
+            }
+        }
     }
 }

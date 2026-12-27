@@ -1906,15 +1906,9 @@ pub async fn join_network(
 
 pub async fn add_network_member(
     State(state): State<F12State>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<AddMemberRequest>,
 ) -> Response {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
-        }
-    }
     if req.node_id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "node_id required").into_response();
     }
@@ -1938,15 +1932,9 @@ pub async fn add_network_member(
 
 pub async fn create_grant(
     State(state): State<F12State>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<CreateGrantRequest>,
 ) -> Response {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
-        }
-    }
     if req.resource_id.trim().is_empty() || req.target_node.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -2004,6 +1992,11 @@ pub async fn revoke_grant(
 // ---------- router ----------
 
 pub fn router(state: F12State) -> Router {
+    let edit_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_edit_config()
+        }),
+    );
     Router::new()
         .route("/v1/f12/rag", post(rag_search))
         .route("/v1/f12/groups", get(list_groups))
@@ -2052,14 +2045,23 @@ pub fn router(state: F12State) -> Router {
         .route("/v1/f12/snapshots/{repo}", get(get_snapshot))
         .route("/v1/documents/{id}", get(get_document_handler))
         .route("/v1/f12/documents/{id}", get(get_document_handler))
-        .route("/v1/f12/networks", post(create_network))
+        .route(
+            "/v1/f12/networks",
+            post(create_network).layer(edit_gate.clone()),
+        )
         .route("/v1/f12/networks", get(list_networks))
         .route("/v1/f12/networks/{id}/join", post(join_network))
-        .route("/v1/f12/networks/{id}/members", post(add_network_member))
-        .route("/v1/f12/networks/{id}/grants", post(create_grant))
+        .route(
+            "/v1/f12/networks/{id}/members",
+            post(add_network_member).layer(edit_gate.clone()),
+        )
+        .route(
+            "/v1/f12/networks/{id}/grants",
+            post(create_grant).layer(edit_gate.clone()),
+        )
         .route(
             "/v1/f12/networks/{id}/grants/{grant_id}",
-            delete(revoke_grant),
+            delete(revoke_grant).layer(edit_gate),
         )
         .with_state(state)
 }
@@ -3470,7 +3472,7 @@ mod tests {
             "the served registry file and the minting registry file must be one path"
         );
 
-        let resp = post_json(
+        let resp = post_json_as_admin(
             &app,
             "/v1/f12/networks",
             r#"{"id":"net-cli-1","name":"CLI Mint Net","owner_node":"node-owner"}"#,
@@ -3505,7 +3507,7 @@ mod tests {
         let state = test_state();
         let app = router(state.clone());
 
-        let resp = post_json(
+        let resp = post_json_as_admin(
             &app,
             "/v1/f12/networks",
             r#"{"id":"net-mint-1","name":"Mint Test Net","owner_node":"node-owner"}"#,
@@ -3556,18 +3558,7 @@ mod tests {
         // 1. Create a network
         let create_req =
             r#"{"id": "net-join-1", "name": "Join Test Net", "owner_node": "node-owner"}"#;
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/f12/networks")
-                    .header("content-type", "application/json")
-                    .body(Body::from(create_req))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = post_json_as_admin(&app, "/v1/f12/networks", create_req).await;
         assert_eq!(resp.status(), StatusCode::CREATED);
 
         // 2. Register pairing secret in PairingSecretRegistry
@@ -3684,18 +3675,7 @@ mod tests {
 
         // Create network
         let create_req = r#"{"id": "net-vis-1", "name": "Vis Net", "owner_node": "node-owner"}"#;
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/f12/networks")
-                    .header("content-type", "application/json")
-                    .body(Body::from(create_req))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = post_json_as_admin(&app, "/v1/f12/networks", create_req).await;
         assert_eq!(resp.status(), StatusCode::CREATED);
 
         // Invalid visibility filter -> BAD_REQUEST
@@ -3765,6 +3745,33 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    async fn post_json_with_role(
+        app: &Router,
+        uri: &str,
+        body: &str,
+        role: Option<crate::security::auth::UserRole>,
+    ) -> axum::response::Response {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        if let Some(role) = role {
+            req.extensions_mut().insert(Claims::new(
+                format!("test-{role:?}"),
+                format!("test-{role:?}@swal.dev"),
+                role,
+                jiff::Span::new().hours(1),
+            ));
+        }
+        app.clone().oneshot(req).await.unwrap()
+    }
+
+    async fn post_json_as_admin(app: &Router, uri: &str, body: &str) -> axum::response::Response {
+        post_json_with_role(app, uri, body, Some(crate::security::auth::UserRole::Admin)).await
     }
 
     async fn error_json(resp: axum::response::Response) -> serde_json::Value {
@@ -3902,7 +3909,7 @@ mod tests {
     async fn valid_private_mesh_file_still_loads() {
         let state = test_state();
         let app = router(state.clone());
-        let resp = post_json(
+        let resp = post_json_as_admin(
             &app,
             "/v1/f12/networks",
             r#"{"id":"net-valid","name":"Valid","owner_node":"n0"}"#,
@@ -3956,6 +3963,117 @@ mod tests {
         set_mtime(&path, stamp + std::time::Duration::from_secs(1));
         let resp = get_uri(&app, "/v1/f12/networks").await;
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn f12_network_admin_routes_fail_closed_without_admin_claims() {
+        use crate::security::auth::UserRole;
+
+        let app = router(test_state());
+        let net_body = r#"{"id":"net-rbac-f12","name":"RBAC F12 Net","owner_node":"node-owner"}"#;
+
+        // 1. POST /v1/f12/networks rejects missing claims, Readonly, and User
+        for role in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+            let resp = post_json_with_role(&app, "/v1/f12/networks", net_body, role).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "POST /v1/f12/networks must reject {role:?}"
+            );
+        }
+        let resp = post_json_as_admin(&app, "/v1/f12/networks", net_body).await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // 2. POST /v1/f12/networks/{id}/members rejects missing claims, Readonly, and User
+        let member_body = r#"{"node_id":"node-member-1"}"#;
+        for role in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+            let resp = post_json_with_role(
+                &app,
+                "/v1/f12/networks/net-rbac-f12/members",
+                member_body,
+                role,
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "POST /v1/f12/networks/{{id}}/members must reject {role:?}"
+            );
+        }
+        let resp =
+            post_json_as_admin(&app, "/v1/f12/networks/net-rbac-f12/members", member_body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 3. POST /v1/f12/networks/{id}/grants rejects missing claims, Readonly, and User
+        let grant_body =
+            r#"{"resource_id":"res-1","target_node":"node-member-1","permission":"manage"}"#;
+        for role in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+            let resp = post_json_with_role(
+                &app,
+                "/v1/f12/networks/net-rbac-f12/grants",
+                grant_body,
+                role,
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "POST /v1/f12/networks/{{id}}/grants must reject {role:?}"
+            );
+        }
+        let resp =
+            post_json_as_admin(&app, "/v1/f12/networks/net-rbac-f12/grants", grant_body).await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let grant: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let grant_id = grant["id"].as_str().expect("grant id");
+
+        // 4. DELETE /v1/f12/networks/{id}/grants/{grant_id} rejects missing claims, Readonly, and User
+        let revoke_uri = format!("/v1/f12/networks/net-rbac-f12/grants/{grant_id}");
+        for role in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+            let mut req = Request::builder()
+                .method("DELETE")
+                .uri(&revoke_uri)
+                .body(Body::empty())
+                .unwrap();
+            if let Some(r) = role {
+                req.extensions_mut().insert(Claims::new(
+                    format!("test-{r:?}"),
+                    format!("test-{r:?}@swal.dev"),
+                    r,
+                    jiff::Span::new().hours(1),
+                ));
+            }
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "DELETE /v1/f12/networks/{{id}}/grants/{{grant_id}} must reject {role:?}"
+            );
+        }
+        let mut admin_revoke = Request::builder()
+            .method("DELETE")
+            .uri(&revoke_uri)
+            .body(Body::empty())
+            .unwrap();
+        admin_revoke.extensions_mut().insert(Claims::new(
+            "test-admin".to_string(),
+            "admin@swal.dev".to_string(),
+            UserRole::Admin,
+            jiff::Span::new().hours(1),
+        ));
+        let resp = app.clone().oneshot(admin_revoke).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 5. GET /v1/f12/networks remains accessible for Readonly and User
+        for role in [UserRole::Readonly, UserRole::User] {
+            let resp = app
+                .clone()
+                .oneshot(req_with_role("/v1/f12/networks", role))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
     }
 }
 

@@ -390,18 +390,8 @@ impl MeshNetworkState {
 /// Handler for POST /v1/mesh/networks.
 pub async fn create_network(
     State(state): State<MeshNetworkState>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Json(payload): Json<CreateMeshNetworkRequest>,
 ) -> impl IntoResponse {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "Insufficient permissions to create network" })),
-            )
-                .into_response();
-        }
-    }
     if payload.name.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -459,18 +449,8 @@ pub async fn list_networks(State(state): State<MeshNetworkState>) -> impl IntoRe
 /// Handler for GET /v1/mesh/networks/:id/invite.
 pub async fn generate_invite(
     State(state): State<MeshNetworkState>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "Insufficient permissions to generate invite" })),
-            )
-                .into_response();
-        }
-    }
     let Some(record) = state.store.get_network(&id) else {
         return (
             StatusCode::NOT_FOUND,
@@ -652,9 +632,21 @@ pub async fn accept_invite(
 
 /// Build router for mesh network REST endpoints.
 pub fn router(state: MeshNetworkState) -> Router {
+    let edit_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_edit_config()
+        }),
+    );
     Router::new()
-        .route("/v1/mesh/networks", post(create_network).get(list_networks))
-        .route("/v1/mesh/networks/{id}/invite", get(generate_invite))
+        .route(
+            "/v1/mesh/networks",
+            post(create_network).layer(edit_gate.clone()),
+        )
+        .route("/v1/mesh/networks", get(list_networks))
+        .route(
+            "/v1/mesh/networks/{id}/invite",
+            get(generate_invite).layer(edit_gate),
+        )
         .route("/v1/mesh/networks/join", post(join_network))
         .route("/v1/mesh/networks/{id}/join", post(join_network_by_id))
         .route("/v1/mesh/networks/accept", post(accept_invite))
@@ -664,11 +656,26 @@ pub fn router(state: MeshNetworkState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::auth::{Claims, UserRole};
     use axum::{
         body::{to_bytes, Body},
         http::{Request, StatusCode},
     };
     use tower::util::ServiceExt;
+
+    fn claims_for(role: UserRole) -> Claims {
+        Claims::new(
+            format!("test-{role:?}"),
+            format!("test-{role:?}@example.invalid"),
+            role,
+            jiff::Span::new().hours(1),
+        )
+    }
+
+    fn with_role(mut req: Request<Body>, role: UserRole) -> Request<Body> {
+        req.extensions_mut().insert(claims_for(role));
+        req
+    }
 
     #[tokio::test]
     async fn test_mesh_network_crud_and_templates() {
@@ -689,20 +696,23 @@ mod tests {
         assert!(list_resp.networks.is_empty());
 
         // 2. Create Enterprise Network (is_host = true)
-        let create_ent_req = Request::builder()
-            .method("POST")
-            .uri("/v1/mesh/networks")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "id": "net-enterprise-01",
-                    "name": "Enterprise HQ Mesh",
-                    "template": "enterprise",
-                    "is_host": true
-                })
-                .to_string(),
-            ))
-            .unwrap();
+        let create_ent_req = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/networks")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "id": "net-enterprise-01",
+                        "name": "Enterprise HQ Mesh",
+                        "template": "enterprise",
+                        "is_host": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(create_ent_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -713,19 +723,22 @@ mod tests {
         assert!(ent_resp.is_host);
 
         // 3. Create DAO Network (is_host = false)
-        let create_dao_req = Request::builder()
-            .method("POST")
-            .uri("/v1/mesh/networks")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "name": "Global Governance DAO",
-                    "template": "dao",
-                    "is_host": false
-                })
-                .to_string(),
-            ))
-            .unwrap();
+        let create_dao_req = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/networks")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Global Governance DAO",
+                        "template": "dao",
+                        "is_host": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(create_dao_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -734,19 +747,22 @@ mod tests {
         assert!(!dao_resp.is_host);
 
         // 4. Create Health Network
-        let create_health_req = Request::builder()
-            .method("POST")
-            .uri("/v1/mesh/networks")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "name": "BioHealth Mesh Node",
-                    "template": "health",
-                    "is_host": true
-                })
-                .to_string(),
-            ))
-            .unwrap();
+        let create_health_req = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/networks")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "BioHealth Mesh Node",
+                        "template": "health",
+                        "is_host": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(create_health_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -767,11 +783,14 @@ mod tests {
         assert_eq!(list_resp.networks.len(), 3);
 
         // 6. Generate invite for existing network
-        let invite_req = Request::builder()
-            .method("GET")
-            .uri("/v1/mesh/networks/net-enterprise-01/invite")
-            .body(Body::empty())
-            .unwrap();
+        let invite_req = with_role(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/mesh/networks/net-enterprise-01/invite")
+                .body(Body::empty())
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(invite_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -784,11 +803,14 @@ mod tests {
         assert!(!invite_resp.qr_code.is_empty());
 
         // 7. Generate invite for non-existent network returns 404
-        let missing_invite_req = Request::builder()
-            .method("GET")
-            .uri("/v1/mesh/networks/non-existent-net/invite")
-            .body(Body::empty())
-            .unwrap();
+        let missing_invite_req = with_role(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/mesh/networks/non-existent-net/invite")
+                .body(Body::empty())
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(missing_invite_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
@@ -812,11 +834,14 @@ mod tests {
         assert!(join_resp.members.contains(&"node-peer-1".to_string()));
 
         // 9. Accept invite via /v1/mesh/networks/accept using a fresh single-use invite
-        let invite_req2 = Request::builder()
-            .method("GET")
-            .uri("/v1/mesh/networks/net-enterprise-01/invite")
-            .body(Body::empty())
-            .unwrap();
+        let invite_req2 = with_role(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/mesh/networks/net-enterprise-01/invite")
+                .body(Body::empty())
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp2 = app.clone().oneshot(invite_req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
         let body2 = to_bytes(resp2.into_body(), usize::MAX).await.unwrap();
@@ -857,11 +882,14 @@ mod tests {
         assert_eq!(replay_resp.status(), StatusCode::BAD_REQUEST);
 
         // 10. Join by network ID /v1/mesh/networks/:id/join using a fresh single-use invite
-        let invite_req3 = Request::builder()
-            .method("GET")
-            .uri("/v1/mesh/networks/net-enterprise-01/invite")
-            .body(Body::empty())
-            .unwrap();
+        let invite_req3 = with_role(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/mesh/networks/net-enterprise-01/invite")
+                .body(Body::empty())
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp3 = app.clone().oneshot(invite_req3).await.unwrap();
         assert_eq!(resp3.status(), StatusCode::OK);
         let body3 = to_bytes(resp3.into_body(), usize::MAX).await.unwrap();
@@ -886,21 +914,24 @@ mod tests {
         assert!(join_by_id_resp.members.contains(&"node-peer-3".to_string()));
 
         // 11. Create public network and verify public flag
-        let create_pub_req = Request::builder()
-            .method("POST")
-            .uri("/v1/mesh/networks")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "id": "net-public-01",
-                    "name": "Public Mesh Commons",
-                    "template": "dao",
-                    "is_host": false,
-                    "public": true
-                })
-                .to_string(),
-            ))
-            .unwrap();
+        let create_pub_req = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/networks")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "id": "net-public-01",
+                        "name": "Public Mesh Commons",
+                        "template": "dao",
+                        "is_host": false,
+                        "public": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(create_pub_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -933,28 +964,34 @@ mod tests {
         let state = MeshNetworkState::new(dir.path().to_path_buf());
         let app = router(state);
 
-        let create_req = Request::builder()
-            .method("POST")
-            .uri("/v1/mesh/networks")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "id": "net-offload-01",
-                    "name": "Offload Mesh",
-                    "template": "enterprise",
-                    "is_host": true
-                })
-                .to_string(),
-            ))
-            .unwrap();
+        let create_req = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/networks")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "id": "net-offload-01",
+                        "name": "Offload Mesh",
+                        "template": "enterprise",
+                        "is_host": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(create_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
 
-        let invite_req = Request::builder()
-            .method("GET")
-            .uri("/v1/mesh/networks/net-offload-01/invite")
-            .body(Body::empty())
-            .unwrap();
+        let invite_req = with_role(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/mesh/networks/net-offload-01/invite")
+                .body(Body::empty())
+                .unwrap(),
+            UserRole::Admin,
+        );
         let resp = app.clone().oneshot(invite_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -994,5 +1031,95 @@ mod tests {
             .get_network("net-offload-01")
             .expect("persisted network reloads from disk");
         assert!(record.members.contains(&"node-offload-peer".to_string()));
+    }
+
+    #[tokio::test]
+    async fn admin_routes_fail_closed_without_admin_claims() {
+        let state = MeshNetworkState::in_memory();
+        let app = router(state);
+
+        let create_body = serde_json::json!({
+            "id": "net-rbac-1",
+            "name": "RBAC Mesh",
+            "template": "enterprise",
+            "is_host": true
+        })
+        .to_string();
+
+        // Missing claims, Readonly, and User must all get 403 on POST /v1/mesh/networks
+        for role in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/networks")
+                .header("content-type", "application/json")
+                .body(Body::from(create_body.clone()))
+                .unwrap();
+            if let Some(r) = role {
+                req = with_role(req, r);
+            }
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "POST /v1/mesh/networks must reject role {role:?}"
+            );
+        }
+
+        // Admin succeeds
+        let admin_create = with_role(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/mesh/networks")
+                .header("content-type", "application/json")
+                .body(Body::from(create_body))
+                .unwrap(),
+            UserRole::Admin,
+        );
+        let resp = app.clone().oneshot(admin_create).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // Missing claims, Readonly, and User must all get 403 on GET /v1/mesh/networks/{id}/invite
+        for role in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+            let mut req = Request::builder()
+                .method("GET")
+                .uri("/v1/mesh/networks/net-rbac-1/invite")
+                .body(Body::empty())
+                .unwrap();
+            if let Some(r) = role {
+                req = with_role(req, r);
+            }
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "GET /v1/mesh/networks/{{id}}/invite must reject role {role:?}"
+            );
+        }
+
+        // Admin succeeds on invite generation
+        let admin_invite = with_role(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/mesh/networks/net-rbac-1/invite")
+                .body(Body::empty())
+                .unwrap(),
+            UserRole::Admin,
+        );
+        let resp = app.clone().oneshot(admin_invite).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Read-only listing remains accessible for Readonly and User
+        for role in [UserRole::Readonly, UserRole::User] {
+            let req = with_role(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/mesh/networks")
+                    .body(Body::empty())
+                    .unwrap(),
+                role,
+            );
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
     }
 }
