@@ -2006,10 +2006,10 @@ pub async fn v1_context_assemble(
 ) -> impl IntoResponse {
     let caller_clearance = requester
         .map(|Extension(c)| c)
-        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
+        .unwrap_or_else(crate::security::clearance::default_clearance);
     let task = payload.task.trim();
     if task.is_empty() {
-        return crate::error::ApiError::validation("task is required").into_ok_response();
+        return crate::error::ApiError::validation("task is required").into_response();
     }
 
     let limit = payload.limit.clamp(1, 20);
@@ -2126,11 +2126,12 @@ pub async fn v1_context_package(
 ) -> impl IntoResponse {
     let query = payload.query.trim();
     if query.is_empty() {
-        return crate::error::ApiError::validation("query is required").into_ok_response();
+        return crate::error::ApiError::validation("query is required").into_response();
     }
 
     let limit = payload.limit.unwrap_or(10).clamp(1, 50);
-    let token_budget = payload.max_tokens_budget.unwrap_or(2048);
+    let token_budget =
+        crate::server::context_contract::clamp_package_token_budget(payload.max_tokens_budget);
     // Char budget via 4 chars per token heuristic
     let char_budget = token_budget.saturating_mul(4);
 

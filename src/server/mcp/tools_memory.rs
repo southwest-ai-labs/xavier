@@ -350,7 +350,15 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "max_chars_per_doc": { "type": "number", "description": "Maximum characters per individual memory document (default: max_chars when a single document is returned, otherwise max(800, min(max_chars, max_chars / document_count))); response reports per-source truncation honesty" },
                     "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
                     "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "RESERVED — currently ignored; search always runs the hybrid pipeline.", "default": "hybrid" },
-                    "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default when assembling context from a query (default false)", "default": false }
+                    "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default when assembling context from a query (default false)", "default": false },
+                    "filters": { "type": "object", "description": "Optional filters" },
+                    "namespace": {
+                        "description": "Optional namespace filter: a project string or an object {project, agent_id, scope, session_id}",
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "object" }
+                        ]
+                    }
                 }
             }),
         },
@@ -366,7 +374,16 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "max_chars": { "type": "number", "description": "Maximum total characters in the aggregated context output", "default": 4000 },
                     "max_chars_per_doc": { "type": "number", "description": "Maximum characters per individual memory document (default: max_chars when a single document is returned, otherwise max(800, min(max_chars, max_chars / document_count))); response reports per-source truncation honesty" },
                     "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
-                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "RESERVED — currently ignored; search always runs the hybrid pipeline.", "default": "hybrid" }
+                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "RESERVED — currently ignored; search always runs the hybrid pipeline.", "default": "hybrid" },
+                    "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default when assembling context from a query (default false)", "default": false },
+                    "filters": { "type": "object", "description": "Optional filters" },
+                    "namespace": {
+                        "description": "Optional namespace filter: a project string or an object {project, agent_id, scope, session_id}",
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "object" }
+                        ]
+                    }
                 }
             }),
         },
@@ -2065,6 +2082,8 @@ pub async fn handle_memory_context(
             let mut reranker_adapter: Option<String> = None;
             let mut intent: Option<xavier_retrieval::QueryIntent> = None;
 
+            let context_filters = parse_search_filters(arguments)?;
+
             if let Some(ids) = ids {
                 for id_val in ids {
                     if let Some(id) = id_val.as_str() {
@@ -2074,16 +2093,6 @@ pub async fn handle_memory_context(
                     }
                 }
             } else if let Some(q) = query {
-                // `include_activity` mirrors mem_search: telemetry/noise
-                // namespaces are excluded from the assembled context unless
-                // explicitly requested.
-                let context_filters = arguments
-                    .get("include_activity")
-                    .and_then(|v| v.as_bool())
-                    .map(|include_activity| MemoryQueryFilters {
-                        include_activity: Some(include_activity),
-                        ..Default::default()
-                    });
                 let memory = &workspace.workspace.memory;
                 match tokio::time::timeout(
                     CONTEXT_EMBED_TIMEOUT,
@@ -2173,7 +2182,7 @@ pub async fn handle_memory_context(
                 workspace
                     .workspace
                     .memory
-                    .expand_depth(&results, depth, None)
+                    .expand_depth(&results, depth, context_filters.as_ref())
                     .await?
             } else {
                 results.to_vec()
@@ -2198,7 +2207,7 @@ pub async fn handle_memory_context(
                 .map(|item| MCPSearchResult {
                     id: item.id,
                     path: item.path,
-                    score: 0.0,
+                    score: f64::from(item.score),
                     snippet: item.snippet,
                     provenance: MCPProvenance {
                         source: "search_filtered".to_string(),
@@ -2237,6 +2246,44 @@ pub async fn handle_memory_context(
         }
         _ => Err(anyhow::anyhow!("Tool not implemented: {}", name)),
     }
+}
+
+/// Parse `filters`, `namespace`, and top-level `include_activity` into a
+/// unified [`MemoryQueryFilters`] used by search and context assembly tools.
+fn parse_search_filters(arguments: &Value) -> anyhow::Result<Option<MemoryQueryFilters>> {
+    let mut filters = parse_filters_arg(arguments)?;
+
+    if let Some(ns) = parse_namespace_arg(arguments)? {
+        if filters.project.is_none() {
+            filters.project = ns.project;
+        }
+        if filters.agent_id.is_none() {
+            filters.agent_id = ns.agent_id;
+        }
+        if filters.scope.is_none() {
+            filters.scope = ns.scope;
+        }
+        if filters.session_id.is_none() {
+            filters.session_id = ns.session_id;
+        }
+        if filters.user_id.is_none() {
+            filters.user_id = ns.user_id;
+        }
+    }
+
+    if let Some(include_activity) = arguments.get("include_activity").and_then(|v| v.as_bool()) {
+        filters.include_activity = Some(include_activity);
+    }
+
+    let has_filters = filters.project.is_some()
+        || filters.agent_id.is_some()
+        || filters.scope.is_some()
+        || filters.session_id.is_some()
+        || filters.user_id.is_some()
+        || filters.kinds.is_some()
+        || filters.path_prefix.is_some()
+        || filters.include_activity.is_some();
+    Ok(has_filters.then_some(filters))
 }
 
 /// Parse the flexible `namespace` argument used by `memory_save` / `memory_search`.
