@@ -932,6 +932,9 @@ jobs:
       - name: Test ledger promoter
         run: python3 -m unittest discover -s scripts/tests -p 'test_ledger_*.py'
 
+      - name: Test CI incident scope
+        run: python3 -m unittest scripts/tests/test_e2e_failure_incident.py
+
       - name: Install Gitleaks
         env:
           GITLEAKS_VERSION: '8.30.1'
