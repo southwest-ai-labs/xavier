@@ -425,7 +425,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
       </header>
 
       {/* Main Multi-Channel Content View */}
-      <main className="flex-1 flex overflow-hidden bg-[var(--background)]/60 p-2 sm:p-4 gap-4">
+      <div className="flex-1 flex overflow-hidden bg-[var(--background)]/60 p-2 sm:p-4 gap-4">
         {/* Left Sidebar: Channel Rooms Navigation */}
         <aside
           id={`panel-${activeTab}`}
@@ -635,7 +635,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
             </div>
           </aside>
         )}
-      </main>
+      </div>
     </div>
   );
 };

@@ -375,7 +375,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
       </header>
 
       {/* Main Tab View Content */}
-      <main className="flex-1 overflow-y-auto p-4 md:p-6 bg-slate-950/60">
+      <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-slate-950/60">
         {/* Networks Tab */}
         {activeTab === "networks" && (
           <div className="h-full">
@@ -575,7 +575,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             </div>
           </div>
         )}
-      </main>
+      </div>
     </div>
   );
 };
