@@ -4,7 +4,7 @@ import re
 import sys
 import argparse
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 def redact(payload: dict) -> dict:
     result = copy.deepcopy(payload)
@@ -149,7 +149,7 @@ def main():
     else:
         existing_records = []
         
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     
     redacted_event = redact(event)
     record, new_records = record_incident(existing_records, redacted_event, now)

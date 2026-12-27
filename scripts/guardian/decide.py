@@ -17,8 +17,8 @@ REVERSIBLE_KINDS = ("cf_pages", "cf_worker", "gh_pages")
 
 def _utc_z(dt):
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dt = dt.replace(tzinfo=datetime.UTC)
+    return dt.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _cooldown_until(state, policy):
@@ -30,7 +30,7 @@ def _cooldown_until(state, policy):
     except Exception:
         return None
     if last_dt.tzinfo is None:
-        last_dt = last_dt.replace(tzinfo=datetime.timezone.utc)
+        last_dt = last_dt.replace(tzinfo=datetime.UTC)
     return _utc_z(last_dt + datetime.timedelta(minutes=(policy or {}).get("cooldown_minutes", 15)))
 
 
@@ -122,8 +122,8 @@ def decide(evidence, inventory, state, now, policy=None):
             try:
                 last = datetime.datetime.fromisoformat(str(last_action_str).replace("Z", "+00:00"))
                 if last.tzinfo is None:
-                    last = last.replace(tzinfo=datetime.timezone.utc)
-                now_cmp = now if now.tzinfo is not None else now.replace(tzinfo=datetime.timezone.utc)
+                    last = last.replace(tzinfo=datetime.UTC)
+                now_cmp = now if now.tzinfo is not None else now.replace(tzinfo=datetime.UTC)
                 if now_cmp - last < datetime.timedelta(minutes=(policy or {}).get("cooldown_minutes", 15)):
                     return emit("escalate", "Rollback cooldown has not elapsed")
             except Exception:
@@ -168,7 +168,7 @@ def main():
     except Exception:
         state = None  # cannot prove attempts_used == 0, so decide() escalates
 
-    print(render_decision(decide(evidence, inventory, state, datetime.datetime.now(datetime.timezone.utc))))
+    print(render_decision(decide(evidence, inventory, state, datetime.datetime.now(datetime.UTC))))
     sys.exit(0)
 
 
