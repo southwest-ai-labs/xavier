@@ -106,7 +106,7 @@ impl Reranker for HttpReranker {
         for (i, result) in results.iter_mut().enumerate() {
             if let Some(score) = index_to_score.get(&i) {
                 let penalty =
-                    crate::retrieval::scoring::lifecycle_status_penalty(&result.content, None);
+                    xavier_core_logic::scoring::lifecycle_status_penalty(&result.content, None);
                 result.score = *score * penalty;
             }
         }
