@@ -128,8 +128,7 @@ xavier/
 │       └── pipeline_test.rs
 ├── docs/
 │   ├── ARCHITECTURE/
-│   │   ├── ARCHITECTURE.md
-│   │   └── OVERVIEW.md
+│   │   └── ARCHITECTURE.md
 │   ├── CLI.md
 │   ├── DEPLOY/
 │   │   ├── CLOUD_RUN.md
@@ -160,7 +159,6 @@ xavier/
 │   │   ├── REQUIREMENTS.md
 │   │   ├── USER-STORIES.md
 │   │   └── index.md
-│   ├── XAVIER_RAG_GUIDE.md
 │   ├── adr/
 │   │   ├── 001-memory-domain.md
 │   │   ├── 002-ports-when.md
