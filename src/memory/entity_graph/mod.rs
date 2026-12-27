@@ -52,8 +52,8 @@ impl EntityGraph {
         content: &str,
         metadata: Option<&serde_json::Value>,
     ) -> Result<GraphRelationsView> {
-        let extracted = extraction::extract_entities(content);
-        self.index_memory(memory_id, content, metadata, extracted)
+        let (extracted, relation_candidates) = extraction::extract_entities_and_relations(content);
+        self.index_memory(memory_id, metadata, extracted, relation_candidates)
             .await
     }
 
@@ -285,9 +285,9 @@ impl EntityGraph {
     async fn index_memory(
         &self,
         memory_id: &str,
-        content: &str,
         metadata: Option<&serde_json::Value>,
         extracted: Vec<ExtractedEntity>,
+        relation_candidates: Vec<RawRelation>,
     ) -> Result<GraphRelationsView> {
         let now = Timestamp::now();
         let mut data = self.inner.write().await;
@@ -295,19 +295,30 @@ impl EntityGraph {
         let mut entity_ids = Vec::new();
         let mut seen_entities = HashSet::new();
 
-        if let Some(existing_entities) = data.memory_entities.remove(&memory_key) {
+        let is_overwrite = if let Some(existing_entities) = data.memory_entities.remove(&memory_key)
+        {
             for entity_id in existing_entities {
                 if let Some(entity) = data.entities.get_mut(&entity_id) {
                     entity.memory_count = entity.memory_count.saturating_sub(1);
                 }
             }
+            true
+        } else {
+            false
+        };
+
+        if is_overwrite {
+            let before_relations = data.relations.len();
+            data.relations.retain(|_, relation| {
+                !relation
+                    .provenance
+                    .iter()
+                    .any(|provenance| provenance == memory_id)
+            });
+            if data.relations.len() < before_relations {
+                data.rebuild_indexes();
+            }
         }
-        data.relations.retain(|_, relation| {
-            !relation
-                .provenance
-                .iter()
-                .any(|provenance| provenance == memory_id)
-        });
 
         for entity in extracted {
             let entity_id = data.upsert_entity(entity, &memory_key, metadata, now);
@@ -344,7 +355,7 @@ impl EntityGraph {
             }
         }
 
-        for raw_relation in extraction::extract_relation_candidates(content) {
+        for raw_relation in relation_candidates {
             let Some(source_id) = data.resolve_entity_id(&raw_relation.source) else {
                 continue;
             };
@@ -378,7 +389,6 @@ impl EntityGraph {
 
         data.memory_entities
             .insert(memory_key.clone(), entity_ids.iter().cloned().collect());
-        data.rebuild_indexes();
 
         let relations: Vec<_> = created_relations
             .into_iter()
@@ -931,6 +941,216 @@ mod tests {
             "Heavy concurrent stress test completed successfully. Entities: {}, Relations: {}",
             entities.len(),
             relations.len()
+        );
+    }
+
+    async fn bench_ingest_batch(count: usize) -> std::time::Duration {
+        let graph = EntityGraph::new();
+        let start = std::time::Instant::now();
+        for i in 0..count {
+            let memory_id = format!("bench-mem-{i}");
+            let content = format!("Alice{i} works at Acme{i} and uses Rust{i} in City{i}.");
+            graph
+                .upsert_memory(&memory_id, &content, None)
+                .await
+                .expect("batch upsert should succeed");
+        }
+        start.elapsed()
+    }
+
+    #[tokio::test]
+    async fn test_incremental_index_equivalence_and_overwrite_behavior() {
+        let assert_indexes_match_rebuild = |data: &GraphData| {
+            let mut rebuilt = data.clone();
+            rebuilt.rebuild_indexes();
+
+            assert_eq!(data.relation_lookup, rebuilt.relation_lookup);
+            for (k, v) in &rebuilt.entity_lookup {
+                assert_eq!(
+                    data.entity_lookup.get(k),
+                    Some(v),
+                    "entity_lookup mismatch for key {k}"
+                );
+            }
+            assert_eq!(data.entity_lookup.len(), rebuilt.entity_lookup.len());
+
+            let all_outgoing_keys: HashSet<&String> = data
+                .outgoing
+                .keys()
+                .chain(rebuilt.outgoing.keys())
+                .collect();
+            for key in all_outgoing_keys {
+                let inc = data.outgoing.get(key).cloned().unwrap_or_default();
+                let reb = rebuilt.outgoing.get(key).cloned().unwrap_or_default();
+                assert_eq!(inc, reb, "outgoing mismatch for entity {key}");
+            }
+
+            let all_incoming_keys: HashSet<&String> = data
+                .incoming
+                .keys()
+                .chain(rebuilt.incoming.keys())
+                .collect();
+            for key in all_incoming_keys {
+                let inc = data.incoming.get(key).cloned().unwrap_or_default();
+                let reb = rebuilt.incoming.get(key).cloned().unwrap_or_default();
+                assert_eq!(inc, reb, "incoming mismatch for entity {key}");
+            }
+        };
+
+        let graph = EntityGraph::new();
+        storage::reset_rebuild_indexes_count();
+
+        // 1. Insert new memories (including one with no entities and overlapping entities).
+        graph
+            .upsert_memory("mem-1", "Alice works at Acme in London.", None)
+            .await
+            .unwrap();
+        graph
+            .upsert_memory("mem-2", "Bob knows Alice and uses Rust.", None)
+            .await
+            .unwrap();
+        graph
+            .upsert_memory("mem-empty", "the and or with from", None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            storage::rebuild_indexes_count(),
+            0,
+            "new memory inserts must not trigger rebuild_indexes"
+        );
+        {
+            let data = graph.inner.read().await;
+            assert_indexes_match_rebuild(&data);
+        }
+
+        // 2. Overwriting an existing memory that had zero relations must not trigger rebuild_indexes.
+        storage::reset_rebuild_indexes_count();
+        graph
+            .upsert_memory("mem-empty", "Carol works at Globex.", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage::rebuild_indexes_count(),
+            0,
+            "overwrite removing zero relations must not trigger rebuild_indexes"
+        );
+        {
+            let data = graph.inner.read().await;
+            assert_indexes_match_rebuild(&data);
+        }
+
+        // 3. Overwriting an existing memory with relations removes stale provenance and rebuilds once.
+        storage::reset_rebuild_indexes_count();
+        graph
+            .upsert_memory("mem-1", "Alice works at Initech.", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage::rebuild_indexes_count(),
+            1,
+            "overwrite removing stale relations should rebuild indexes once"
+        );
+        {
+            let data = graph.inner.read().await;
+            assert_indexes_match_rebuild(&data);
+        }
+
+        // Verify stale relation (Alice works_at Acme from mem-1) is gone and new relation exists.
+        let alice = graph.entity("Alice").await.expect("Alice should exist");
+        let neighbors = graph
+            .entity_neighbors(&alice.id, 1, None, GraphDirection::Outgoing)
+            .await
+            .unwrap();
+        let all_relations = graph.all_relations().await;
+        let data = graph.inner.read().await;
+        assert!(
+            all_relations.iter().any(|r| {
+                r.source == alice.id
+                    && r.relation_type == "works_at"
+                    && r.target_name(&data) == "initech"
+            }),
+            "new works_at relation to Initech should exist"
+        );
+        assert!(
+            neighbors
+                .outgoing
+                .iter()
+                .any(|r| r.target_name(&data) == "initech"),
+            "Initech should be an outgoing neighbor of Alice"
+        );
+        assert!(
+            !neighbors
+                .outgoing
+                .iter()
+                .any(|r| r.target_name(&data) == "acme"),
+            "stale relations to Acme from overwritten mem-1 should be removed"
+        );
+        assert!(
+            !all_relations
+                .iter()
+                .any(|r| r.source == alice.id && r.target_name(&data) == "acme"),
+            "no stale relations from Alice to Acme should remain"
+        );
+        drop(data);
+
+        // Verify JSON and bincode snapshots remain valid and equivalent after import.
+        let json = graph.export_json().await.unwrap();
+        let from_json = EntityGraph::new();
+        from_json.import_json(&json).await.unwrap();
+        assert_eq!(
+            graph.all_entities().await.len(),
+            from_json.all_entities().await.len()
+        );
+        assert_eq!(
+            graph.all_relations().await.len(),
+            from_json.all_relations().await.len()
+        );
+
+        let bytes = graph.export_bincode().await.unwrap();
+        let from_bincode = EntityGraph::new();
+        from_bincode.import_bincode(&bytes).await.unwrap();
+        assert_eq!(
+            graph.all_entities().await.len(),
+            from_bincode.all_entities().await.len()
+        );
+        assert_eq!(
+            graph.all_relations().await.len(),
+            from_bincode.all_relations().await.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_batch_ingestion_linear_scaling() {
+        // Warm up LazyLock regexes before timing.
+        let _ = bench_ingest_batch(5).await;
+
+        storage::reset_rebuild_indexes_count();
+        let dur_250 = bench_ingest_batch(250).await;
+        let dur_500 = bench_ingest_batch(500).await;
+        assert_eq!(
+            storage::rebuild_indexes_count(),
+            0,
+            "batch ingestion of new memories must perform zero full-graph rebuilds"
+        );
+
+        let ratio = dur_500.as_secs_f64() / dur_250.as_secs_f64().max(1e-9);
+        println!(
+            "Batch ingestion latency: 250 memories = {:?}, 500 memories = {:?}, ratio (500/250) = {:.2}x",
+            dur_250, dur_500, ratio
+        );
+
+        assert!(
+            ratio < 3.2,
+            "expected linear scaling for 500 vs 250 memories (got {:.2}x: {:?} vs {:?})",
+            ratio,
+            dur_500,
+            dur_250
+        );
+        assert!(
+            dur_500.as_secs() < 15,
+            "500-memory ingestion took too long: {:?}",
+            dur_500
         );
     }
 }

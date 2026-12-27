@@ -10,6 +10,21 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
+std::thread_local! {
+    static REBUILD_INDEXES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_rebuild_indexes_count() {
+    REBUILD_INDEXES_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn rebuild_indexes_count() -> usize {
+    REBUILD_INDEXES_CALLS.with(|calls| calls.get())
+}
+
 pub(super) struct RelationUpsert<'a> {
     pub source: &'a str,
     pub target: &'a str,
@@ -165,6 +180,9 @@ impl GraphData {
 
     /// Rebuild indexes.
     pub(super) fn rebuild_indexes(&mut self) {
+        #[cfg(test)]
+        REBUILD_INDEXES_CALLS.with(|calls| calls.set(calls.get() + 1));
+
         self.entity_lookup.clear();
         self.outgoing.clear();
         self.incoming.clear();
