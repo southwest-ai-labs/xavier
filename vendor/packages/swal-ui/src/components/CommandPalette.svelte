@@ -1,5 +1,6 @@
 <script>
   import { fade, scale } from 'svelte/transition';
+  import { focusTrap } from '../lib/focusTrap';
 
   // Portado de edge-hive-admin/components/CommandPalette.tsx,
   // generalizado: los items los provee la app (sin vistas hardcodeadas).
@@ -66,7 +67,14 @@
   <div class="swal-palette-root" transition:fade={{ duration: 150 }}>
     <button class="backdrop" onclick={close} aria-label="Cerrar" tabindex="-1"></button>
 
-    <div class="palette" role="dialog" aria-modal="true" aria-label="Paleta de comandos" transition:scale={{ start: 0.95, duration: 200 }}>
+    <div
+      class="palette"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Paleta de comandos"
+      use:focusTrap={{ active: open, onEscape: close, initialFocus: () => inputEl }}
+      transition:scale={{ start: 0.95, duration: 200 }}
+    >
       <div class="input-row">
         <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         <input

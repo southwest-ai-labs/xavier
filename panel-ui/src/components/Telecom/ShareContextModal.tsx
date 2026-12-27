@@ -12,7 +12,8 @@ import {
 	Sparkles,
 	X,
 } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
+import { ModalDialog } from "../ui/ModalDialog";
 import type { ChatAttachment, ClearanceLevel } from "./DirectChatView";
 
 export interface ContextItem {
@@ -94,16 +95,6 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 	const [selectedContext, setSelectedContext] = useState<ContextItem | null>(null);
 	const [selectedClearance, setSelectedClearance] = useState<ClearanceLevel>(defaultClearance);
 
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && isOpen) {
-				onClose();
-			}
-		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, [isOpen, onClose]);
-
 	const filteredContexts = useMemo(() => {
 		return contexts.filter((item) => {
 			const matchesKind =
@@ -114,8 +105,6 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 			return matchesKind && matchesSearch;
 		});
 	}, [contexts, searchQuery, selectedKind]);
-
-	if (!isOpen) return null;
 
 	const handleConfirm = () => {
 		if (!selectedContext) return;
@@ -140,13 +129,13 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 	};
 
 	return (
-		<div
-			className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="share-context-title"
+		<ModalDialog
+			open={isOpen}
+			onClose={onClose}
+			ariaLabelledBy="share-context-title"
+			backdropClassName="z-50 p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
+			panelClassName="w-full max-w-3xl max-h-[85vh] h-[680px] flex flex-col bg-slate-900 border border-emerald-500/30 rounded-2xl shadow-2xl overflow-hidden"
 		>
-			<div className="w-full max-w-3xl max-h-[85vh] h-[680px] flex flex-col bg-slate-900 border border-emerald-500/30 rounded-2xl shadow-2xl overflow-hidden">
 				{/* Top Security Banner */}
 				<div className="bg-emerald-950/60 border-b border-emerald-500/20 px-4 py-2 flex items-center justify-between text-xs font-mono">
 					<div className="flex items-center gap-2 text-emerald-400">
@@ -261,10 +250,11 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 						filteredContexts.map((ctx) => {
 							const isSelected = selectedContext?.id === ctx.id;
 							return (
-								<div
+								<button
+									type="button"
 									key={ctx.id}
 									onClick={() => setSelectedContext(ctx)}
-									className={`p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
+									className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
 										isSelected
 											? "bg-emerald-500/10 border-emerald-500/40 shadow-lg shadow-emerald-950/40"
 											: "bg-slate-900/60 border-white/5 hover:border-white/20 hover:bg-slate-900/90"
@@ -322,7 +312,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 											{isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
 										</div>
 									</div>
-								</div>
+								</button>
 							);
 						})
 					)}
@@ -368,8 +358,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 						</button>
 					</div>
 				</footer>
-			</div>
-		</div>
+		</ModalDialog>
 	);
 };
 

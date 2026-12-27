@@ -18,7 +18,8 @@ import {
 	Sparkles,
 	X,
 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
+import { ModalDialog } from "../ui/ModalDialog";
 import type { ChatAttachment, ClearanceLevel } from "./DirectChatView";
 
 export interface FileSandboxModalProps {
@@ -55,16 +56,6 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 	const [isFullscreen, setIsFullscreen] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const [imported, setImported] = useState(false);
-
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && isOpen) {
-				onClose();
-			}
-		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, [isOpen, onClose]);
 
 	if (!isOpen || !attachment) return null;
 
@@ -104,19 +95,17 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 	};
 
 	return (
-		<div
-			className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="sandbox-title"
+		<ModalDialog
+			open={isOpen}
+			onClose={onClose}
+			ariaLabelledBy="sandbox-title"
+			backdropClassName="z-50 p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
+			panelClassName={`flex flex-col bg-slate-900 border border-emerald-500/30 rounded-2xl shadow-2xl overflow-hidden transition-all duration-200 ${
+				isFullscreen
+					? "w-full h-full rounded-none"
+					: "w-full max-w-4xl max-h-[90vh] h-[780px]"
+			}`}
 		>
-			<div
-				className={`flex flex-col bg-slate-900 border border-emerald-500/30 rounded-2xl shadow-2xl overflow-hidden transition-all duration-200 ${
-					isFullscreen
-						? "w-full h-full rounded-none"
-						: "w-full max-w-4xl max-h-[90vh] h-[780px]"
-				}`}
-			>
 				{/* Top Sandbox Security Banner */}
 				<div className="bg-emerald-950/60 border-b border-emerald-500/20 px-4 py-2 flex items-center justify-between text-xs font-mono">
 					<div className="flex items-center gap-2 text-emerald-400">
@@ -279,6 +268,7 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 								{safeUrl && (
 									<source src={safeUrl} type={attachment.type || "video/mp4"} />
 								)}
+								<track kind="captions" />
 								Tu navegador no soporta reproducción de video en sandbox.
 							</video>
 						</div>
@@ -326,8 +316,7 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 						</div>
 					)}
 				</main>
-			</div>
-		</div>
+		</ModalDialog>
 	);
 };
 

@@ -2,6 +2,7 @@ import { ArrowLeft, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../i18n";
 import { useFeature } from "../../lib/buildFeatures";
+import { ModalDialog } from "../ui/ModalDialog";
 import { HardwareStep } from "./HardwareStep";
 import { IntegrationsStep } from "./IntegrationsStep";
 import {
@@ -131,17 +132,18 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 	const progressPercent = ((activeStep + 1) / totalSteps) * 100;
 
 	return (
-		<div
-			data-testid="quickstart-modal-backdrop"
-			className="fixed inset-0 z-[80] bg-[var(--background)]/75 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6"
+		<ModalDialog
+			open={true}
+			onClose={handleSkip}
+			ariaLabelledBy="quickstart-modal-title"
+			closeOnBackdropClick={false}
+			closeOnEscape={true}
+			animate={false}
+			backdropTestId="quickstart-modal-backdrop"
+			panelTestId="quickstart-modal"
+			backdropClassName="z-[80] bg-[var(--background)]/75 backdrop-blur-sm p-4 sm:p-6"
+			panelClassName="relative w-full max-w-2xl bg-[var(--surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden text-[var(--foreground)]"
 		>
-			<div
-				role="dialog"
-				aria-modal="true"
-				aria-labelledby="quickstart-modal-title"
-				data-testid="quickstart-modal"
-				className="relative w-full max-w-2xl bg-[var(--surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden text-[var(--foreground)]"
-			>
 				{/* Thin Emerald Progress Bar */}
 				<div className="w-full h-1 bg-[var(--surface-card)]">
 					<div
@@ -248,7 +250,6 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 						)}
 					</button>
 				</div>
-			</div>
-		</div>
+		</ModalDialog>
 	);
 }

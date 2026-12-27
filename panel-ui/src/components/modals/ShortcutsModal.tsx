@@ -1,6 +1,6 @@
 import { Command, X } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import React, { useEffect } from "react";
+import React, { useId } from "react";
+import { ModalDialog } from "../ui/ModalDialog";
 
 export interface ShortcutsModalProps {
   isOpen: boolean;
@@ -47,30 +47,18 @@ const SHORTCUTS: ShortcutItem[] = [
 ];
 
 export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
+  const titleId = useId();
   const categories = ["Navigation", "Theme & Display", "Actions"] as const;
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/20 dark:bg-black/70 backdrop-blur-sm">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 10 }}
-          transition={{ duration: 0.2 }}
-          className="relative w-full max-w-lg bg-surface-card dark:bg-[#141518] border border-black/10 dark:border-white/10 rounded-2xl shadow-2xl p-6 text-foreground overflow-hidden"
-        >
+    <ModalDialog
+      open={isOpen}
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      animate={true}
+      backdropClassName="z-50 p-4 bg-black/20 dark:bg-black/70 backdrop-blur-sm"
+      panelClassName="relative w-full max-w-lg bg-surface-card dark:bg-[#141518] border border-black/10 dark:border-white/10 rounded-2xl shadow-2xl p-6 text-foreground overflow-hidden"
+    >
           {/* Header */}
           <div className="flex items-center justify-between pb-4 border-b border-black/[0.08] dark:border-white/[0.08]">
             <div className="flex items-center gap-2.5">
@@ -78,7 +66,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
                 <Command className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-black/95 dark:text-white/95">Keyboard Shortcuts</h3>
+                <h3 id={titleId} className="text-sm font-semibold text-black/95 dark:text-white/95">Keyboard Shortcuts</h3>
                 <p className="text-xs text-black/45 dark:text-white/45">Quick navigation & action key bindings</p>
               </div>
             </div>
@@ -137,9 +125,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
               Done
             </button>
           </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>
+    </ModalDialog>
   );
 }
 export default ShortcutsModal;

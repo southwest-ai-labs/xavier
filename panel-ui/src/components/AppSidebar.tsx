@@ -18,6 +18,7 @@ import {
 	X,
 } from "lucide-react";
 import type React from "react";
+import { ModalDialog } from "./ui/ModalDialog";
 import WorkspaceSelector from "./WorkspaceSelector";
 
 export type CoreViewId = "chat" | "purerag" | "brain2" | "studio";
@@ -327,24 +328,17 @@ export default function AppSidebar({
 			</aside>
 
 			{/* Mobile Slide-Over Drawer (< 768px) */}
-			{mobileOpen && (
-				<div
-					className="fixed inset-0 z-[75] md:hidden flex"
-					role="dialog"
-					aria-modal="true"
-					aria-label="Navigation menu"
-					data-testid="mobile-sidebar-drawer"
-				>
-					<div
-						className="fixed inset-0 bg-[var(--background)]/75 backdrop-blur-xs"
-						onClick={onCloseMobile}
-						aria-hidden="true"
-					/>
-					<aside className="relative z-10 w-64 max-w-[82vw] h-full bg-[var(--surface)] border-r border-[var(--border-subtle)] shadow-2xl flex flex-col">
-						{renderSidebarContent(false, true)}
-					</aside>
-				</div>
-			)}
+			<ModalDialog
+				open={mobileOpen}
+				onClose={onCloseMobile}
+				variant="drawer-left"
+				ariaLabel="Navigation menu"
+				panelTestId="mobile-sidebar-drawer"
+				backdropClassName="z-[75] md:hidden bg-[var(--background)]/75 backdrop-blur-xs"
+				panelClassName="w-64 max-w-[82vw] h-full bg-[var(--surface)] border-r border-[var(--border-subtle)] shadow-2xl flex flex-col"
+			>
+				{renderSidebarContent(false, true)}
+			</ModalDialog>
 		</>
 	);
 }

@@ -11,6 +11,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
+import { ModalDialog } from "../ui/ModalDialog";
 
 export type CallDirection = "incoming" | "outgoing";
 export type WebRTCConnectionState =
@@ -69,7 +70,9 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
         audio: true,
       });
       // Stop temporary track after verifying permission
-      stream.getTracks().forEach((track) => track.stop());
+      stream.getTracks().forEach((track) => {
+        track.stop();
+      });
     } catch (err) {
       console.warn("Microphone access permission error:", err);
       if (err instanceof DOMException && err.name === "NotAllowedError") {
@@ -138,13 +141,14 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
           : "Disconnected";
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="voice-call-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-200"
+    <ModalDialog
+      open={isOpen}
+      onClose={direction === "incoming" && !isCallAccepted && onDecline ? onDecline : onEndCall}
+      ariaLabelledBy="voice-call-title"
+      closeOnBackdropClick={false}
+      backdropClassName="z-50 bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-200"
+      panelClassName="w-full max-w-sm rounded-3xl bg-neutral-900 border border-neutral-800 shadow-2xl p-6 flex flex-col items-center text-center relative overflow-hidden"
     >
-      <div className="w-full max-w-sm rounded-3xl bg-neutral-900 border border-neutral-800 shadow-2xl p-6 flex flex-col items-center text-center relative overflow-hidden">
         {/* Background ambient glow based on connection state */}
         <div
           className={`absolute -top-24 -left-24 w-48 h-48 rounded-full blur-3xl opacity-20 pointer-events-none ${
@@ -300,8 +304,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
             </>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 

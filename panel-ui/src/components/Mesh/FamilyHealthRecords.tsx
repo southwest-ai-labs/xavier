@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import { QrCodeDisplay } from "../QrCodeDisplay";
+import { ModalDialog } from "../ui/ModalDialog";
 
 export interface LabAttachment {
   id: string;
@@ -449,14 +450,13 @@ export function FamilyHealthRecords({
       )}
 
       {/* Share Modal */}
-      {isShareModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="share-modal-title"
-        >
-          <div className="bg-[#0b0f14] border border-white/15 rounded-2xl w-full max-w-lg p-6 shadow-2xl relative space-y-6 max-h-[90vh] overflow-y-auto">
+      <ModalDialog
+        open={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        ariaLabelledBy="share-modal-title"
+        backdropClassName="z-50 bg-black/80 backdrop-blur-sm p-4"
+        panelClassName="bg-[#0b0f14] border border-white/15 rounded-2xl w-full max-w-lg p-6 shadow-2xl relative space-y-6 max-h-[90vh] overflow-y-auto"
+      >
             <button
               type="button"
               onClick={() => setIsShareModalOpen(false)}
@@ -634,9 +634,7 @@ export function FamilyHealthRecords({
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      )}
+      </ModalDialog>
     </div>
   );
 }

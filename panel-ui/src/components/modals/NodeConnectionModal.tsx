@@ -1,7 +1,7 @@
 import { Globe, RefreshCw, Server, X } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { getApiUrl, normalizeApiBaseUrl } from "../../api/client";
+import { ModalDialog } from "../ui/ModalDialog";
 
 export interface NodeConnectionModalProps {
   isOpen: boolean;
@@ -20,6 +20,7 @@ export function NodeConnectionModal({
   remoteUrl,
   onSaveRemoteUrl,
 }: NodeConnectionModalProps) {
+  const titleId = useId();
   const [inputRemoteUrl, setInputRemoteUrl] = useState<string>(remoteUrl);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -87,27 +88,19 @@ export function NodeConnectionModal({
   };
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[100] bg-black/20 dark:bg-black/70 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto"
-          onClick={onClose}
-        >
-          <motion.div
-            initial={{ scale: 0.95, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.95, opacity: 0 }}
-            className="bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-5"
-            onClick={(e) => e.stopPropagation()}
-          >
+    <ModalDialog
+      open={isOpen}
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      animate={true}
+      backdropClassName="z-[100] bg-black/20 dark:bg-black/70 backdrop-blur-md p-4 pointer-events-auto"
+      panelClassName="bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-5"
+    >
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
               <div className="flex items-center gap-2">
                 <Server className="w-5 h-5 text-emerald-400" />
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--foreground)] uppercase tracking-wider font-mono">
+                  <h3 id={titleId} className="text-sm font-bold text-[var(--foreground)] uppercase tracking-wider font-mono">
                     Xavier Node Connectivity
                   </h3>
                   <p className="text-[10px] text-[var(--foreground)]/50">
@@ -219,10 +212,7 @@ export function NodeConnectionModal({
                 </div>
               </div>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </ModalDialog>
   );
 }
 

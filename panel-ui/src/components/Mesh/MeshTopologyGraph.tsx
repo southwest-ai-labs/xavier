@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../../types";
+import { ModalDialog } from "../ui/ModalDialog";
 
 export type NodeCategory = "master" | "storage" | "employee";
 
@@ -394,9 +395,15 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 				</div>
 
 				{/* Revocation & Offboarding Confirmation Modal (Anti-Hallucination Guard) */}
-				{selectedNodeForRevoke && (
-					<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-						<div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-2xl relative">
+				<ModalDialog
+					open={Boolean(selectedNodeForRevoke)}
+					onClose={handleCloseRevokeModal}
+					ariaLabelledBy="revoke-node-modal-title"
+					backdropClassName="z-50 bg-black/80 backdrop-blur-sm p-4"
+					panelClassName="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-2xl relative"
+				>
+					{selectedNodeForRevoke && (
+						<>
 							<button
 								type="button"
 								onClick={handleCloseRevokeModal}
@@ -411,7 +418,10 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 									<AlertTriangle className="w-6 h-6" />
 								</div>
 								<div>
-									<h4 className="text-base font-semibold text-white">
+									<h4
+										id="revoke-node-modal-title"
+										className="text-base font-semibold text-white"
+									>
 										Confirm Offboarding & Node Revocation
 									</h4>
 									<p className="text-xs text-rose-300">
@@ -495,9 +505,9 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 									)}
 								</button>
 							</div>
-						</div>
-					</div>
-				)}
+						</>
+					)}
+				</ModalDialog>
 			</div>
 		);
 	},

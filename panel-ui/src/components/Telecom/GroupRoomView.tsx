@@ -17,6 +17,7 @@ import {
 	X,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ModalDialog } from "../ui/ModalDialog";
 
 /**
  * Clearance levels for Telecom group rooms.
@@ -551,26 +552,14 @@ const TopicEditModal = React.memo(function TopicEditModal({
 		setTopicInput(initialTopic);
 	}, [initialTopic]);
 
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && isOpen) {
-				onClose();
-			}
-		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, [isOpen, onClose]);
-
-	if (!isOpen) return null;
-
 	return (
-		<div
-			className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--surface-card)] backdrop-blur-sm"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="topic-modal-title"
+		<ModalDialog
+			open={isOpen}
+			onClose={onClose}
+			ariaLabelledBy="topic-modal-title"
+			backdropClassName="z-50 p-4 bg-[var(--surface-card)] backdrop-blur-sm"
+			panelClassName="bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 relative"
 		>
-			<div className="bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 relative">
 				<div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
 					<div className="flex items-center gap-2">
 						<Edit3 className="w-4 h-4 text-emerald-400" aria-hidden="true" />
@@ -627,8 +616,7 @@ const TopicEditModal = React.memo(function TopicEditModal({
 						Save Topic
 					</button>
 				</div>
-			</div>
-		</div>
+		</ModalDialog>
 	);
 });
 

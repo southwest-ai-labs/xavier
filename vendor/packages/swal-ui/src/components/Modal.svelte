@@ -1,5 +1,6 @@
 <script>
   import { fade, scale } from 'svelte/transition';
+  import { focusTrap } from '../lib/focusTrap';
 
   // Portado fielmente de edge-hive-admin/components/Modal.tsx
   let {
@@ -16,10 +17,6 @@
     onclose?.();
   }
 
-  function handleKeydown(e) {
-    if (e.key === 'Escape' && open) close();
-  }
-
   // Lock del scroll del body mientras el modal está abierto (como el original)
   $effect(() => {
     if (open) {
@@ -29,8 +26,6 @@
     }
   });
 </script>
-
-<svelte:window onkeydown={handleKeydown} />
 
 {#if open}
   <div class="swal-modal-root" transition:fade={{ duration: 200 }}>
@@ -42,7 +37,8 @@
       class="modal {size}"
       role="dialog"
       aria-modal="true"
-      aria-label={title || undefined}
+      aria-label={title || 'Dialog'}
+      use:focusTrap={{ active: open, onEscape: close }}
       transition:scale={{ start: 0.95, duration: 200 }}
     >
       {#if title}

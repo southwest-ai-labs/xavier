@@ -14,6 +14,7 @@ import {
   Sparkles,
   Wifi,
 } from "lucide-react";
+import { ModalDialog } from "../ui/ModalDialog";
 
 /**
  * Interface representing a P2P chat channel (Direct Peer Chat or Network Room).
@@ -242,6 +243,8 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
 
   // Auto-scroll message stream to bottom when active messages change
   useEffect(() => {
+    void messageList;
+    void activeChannelId;
     if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === "function") {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
@@ -322,24 +325,8 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   const directPeers = useMemo(() => filteredChannels.filter((c) => c.type === "direct"), [filteredChannels]);
   const activeMessages = useMemo(() => messageList.filter((m) => m.channelId === activeChannelId), [messageList, activeChannelId]);
 
-  return (
-    <div
-      className={`flex h-full w-full bg-[#09090b] border border-zinc-800 text-zinc-100 rounded-xl overflow-hidden shadow-xl ${className}`}
-    >
-      {/* Sidebar Overlay for Mobile Layout */}
-      {isSidebarOpenMobile && (
-        <div
-          className="fixed inset-0 bg-black/60 z-30 md:hidden"
-          onClick={() => setIsSidebarOpenMobile(false)}
-        />
-      )}
-
-      {/* Sidebar Navigation (Channels & Direct Peers) */}
-      <aside
-        className={`fixed md:relative inset-y-0 left-0 z-40 w-72 bg-[#0c0c0e] border-r border-zinc-800/80 flex flex-col transition-transform duration-200 ease-in-out ${
-          isSidebarOpenMobile ? "translate-x-0" : "-translate-x-full md:translate-x-0"
-        }`}
-      >
+  const renderSidebarBody = (isMobile: boolean) => (
+    <>
         {/* Sidebar Header */}
         <div className="p-4 border-b border-zinc-800/60 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -356,14 +343,16 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsSidebarOpenMobile(false)}
-            aria-label="Close channels menu"
-            className="md:hidden text-zinc-400 hover:text-zinc-200 p-1 rounded-md"
-          >
-            <X className="w-5 h-5" aria-hidden="true" />
-          </button>
+          {isMobile && (
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpenMobile(false)}
+              aria-label="Close channels menu"
+              className="md:hidden text-zinc-400 hover:text-zinc-200 p-1 rounded-md"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         {/* Search Bar */}
@@ -430,6 +419,28 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
             <span className="font-mono">AES-256-GCM Direct Mesh</span>
           </div>
         </div>
+    </>
+  );
+
+  return (
+    <div
+      className={`flex h-full w-full bg-[#09090b] border border-zinc-800 text-zinc-100 rounded-xl overflow-hidden shadow-xl ${className}`}
+    >
+      {/* Mobile Channels Slide-Over Drawer */}
+      <ModalDialog
+        open={isSidebarOpenMobile}
+        onClose={() => setIsSidebarOpenMobile(false)}
+        variant="drawer-left"
+        ariaLabel="P2P Mesh Chat channels"
+        backdropClassName="z-40 md:hidden bg-black/60"
+        panelClassName="w-72 h-full bg-[#0c0c0e] border-r border-zinc-800/80 flex flex-col"
+      >
+        {renderSidebarBody(true)}
+      </ModalDialog>
+
+      {/* Desktop Sidebar Navigation (Channels & Direct Peers) */}
+      <aside className="hidden md:flex relative w-72 bg-[#0c0c0e] border-r border-zinc-800/80 flex-col">
+        {renderSidebarBody(false)}
       </aside>
 
       {/* Main Chat Pane */}

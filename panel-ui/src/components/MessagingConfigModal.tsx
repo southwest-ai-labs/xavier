@@ -15,10 +15,11 @@ import {
   Zap,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 import { useFeature } from "../lib/buildFeatures";
+import { ModalDialog } from "./ui/ModalDialog";
 
 interface MessagingConfigModalProps {
   onClose: () => void;
@@ -595,6 +596,7 @@ export default function MessagingConfigModal({
   onClose,
   initialTab = "telegram",
 }: MessagingConfigModalProps) {
+  const titleId = useId();
   const platforms = useAvailablePlatforms();
   const [selectedTab, setActiveTab] = useState<MessagingPlatform>(initialTab);
   const activePlatform =
@@ -602,20 +604,15 @@ export default function MessagingConfigModal({
   const activeTab = activePlatform.id;
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="absolute inset-0 z-[70] flex items-center justify-center bg-black/40 dark:bg-black/70 backdrop-blur-sm"
-      onClick={(e) => e.target === e.currentTarget && onClose()}
+    <ModalDialog
+      open={true}
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      position="absolute"
+      animate={true}
+      backdropClassName="z-[70] bg-black/40 dark:bg-black/70 backdrop-blur-sm"
+      panelClassName="relative w-[780px] max-w-[95vw] h-[560px] max-h-[90vh] bg-white dark:bg-[#060606] border border-black/[0.06] dark:border-white/[0.06] rounded-2xl flex flex-col shadow-2xl overflow-hidden"
     >
-      <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 12 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 12 }}
-        transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-        className="relative w-[780px] max-w-[95vw] h-[560px] max-h-[90vh] bg-white dark:bg-[#060606] border border-black/[0.06] dark:border-white/[0.06] rounded-2xl flex flex-col shadow-2xl overflow-hidden"
-      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-black/[0.05] dark:border-white/[0.05] bg-gray-100 dark:bg-black/20">
           <div className="flex items-center gap-3">
@@ -623,7 +620,7 @@ export default function MessagingConfigModal({
               <Zap className="w-3.5 h-3.5 text-[#39ff14]/70" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-black/90 dark:text-white/90 tracking-wide">
+              <h2 id={titleId} className="text-sm font-semibold text-black/90 dark:text-white/90 tracking-wide">
                 Messaging Integrations
               </h2>
               <p className="text-[10px] text-black/40 dark:text-white/30">
@@ -706,8 +703,7 @@ export default function MessagingConfigModal({
             </AnimatePresence>
           </div>
         </div>
-      </motion.div>
-    </motion.div>
+    </ModalDialog>
   );
 } // ── Inline/embedded version (no backdrop, no modal chrome) ─────────────────
 export function MessagingConfigInner({

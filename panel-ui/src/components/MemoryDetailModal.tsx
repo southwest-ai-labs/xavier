@@ -1,6 +1,7 @@
 import { Edit3, ExternalLink, Save, Tag, X } from "lucide-react";
 import React, { useState } from "react";
 import type { MemoryEntry } from "../types";
+import { ModalDialog } from "./ui/ModalDialog";
 
 interface MemoryDetailModalProps {
   memory: MemoryEntry;
@@ -22,14 +23,17 @@ export default function MemoryDetailModal({
   // Parse inline wikilinks: [[Target]] or [[Target|Display]]
   const renderFormattedMarkdown = (raw: string) => {
     const parts = raw.split(/(\[\[[^\]]+\]\])/g);
-    return parts.map((part, index) => {
+    let offset = 0;
+    return parts.map((part) => {
+      const partOffset = offset;
+      offset += part.length;
       const match = part.match(/^\[\[([^\]\|]+)(?:\|([^\]]+))?\]\]$/);
       if (match) {
         const target = match[1].trim();
         const display = (match[2] || target).trim();
         return (
           <button
-            key={index}
+            key={`wikilink-${target}-${partOffset}`}
             type="button"
             onClick={() => onNavigateWikilink?.(target)}
             className="inline-flex items-center gap-1 text-emerald-600 dark:text-[#39ff14] hover:underline font-mono bg-emerald-500/10 dark:bg-[#39ff14]/10 px-1.5 py-0.5 rounded border border-emerald-500/20 dark:border-[#39ff14]/30 cursor-pointer text-xs align-baseline mx-0.5"
@@ -40,7 +44,7 @@ export default function MemoryDetailModal({
           </button>
         );
       }
-      return <span key={index}>{part}</span>;
+      return <span key={`text-${partOffset}`}>{part}</span>;
     });
   };
 
@@ -58,14 +62,13 @@ export default function MemoryDetailModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto font-sans"
-      onClick={onClose}
+    <ModalDialog
+      open={true}
+      onClose={onClose}
+      ariaLabel={`Memory note ${memory.kind}`}
+      backdropClassName="z-[120] bg-black/70 backdrop-blur-md p-4 pointer-events-auto font-sans"
+      panelClassName="bg-white dark:bg-[#0a0a0a] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
     >
-      <div
-        className="bg-white dark:bg-[#0a0a0a] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02]">
           <div className="flex items-center gap-2.5">
@@ -142,7 +145,6 @@ export default function MemoryDetailModal({
           <span>Obsidian-compatible Wikilinks: [[Note Name]]</span>
           <span>Markdown + YAML Frontmatter supported</span>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

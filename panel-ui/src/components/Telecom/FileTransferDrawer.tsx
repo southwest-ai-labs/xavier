@@ -13,6 +13,7 @@ import {
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ModalDialog } from "../ui/ModalDialog";
 
 export interface FileTransferDrawerProps {
 	/** Whether the drawer modal is currently visible */
@@ -150,8 +151,6 @@ export function FileTransferDrawer({
 		}
 	}, [sha256Hash]);
 
-	if (!isOpen) return null;
-
 	const isCompleted = status === "completed";
 	const isFailed = status === "failed";
 	const isVerifying = status === "verifying";
@@ -159,17 +158,14 @@ export function FileTransferDrawer({
 	const isPaused = status === "paused";
 
 	return (
-		<div
-			className="fixed inset-0 z-50 overflow-hidden bg-neutral-950/70 backdrop-blur-xs flex justify-end transition-opacity duration-200"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="file-transfer-drawer-title"
+		<ModalDialog
+			open={isOpen}
+			onClose={onClose}
+			variant="drawer-right"
+			ariaLabelledBy="file-transfer-drawer-title"
+			backdropClassName="z-50 overflow-hidden bg-neutral-950/70 backdrop-blur-xs transition-opacity duration-200"
+			panelClassName="relative z-10 w-full max-w-md bg-neutral-900 text-neutral-100 border-l border-neutral-800 shadow-2xl flex flex-col h-full overflow-y-auto transform transition-transform duration-300 ease-in-out"
 		>
-			{/* Backdrop click to close */}
-			<div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
-
-			{/* Main Drawer Container */}
-			<div className="relative z-10 w-full max-w-md bg-neutral-900 text-neutral-100 border-l border-neutral-800 shadow-2xl flex flex-col h-full overflow-y-auto transform transition-transform duration-300 ease-in-out">
 				{/* Header */}
 				<div className="flex items-center justify-between px-6 py-4 border-b border-neutral-800 bg-neutral-900/90 backdrop-blur-md sticky top-0 z-20">
 					<div className="flex items-center space-x-2">
@@ -388,8 +384,7 @@ export function FileTransferDrawer({
 						{isCompleted ? "Open Transferred File" : "Awaiting Completion..."}
 					</button>
 				</div>
-			</div>
-		</div>
+		</ModalDialog>
 	);
 }
 
