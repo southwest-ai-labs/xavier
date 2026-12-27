@@ -1,6 +1,6 @@
-import { Cpu, Globe, RefreshCcw, Save, ShieldCheck, Zap } from "lucide-react";
+import { AlertTriangle, Cpu, Globe, RefreshCcw, Save, Zap } from "lucide-react";
 import { motion } from "motion/react";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiClient,
   type ProviderConfig,
@@ -8,8 +8,7 @@ import {
   type SystemScan,
 } from "../../api/client";
 import { ApiKeyInput } from "../../components/ApiKeyInput";
-import { CliAgentList } from "../../components/CliAgentList";
-import { HeadlessToggle } from "../../components/HeadlessToggle";
+import { type CliAgentStatus, CliAgentList } from "../../components/CliAgentList";
 import { OfflineModelManager } from "../../components/OfflineModelManager";
 import { OllamaModelManager } from "../../components/OllamaModelManager";
 import { ProviderSelector } from "../../components/ProviderSelector";
@@ -18,16 +17,6 @@ import { QuotaTable } from "../../components/QuotaTable";
 interface ProvidersPageProps {
   token: string;
 }
-
-const CLI_AGENTS = [
-  { name: "Xavier Core", status: "logged_in" as const, enabled: true },
-  { name: "Code Graph", status: "not_logged_in" as const, enabled: true },
-  {
-    name: "Swarm Master",
-    status: "not_installed" as const,
-    enabled: false,
-  },
-];
 
 function scanProviders(scan: SystemScan | null) {
   if (!scan) return [];
@@ -44,17 +33,15 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
   const [client] = useState(() => new ApiClient(token));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
   const [systemScan, setSystemScan] = useState<SystemScan | null>(null);
   const [quotas, setQuotas] = useState<ProviderQuota[]>([]);
   const [configs, setConfigs] = useState<ProviderConfig[]>([]);
 
-  const [activeProvider, setActiveProvider] = useState("gemini");
-  const [headlessEnabled, setHeadlessEnabled] = useState(true);
-  const [headlessPort, setHeadlessPort] = useState(8006);
-
-  const handleAgentToggle = useCallback(() => {}, []);
-  const handleAgentLogin = useCallback(() => {}, []);
+  const [activeProvider, setActiveProvider] = useState("");
+  const userSwitchedRef = useRef(false);
 
   const fetchData = useCallback(async () => {
     try {
@@ -64,12 +51,17 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
         client.getProvidersConfig(),
       ]);
       setSystemScan(scan);
-      setQuotas(quotaList);
-      setConfigs(configList.providers);
+      setQuotas(Array.isArray(quotaList) ? quotaList : []);
+      setConfigs(Array.isArray(configList?.providers) ? configList.providers : []);
 
-      // Assume first configured cloud provider is active or use local
-      const firstConfigured = scanProviders(scan).find((p) => p.configured);
-      if (firstConfigured) setActiveProvider(firstConfigured.name);
+      // Only initialize active provider on first load if operator hasn't switched manually
+      if (!userSwitchedRef.current) {
+        const providers = scanProviders(scan);
+        const firstConfigured = providers.find((p) => p.configured) ?? providers[0];
+        if (firstConfigured) {
+          setActiveProvider((prev) => prev || firstConfigured.name);
+        }
+      }
     } catch (e) {
       console.error("Failed to fetch provider data:", e);
     } finally {
@@ -88,50 +80,89 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
     try {
       await client.updateProvidersConfig(configs);
       await fetchData();
-    } catch (e) {
+    } catch {
       alert("Failed to save configuration");
     } finally {
       setSaving(false);
     }
   };
 
-  const updateConfig = useCallback((name: string, fields: Partial<ProviderConfig>) => {
-    setConfigs((prev) =>
-      prev.map((c) => (c.provider === name ? { ...c, ...fields } : c)),
-    );
-  }, []);
+  const handleSwitchProvider = useCallback(
+    async (provider: string) => {
+      setSwitching(true);
+      setSwitchError(null);
+      try {
+        const res = await client.switchProvider(provider);
+        userSwitchedRef.current = true;
+        setActiveProvider(res?.new || provider);
+      } catch (err) {
+        setSwitchError(
+          err instanceof Error ? err.message : `Failed to switch to ${provider}`,
+        );
+      } finally {
+        setSwitching(false);
+      }
+    },
+    [client],
+  );
+
+  const updateConfig = useCallback(
+    (name: string, fields: Partial<ProviderConfig>) => {
+      setConfigs((prev) =>
+        prev.map((c) => (c.provider === name ? { ...c, ...fields } : c)),
+      );
+    },
+    [],
+  );
 
   const mappedQuotas = useMemo(() => {
     return quotas.map((q) => ({
       provider: q.provider,
       tier: q.weekly_quota > 500000 ? "Pro" : "Free",
-      requests: `${q.used_today / 100}K / 5K`, // Simulated request count
       tokens: `${(q.used_today / 1000).toFixed(1)}K / ${(q.weekly_quota / 1000).toFixed(0)}K`,
-      reset: "2h",
-      status: q.rate_limited_until
+      rateLimitedUntil: q.rate_limited_until,
+      status: (q.rate_limited_until
         ? "red"
-        : ((q.weekly_quota > 0 && q.used_weekly / q.weekly_quota > 0.8
-            ? "yellow"
-            : "green") as "red" | "yellow" | "green"),
+        : q.weekly_quota > 0 && q.used_weekly / q.weekly_quota > 0.8
+          ? "yellow"
+          : "green") as "red" | "yellow" | "green",
     }));
   }, [quotas]);
 
   const mappedProviders = useMemo(() => {
     return scanProviders(systemScan).map((p) => ({
       name: p.name,
-      status: (p.configured ? "running" : "error") as "running" | "error" | "degraded",
+      status: (p.configured ? "running" : "error") as
+        | "running"
+        | "error"
+        | "degraded",
       configured: p.configured,
     }));
   }, [systemScan]);
 
-  const handleTestProvider = useCallback(async (provider: string) => {
-    await client.testProvider(provider);
-  }, [client]);
+  const scannedCliAgents: CliAgentStatus[] = useMemo(() => {
+    return (systemScan?.cli_agents ?? []).map((agent) => ({
+      name: agent.name,
+      status: !agent.installed
+        ? "not_installed"
+        : agent.logged_in
+          ? "logged_in"
+          : "not_logged_in",
+      version: agent.version,
+    }));
+  }, [systemScan]);
+
+  const handleTestProvider = useCallback(
+    async (provider: string) => {
+      await client.testProvider(provider);
+    },
+    [client],
+  );
 
   if (loading) {
     return (
       <div className="flex items-center justify-center h-full">
-        <RefreshCcw className="w-8 h-8 text-[#39ff14] animate-spin opacity-50" />
+        <RefreshCcw className="w-8 h-8 text-emerald-500 animate-spin opacity-50" />
       </div>
     );
   }
@@ -155,7 +186,7 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
           type="button"
           onClick={handleSave}
           disabled={saving}
-          className="flex items-center gap-2 px-6 py-2.5 bg-[#39ff14] text-black font-bold rounded-xl hover:shadow-[0_0_20px_rgba(57,255,20,0.4)] transition-all disabled:opacity-50"
+          className="flex items-center gap-2 px-6 py-2.5 bg-emerald-500 text-slate-950 font-bold rounded-xl hover:bg-emerald-400 transition-all disabled:opacity-50 cursor-pointer"
         >
           {saving ? (
             <RefreshCcw className="w-4 h-4 animate-spin" />
@@ -170,29 +201,34 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
         <div className="lg:col-span-2 space-y-8">
           {/* Active Provider & General Status */}
           <section className="bg-[var(--surface-card)] dark:bg-[#050505]/30 border border-[var(--border-subtle)] dark:border-white/5 rounded-[32px] p-8">
-            <div className="flex items-center gap-2 mb-6">
-              <Globe className="w-4 h-4 text-[#39ff14]" />
-              <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/60 dark:text-white/60">
-                Primary Routing
-              </h3>
+            <div className="flex items-center justify-between gap-2 mb-6">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-emerald-500" />
+                <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/60 dark:text-white/60">
+                  Primary Routing
+                </h3>
+              </div>
+              {switching && (
+                <span className="text-[11px] font-mono text-[var(--foreground-muted)]">
+                  Switching...
+                </span>
+              )}
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-end">
+            <div className="space-y-3">
               <ProviderSelector
                 providers={mappedProviders}
                 activeProvider={activeProvider}
-                onSwitch={setActiveProvider}
+                onSwitch={(name) => void handleSwitchProvider(name)}
               />
-              <div className="flex gap-4 p-4 bg-black/5 dark:bg-white/5 rounded-2xl border border-[var(--border-subtle)] dark:border-white/5">
-                <div className="p-2 bg-[#39ff14]/10 rounded-lg">
-                  <ShieldCheck className="w-5 h-5 text-[#39ff14]" />
+              {switchError && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 text-xs text-red-500 dark:text-red-400"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{switchError}</span>
                 </div>
-                <div>
-                  <p className="text-[10px] text-[var(--foreground)]/40 dark:text-white/40 uppercase font-bold tracking-wider">
-                    Security Policy
-                  </p>
-                  <p className="text-sm text-[var(--foreground)]/90 dark:text-white/90">Hardware-Backed Keys</p>
-                </div>
-              </div>
+              )}
             </div>
           </section>
 
@@ -224,15 +260,7 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
         </div>
 
         <div className="space-y-8">
-          {/* Headless Toggle */}
-          <HeadlessToggle
-            enabled={headlessEnabled}
-            port={headlessPort}
-            onToggle={setHeadlessEnabled}
-            onPortChange={setHeadlessPort}
-          />
-
-          {/* CLI Agents */}
+          {/* Scanned CLI Agents (read-only) */}
           <section className="space-y-4">
             <div className="flex items-center gap-2 px-2">
               <Zap className="w-4 h-4 text-[var(--foreground)]/40 dark:text-white/40" />
@@ -240,11 +268,7 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
                 CLI Agents
               </h3>
             </div>
-            <CliAgentList
-              agents={CLI_AGENTS}
-              onToggle={handleAgentToggle}
-              onLogin={handleAgentLogin}
-            />
+            <CliAgentList agents={scannedCliAgents} />
           </section>
         </div>
       </div>
@@ -267,7 +291,6 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
     </motion.div>
   );
 }
-
 
 /**
  * ⚡ Bolt Performance Optimization
@@ -307,7 +330,7 @@ const ProviderConfigCard = React.memo(function ProviderConfigCard({
                   model: e.target.value,
                 })
               }
-              className="bg-transparent text-right text-xs text-[var(--foreground)]/80 dark:text-white/80 focus:text-[#39ff14] outline-none"
+              className="bg-transparent text-right text-xs text-[var(--foreground)]/80 dark:text-white/80 focus:text-emerald-500 outline-none"
             />
           </div>
         </div>
@@ -335,7 +358,7 @@ const ProviderConfigCard = React.memo(function ProviderConfigCard({
                 base_url: e.target.value,
               })
             }
-            className="w-full bg-black/5 dark:bg-black/40 border border-[var(--border-subtle)] dark:border-white/5 rounded-lg px-4 py-2 text-xs font-mono outline-none focus:border-[#39ff14]/30"
+            className="w-full bg-black/5 dark:bg-black/40 border border-[var(--border-subtle)] dark:border-white/5 rounded-lg px-4 py-2 text-xs font-mono outline-none focus:border-emerald-500/40"
             placeholder="http://localhost:11434"
           />
         </div>

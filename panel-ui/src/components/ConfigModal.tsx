@@ -1,11 +1,7 @@
 import {
-	Brain,
 	Cpu,
-	Database,
 	Globe,
-	Grid,
 	KeyRound,
-	Layers,
 	Network,
 	Palette,
 	Plug,
@@ -18,7 +14,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	Bar,
 	BarChart,
@@ -320,18 +316,17 @@ export default function ConfigModal({
 								initial={{ opacity: 0 }}
 								animate={{ opacity: 1 }}
 								exit={{ opacity: 0 }}
-								className="w-full h-full overflow-y-auto"
+								className="w-full h-full flex flex-col overflow-hidden"
 							>
-								<div className="p-6 pb-2">
-									<h2 className="text-xl font-semibold text-[var(--foreground)] tracking-tight">
-										Security &amp; Keys
-									</h2>
-									<p className="text-xs text-[var(--foreground-muted)] mt-1">
-										Manage API tokens, provider keys, audit log, and network
-										settings.
-									</p>
-								</div>
-								<SecurityConfigPanel embedded token={token || ""} />
+								<SecurityConfigPanel
+									embedded
+									token={token || ""}
+									onNavigateProviders={() => setMainTab("providers")}
+									onOpenBackupCodes={() => {
+										onClose();
+										window.location.hash = "#/2fa/backup";
+									}}
+								/>
 							</motion.div>
 						)}
 
@@ -672,43 +667,18 @@ function ConfigView({
 	graphData: GraphData;
 	token: string;
 }) {
-	const [activeTab, setActiveTab] = useState("topology");
+	const [activeTab, setActiveTab] = useState<"server" | "topology">("server");
 
-	const tabs = [
+	const tabs: { id: "server" | "topology"; label: string; icon: React.ReactNode }[] = [
 		{
 			id: "server",
 			label: "Server & Network",
 			icon: <Server className="w-4 h-4" />,
 		},
 		{
-			id: "limits",
-			label: "Workspace Limits",
-			icon: <Grid className="w-4 h-4" />,
-		},
-		{
-			id: "memory",
-			label: "Memory & Layers",
-			icon: <Brain className="w-4 h-4" />,
-		},
-		{
 			id: "topology",
 			label: "Topology Stats",
 			icon: <Network className="w-4 h-4" />,
-		},
-		{
-			id: "models",
-			label: "AI Models & Routing",
-			icon: <Cpu className="w-4 h-4" />,
-		},
-		{
-			id: "embedding",
-			label: "Embedding & Cache",
-			icon: <Database className="w-4 h-4" />,
-		},
-		{
-			id: "advanced",
-			label: "Advanced & Security",
-			icon: <Shield className="w-4 h-4" />,
 		},
 	];
 
@@ -870,167 +840,6 @@ function ConfigView({
 						</motion.div>
 					)}
 
-					{activeTab === "memory" && (
-						<motion.div
-							key="memory"
-							initial={{ opacity: 0, x: 10 }}
-							animate={{ opacity: 1, x: 0 }}
-							exit={{ opacity: 0, x: -10 }}
-							className="flex flex-col gap-6 max-w-2xl"
-						>
-							<div>
-								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
-									Memory Management
-								</h2>
-								<p className="text-sm text-[var(--foreground-muted)] mt-1">
-									Configure vector stores and working memory parameters.
-								</p>
-							</div>
-
-							<div className="space-y-4">
-								<SelectInput
-									label="Backend Engine"
-									options={["vec", "sqlite", "file"]}
-									defaultValue="vec"
-								/>
-								<TextInput
-									label="Embedding Dimensions"
-									type="number"
-									defaultValue="384"
-								/>
-								<ToggleRow
-									label="Enable Working Memory LRU"
-									description="Automatically prune least recently used context layers"
-									defaultChecked={true}
-								/>
-								<SliderInput
-									label="BM25 K1 Parameter"
-									min={0}
-									max={1}
-									step={0.1}
-									defaultValue={0.5}
-								/>
-								<SliderInput
-									label="BM25 B Parameter"
-									min={0}
-									max={1}
-									step={0.1}
-									defaultValue={0.7}
-								/>
-								<SliderInput
-									label="Episodic Summary Window (Days)"
-									min={1}
-									max={30}
-									step={1}
-									defaultValue={7}
-									format={(v) => `${v}d`}
-								/>
-								<SliderInput
-									label="Minimum Event Importance"
-									min={0}
-									max={1}
-									step={0.05}
-									defaultValue={0.4}
-								/>
-							</div>
-						</motion.div>
-					)}
-
-					{activeTab === "advanced" && (
-						<motion.div
-							key="advanced"
-							initial={{ opacity: 0, x: 10 }}
-							animate={{ opacity: 1, x: 0 }}
-							exit={{ opacity: 0, x: -10 }}
-							className="flex flex-col gap-6 max-w-2xl"
-						>
-							<div>
-								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
-									Advanced System Settings
-								</h2>
-								<p className="text-sm text-[var(--foreground-muted)] mt-1">
-									Core system overrides and security policies.
-								</p>
-							</div>
-							<div className="space-y-4">
-								<ToggleRow
-									label="Enable Entity Extraction"
-									description="Run NLP pipelines for automated entity linking"
-									defaultChecked={true}
-								/>
-								<ToggleRow
-									label="Enable Audit Chain"
-									description="Log all LLM traces immutably"
-									defaultChecked={false}
-								/>
-								<TextInput
-									label="Token Secret"
-									type="password"
-									defaultValue="****************"
-								/>
-								<TextInput
-									label="Allowed CORS Domains"
-									type="text"
-									defaultValue="https://app.neural.local, http://localhost:3000"
-								/>
-								<SliderInput
-									label="QJL Threshold"
-									min={0}
-									max={100}
-									step={1}
-									defaultValue={85}
-									format={(v) => `${v}%`}
-								/>
-							</div>
-						</motion.div>
-					)}
-
-					{activeTab === "models" && (
-						<motion.div
-							key="models"
-							initial={{ opacity: 0, x: 10 }}
-							animate={{ opacity: 1, x: 0 }}
-							exit={{ opacity: 0, x: -10 }}
-							className="flex flex-col gap-6 max-w-2xl"
-						>
-							<div>
-								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
-									AI Models &amp; Routing
-								</h2>
-								<p className="text-sm text-[var(--foreground-muted)] mt-1">
-									Configure generation pipelines and intelligent routing.
-								</p>
-							</div>
-							<div className="space-y-4">
-								<SelectInput
-									label="Primary Provider"
-									options={["local", "cloud", "openai", "anthropic", "gemini"]}
-									defaultValue="gemini"
-								/>
-								<TextInput
-									label="Local LLM URL"
-									type="text"
-									defaultValue="http://127.0.0.1:11434"
-								/>
-								<TextInput
-									label="Local LLM Model"
-									type="text"
-									defaultValue="llama3-8b"
-								/>
-								<TextInput
-									label="Router Retrieved Model"
-									type="text"
-									defaultValue="gemini-1.5-flash"
-								/>
-								<TextInput
-									label="Router Complex Model"
-									type="text"
-									defaultValue="gemini-1.5-pro"
-								/>
-							</div>
-						</motion.div>
-					)}
-
 					{activeTab === "server" && (
 						<motion.div
 							key="server"
@@ -1055,171 +864,8 @@ function ConfigView({
 							</div>
 						</motion.div>
 					)}
-
-					{!["memory", "advanced", "models", "topology", "server"].includes(
-						activeTab,
-					) && (
-						<motion.div
-							key="placeholder"
-							initial={{ opacity: 0 }}
-							animate={{ opacity: 1 }}
-							className="flex flex-col items-center justify-center h-64 text-[var(--foreground-muted)]"
-						>
-							<Layers className="w-12 h-12 mb-4 opacity-20" />
-							<p>Select a category to view specific configuration layers</p>
-						</motion.div>
-					)}
 				</AnimatePresence>
 			</div>
 		</motion.div>
-	);
-}
-
-// ------ Reusable UI Components ------
-
-function ToggleRow({
-	label,
-	description,
-	defaultChecked,
-}: {
-	label: string;
-	description: string;
-	defaultChecked: boolean;
-}) {
-	const [checked, setChecked] = useState(defaultChecked);
-	return (
-		<div className="flex items-center justify-between p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] transition-colors">
-			<div>
-				<h4 className="text-[var(--foreground)] text-sm font-medium mb-1">
-					{label}
-				</h4>
-				<p className="text-xs text-[var(--foreground-muted)]">{description}</p>
-			</div>
-			<button
-				type="button"
-				role="switch"
-				aria-checked={checked}
-				aria-label={`Toggle ${label}`}
-				onClick={() => setChecked(!checked)}
-				className={`relative w-12 h-7 rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 cursor-pointer ${
-					checked ? "bg-emerald-500" : "bg-[var(--surface-hover)]"
-				}`}
-			>
-				<div
-					className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform duration-300 ${
-						checked ? "translate-x-5" : "translate-x-0 opacity-70"
-					}`}
-				/>
-			</button>
-		</div>
-	);
-}
-
-function SliderInput({
-	label,
-	min,
-	max,
-	step = 1,
-	defaultValue,
-	format,
-}: {
-	label: string;
-	min: number;
-	max: number;
-	step?: number;
-	defaultValue: number;
-	format?: (val: number) => string;
-}) {
-	const [value, setValue] = useState(defaultValue);
-	const inputId = useId();
-	return (
-		<div className="flex flex-col gap-2 p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)]">
-			<div className="flex justify-between items-center text-sm">
-				<label
-					htmlFor={inputId}
-					className="text-[var(--foreground)] font-medium"
-				>
-					{label}
-				</label>
-				<span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-					{format ? format(value) : value}
-				</span>
-			</div>
-			<input
-				id={inputId}
-				type="range"
-				min={min}
-				max={max}
-				step={step}
-				value={value}
-				onChange={(e) => setValue(Number(e.target.value))}
-				className="w-full accent-emerald-500 cursor-pointer"
-			/>
-		</div>
-	);
-}
-
-function TextInput({
-	label,
-	type = "text",
-	defaultValue,
-}: {
-	label: string;
-	type?: string;
-	defaultValue: string;
-}) {
-	const [value, setValue] = useState(defaultValue);
-	const inputId = useId();
-	return (
-		<div className="flex flex-col gap-1.5">
-			<label
-				htmlFor={inputId}
-				className="text-xs font-medium text-[var(--foreground-muted)]"
-			>
-				{label}
-			</label>
-			<input
-				id={inputId}
-				type={type}
-				value={value}
-				onChange={(e) => setValue(e.target.value)}
-				className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-sm text-[var(--foreground)] focus:outline-none focus:border-emerald-500 transition-colors"
-			/>
-		</div>
-	);
-}
-
-function SelectInput({
-	label,
-	options,
-	defaultValue,
-}: {
-	label: string;
-	options: string[];
-	defaultValue: string;
-}) {
-	const [value, setValue] = useState(defaultValue);
-	const selectId = useId();
-	return (
-		<div className="flex flex-col gap-1.5">
-			<label
-				htmlFor={selectId}
-				className="text-xs font-medium text-[var(--foreground-muted)]"
-			>
-				{label}
-			</label>
-			<select
-				id={selectId}
-				value={value}
-				onChange={(e) => setValue(e.target.value)}
-				className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-sm text-[var(--foreground)] focus:outline-none focus:border-emerald-500 transition-colors"
-			>
-				{options.map((opt) => (
-					<option key={opt} value={opt}>
-						{opt}
-					</option>
-				))}
-			</select>
-		</div>
 	);
 }

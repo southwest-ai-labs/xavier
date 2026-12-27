@@ -219,6 +219,34 @@ export interface SecretAuditLog {
   reason?: string | null;
 }
 
+/** API token metadata returned by `GET /security/tokens`. */
+export interface ApiTokenMetadata {
+  id: string;
+  name: string;
+  partial_hash: string;
+  scopes: string[];
+  expires_at: string | null;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface ListApiTokensResponse {
+  status: string;
+  tokens: ApiTokenMetadata[];
+}
+
+export interface CreateApiTokenPayload {
+  name: string;
+  scopes: string[];
+  expires_at?: string | null;
+}
+
+export interface CreateApiTokenResponse {
+  status: string;
+  token: string;
+  metadata: ApiTokenMetadata;
+}
+
 export type OperationMode = "local" | "cloud" | "degraded";
 
 export interface ProviderStatusResponse {
