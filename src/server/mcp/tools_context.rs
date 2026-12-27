@@ -1131,14 +1131,15 @@ pub async fn handle_context_tool(
                     })
                 })
                 .collect();
-            super::server::mcp_text_result(
-                serde_json::to_string_pretty(&json!({
-                    "ok": true,
-                    "count": skills.len(),
-                    "skills": skills,
-                }))?,
-                false,
-            )
+            let mut payload = json!({
+                "ok": true,
+                "count": skills.len(),
+                "skills": skills,
+            });
+            if payload["count"] == 0 {
+                payload["hint"] = crate::context::skill_registry::NO_SKILLS_HINT.into();
+            }
+            super::server::mcp_text_result(serde_json::to_string_pretty(&payload)?, false)
         }
         _ => Err(anyhow::anyhow!("Unknown context tool: {}", name)),
     }
@@ -1507,6 +1508,35 @@ mod tests {
         .expect("anonymous session")
         .expect("anonymous response");
         assert!(anonymous.get("error").is_some(), "{anonymous}");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn empty_skill_list_explains_how_to_configure_the_store() {
+        crate::isolate_test_process!();
+        let _home = IsolatedHome::acquire().await;
+        let work = tempfile::tempdir().expect("temp workspace");
+        let (state, mut workspace) = crate::server::mcp::tests::test_state().await;
+        workspace.workspace_id = work.path().to_string_lossy().into_owned();
+
+        let rest = rest_skill_list(&workspace).await;
+        let out = handle_context_tool(
+            state.clone(),
+            workspace.clone(),
+            "xavier_skill_list",
+            json!({}),
+        )
+        .await
+        .expect("mcp skill list");
+        for payload in [&rest, &mcp_payload(&out)] {
+            assert_eq!(payload["count"], 0);
+            assert!(payload["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("XAVIER_SKILL_STORE")));
+        }
+
+        write_fixture_skill(work.path(), "alpha", "Fixture skill for the hint test");
+        assert!(rest_skill_list(&workspace).await.get("hint").is_none());
     }
 
     #[tokio::test]
