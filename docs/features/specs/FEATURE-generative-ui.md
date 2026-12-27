@@ -1,6 +1,6 @@
 # FEATURE: Generative UI (OpenUI)
 
-**Status:** `planned` | **Feature ID:** `feat-generative-ui`
+**Status:** `stable` | **Feature ID:** `feat-generative-ui`
 
 ## Overview
 

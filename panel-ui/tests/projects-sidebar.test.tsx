@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import AppSidebar from "../src/components/AppSidebar";
 import ConfigModal from "../src/components/ConfigModal";
 
 const dummyGraphData = {
@@ -8,7 +9,7 @@ const dummyGraphData = {
   links: [],
 };
 
-describe("ConfigModal Projects Sidebar", () => {
+describe("Workspace Switcher Consolidation (Sidebar Footer vs ConfigModal)", () => {
   beforeEach(() => {
     localStorage.clear();
     localStorage.setItem(
@@ -23,41 +24,40 @@ describe("ConfigModal Projects Sidebar", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders dynamic workspace list under Projects in ConfigModal", () => {
+  it("omits the duplicate Projects workspace switcher from ConfigModal", () => {
     render(
       <ConfigModal
         onClose={vi.fn()}
         graphData={dummyGraphData}
-        onUpdateGraphData={vi.fn()}
-        bookmarks={[]}
-        onPinArtifact={vi.fn()}
-        onUpdateBookmark={vi.fn()}
       />,
     );
 
-    expect(screen.getByText("Projects")).toBeInTheDocument();
-    expect(screen.getByText("default")).toBeInTheDocument();
-    expect(screen.getByText("swal")).toBeInTheDocument();
-    expect(screen.getByText("personal")).toBeInTheDocument();
-    expect(screen.getByText("work")).toBeInTheDocument();
+    expect(screen.queryByText("Projects")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /add project/i })).not.toBeInTheDocument();
   });
 
-  it("switches active project, sets localStorage and dispatches xavier:workspace-changed custom event", async () => {
+  it("switches active workspace from the pinned sidebar footer and dispatches xavier:workspace-changed", async () => {
     const listener = vi.fn();
     window.addEventListener("xavier:workspace-changed", listener);
 
     render(
-      <ConfigModal
-        onClose={vi.fn()}
-        graphData={dummyGraphData}
-        onUpdateGraphData={vi.fn()}
-        bookmarks={[]}
-        onPinArtifact={vi.fn()}
-        onUpdateBookmark={vi.fn()}
+      <AppSidebar
+        activeView="chat"
+        onSelectView={vi.fn()}
+        onOpenSettings={vi.fn()}
+        hasTraining={false}
+        hasTelecom={false}
+        collapsed={false}
+        onToggleCollapse={vi.fn()}
+        mobileOpen={false}
+        onCloseMobile={vi.fn()}
       />,
     );
 
-    const swalBtn = screen.getByRole("button", { name: /swal/i });
+    const switcher = screen.getByTestId("sidebar-workspace-switcher");
+    fireEvent.click(switcher);
+
+    const swalBtn = screen.getByRole("button", { name: "swal" });
     fireEvent.click(swalBtn);
 
     expect(localStorage.getItem("xavier_active_workspace")).toBe("swal");
@@ -69,30 +69,34 @@ describe("ConfigModal Projects Sidebar", () => {
     window.removeEventListener("xavier:workspace-changed", listener);
   });
 
-  it("adds new project via input prompt and switches to it", async () => {
-    vi.spyOn(window, "prompt").mockReturnValue("my-new-project");
-
+  it("creates a new workspace from the sidebar footer switcher and switches to it", async () => {
     render(
-      <ConfigModal
-        onClose={vi.fn()}
-        graphData={dummyGraphData}
-        onUpdateGraphData={vi.fn()}
-        bookmarks={[]}
-        onPinArtifact={vi.fn()}
-        onUpdateBookmark={vi.fn()}
+      <AppSidebar
+        activeView="chat"
+        onSelectView={vi.fn()}
+        onOpenSettings={vi.fn()}
+        hasTraining={false}
+        hasTelecom={false}
+        collapsed={false}
+        onToggleCollapse={vi.fn()}
+        mobileOpen={false}
+        onCloseMobile={vi.fn()}
       />,
     );
 
-    const addBtn = screen.getByRole("button", { name: /add project/i });
-    fireEvent.click(addBtn);
+    fireEvent.click(screen.getByTestId("sidebar-workspace-switcher"));
+    fireEvent.click(screen.getByRole("button", { name: /new workspace/i }));
+
+    const input = screen.getByPlaceholderText("workspace-name");
+    fireEvent.change(input, { target: { value: "my-new-project" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     await waitFor(() => {
-      expect(screen.getByText("my-new-project")).toBeInTheDocument();
+      expect(localStorage.getItem("xavier_active_workspace")).toBe(
+        "my-new-project",
+      );
     });
 
-    expect(localStorage.getItem("xavier_active_workspace")).toBe(
-      "my-new-project",
-    );
     const workspacesInStore = JSON.parse(
       localStorage.getItem("xavier_workspaces") || "[]",
     );

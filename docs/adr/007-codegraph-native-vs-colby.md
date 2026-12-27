@@ -1,8 +1,12 @@
 # ADR-007: Code Graph Native-Only Canonical Engine (Colby Sidecar Disabled/Stubbed)
 
-*Status: ACCEPTED | Date: 2026-08-01*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-007 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-08-01 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Context
 

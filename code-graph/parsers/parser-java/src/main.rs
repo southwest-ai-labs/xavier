@@ -1,5 +1,5 @@
-use codegraph_types::{Language, PluginRequest, PluginResponse, Symbol, SymbolKind};
-use std::io::{self, Read};
+use codegraph_parser_common::{compact_node_signature, cyclomatic_complexity, run_plugin_stdio};
+use codegraph_types::{Language, Symbol, SymbolKind};
 use tree_sitter::{Node, Parser};
 
 pub struct JavaParser {
@@ -168,126 +168,7 @@ impl JavaParser {
     }
 }
 
-pub(crate) fn compact_node_signature(node: Node, source: &str) -> Option<String> {
-    let raw = node.utf8_text(source.as_bytes()).ok()?;
-    let header = if let Some(body) = node.child_by_field_name("body") {
-        let index = body.start_byte().saturating_sub(node.start_byte());
-        format!("{} {{ ... }}", raw.get(..index).unwrap_or(raw))
-    } else {
-        match raw.find('{') {
-            Some(index) => format!("{} {{ ... }}", &raw[..index]),
-            None => raw
-                .find(';')
-                .map(|index| raw[..=index].to_string())
-                .unwrap_or_else(|| raw.lines().next().unwrap_or(raw).to_string()),
-        }
-    };
-
-    let compact = header.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.is_empty() {
-        None
-    } else if compact.len() > 400 {
-        Some(format!(
-            "{}...",
-            compact.chars().take(400).collect::<String>()
-        ))
-    } else {
-        Some(compact)
-    }
-}
-
-pub(crate) fn cyclomatic_complexity(node: Node, source: &str) -> f32 {
-    fn count(node: Node, _source: &str) -> usize {
-        let kind = node.kind();
-        let mut total = if matches!(
-            kind,
-            "if_expression"
-                | "if_statement"
-                | "elif_clause"
-                | "else_if_clause"
-                | "while_expression"
-                | "while_statement"
-                | "for_expression"
-                | "for_statement"
-                | "for_in_clause"
-                | "enhanced_for_statement"
-                | "loop_expression"
-                | "match_expression"
-                | "match_statement"
-                | "switch_statement"
-                | "case"
-                | "conditional_expression"
-                | "catch_clause"
-                | "except_clause"
-        ) {
-            1
-        } else {
-            0
-        };
-
-        if kind == "binary_expression" || kind == "boolean_operator" {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                let ck = child.kind();
-                if ck == "&&" || ck == "||" || ck == "and" || ck == "or" {
-                    total += 1;
-                }
-            }
-        }
-
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            total += count(child, _source);
-        }
-        total
-    }
-
-    1.0 + count(node, source) as f32
-}
-
 fn main() -> anyhow::Result<()> {
-    let mut buffer = String::new();
-    io::stdin().read_to_string(&mut buffer)?;
-
-    if buffer.trim().is_empty() {
-        return Ok(());
-    }
-
-    let request: PluginRequest = match serde_json::from_str(&buffer) {
-        Ok(req) => req,
-        Err(e) => {
-            let response = PluginResponse {
-                symbols: vec![],
-                error: Some(format!("Failed to parse request: {}", e)),
-            };
-            println!("{}", serde_json::to_string(&response)?);
-            return Ok(());
-        }
-    };
-
     let mut parser = JavaParser::new()?;
-    let mut all_symbols = Vec::new();
-
-    for file in request.files {
-        match parser.parse(&file.source, &file.path) {
-            Ok(syms) => {
-                all_symbols.extend(syms);
-            }
-            Err(e) => {
-                let response = PluginResponse {
-                    symbols: vec![],
-                    error: Some(format!("Failed to parse: {}", e)),
-                };
-                println!("{}", serde_json::to_string(&response)?);
-                return Ok(());
-            }
-        }
-    }
-
-    let response = PluginResponse {
-        symbols: all_symbols,
-        error: None,
-    };
-    println!("{}", serde_json::to_string(&response)?);
-    Ok(())
+    run_plugin_stdio(|_lang, file| parser.parse(&file.source, &file.path))
 }

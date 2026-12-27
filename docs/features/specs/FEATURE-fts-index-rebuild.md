@@ -1,7 +1,7 @@
 # FEATURE: FTS5 Index Corruption Analysis & Rebuild Specification
 
 **Base:** `origin/main d9d5d89` | **Context:** Issue `#2479`
-**Status:** `draft-analysis` | **Scope:** Docs-Only Analysis & Spec
+**Status:** `draft-analysis` | **Scope:** Docs-Only Analysis & Spec | **Ledger:** `unlinked`
 
 ---
 

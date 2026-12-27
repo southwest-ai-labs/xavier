@@ -1,6 +1,12 @@
-# ADR-033: Hexagonal crates for agent isolation, with explicit fallback chains
+# ADR-033B — Hexagonal crates for agent isolation, with explicit fallback chains
 
-*Status: ACCEPTED | Date: 2026-09-29 | Extends: ADR-002*
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-033B |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-09-29 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | Extends: ADR-002; legacy ID `ADR-033` (disambiguated from `ADR-033A` / `033-incremental-ids.md`) |
 
 ## Context
 

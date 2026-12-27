@@ -1,8 +1,12 @@
 # ADR-006: 100% Local Vector Store with SQLite-Vec
 
-*Status: ACCEPTED | Date: 2026-05-10*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-006 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-05-10 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Contexto
 

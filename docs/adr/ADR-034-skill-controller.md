@@ -1,7 +1,7 @@
 # ADR-034 — Canonical Skill Sources and Declarative Tool Views
 
 | Campo | Valor |
-|-------|-------|
+|-------|--------|
 | **ID** | ADR-034 |
 | **Estado** | Aceptado (panel de agentes, 2026-09-27) |
 | **Fecha** | 2026-09-27 |

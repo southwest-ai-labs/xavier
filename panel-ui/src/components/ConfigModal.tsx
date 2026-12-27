@@ -1,1712 +1,1225 @@
 import {
-  ArrowLeft,
-  Bookmark,
-  Bot,
-  Brain,
-  Check,
-  ChevronRight,
-  Cpu,
-  Database,
-  Folder,
-  Globe,
-  Grid,
-  Layers,
-  MessageSquare,
-  Network,
-  Palette,
-  Play,
-  Plug,
-  Plus,
-  Puzzle,
-  RefreshCw,
-  Server,
-  Share2,
-  Shield,
-  TrendingUp,
-  X,
+	Brain,
+	Cpu,
+	Database,
+	Globe,
+	Grid,
+	KeyRound,
+	Layers,
+	Network,
+	Palette,
+	Plug,
+	Puzzle,
+	Server,
+	Shield,
+	Sliders,
+	User,
+	X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { ApiClient, authorizedFetch } from "../api/client";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
-  canvasToForceData,
-  codeViewToCanvas,
-  memoryViewToCanvas,
-} from "../api/graphAdapters";
+	Bar,
+	BarChart,
+	CartesianGrid,
+	Tooltip as RechartsTooltip,
+	ResponsiveContainer,
+	XAxis,
+	YAxis,
+} from "recharts";
+import { getEffectiveApiOrigin, getRemoteUrl } from "../api/client";
+import { useAuthStore } from "../auth/AuthProvider";
+import {
+	type ConversationWidth,
+	useChatPreferences,
+} from "../hooks/useChatPreferences";
+import { useInternalTranslation } from "../i18n";
 import AppearancePage from "../pages/Settings/Appearance";
 import ProvidersPage from "../pages/Settings/Providers";
 import SecurityConfigPanel from "../pages/Settings/Security";
-import type { Agent, BookmarkArtifact, GraphData, GraphNode } from "../types";
-import { mergeFilteredGraphUpdate } from "../utils/roadmapGraph";
-import AgentsView from "./AgentsView";
-import BookmarksView from "./BookmarksView";
+import type { BookmarkArtifact, GraphData } from "../types";
 import { CloudRelayConfig } from "./CloudRelayConfig";
 import { CloudSyncCard } from "./CloudSyncCard";
 import DataCommonsConfigUI from "./DataCommonsConfigUI";
-import GraphCanvas from "./GraphCanvas";
-import GraphView from "./GraphView";
-import MemoryBrowser from "./MemoryBrowser";
 import MeshConfig from "./MeshConfig";
-import MessagingConfigModal, {
-  MessagingConfigInner,
-} from "./MessagingConfigModal";
-import UsageMetricsPanel from "./UsageMetricsPanel";
-import { getActiveWorkspaceId, getWorkspaceList } from "./WorkspaceSelector";
+import { MessagingConfigInner } from "./MessagingConfigModal";
 import FeedbackModal from "./modals/FeedbackModal";
 import ShortcutsModal from "./modals/ShortcutsModal";
 
-export interface ConfigModalProps {
-  key?: React.Key;
-  onClose: () => void;
-  graphData: GraphData;
-  onUpdateGraphData: (data: GraphData) => void;
-  bookmarks: BookmarkArtifact[];
-  onPinArtifact: (artifact: BookmarkArtifact) => void;
-  onUpdateBookmark: (updated: BookmarkArtifact) => void;
-  token?: string;
-  initialTab?: MainTab;
+export type MainTab =
+	| "config"
+	| "appearance"
+	| "account"
+	| "browser"
+	| "providers"
+	| "security"
+	| "customizations"
+	| "integrations";
+
+export interface SettingsTabDefinition {
+	id: MainTab;
+	label: string;
+	title: string;
+	icon: React.ReactNode;
 }
 
-export type MainTab =
-  | "config"
-  | "general"
-  | "account"
-  | "appearance"
-  | "customizations"
-  | "browser"
-  | "graph"
-  | "bookmarks"
-  | "providers"
-  | "messaging"
-  | "security"
-  | "mesh"
-  | "memory"
-  | "agents"
-  | "usage";
+export const SETTINGS_TABS: readonly SettingsTabDefinition[] = [
+	{
+		id: "config",
+		label: "General",
+		title: "General Configuration",
+		icon: <Sliders className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+	{
+		id: "appearance",
+		label: "Appearance",
+		title: "Appearance & Themes",
+		icon: <Palette className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+	{
+		id: "account",
+		label: "Account",
+		title: "Account Settings",
+		icon: <User className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+	{
+		id: "browser",
+		label: "Browser",
+		title: "Browser & Connection",
+		icon: <Globe className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+	{
+		id: "providers",
+		label: "Models & Providers",
+		title: "AI Models & Providers",
+		icon: <Cpu className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+	{
+		id: "security",
+		label: "Security & Keys",
+		title: "Security & Keys",
+		icon: <Shield className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+	{
+		id: "customizations",
+		label: "Customizations",
+		title: "Customizations",
+		icon: <Puzzle className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+	{
+		id: "integrations",
+		label: "Integrations",
+		title: "Integrations",
+		icon: <Plug className="w-3.5 h-3.5" aria-hidden="true" />,
+	},
+] as const;
 
-type SubLayer = "roadmap" | "memory" | "code";
+export interface ConfigModalProps {
+	key?: React.Key;
+	onClose: () => void;
+	graphData?: GraphData;
+	onUpdateGraphData?: (data: GraphData) => void;
+	bookmarks?: BookmarkArtifact[];
+	onPinArtifact?: (artifact: BookmarkArtifact) => void;
+	onUpdateBookmark?: (updated: BookmarkArtifact) => void;
+	token?: string;
+	initialTab?: MainTab;
+}
+
+const EMPTY_GRAPH: GraphData = { nodes: [], links: [] };
 
 export default function ConfigModal({
-  onClose,
-  graphData,
-  onUpdateGraphData,
-  bookmarks,
-  onPinArtifact,
-  onUpdateBookmark,
-  token,
-  initialTab = "appearance",
+	onClose,
+	graphData = EMPTY_GRAPH,
+	token,
+	initialTab = "appearance",
 }: ConfigModalProps) {
-  const [mainTab, setMainTab] = useState<MainTab>(initialTab);
-  const [subLayer, setSubLayer] = useState<SubLayer>("roadmap");
+	const [mainTab, setMainTab] = useState<MainTab>(initialTab);
+	const [showShortcuts, setShowShortcuts] = useState(false);
+	const [showFeedback, setShowFeedback] = useState(false);
 
-  useEffect(() => {
-    if (initialTab) {
-      setMainTab(initialTab);
-    }
-  }, [initialTab]);
+	useEffect(() => {
+		if (initialTab) {
+			setMainTab(initialTab);
+		}
+	}, [initialTab]);
 
-  const api = useMemo(() => new ApiClient(token || ""), [token]);
+	useEffect(() => {
+		const handleKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				onClose();
+			}
+		};
+		window.addEventListener("keydown", handleKeyDown);
+		return () => {
+			window.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [onClose]);
 
-  // Time and Milestone Filters
-  const [startDate, setStartDate] = useState<string>("");
-  const [endDate, setEndDate] = useState<string>("");
-  const [selectedMilestone, setSelectedMilestone] = useState<string>("all");
+	const activeTabMeta =
+		SETTINGS_TABS.find((t) => t.id === mainTab) ?? SETTINGS_TABS[0];
 
-  /**
-   * ⚡ Bolt Performance Optimization
-   *
-   * 💡 What: Replaced multiple array allocations (map, filter) with a single-pass reduce and wrapped in useMemo.
-   * 🎯 Why: The original code chained `.map()` and `.filter()` on every render, causing O(N) array allocations
-   *         for each step. By using `.reduce()` and `useMemo`, we avoid re-calculating this on unrelated state
-   *         changes (like switching tabs) and do the work in a single pass.
-   * 📊 Impact: O(1) evaluation on non-graph data updates. Replaces multiple intermediate O(N) allocations with a single O(N) pass.
-   */
-  const milestones = useMemo(() => {
-    return Array.from(
-      graphData.nodes.reduce((acc, n) => {
-        if (n.milestone) acc.add(n.milestone);
-        return acc;
-      }, new Set<string>())
-    );
-  }, [graphData.nodes]);
+	return (
+		<motion.div
+			initial={{ opacity: 0, scale: 0.96, y: 8 }}
+			animate={{ opacity: 1, scale: 1, y: 0 }}
+			exit={{ opacity: 0, scale: 0.96, y: 8 }}
+			transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+			role="dialog"
+			aria-modal="true"
+			aria-label="Settings"
+			data-testid="config-modal"
+			className="relative z-20 w-full max-w-[1000px] h-[90vh] md:h-[680px] max-h-[94vh] rounded-2xl flex flex-col md:flex-row overflow-hidden shadow-2xl bg-[var(--surface)] border border-[var(--border-subtle)] backdrop-blur-2xl text-[var(--foreground)]"
+		>
+			{/* Left Sidebar (Desktop, >= 768px) */}
+			<div
+				data-testid="desktop-settings-sidebar"
+				className="hidden md:flex w-60 shrink-0 bg-[var(--background)] border-r border-[var(--border-subtle)] flex-col justify-between p-3.5 select-none"
+			>
+				<div className="space-y-1 overflow-y-auto pr-1">
+					<div className="px-2 pb-2 text-[10px] font-mono uppercase tracking-wider text-[var(--foreground-muted)] font-semibold">
+						Settings
+					</div>
+					{SETTINGS_TABS.map((item) => {
+						const isSelected = mainTab === item.id;
+						return (
+							<button
+								key={item.id}
+								type="button"
+								data-testid={`settings-tab-${item.id}`}
+								onClick={() => setMainTab(item.id)}
+								className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-all duration-150 border-l-2 cursor-pointer ${
+									isSelected
+										? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold border-emerald-500 shadow-xs"
+										: "border-transparent text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+								}`}
+							>
+								<span
+									className={
+										isSelected
+											? "text-emerald-500 dark:text-emerald-400"
+											: "opacity-70"
+									}
+								>
+									{item.icon}
+								</span>
+								<span className="truncate">{item.label}</span>
+							</button>
+						);
+					})}
+				</div>
 
-  const filteredGraphData = useMemo(() => {
-    let nodes = graphData.nodes;
-    if (startDate) nodes = nodes.filter((n) => !n.date || n.date >= startDate);
-    if (endDate) nodes = nodes.filter((n) => !n.date || n.date <= endDate);
-    if (selectedMilestone !== "all")
-      nodes = nodes.filter((n) => n.milestone === selectedMilestone);
+				{/* Footer Items */}
+				<div className="pt-2 border-t border-[var(--border-subtle)] space-y-0.5">
+					<button
+						type="button"
+						onClick={() => setShowShortcuts(true)}
+						className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-all duration-150 cursor-pointer"
+					>
+						Shortcuts
+					</button>
+					<button
+						type="button"
+						onClick={() => setShowFeedback(true)}
+						className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-all duration-150 cursor-pointer"
+					>
+						Provide Feedback
+					</button>
+				</div>
+			</div>
 
-    const nodeIds = new Set(nodes.map((n) => n.id));
-    const links = graphData.links.filter(
-      (l) => nodeIds.has(String(l.source)) && nodeIds.has(String(l.target)),
-    );
-    return { nodes, links };
-  }, [graphData, startDate, endDate, selectedMilestone]);
+			{/* Right Content Area */}
+			<div className="flex-1 flex flex-col min-w-0 overflow-hidden relative bg-[var(--surface-card)]">
+				{/* Top Header with Section Title & Close Button */}
+				<div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface)] shrink-0">
+					<div className="flex items-center gap-2.5">
+						<span className="w-2 h-2 rounded-full bg-emerald-500 shadow-sm shadow-emerald-500/50" />
+						<h2 className="text-sm font-semibold tracking-wide text-[var(--foreground)]">
+							{activeTabMeta.title}
+						</h2>
+					</div>
 
-  /** Apply GraphView edits to the full roadmap so filters never drop hidden nodes. */
-  const handleFilteredGraphUpdate = useCallback(
-    (updated: GraphData) => {
-      const visibleIds = new Set(filteredGraphData.nodes.map((n) => n.id));
-      onUpdateGraphData(
-        mergeFilteredGraphUpdate(graphData, visibleIds, updated),
-      );
-    },
-    [filteredGraphData.nodes, graphData, onUpdateGraphData],
-  );
+					<button
+						type="button"
+						onClick={onClose}
+						className="p-1.5 hover:bg-[var(--surface-hover)] rounded-full transition-colors text-[var(--foreground-muted)] hover:text-[var(--foreground)] group shrink-0 cursor-pointer"
+						title="Cerrar ventana de configuración"
+						aria-label="Cerrar ventana de configuración"
+					>
+						<X className="w-4 h-4 group-hover:scale-110 transition-transform" />
+					</button>
+				</div>
 
-  // ─── Memory KG State ───
-  const [memoryData, setMemoryData] = useState<GraphData>({
-    nodes: [],
-    links: [],
-  });
-  const [memoryLoading, setMemoryLoading] = useState(false);
-  const [memoryError, setMemoryError] = useState<string | null>(null);
-  const [isMemoryTruncated, setIsMemoryTruncated] = useState(false);
+				{/* Mobile Top Category Bar (Exact same 8 tabs as desktop) */}
+				<div
+					data-testid="mobile-settings-nav"
+					className="md:hidden flex items-center gap-1.5 px-3 py-2 bg-[var(--background)] border-b border-[var(--border-subtle)] overflow-x-auto no-scrollbar scroll-smooth shrink-0"
+				>
+					{SETTINGS_TABS.map((item) => {
+						const isSelected = mainTab === item.id;
+						return (
+							<button
+								key={item.id}
+								type="button"
+								data-testid={`mobile-settings-tab-${item.id}`}
+								onClick={() => setMainTab(item.id)}
+								className={`px-3 py-1.5 rounded-lg text-xs font-mono font-medium whitespace-nowrap transition-all duration-150 shrink-0 cursor-pointer ${
+									isSelected
+										? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40 font-semibold shadow-xs"
+										: "border border-transparent text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+								}`}
+							>
+								{item.label}
+							</button>
+						);
+					})}
+				</div>
 
-  // Fetch memory graph view
-  const fetchMemoryGraph = useCallback(async () => {
-    setMemoryLoading(true);
-    setMemoryError(null);
-    try {
-      const activeWorkspace =
-        typeof localStorage !== "undefined"
-          ? localStorage.getItem("xavier_active_workspace") || "default"
-          : "default";
-      const res = await authorizedFetch("/memory/graph/view", {
-        headers: {
-          "Content-Type": "application/json",
-          "X-Workspace-Id": activeWorkspace,
-        },
-        token: token ?? "",
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const body = await res.json();
-      const canvas = memoryViewToCanvas(body);
-      setMemoryData(canvasToForceData(canvas));
-      if (body?.truncated || body?.is_truncated || canvas.truncated) {
-        setIsMemoryTruncated(true);
-      } else {
-        setIsMemoryTruncated(false);
-      }
-    } catch (e: any) {
-      setMemoryError(e.message || "Failed to load memory graph");
-    } finally {
-      setMemoryLoading(false);
-    }
-  }, [token]);
+				{/* Content Body */}
+				<div className="flex-1 overflow-hidden relative">
+					<AnimatePresence mode="wait">
+						{mainTab === "config" && (
+							<ConfigView
+								key="config"
+								graphData={graphData}
+								token={token || ""}
+							/>
+						)}
 
-  // Fetch specific entity detail (GET /memory/graph/entities/{id})
-  const fetchMemoryNodeDetail = useCallback(
-    async (node: GraphNode) => {
-      try {
-        const activeWorkspace =
-          typeof localStorage !== "undefined"
-            ? localStorage.getItem("xavier_active_workspace") || "default"
-            : "default";
-        const res = await authorizedFetch(
-          `/memory/graph/entities/${encodeURIComponent(node.id)}`,
-          {
-            headers: {
-              "Content-Type": "application/json",
-              "X-Workspace-Id": activeWorkspace,
-            },
-            token: token ?? "",
-          },
-        );
-        if (res.ok) {
-          return await res.json();
-        }
-      } catch (e) {
-        console.warn("Could not load entity details", e);
-      }
-      return null;
-    },
-    [token],
-  );
+						{mainTab === "appearance" && (
+							<motion.div
+								key="appearance"
+								initial={{ opacity: 0 }}
+								animate={{ opacity: 1 }}
+								exit={{ opacity: 0 }}
+								className="w-full h-full overflow-hidden"
+							>
+								<AppearancePage onClose={onClose} />
+							</motion.div>
+						)}
 
-  // ─── Code State ───
-  const [codeStats, setCodeStats] = useState<{
-    total_symbols: number;
-    total_files: number;
-  } | null>(null);
-  const [codeData, setCodeData] = useState<GraphData>({ nodes: [], links: [] });
-  const [codeLoading, setCodeLoading] = useState(false);
-  const [codeError, setCodeError] = useState<string | null>(null);
-  const [codeEgoQuery, setCodeEgoQuery] = useState<string | null>(null);
+						{mainTab === "account" && (
+							<AccountSettingsPanel key="account" onClose={onClose} />
+						)}
 
-  // Fetch code stats and graph view
-  const fetchCodeStatsAndGraph = useCallback(
-    async (query: string | null = null) => {
-      setCodeLoading(true);
-      setCodeError(null);
-      try {
-        // 1. Fetch Stats
-        const activeWorkspace =
-          typeof localStorage !== "undefined"
-            ? localStorage.getItem("xavier_active_workspace") || "default"
-            : "default";
-        const statsRes = await authorizedFetch("/code/stats", {
-          headers: {
-            "Content-Type": "application/json",
-            "X-Workspace-Id": activeWorkspace,
-          },
-          token: token ?? "",
-        });
-        if (!statsRes.ok) throw new Error("Failed to load code statistics");
-        const stats = await statsRes.json();
-        setCodeStats(stats);
+						{mainTab === "browser" && <BrowserSettingsPanel key="browser" />}
 
-        // 2. Fetch graph if symbols exist
-        if (stats.total_symbols > 0 || stats.total_files > 0) {
-          const mode = query ? "ego" : "overview";
-          let path = `/code/graph/view?mode=${mode}`;
-          if (query) {
-            path += `&query=${encodeURIComponent(query)}`;
-          }
-          const graphRes = await authorizedFetch(path, {
-            headers: {
-              "Content-Type": "application/json",
-              "X-Workspace-Id": activeWorkspace,
-            },
-            token: token ?? "",
-          });
-          if (!graphRes.ok) throw new Error("Failed to load code graph view");
-          const graphBody = await graphRes.json();
-          setCodeData(canvasToForceData(codeViewToCanvas(graphBody)));
-        } else {
-          setCodeData({ nodes: [], links: [] });
-        }
-      } catch (e: any) {
-        setCodeError(e.message || "Failed to load code view");
-      } finally {
-        setCodeLoading(false);
-      }
-    },
-    [token],
-  );
+						{mainTab === "providers" && (
+							<div
+								key="providers"
+								className="p-6 sm:p-8 overflow-y-auto h-full"
+							>
+								<ProvidersPage token={token || ""} />
+							</div>
+						)}
 
-  // Scan Codebase
-  const handleScanCodebase = async () => {
-    setCodeLoading(true);
-    setCodeError(null);
-    try {
-      const activeWorkspace =
-        typeof localStorage !== "undefined"
-          ? localStorage.getItem("xavier_active_workspace") || "default"
-          : "default";
-      const res = await authorizedFetch("/code/scan", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Workspace-Id": activeWorkspace,
-        },
-        token: token ?? "",
-        body: JSON.stringify({ path: "src" }),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      await fetchCodeStatsAndGraph();
-    } catch (e: any) {
-      setCodeError(e.message || "Codebase scan failed");
-    } finally {
-      setCodeLoading(false);
-    }
-  };
+						{mainTab === "security" && (
+							<motion.div
+								key="security"
+								initial={{ opacity: 0 }}
+								animate={{ opacity: 1 }}
+								exit={{ opacity: 0 }}
+								className="w-full h-full overflow-y-auto"
+							>
+								<div className="p-6 pb-2">
+									<h2 className="text-xl font-semibold text-[var(--foreground)] tracking-tight">
+										Security &amp; Keys
+									</h2>
+									<p className="text-xs text-[var(--foreground-muted)] mt-1">
+										Manage API tokens, provider keys, audit log, and network
+										settings.
+									</p>
+								</div>
+								<SecurityConfigPanel embedded token={token || ""} />
+							</motion.div>
+						)}
 
-  // Expand Ego Graph
-  const handleNodeExpand = (node: GraphNode) => {
-    setCodeEgoQuery(node.id);
-    void fetchCodeStatsAndGraph(node.id);
-  };
+						{mainTab === "customizations" && (
+							<CustomizationsPanel
+								key="customizations"
+								onOpenShortcuts={() => setShowShortcuts(true)}
+								onOpenFeedback={() => setShowFeedback(true)}
+							/>
+						)}
 
-  const handleResetCodeOverview = () => {
-    setCodeEgoQuery(null);
-    void fetchCodeStatsAndGraph(null);
-  };
+						{mainTab === "integrations" && (
+							<IntegrationsPanel key="integrations" token={token || ""} />
+						)}
+					</AnimatePresence>
+				</div>
+			</div>
 
-  // Trigger loading based on sub-layer switches & workspace changes
-  useEffect(() => {
-    if (mainTab === "graph") {
-      if (subLayer === "memory") {
-        void fetchMemoryGraph();
-      } else if (subLayer === "code") {
-        void fetchCodeStatsAndGraph(codeEgoQuery);
-      }
-    }
-
-    const handleWorkspaceChange = () => {
-      if (mainTab === "graph") {
-        if (subLayer === "memory") {
-          void fetchMemoryGraph();
-        } else if (subLayer === "code") {
-          void fetchCodeStatsAndGraph(codeEgoQuery);
-        }
-      }
-    };
-
-    window.addEventListener("xavier:workspace-changed", handleWorkspaceChange);
-    return () => {
-      window.removeEventListener("xavier:workspace-changed", handleWorkspaceChange);
-    };
-  }, [
-    mainTab,
-    subLayer,
-    fetchMemoryGraph,
-    fetchCodeStatsAndGraph,
-    codeEgoQuery,
-  ]);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onClose]);
-
-  const [workspaces, setWorkspaces] = useState<string[]>(() => getWorkspaceList());
-  const [activeProject, setActiveProject] = useState<string>(() => getActiveWorkspaceId());
-
-  useEffect(() => {
-    const syncWorkspaces = () => {
-      setWorkspaces(getWorkspaceList());
-      setActiveProject(getActiveWorkspaceId());
-    };
-    window.addEventListener("xavier:workspace-changed", syncWorkspaces);
-    return () => {
-      window.removeEventListener("xavier:workspace-changed", syncWorkspaces);
-    };
-  }, []);
-
-  const handleSwitchWorkspace = (workspaceId: string) => {
-    setActiveProject(workspaceId);
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem("xavier_active_workspace", workspaceId);
-    }
-    window.dispatchEvent(
-      new CustomEvent("xavier:workspace-changed", {
-        detail: { workspaceId },
-      }),
-    );
-  };
-
-  const handleAddProject = () => {
-    let selectedName = "";
-    if (typeof window !== "undefined" && window.prompt) {
-      selectedName = window.prompt("Enter new project / workspace name:") || "";
-    }
-
-    if (selectedName) {
-      const sanitized = selectedName.toLowerCase().replace(/\s+/g, "-");
-      const currentList = getWorkspaceList();
-      let updatedList = currentList;
-      if (!currentList.includes(sanitized)) {
-        updatedList = [...currentList, sanitized];
-        setWorkspaces(updatedList);
-        if (typeof localStorage !== "undefined") {
-          localStorage.setItem("xavier_workspaces", JSON.stringify(updatedList));
-        }
-      }
-      handleSwitchWorkspace(sanitized);
-    }
-  };
-
-  const [showShortcuts, setShowShortcuts] = useState(false);
-  const [showFeedback, setShowFeedback] = useState(false);
-
-  const settingSections = [
-    {
-      group: "General & UI",
-      items: [
-        { id: "config" as MainTab, label: "General", icon: <Cpu className="w-3.5 h-3.5" /> },
-        { id: "appearance" as MainTab, label: "Appearance", icon: <Palette className="w-3.5 h-3.5" /> },
-        { id: "account" as MainTab, label: "Account", icon: <Server className="w-3.5 h-3.5" /> },
-        { id: "browser" as MainTab, label: "Browser", icon: <Globe className="w-3.5 h-3.5" /> },
-      ],
-    },
-    {
-      group: "Intelligence & Memory",
-      items: [
-        { id: "providers" as MainTab, label: "Models & Providers", icon: <Cpu className="w-3.5 h-3.5" /> },
-        { id: "agents" as MainTab, label: "Agents Fleet", icon: <Bot className="w-3.5 h-3.5" /> },
-        { id: "memory" as MainTab, label: "Memory Runtime", icon: <Brain className="w-3.5 h-3.5" /> },
-        { id: "customizations" as MainTab, label: "Customizations", icon: <Puzzle className="w-3.5 h-3.5" /> },
-      ],
-    },
-    {
-      group: "Mesh & Security",
-      items: [
-        { id: "security" as MainTab, label: "Security & Keys", icon: <Shield className="w-3.5 h-3.5" /> },
-        { id: "mesh" as MainTab, label: "Mesh & Relays", icon: <Network className="w-3.5 h-3.5" /> },
-        { id: "messaging" as MainTab, label: "Conversations", icon: <MessageSquare className="w-3.5 h-3.5" /> },
-      ],
-    },
-    {
-      group: "Knowledge & Metrics",
-      items: [
-        { id: "usage" as MainTab, label: "Usage Metrics", icon: <TrendingUp className="w-3.5 h-3.5" /> },
-        { id: "graph" as MainTab, label: "Roadmap Graph", icon: <Layers className="w-3.5 h-3.5" /> },
-        { id: "bookmarks" as MainTab, label: "Saved Artifacts", icon: <Bookmark className="w-3.5 h-3.5" /> },
-      ],
-    },
-  ];
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.96, y: 8 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.96, y: 8 }}
-      transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-      className="relative z-20 w-full max-w-[1040px] h-[92vh] md:h-[700px] max-h-[96vh] rounded-2xl flex flex-col md:flex-row overflow-hidden shadow-2xl bg-[var(--surface)] dark:bg-[#141518]/95 border border-[var(--border-subtle)] dark:border-white/[0.08] backdrop-blur-2xl text-[var(--foreground)]"
-    >
-      {/* Left Sidebar (Desktop, >= 768px) */}
-      <div data-testid="desktop-settings-sidebar" className="hidden md:flex w-64 shrink-0 bg-[var(--background)] border-r border-[var(--border-subtle)] flex-col justify-between p-3.5 select-none">
-        <div className="space-y-4 overflow-y-auto pr-1">
-          {settingSections.map((sec) => (
-            <div key={sec.group}>
-              <div className="px-2 py-0.5 text-[10px] font-mono uppercase tracking-wider text-[var(--foreground-muted)] font-semibold">
-                {sec.group}
-              </div>
-              <div className="space-y-0.5 mt-1">
-                {sec.items.map((item) => {
-                  const isSelected = mainTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`settings-tab-${item.id}`}
-                      onClick={() => setMainTab(item.id)}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 border-l-2 cursor-pointer ${
-                        isSelected
-                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold border-emerald-500 shadow-xs"
-                          : "border-transparent text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
-                      }`}
-                    >
-                      <span className={isSelected ? "text-emerald-500 dark:text-emerald-400" : "opacity-70"}>
-                        {item.icon}
-                      </span>
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-
-          {/* Projects Group */}
-          <div>
-            <div className="flex items-center justify-between px-2 py-0.5">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--foreground)]/50 dark:text-white/35 font-semibold">
-                Projects
-              </span>
-              <button
-                type="button"
-                onClick={handleAddProject}
-                className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-[var(--foreground)]/60 dark:text-white/40 hover:text-[var(--foreground)] dark:hover:text-white transition-colors"
-                title="Add Project"
-                aria-label="Add Project"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="space-y-0.5 mt-1 max-h-28 overflow-y-auto">
-              {workspaces.map((proj) => {
-                const isSelected = activeProject === proj;
-                return (
-                  <button
-                    key={proj}
-                    type="button"
-                    onClick={() => handleSwitchWorkspace(proj)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
-                      isSelected && mainTab !== "appearance"
-                        ? "bg-black/10 dark:bg-white/10 text-[var(--foreground)] dark:text-white font-semibold"
-                        : "text-[var(--foreground)]/60 dark:text-white/60 hover:text-[var(--foreground)] dark:hover:text-white/90 hover:bg-black/5 dark:hover:bg-white/[0.04]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      <Folder className="w-3 h-3 opacity-60 shrink-0" />
-                      <span className="truncate">{proj}</span>
-                    </div>
-                    {isSelected && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* Footer Items */}
-        <div className="pt-2 border-t border-black/5 dark:border-white/[0.06] space-y-0.5">
-          <button
-            type="button"
-            onClick={() => setShowShortcuts(true)}
-            className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--foreground)]/60 dark:text-white/60 hover:text-[var(--foreground)] dark:hover:text-white/90 hover:bg-black/5 dark:hover:bg-white/[0.04] transition-all duration-150"
-          >
-            Shortcuts
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowFeedback(true)}
-            className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--foreground)]/60 dark:text-white/60 hover:text-[var(--foreground)] dark:hover:text-white/90 hover:bg-black/5 dark:hover:bg-white/[0.04] transition-all duration-150"
-          >
-            Provide Feedback
-          </button>
-        </div>
-      </div>
-
-      {/* Right Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative bg-[var(--surface-card)] dark:bg-[#131417]/60">
-        {/* Top Header with Section Title & Close Button */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] dark:border-white/[0.06] bg-[var(--surface)]/80 dark:bg-black/20 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-sm shadow-emerald-500/50" />
-            <h2 className="text-sm font-semibold tracking-wide text-[var(--foreground)] dark:text-white capitalize">
-              {mainTab === "config"
-                ? "General Configuration"
-                : mainTab === "graph"
-                ? "Roadmap & Knowledge Graph"
-                : mainTab === "providers"
-                ? "AI Models & Providers"
-                : mainTab === "appearance"
-                ? "Appearance & Themes"
-                : `${mainTab} Settings`}
-            </h2>
-          </div>
-
-          <button
-            onClick={onClose}
-            className="p-1.5 hover:bg-black/10 dark:hover:bg-white/10 rounded-full transition-colors text-[var(--foreground)]/60 dark:text-white/60 hover:text-[var(--foreground)] dark:hover:text-white group shrink-0"
-            title="Cerrar ventana de configuración"
-            aria-label="Cerrar ventana de configuración"
-          >
-            <X className="w-4 h-4 group-hover:scale-110 transition-transform" />
-          </button>
-        </div>
-
-        {/* Mobile Top Category Bar (Visible on tablets & smartphones, hidden on desktop) */}
-        <div data-testid="mobile-settings-nav" className="md:hidden flex items-center gap-1.5 px-3 py-2 bg-[var(--background)] border-b border-[var(--border-subtle)] overflow-x-auto no-scrollbar scroll-smooth shrink-0">
-          {[
-            { id: "config" as MainTab, label: "General" },
-            { id: "appearance" as MainTab, label: "Appearance" },
-            { id: "providers" as MainTab, label: "Models" },
-            { id: "agents" as MainTab, label: "Agents" },
-            { id: "memory" as MainTab, label: "Memory" },
-            { id: "security" as MainTab, label: "Security" },
-            { id: "mesh" as MainTab, label: "Mesh" },
-            { id: "usage" as MainTab, label: "Usage" },
-            { id: "graph" as MainTab, label: "Roadmap" },
-            { id: "bookmarks" as MainTab, label: "Artifacts" },
-            { id: "messaging" as MainTab, label: "Comms" },
-            { id: "account" as MainTab, label: "Account" },
-            { id: "browser" as MainTab, label: "Browser" },
-          ].map((item) => {
-            const isSelected = mainTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`mobile-settings-tab-${item.id}`}
-                onClick={() => setMainTab(item.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono font-medium whitespace-nowrap transition-all duration-150 shrink-0 cursor-pointer ${
-                  isSelected
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40 font-semibold shadow-xs"
-                    : "border border-transparent text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Content Body */}
-        <div className="flex-1 overflow-hidden relative">
-          <AnimatePresence mode="wait">
-            {(mainTab === "config" || mainTab === "general") && (
-              <ConfigView
-                key="config"
-                graphData={graphData}
-                token={token || ""}
-              />
-            )}
-            {mainTab === "appearance" && (
-              <motion.div
-                key="appearance"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="w-full h-full overflow-hidden"
-              >
-                <AppearancePage onClose={onClose} />
-              </motion.div>
-            )}
-          {mainTab === "graph" && (
-            <motion.div
-              key="graph"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full relative flex flex-col"
-            >
-              {/* Sub-tab list switcher inside graph section (Accessible WAI-ARIA) */}
-              <div className="flex items-center justify-between px-8 py-3 bg-[var(--surface)] border-b border-[var(--border-subtle)] shrink-0 z-40">
-                <div
-                  role="tablist"
-                  aria-label="Knowledge layers"
-                  className="flex bg-[var(--surface-card)] p-1 rounded-xl gap-1 border border-[var(--border-subtle)] shadow-xs"
-                >
-                  <button
-                    role="tab"
-                    id="tab-sub-roadmap"
-                    aria-controls="panel-sub-roadmap"
-                    aria-selected={subLayer === "roadmap"}
-                    tabIndex={subLayer === "roadmap" ? 0 : -1}
-                    onClick={() => setSubLayer("roadmap")}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowRight") {
-                        document.getElementById("tab-sub-memory")?.focus();
-                        setSubLayer("memory");
-                      }
-                    }}
-                    className={`px-4 py-1.5 rounded-lg text-xs font-semibold tracking-wide transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer ${
-                      subLayer === "roadmap"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 font-bold shadow-xs"
-                        : "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-                    }`}
-                  >
-                    Roadmap
-                  </button>
-                  <button
-                    role="tab"
-                    id="tab-sub-memory"
-                    aria-controls="panel-sub-memory"
-                    aria-selected={subLayer === "memory"}
-                    tabIndex={subLayer === "memory" ? 0 : -1}
-                    onClick={() => setSubLayer("memory")}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowLeft") {
-                        document.getElementById("tab-sub-roadmap")?.focus();
-                        setSubLayer("roadmap");
-                      } else if (e.key === "ArrowRight") {
-                        document.getElementById("tab-sub-code")?.focus();
-                        setSubLayer("code");
-                      }
-                    }}
-                    className={`px-4 py-1.5 rounded-lg text-xs font-semibold tracking-wide transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer ${
-                      subLayer === "memory"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 font-bold shadow-xs"
-                        : "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-                    }`}
-                  >
-                    Memory KG
-                  </button>
-                  <button
-                    role="tab"
-                    id="tab-sub-code"
-                    aria-controls="panel-sub-code"
-                    aria-selected={subLayer === "code"}
-                    tabIndex={subLayer === "code" ? 0 : -1}
-                    onClick={() => setSubLayer("code")}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowLeft") {
-                        document.getElementById("tab-sub-memory")?.focus();
-                        setSubLayer("memory");
-                      }
-                    }}
-                    className={`px-4 py-1.5 rounded-lg text-xs font-semibold tracking-wide transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer ${
-                      subLayer === "code"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 font-bold shadow-xs"
-                        : "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-                    }`}
-                  >
-                    Code
-                  </button>
-                </div>
-
-                {/* Additional controls depending on sub-layer */}
-                {subLayer === "code" && codeEgoQuery && (
-                  <button
-                    type="button"
-                    onClick={handleResetCodeOverview}
-                    className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-black/5 dark:bg-white/5 border border-[var(--border-subtle)] dark:border-white/10 hover:bg-black/10 dark:hover:bg-white/10 text-[var(--foreground)]/80 dark:text-white/80 hover:text-[var(--foreground)] dark:hover:text-white text-xs font-medium tracking-wide transition-colors"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    Reset to Overview
-                  </button>
-                )}
-              </div>
-
-              {/* Sub-tab panels */}
-              <div className="flex-1 min-h-0 relative">
-                {subLayer === "roadmap" && (
-                  <div
-                    role="tabpanel"
-                    id="panel-sub-roadmap"
-                    aria-labelledby="tab-sub-roadmap"
-                    className="w-full h-full relative"
-                  >
-                    <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-30 flex gap-4 bg-[var(--surface-card)] dark:bg-[#0a0a0a]/90 backdrop-blur-md p-4 rounded-xl border border-[var(--border-subtle)] dark:border-white/10 shadow-2xl items-end">
-                      {(startDate ||
-                        endDate ||
-                        selectedMilestone !== "all") && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setStartDate("");
-                            setEndDate("");
-                            setSelectedMilestone("all");
-                          }}
-                          className="h-7 w-7 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 transition-colors flex items-center justify-center border border-transparent shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50"
-                          title="Clear Filters"
-                          aria-label="Clear roadmap filters"
-                        >
-                          <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      )}
-                      <div className="flex flex-col">
-                        <label className="text-[10px] uppercase text-[var(--foreground)]/60 dark:text-white/50 tracking-widest mb-1">
-                          Start Date
-                        </label>
-                        <input
-                          type="date"
-                          value={startDate}
-                          onChange={(e) => setStartDate(e.target.value)}
-                          className="h-7 bg-transparent dark:bg-black/50 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg px-2 py-1 text-xs text-[var(--foreground)] dark:text-white/90 outline-none focus:border-[#39ff14] transition-colors [color-scheme:dark]"
-                        />
-                      </div>
-                      <div className="flex flex-col">
-                        <label className="text-[10px] uppercase text-[var(--foreground)]/60 dark:text-white/50 tracking-widest mb-1">
-                          End Date
-                        </label>
-                        <input
-                          type="date"
-                          value={endDate}
-                          onChange={(e) => setEndDate(e.target.value)}
-                          className="h-7 bg-transparent dark:bg-black/50 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg px-2 py-1 text-xs text-[var(--foreground)] dark:text-white/90 outline-none focus:border-[#39ff14] transition-colors [color-scheme:dark]"
-                        />
-                      </div>
-                      <div className="flex flex-col">
-                        <label className="text-[10px] uppercase text-[var(--foreground)]/60 dark:text-white/50 tracking-widest mb-1">
-                          Milestone
-                        </label>
-                        <select
-                          value={selectedMilestone}
-                          onChange={(e) => setSelectedMilestone(e.target.value)}
-                          className="h-7 bg-transparent dark:bg-black/50 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg px-2 py-1 text-xs text-[var(--foreground)] dark:text-white/90 outline-none focus:border-[#39ff14] transition-colors w-32 appearance-none"
-                        >
-                          <option value="all">All Milestones</option>
-                          {milestones.map((m) => (
-                            <option key={m} value={m}>
-                              {m}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    <GraphView
-                      data={filteredGraphData}
-                      onUpdateData={handleFilteredGraphUpdate}
-                      isFullGraphEmpty={graphData.nodes.length === 0}
-                    />
-                  </div>
-                )}
-
-                {subLayer === "memory" && (
-                  <div
-                    role="tabpanel"
-                    id="panel-sub-memory"
-                    aria-labelledby="tab-sub-memory"
-                    className="w-full h-full relative"
-                  >
-                    <GraphCanvas
-                      data={memoryData}
-                      loading={memoryLoading}
-                      error={memoryError}
-                      emptyMessage="No entities yet — add memories to begin."
-                      isTruncated={isMemoryTruncated}
-                      onNodeSelect={fetchMemoryNodeDetail}
-                    />
-                  </div>
-                )}
-
-                {subLayer === "code" && (
-                  <div
-                    role="tabpanel"
-                    id="panel-sub-code"
-                    aria-labelledby="tab-sub-code"
-                    className="w-full h-full relative"
-                  >
-                    {/* Empty stats scan CTA */}
-                    {codeStats &&
-                    codeStats.total_symbols === 0 &&
-                    !codeLoading ? (
-                      <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/10 dark:bg-[#050505]/80 p-6 backdrop-blur-sm backdrop-blur-sm">
-                        <div className="flex flex-col items-center max-w-sm text-center bg-[var(--surface-card)] dark:bg-[#0a0a0a] border border-[var(--border-subtle)] dark:border-white/10 rounded-[24px] p-8 shadow-2xl">
-                          <Cpu className="w-12 h-12 text-[#39ff14] mb-4 animate-pulse" />
-                          <h3 className="text-lg font-light text-white mb-2 tracking-tight">
-                            Scan Codebase
-                          </h3>
-                          <p className="text-xs text-white/40 leading-relaxed mb-6">
-                            Index symbols, classes, structs, and calls within
-                            your "src/" directory to navigate relationships.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={handleScanCodebase}
-                            className="flex items-center justify-center gap-2 px-6 py-2.5 bg-[#39ff14] text-black font-bold tracking-wider uppercase text-xs rounded-xl hover:shadow-[0_0_20px_rgba(57,255,20,0.5)] focus:outline-none transition-all duration-300"
-                          >
-                            <Play className="w-4 h-4 fill-current" />
-                            Scan Now
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <GraphCanvas
-                        data={codeData}
-                        loading={codeLoading}
-                        error={codeError}
-                        emptyMessage="No code graph overview available. Click scan if necessary."
-                        onNodeDoubleClick={handleNodeExpand}
-                        onNodeExpand={handleNodeExpand}
-                        isCodeMode={true}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          )}
-          {mainTab === "bookmarks" && (
-            <BookmarksView
-              key="bookmarks"
-              bookmarks={bookmarks}
-              onPinArtifact={onPinArtifact}
-              onUpdateBookmark={onUpdateBookmark}
-            />
-          )}
-          {mainTab === "providers" && (
-            <div className="p-10 overflow-y-auto h-full">
-              <ProvidersPage token={token || ""} />
-            </div>
-          )}
-          {mainTab === "usage" && (
-            <motion.div
-              key="usage"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full overflow-hidden"
-            >
-              <UsageMetricsPanel token={token || ""} />
-            </motion.div>
-          )}
-          {mainTab === "messaging" && (
-            <motion.div
-              key="messaging"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full overflow-y-auto"
-            >
-              {/* Embedded messaging config — no close button, no backdrop */}
-              <div className="p-6 h-full flex flex-col">
-                <div className="mb-4">
-                  <h2 className="text-2xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
-                    Messaging Integrations
-                  </h2>
-                  <p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
-                    Configure external communication channels for Xavier.
-                  </p>
-                </div>
-                <div className="flex-1 bg-black/20 border border-white/[0.04] rounded-2xl overflow-hidden">
-                  <MessagingEmbedded />
-                </div>
-              </div>
-            </motion.div>
-          )}
-          {mainTab === "security" && (
-            <motion.div
-              key="security"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full overflow-y-auto"
-            >
-              <div className="p-6">
-                <div className="mb-4">
-                  <h2 className="text-2xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
-                    Security & Tokens
-                  </h2>
-                  <p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
-                    Manage API tokens, provider keys, audit log, and network
-                    settings.
-                  </p>
-                </div>
-              </div>
-              <SecurityConfigPanel embedded token={token || ""} />
-            </motion.div>
-          )}
-          {mainTab === "mesh" && (
-            <motion.div
-              key="mesh"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full overflow-hidden"
-            >
-              <MeshConfig token={token || ""} />
-            </motion.div>
-          )}
-          {mainTab === "memory" && (
-            <motion.div
-              key="memory"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full overflow-hidden"
-            >
-              <MemoryBrowser token={token || ""} />
-            </motion.div>
-          )}
-          {mainTab === "agents" && (
-            <motion.div
-              key="agents"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="w-full h-full overflow-y-auto p-8"
-            >
-              <AgentsView token={token || ""} />
-            </motion.div>
-          )}
-        </AnimatePresence>
-        </div>
-      </div>
-
-      {/* Shortcuts & Feedback Modals */}
-      <ShortcutsModal isOpen={showShortcuts} onClose={() => setShowShortcuts(false)} />
-      <FeedbackModal isOpen={showFeedback} onClose={() => setShowFeedback(false)} />
-    </motion.div>
-  );
+			{/* Shortcuts & Feedback Modals */}
+			<ShortcutsModal
+				isOpen={showShortcuts}
+				onClose={() => setShowShortcuts(false)}
+			/>
+			<FeedbackModal
+				isOpen={showFeedback}
+				onClose={() => setShowFeedback(false)}
+			/>
+		</motion.div>
+	);
 }
 
-function SettingsIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
+function AccountSettingsPanel({ onClose }: { onClose: () => void }) {
+	const { user } = useAuthStore();
+	const email =
+		(user as unknown as { email?: string } | null)?.email ||
+		"Local Operator";
+	const role = (user as unknown as { role?: string } | null)?.role || "operator";
+	const nodeId =
+		(user as unknown as { node_id?: string; id?: string } | null)?.node_id ||
+		(user as unknown as { id?: string } | null)?.id ||
+		"local-node";
+
+	const navigateAuthRoute = (hash: string) => {
+		onClose();
+		window.location.hash = hash;
+	};
+
+	return (
+		<motion.div
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			exit={{ opacity: 0 }}
+			className="p-6 sm:p-8 overflow-y-auto h-full space-y-6"
+		>
+			<div>
+				<h3 className="text-xl font-semibold text-[var(--foreground)] tracking-tight">
+					Operator Identity
+				</h3>
+				<p className="text-xs text-[var(--foreground-muted)] mt-1">
+					Manage your authenticated node session and recovery credentials.
+				</p>
+			</div>
+
+			<div className="p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] space-y-3 text-xs">
+				<div className="flex items-center justify-between">
+					<span className="text-[var(--foreground-muted)]">Account</span>
+					<span className="font-mono text-[var(--foreground)]">{email}</span>
+				</div>
+				<div className="flex items-center justify-between">
+					<span className="text-[var(--foreground-muted)]">Role</span>
+					<span className="font-mono uppercase text-emerald-600 dark:text-emerald-400">
+						{role}
+					</span>
+				</div>
+				<div className="flex items-center justify-between">
+					<span className="text-[var(--foreground-muted)]">Node ID</span>
+					<span className="font-mono text-[var(--foreground)]">{nodeId}</span>
+				</div>
+			</div>
+
+			<div className="space-y-2">
+				<div className="text-[11px] font-mono uppercase tracking-wider text-[var(--foreground-muted)]">
+					Authentication &amp; Recovery
+				</div>
+				<div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+					<button
+						type="button"
+						onClick={() => navigateAuthRoute("#/2fa/setup")}
+						className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+					>
+						<Shield className="w-3.5 h-3.5 text-emerald-500" />
+						<span>2FA Setup</span>
+					</button>
+					<button
+						type="button"
+						onClick={() => navigateAuthRoute("#/2fa/backup")}
+						className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+					>
+						<KeyRound className="w-3.5 h-3.5 text-emerald-500" />
+						<span>Backup Codes</span>
+					</button>
+					<button
+						type="button"
+						onClick={() => navigateAuthRoute("#/master-key")}
+						className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+					>
+						<Server className="w-3.5 h-3.5 text-emerald-500" />
+						<span>Master Key</span>
+					</button>
+				</div>
+			</div>
+		</motion.div>
+	);
 }
 
-/** Embedded version rendered inside ConfigModal (no backdrop/close button) */
-function MessagingEmbedded() {
-  return (
-    <div className="w-full h-full">
-      <MessagingConfigInner initialTab="telegram" />
-    </div>
-  );
+function BrowserSettingsPanel() {
+	const { currentLocale, setInternalLocale } = useInternalTranslation();
+	const apiOrigin = getEffectiveApiOrigin();
+	const remoteUrl = getRemoteUrl();
+
+	return (
+		<motion.div
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			exit={{ opacity: 0 }}
+			className="p-6 sm:p-8 overflow-y-auto h-full space-y-6"
+		>
+			<div>
+				<h3 className="text-xl font-semibold text-[var(--foreground)] tracking-tight">
+					Browser &amp; Connection
+				</h3>
+				<p className="text-xs text-[var(--foreground-muted)] mt-1">
+					Inspect active API origin and interface language for this browser.
+				</p>
+			</div>
+
+			<div className="p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] space-y-3 text-xs">
+				<div className="flex items-center justify-between gap-4">
+					<span className="text-[var(--foreground-muted)]">
+						Effective API Origin
+					</span>
+					<span className="font-mono text-[var(--foreground)] truncate">
+						{apiOrigin || "Same-origin"}
+					</span>
+				</div>
+				<div className="flex items-center justify-between gap-4">
+					<span className="text-[var(--foreground-muted)]">
+						Remote Node URL
+					</span>
+					<span className="font-mono text-[var(--foreground)] truncate">
+						{remoteUrl || "Local daemon"}
+					</span>
+				</div>
+			</div>
+
+			<div className="p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] flex items-center justify-between">
+				<div>
+					<div className="text-sm font-medium text-[var(--foreground)]">
+						Interface Language
+					</div>
+					<div className="text-xs text-[var(--foreground-muted)]">
+						Switch internal panel copy between English and Español.
+					</div>
+				</div>
+				<div className="flex items-center gap-1 p-1 rounded-lg bg-[var(--background)] border border-[var(--border-subtle)] font-mono text-xs">
+					<button
+						type="button"
+						onClick={() => setInternalLocale("en")}
+						className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+							currentLocale === "en"
+								? "bg-emerald-500 text-slate-950 font-semibold"
+								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)]"
+						}`}
+					>
+						EN
+					</button>
+					<button
+						type="button"
+						onClick={() => setInternalLocale("es")}
+						className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+							currentLocale === "es"
+								? "bg-emerald-500 text-slate-950 font-semibold"
+								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)]"
+						}`}
+					>
+						ES
+					</button>
+				</div>
+			</div>
+		</motion.div>
+	);
 }
 
-function TabButton({
-  active,
-  onClick,
-  icon,
-  label,
+function CustomizationsPanel({
+	onOpenShortcuts,
+	onOpenFeedback,
 }: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
+	onOpenShortcuts: () => void;
+	onOpenFeedback: () => void;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex items-center gap-2 pb-1 relative transition-colors duration-200 text-xs sm:text-sm font-medium tracking-wide cursor-pointer
-        ${active ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-[var(--foreground-muted)] hover:text-[var(--foreground)]"}`}
-    >
-      {icon}
-      {label}
-      {active && (
-        <motion.div
-          layoutId="activeTopTab"
-          className="absolute -bottom-[17px] left-0 right-0 h-[2px] bg-emerald-500 dark:bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.4)]"
-        />
-      )}
-    </button>
-  );
+	const { conversationWidth, setConversationWidth } = useChatPreferences();
+	const widths: { id: ConversationWidth; label: string }[] = [
+		{ id: "narrow", label: "Narrow" },
+		{ id: "default", label: "Balanced" },
+		{ id: "wide", label: "Wide" },
+	];
+
+	return (
+		<motion.div
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			exit={{ opacity: 0 }}
+			className="p-6 sm:p-8 overflow-y-auto h-full space-y-6"
+		>
+			<div>
+				<h3 className="text-xl font-semibold text-[var(--foreground)] tracking-tight">
+					Customizations
+				</h3>
+				<p className="text-xs text-[var(--foreground-muted)] mt-1">
+					Personalize reading width, keyboard shortcuts, and workspace workflow.
+				</p>
+			</div>
+
+			<div className="p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] space-y-3">
+				<div>
+					<div className="text-sm font-medium text-[var(--foreground)]">
+						Conversation Width
+					</div>
+					<div className="text-xs text-[var(--foreground-muted)]">
+						Choose the maximum column width for chat threads and composer.
+					</div>
+				</div>
+				<div className="flex items-center gap-2">
+					{widths.map((option) => {
+						const selected = conversationWidth === option.id;
+						return (
+							<button
+								key={option.id}
+								type="button"
+								onClick={() => setConversationWidth(option.id)}
+								className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+									selected
+										? "bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300 font-semibold"
+										: "bg-[var(--background)] border-[var(--border-subtle)] text-[var(--foreground-muted)] hover:text-[var(--foreground)]"
+								}`}
+							>
+								{option.label}
+							</button>
+						);
+					})}
+				</div>
+			</div>
+
+			<div className="flex flex-wrap gap-2.5">
+				<button
+					type="button"
+					onClick={onOpenShortcuts}
+					className="px-3.5 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+				>
+					View Keyboard Shortcuts
+				</button>
+				<button
+					type="button"
+					onClick={onOpenFeedback}
+					className="px-3.5 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+				>
+					Send Feedback
+				</button>
+			</div>
+		</motion.div>
+	);
 }
 
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Tooltip as RechartsTooltip,
-  ResponsiveContainer,
-  XAxis,
-  YAxis,
-} from "recharts";
+function IntegrationsPanel({ token }: { token: string }) {
+	const [section, setSection] = useState<"messaging" | "mesh">("messaging");
+
+	return (
+		<motion.div
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			exit={{ opacity: 0 }}
+			className="flex flex-col h-full w-full"
+		>
+			<div className="flex items-center gap-2 px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface)] shrink-0">
+				<button
+					type="button"
+					onClick={() => setSection("messaging")}
+					className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+						section === "messaging"
+							? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 font-semibold"
+							: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+					}`}
+				>
+					Messaging Channels
+				</button>
+				<button
+					type="button"
+					onClick={() => setSection("mesh")}
+					className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+						section === "mesh"
+							? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 font-semibold"
+							: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+					}`}
+				>
+					Mesh &amp; Relays
+				</button>
+			</div>
+
+			<div className="flex-1 overflow-y-auto">
+				{section === "messaging" ? (
+					<div className="p-6 h-full flex flex-col">
+						<div className="mb-4">
+							<h3 className="text-xl font-semibold text-[var(--foreground)] tracking-tight">
+								Messaging Integrations
+							</h3>
+							<p className="text-xs text-[var(--foreground-muted)] mt-1">
+								Configure external communication channels for Xavier.
+							</p>
+						</div>
+						<div className="flex-1 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden">
+							<MessagingConfigInner initialTab="telegram" />
+						</div>
+					</div>
+				) : (
+					<div className="w-full h-full">
+						<MeshConfig token={token} />
+					</div>
+				)}
+			</div>
+		</motion.div>
+	);
+}
 
 function ConfigView({
-  graphData,
-  token,
+	graphData,
+	token,
 }: {
-  graphData: GraphData;
-  token: string;
+	graphData: GraphData;
+	token: string;
 }) {
-  const [activeTab, setActiveTab] = useState("topology");
+	const [activeTab, setActiveTab] = useState("topology");
 
-  // Projects / Workspaces state
+	const tabs = [
+		{
+			id: "server",
+			label: "Server & Network",
+			icon: <Server className="w-4 h-4" />,
+		},
+		{
+			id: "limits",
+			label: "Workspace Limits",
+			icon: <Grid className="w-4 h-4" />,
+		},
+		{
+			id: "memory",
+			label: "Memory & Layers",
+			icon: <Brain className="w-4 h-4" />,
+		},
+		{
+			id: "topology",
+			label: "Topology Stats",
+			icon: <Network className="w-4 h-4" />,
+		},
+		{
+			id: "models",
+			label: "AI Models & Routing",
+			icon: <Cpu className="w-4 h-4" />,
+		},
+		{
+			id: "embedding",
+			label: "Embedding & Cache",
+			icon: <Database className="w-4 h-4" />,
+		},
+		{
+			id: "advanced",
+			label: "Advanced & Security",
+			icon: <Shield className="w-4 h-4" />,
+		},
+	];
 
-  const [workspaces, setWorkspaces] = useState<string[]>(() => getWorkspaceList());
-  const [activeWorkspace, setActiveWorkspace] = useState<string>(() =>
-    getActiveWorkspaceId(),
-  );
+	const topologyData = useMemo(() => {
+		if (!graphData) return [];
+		const childrenMap: Record<string, string[]> = {};
+		const incomingCount: Record<string, number> = {};
 
-  const handleSwitchWorkspace = (wsId: string) => {
-    const sanitized = wsId.trim();
-    if (!sanitized) return;
+		for (const n of graphData.nodes) {
+			incomingCount[n.id] = 0;
+		}
 
-    setActiveWorkspace(sanitized);
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem("xavier_active_workspace", sanitized);
-    }
+		for (const l of graphData.links) {
+			const source =
+				typeof l.source === "object"
+					? (l.source as { id: string }).id
+					: l.source;
+			const target =
+				typeof l.target === "object"
+					? (l.target as { id: string }).id
+					: l.target;
+			if (!childrenMap[source]) childrenMap[source] = [];
+			childrenMap[source].push(target);
+			incomingCount[target] = (incomingCount[target] || 0) + 1;
+		}
 
-    window.dispatchEvent(
-      new CustomEvent("xavier:workspace-changed", {
-        detail: { workspaceId: sanitized },
-      }),
-    );
-  };
+		const depthCount: Record<number, number> = {};
+		const roots = graphData.nodes.filter((n) => incomingCount[n.id] === 0);
 
-  const handleAddProject = async () => {
-    let selectedName: string | null = null;
-    const isTauri =
-      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+		const queue: { id: string; depth: number }[] = roots.map((r) => ({
+			id: r.id,
+			depth: 1,
+		}));
+		const visited = new Set<string>();
 
-    if (isTauri) {
-      try {
-        const { open } = await import("@tauri-apps/plugin-dialog");
-        const chosen = await open({
-          directory: true,
-          multiple: false,
-        });
-        if (chosen && typeof chosen === "string") {
-          const folderName = chosen.split(/[/\\]/).filter(Boolean).pop();
-          selectedName = folderName || chosen;
-        }
-      } catch (err) {
-        console.warn("Tauri dialog error, falling back to prompt", err);
-      }
-    }
+		while (queue.length > 0) {
+			const next = queue.shift();
+			if (!next || visited.has(next.id)) continue;
+			visited.add(next.id);
+			depthCount[next.depth] = (depthCount[next.depth] || 0) + 1;
 
-    if (!selectedName) {
-      const input = prompt("Enter project / workspace name:");
-      if (input && input.trim()) {
-        selectedName = input.trim();
-      }
-    }
+			const children = childrenMap[next.id] || [];
+			for (const child of children) {
+				queue.push({ id: child, depth: next.depth + 1 });
+			}
+		}
 
-    if (selectedName) {
-      const sanitized = selectedName.toLowerCase().replace(/\s+/g, "-");
-      const currentList = getWorkspaceList();
-      let updatedList = currentList;
-      if (!currentList.includes(sanitized)) {
-        updatedList = [...currentList, sanitized];
-        setWorkspaces(updatedList);
-        if (typeof localStorage !== "undefined") {
-          localStorage.setItem("xavier_workspaces", JSON.stringify(updatedList));
-        }
-      }
-      handleSwitchWorkspace(sanitized);
-    }
-  };
+		for (const n of graphData.nodes) {
+			if (!visited.has(n.id)) {
+				depthCount[0] = (depthCount[0] || 0) + 1;
+			}
+		}
 
-  useEffect(() => {
-    const syncWorkspaces = () => {
-      setWorkspaces(getWorkspaceList());
-      setActiveWorkspace(getActiveWorkspaceId());
-    };
+		return Object.entries(depthCount).map(([depth, count]) => ({
+			depth: depth === "0" ? "Cyclic/Isolated" : `Level ${depth}`,
+			count,
+		}));
+	}, [graphData]);
 
-    window.addEventListener("xavier:workspace-changed", syncWorkspaces);
-    return () => {
-      window.removeEventListener("xavier:workspace-changed", syncWorkspaces);
-    };
-  }, []);
+	return (
+		<motion.div
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			exit={{ opacity: 0 }}
+			className="flex flex-col h-full w-full"
+		>
+			{/* Horizontal Sub-Tabs Navigation */}
+			<div className="flex items-center gap-1.5 px-4 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--surface)] overflow-x-auto no-scrollbar shrink-0">
+				{tabs.map((tab) => {
+					const isSelected = activeTab === tab.id;
+					return (
+						<button
+							key={tab.id}
+							type="button"
+							onClick={() => setActiveTab(tab.id)}
+							className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
+								isSelected
+									? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-semibold shadow-xs"
+									: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+							}`}
+						>
+							{tab.icon}
+							<span>{tab.label}</span>
+						</button>
+					);
+				})}
+			</div>
 
-  const tabs = [
-    {
-      id: "server",
-      label: "Server & Network",
-      icon: <Server className="w-4 h-4" />,
-    },
-    {
-      id: "limits",
-      label: "Workspace Limits",
-      icon: <Grid className="w-4 h-4" />,
-    },
-    {
-      id: "memory",
-      label: "Memory & Layers",
-      icon: <Brain className="w-4 h-4" />,
-    },
-    {
-      id: "topology",
-      label: "Topology Stats",
-      icon: <Network className="w-4 h-4" />,
-    },
-    {
-      id: "models",
-      label: "AI Models & Routing",
-      icon: <Cpu className="w-4 h-4" />,
-    },
-    {
-      id: "embedding",
-      label: "Embedding & Cache",
-      icon: <Database className="w-4 h-4" />,
-    },
-    {
-      id: "advanced",
-      label: "Advanced & Security",
-      icon: <Shield className="w-4 h-4" />,
-    },
-    {
-      id: "integrations",
-      label: "Integrations (PgHeart/TG)",
-      icon: <Plug className="w-4 h-4" />,
-    },
-  ];
+			{/* Content Area */}
+			<div className="flex-1 p-4 sm:p-6 md:p-8 overflow-y-auto">
+				<AnimatePresence mode="wait">
+					{activeTab === "topology" && (
+						<motion.div
+							key="topology"
+							initial={{ opacity: 0, x: 10 }}
+							animate={{ opacity: 1, x: 0 }}
+							exit={{ opacity: 0, x: -10 }}
+							className="flex flex-col gap-6 max-w-2xl h-full"
+						>
+							<div>
+								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
+									Topology Stats
+								</h2>
+								<p className="text-sm text-[var(--foreground-muted)] mt-1">
+									Distribution of nodes across different depth levels.
+								</p>
+							</div>
 
-  const topologyData = useMemo(() => {
-    if (!graphData) return [];
-    const childrenMap: Record<string, string[]> = {};
-    const incomingCount: Record<string, number> = {};
+							<div className="flex-1 min-h-[280px] w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl p-6">
+								{topologyData.length > 0 ? (
+									<ResponsiveContainer width="100%" height="100%">
+										<BarChart
+											data={topologyData}
+											margin={{ top: 20, right: 30, left: 0, bottom: 20 }}
+										>
+											<CartesianGrid
+												strokeDasharray="3 3"
+												stroke="var(--border-subtle)"
+												vertical={false}
+											/>
+											<XAxis
+												dataKey="depth"
+												stroke="var(--foreground-muted)"
+												fontSize={12}
+												tickLine={false}
+												axisLine={false}
+												dy={10}
+											/>
+											<YAxis
+												stroke="var(--foreground-muted)"
+												fontSize={12}
+												tickLine={false}
+												axisLine={false}
+												dx={-10}
+											/>
+											<RechartsTooltip
+												cursor={{ fill: "#10b981", opacity: 0.08 }}
+												contentStyle={{
+													backgroundColor: "var(--surface-card)",
+													border: "1px solid var(--border-subtle)",
+													borderRadius: "8px",
+													color: "var(--foreground)",
+												}}
+											/>
+											<Bar
+												dataKey="count"
+												fill="#10b981"
+												radius={[4, 4, 0, 0]}
+												barSize={40}
+											/>
+										</BarChart>
+									</ResponsiveContainer>
+								) : (
+									<div className="w-full h-full flex items-center justify-center text-[var(--foreground-muted)] text-sm">
+										No graph data available.
+									</div>
+								)}
+							</div>
+						</motion.div>
+					)}
 
-    graphData.nodes.forEach((n) => (incomingCount[n.id] = 0));
+					{activeTab === "memory" && (
+						<motion.div
+							key="memory"
+							initial={{ opacity: 0, x: 10 }}
+							animate={{ opacity: 1, x: 0 }}
+							exit={{ opacity: 0, x: -10 }}
+							className="flex flex-col gap-6 max-w-2xl"
+						>
+							<div>
+								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
+									Memory Management
+								</h2>
+								<p className="text-sm text-[var(--foreground-muted)] mt-1">
+									Configure vector stores and working memory parameters.
+								</p>
+							</div>
 
-    graphData.links.forEach((l) => {
-      const source =
-        typeof l.source === "object" ? (l.source as any).id : l.source;
-      const target =
-        typeof l.target === "object" ? (l.target as any).id : l.target;
-      if (!childrenMap[source]) childrenMap[source] = [];
-      childrenMap[source].push(target);
-      incomingCount[target] = (incomingCount[target] || 0) + 1;
-    });
+							<div className="space-y-4">
+								<SelectInput
+									label="Backend Engine"
+									options={["vec", "sqlite", "file"]}
+									defaultValue="vec"
+								/>
+								<TextInput
+									label="Embedding Dimensions"
+									type="number"
+									defaultValue="384"
+								/>
+								<ToggleRow
+									label="Enable Working Memory LRU"
+									description="Automatically prune least recently used context layers"
+									defaultChecked={true}
+								/>
+								<SliderInput
+									label="BM25 K1 Parameter"
+									min={0}
+									max={1}
+									step={0.1}
+									defaultValue={0.5}
+								/>
+								<SliderInput
+									label="BM25 B Parameter"
+									min={0}
+									max={1}
+									step={0.1}
+									defaultValue={0.7}
+								/>
+								<SliderInput
+									label="Episodic Summary Window (Days)"
+									min={1}
+									max={30}
+									step={1}
+									defaultValue={7}
+									format={(v) => `${v}d`}
+								/>
+								<SliderInput
+									label="Minimum Event Importance"
+									min={0}
+									max={1}
+									step={0.05}
+									defaultValue={0.4}
+								/>
+							</div>
+						</motion.div>
+					)}
 
-    const depthCount: Record<number, number> = {};
-    const roots = graphData.nodes.filter((n) => incomingCount[n.id] === 0);
+					{activeTab === "advanced" && (
+						<motion.div
+							key="advanced"
+							initial={{ opacity: 0, x: 10 }}
+							animate={{ opacity: 1, x: 0 }}
+							exit={{ opacity: 0, x: -10 }}
+							className="flex flex-col gap-6 max-w-2xl"
+						>
+							<div>
+								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
+									Advanced System Settings
+								</h2>
+								<p className="text-sm text-[var(--foreground-muted)] mt-1">
+									Core system overrides and security policies.
+								</p>
+							</div>
+							<div className="space-y-4">
+								<ToggleRow
+									label="Enable Entity Extraction"
+									description="Run NLP pipelines for automated entity linking"
+									defaultChecked={true}
+								/>
+								<ToggleRow
+									label="Enable Audit Chain"
+									description="Log all LLM traces immutably"
+									defaultChecked={false}
+								/>
+								<TextInput
+									label="Token Secret"
+									type="password"
+									defaultValue="****************"
+								/>
+								<TextInput
+									label="Allowed CORS Domains"
+									type="text"
+									defaultValue="https://app.neural.local, http://localhost:3000"
+								/>
+								<SliderInput
+									label="QJL Threshold"
+									min={0}
+									max={100}
+									step={1}
+									defaultValue={85}
+									format={(v) => `${v}%`}
+								/>
+							</div>
+						</motion.div>
+					)}
 
-    const queue: { id: string; depth: number }[] = roots.map((r) => ({
-      id: r.id,
-      depth: 1,
-    }));
-    const visited = new Set<string>();
+					{activeTab === "models" && (
+						<motion.div
+							key="models"
+							initial={{ opacity: 0, x: 10 }}
+							animate={{ opacity: 1, x: 0 }}
+							exit={{ opacity: 0, x: -10 }}
+							className="flex flex-col gap-6 max-w-2xl"
+						>
+							<div>
+								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
+									AI Models &amp; Routing
+								</h2>
+								<p className="text-sm text-[var(--foreground-muted)] mt-1">
+									Configure generation pipelines and intelligent routing.
+								</p>
+							</div>
+							<div className="space-y-4">
+								<SelectInput
+									label="Primary Provider"
+									options={["local", "cloud", "openai", "anthropic", "gemini"]}
+									defaultValue="gemini"
+								/>
+								<TextInput
+									label="Local LLM URL"
+									type="text"
+									defaultValue="http://127.0.0.1:11434"
+								/>
+								<TextInput
+									label="Local LLM Model"
+									type="text"
+									defaultValue="llama3-8b"
+								/>
+								<TextInput
+									label="Router Retrieved Model"
+									type="text"
+									defaultValue="gemini-1.5-flash"
+								/>
+								<TextInput
+									label="Router Complex Model"
+									type="text"
+									defaultValue="gemini-1.5-pro"
+								/>
+							</div>
+						</motion.div>
+					)}
 
-    while (queue.length > 0) {
-      const { id, depth } = queue.shift()!;
-      if (visited.has(id)) continue;
-      visited.add(id);
+					{activeTab === "server" && (
+						<motion.div
+							key="server"
+							initial={{ opacity: 0, x: 10 }}
+							animate={{ opacity: 1, x: 0 }}
+							exit={{ opacity: 0, x: -10 }}
+							className="flex flex-col gap-6 max-w-2xl h-full"
+						>
+							<div>
+								<h2 className="text-2xl font-light text-[var(--foreground)] tracking-tight">
+									Server &amp; Network
+								</h2>
+								<p className="text-sm text-[var(--foreground-muted)] mt-1">
+									Configure Xavier&apos;s connectivity, P2P Cloud Relays, and
+									Data Commons.
+								</p>
+							</div>
+							<div className="space-y-6">
+								<CloudSyncCard token={token || ""} />
+								<CloudRelayConfig token={token || ""} />
+								<DataCommonsConfigUI token={token || ""} />
+							</div>
+						</motion.div>
+					)}
 
-      depthCount[depth] = (depthCount[depth] || 0) + 1;
-
-      const children = childrenMap[id] || [];
-      for (const child of children) {
-        queue.push({ id: child, depth: depth + 1 });
-      }
-    }
-
-    graphData.nodes.forEach((n) => {
-      if (!visited.has(n.id)) {
-        depthCount[0] = (depthCount[0] || 0) + 1; // Unconnected or cyclical
-      }
-    });
-
-    return Object.entries(depthCount).map(([depth, count]) => ({
-      depth: depth === "0" ? "Cyclic/Isolated" : `Level ${depth}`,
-      count,
-    }));
-  }, [graphData]);
-
-  return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="flex flex-col h-full w-full"
-    >
-      {/* Horizontal Sub-Tabs Navigation */}
-      <div className="flex items-center gap-1.5 px-4 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--surface)] overflow-x-auto no-scrollbar shrink-0">
-        {tabs.map((tab) => {
-          const isSelected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
-                isSelected
-                  ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-semibold shadow-xs"
-                  : "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
-              }`}
-            >
-              {tab.icon}
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Content Area */}
-      <div className="flex-1 p-4 sm:p-6 md:p-8 overflow-y-auto">
-        <AnimatePresence mode="wait">
-          {activeTab === "topology" && (
-            <motion.div
-              key="topology"
-              initial={{ opacity: 0, x: 10 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -10 }}
-              className="flex flex-col gap-8 max-w-2xl h-full"
-            >
-              <div>
-                <h2 className="text-3xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
-                  Topology Stats
-                </h2>
-                <p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
-                  Distribution of nodes across different depth levels.
-                </p>
-              </div>
-
-              <div className="flex-1 min-h-[300px] w-full mt-4 bg-[#050505]/50 border border-[#0d2a13]/80 rounded-xl p-6">
-                {topologyData.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={topologyData}
-                      margin={{ top: 20, right: 30, left: 0, bottom: 20 }}
-                    >
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        stroke="#1a1a1a"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="depth"
-                        stroke="#ffffff40"
-                        fontSize={12}
-                        tickLine={false}
-                        axisLine={false}
-                        dy={10}
-                      />
-                      <YAxis
-                        stroke="#ffffff40"
-                        fontSize={12}
-                        tickLine={false}
-                        axisLine={false}
-                        dx={-10}
-                      />
-                      <RechartsTooltip
-                        cursor={{ fill: "#39ff14", opacity: 0.05 }}
-                        contentStyle={{
-                          backgroundColor: "#0a0a0a",
-                          border: "1px solid #333",
-                          borderRadius: "8px",
-                          color: "#fff",
-                        }}
-                      />
-                      <Bar
-                        dataKey="count"
-                        fill="#39ff14"
-                        radius={[4, 4, 0, 0]}
-                        barSize={40}
-                        activeBar={{ stroke: "#fff", strokeWidth: 1 }}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-white/30 text-sm">
-                    No graph data available.
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          )}
-
-          {activeTab === "memory" && (
-            <motion.div
-              key="memory"
-              initial={{ opacity: 0, x: 10 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -10 }}
-              className="flex flex-col gap-8 max-w-2xl"
-            >
-              <div>
-                <h2 className="text-3xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
-                  Memory Management
-                </h2>
-                <p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
-                  Configure vector stores and working memory parameters.
-                </p>
-              </div>
-
-              <div className="space-y-6">
-                <SelectInput
-                  label="Backend Engine"
-                  options={["vec", "sqlite", "file"]}
-                  defaultValue="vec"
-                />
-                <TextInput
-                  label="Embedding Dimensions"
-                  type="number"
-                  defaultValue="384"
-                />
-                <ToggleRow
-                  label="Enable Working Memory LRU"
-                  description="Automatically prune least recently used context layers"
-                  defaultChecked={true}
-                />
-                <SliderInput
-                  label="BM25 K1 Parameter"
-                  min={0}
-                  max={1}
-                  step={0.1}
-                  defaultValue={0.5}
-                />
-                <SliderInput
-                  label="BM25 B Parameter"
-                  min={0}
-                  max={1}
-                  step={0.1}
-                  defaultValue={0.7}
-                />
-                <SliderInput
-                  label="Episodic Summary Window (Days)"
-                  min={1}
-                  max={30}
-                  step={1}
-                  defaultValue={7}
-                  format={(v) => `${v}d`}
-                />
-                <SliderInput
-                  label="Minimum Event Importance"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  defaultValue={0.4}
-                />
-              </div>
-            </motion.div>
-          )}
-
-          {activeTab === "advanced" && (
-            <motion.div
-              key="advanced"
-              initial={{ opacity: 0, x: 10 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -10 }}
-              className="flex flex-col gap-8 max-w-2xl"
-            >
-              <div>
-                <h2 className="text-3xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
-                  Advanced System Settings
-                </h2>
-                <p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
-                  Core system overrides and security policies.
-                </p>
-              </div>
-              <div className="space-y-6">
-                <ToggleRow
-                  label="Enable Entity Extraction"
-                  description="Run NLP pipelines for automated entity linking"
-                  defaultChecked={true}
-                />
-                <ToggleRow
-                  label="Enable Audit Chain"
-                  description="Log all LLM traces immutably"
-                  defaultChecked={false}
-                />
-                <TextInput
-                  label="Token Secret"
-                  type="password"
-                  defaultValue="****************"
-                />
-                <TextInput
-                  label="Allowed CORS Domains"
-                  type="text"
-                  defaultValue="https://app.neural.local, http://localhost:3000"
-                />
-                <SliderInput
-                  label="QJL Threshold"
-                  min={0}
-                  max={100}
-                  step={1}
-                  defaultValue={85}
-                  format={(v) => `${v}%`}
-                />
-              </div>
-            </motion.div>
-          )}
-
-          {activeTab === "models" && (
-            <motion.div
-              key="models"
-              initial={{ opacity: 0, x: 10 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -10 }}
-              className="flex flex-col gap-8 max-w-2xl"
-            >
-              <div>
-                <h2 className="text-3xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
-                  AI Models & Routing
-                </h2>
-                <p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
-                  Configure generation pipelines and intelligent routing.
-                </p>
-              </div>
-              <div className="space-y-6">
-                <SelectInput
-                  label="Primary Provider"
-                  options={["local", "cloud", "openai", "anthropic", "gemini"]}
-                  defaultValue="gemini"
-                />
-                <TextInput
-                  label="Local LLM URL"
-                  type="text"
-                  defaultValue="http://127.0.0.1:11434"
-                />
-                <TextInput
-                  label="Local LLM Model"
-                  type="text"
-                  defaultValue="llama3-8b"
-                />
-                <TextInput
-                  label="Router Retrieved Model"
-                  type="text"
-                  defaultValue="gemini-1.5-flash"
-                />
-                <TextInput
-                  label="Router Complex Model"
-                  type="text"
-                  defaultValue="gemini-1.5-pro"
-                />
-              </div>
-            </motion.div>
-          )}
-
-          {!["memory", "advanced", "models", "topology"].includes(
-            activeTab,
-          ) && (
-            <motion.div
-              key="placeholder"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="flex flex-col items-center justify-center h-64 text-[var(--foreground)]/50 dark:text-white/30"
-            >
-              <Layers className="w-12 h-12 mb-4 opacity-20" />
-              <p>Select a category to view specific configuration layers</p>
-            </motion.div>
-          )}
-
-          {activeTab === "server" && (
-            <motion.div
-              key="server"
-              initial={{ opacity: 0, x: 10 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -10 }}
-              className="flex flex-col gap-8 max-w-2xl h-full"
-            >
-              <div>
-                <h2 className="text-3xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
-                  Server & Network
-                </h2>
-                <p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
-                  Configure Xavier's connectivity, P2P Cloud Relays, and Data
-                  Commons.
-                </p>
-              </div>
-              <div className="space-y-6">
-                <CloudSyncCard token={token || ""} />
-                <CloudRelayConfig token={token || ""} />
-                <DataCommonsConfigUI token={token || ""} />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    </motion.div>
-  );
+					{!["memory", "advanced", "models", "topology", "server"].includes(
+						activeTab,
+					) && (
+						<motion.div
+							key="placeholder"
+							initial={{ opacity: 0 }}
+							animate={{ opacity: 1 }}
+							className="flex flex-col items-center justify-center h-64 text-[var(--foreground-muted)]"
+						>
+							<Layers className="w-12 h-12 mb-4 opacity-20" />
+							<p>Select a category to view specific configuration layers</p>
+						</motion.div>
+					)}
+				</AnimatePresence>
+			</div>
+		</motion.div>
+	);
 }
 
 // ------ Reusable UI Components ------
 
 function ToggleRow({
-  label,
-  description,
-  defaultChecked,
+	label,
+	description,
+	defaultChecked,
 }: {
-  label: string;
-  description: string;
-  defaultChecked: boolean;
+	label: string;
+	description: string;
+	defaultChecked: boolean;
 }) {
-  const [checked, setChecked] = useState(defaultChecked);
-  return (
-    <div className="flex items-center justify-between p-4 rounded-xl bg-[var(--surface-card)] dark:bg-[#050505]/50 border border-[var(--border-subtle)] dark:border-[#0d2a13]/80 hover:border-black/20 dark:hover:border-[#1a4a23] transition-colors">
-      <div>
-        <h4 className="text-[var(--foreground)] dark:text-[var(--foreground)] dark:text-white/90 text-sm font-medium mb-1">{label}</h4>
-        <p className="text-xs text-[var(--foreground)]/60 dark:text-white/40">{description}</p>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={`Toggle ${label}`}
-        onClick={() => setChecked(!checked)}
-        className={`relative w-12 h-7 rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 ${checked ? "bg-[#39ff14] shadow-[0_0_15px_rgba(57,255,20,0.4)]" : "bg-black/20 dark:bg-white/10"}`}
-      >
-        <div
-          className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform duration-300 ${checked ? "translate-x-5" : "translate-x-0 opacity-60"}`}
-        />
-      </button>
-    </div>
-  );
+	const [checked, setChecked] = useState(defaultChecked);
+	return (
+		<div className="flex items-center justify-between p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] transition-colors">
+			<div>
+				<h4 className="text-[var(--foreground)] text-sm font-medium mb-1">
+					{label}
+				</h4>
+				<p className="text-xs text-[var(--foreground-muted)]">{description}</p>
+			</div>
+			<button
+				type="button"
+				role="switch"
+				aria-checked={checked}
+				aria-label={`Toggle ${label}`}
+				onClick={() => setChecked(!checked)}
+				className={`relative w-12 h-7 rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 cursor-pointer ${
+					checked ? "bg-emerald-500" : "bg-[var(--surface-hover)]"
+				}`}
+			>
+				<div
+					className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform duration-300 ${
+						checked ? "translate-x-5" : "translate-x-0 opacity-70"
+					}`}
+				/>
+			</button>
+		</div>
+	);
 }
 
 function SliderInput({
-  label,
-  min,
-  max,
-  step = 1,
-  defaultValue,
-  format,
+	label,
+	min,
+	max,
+	step = 1,
+	defaultValue,
+	format,
 }: {
-  label: string;
-  min: number;
-  max: number;
-  step?: number;
-  defaultValue: number;
-  format?: (val: number) => string;
+	label: string;
+	min: number;
+	max: number;
+	step?: number;
+	defaultValue: number;
+	format?: (val: number) => string;
 }) {
-  const [value, setValue] = useState(defaultValue);
-  const percentage = ((value - min) / (max - min)) * 100;
-  const inputId = useId();
-
-  return (
-    <div className="p-4 rounded-xl bg-[var(--surface-card)] dark:bg-[#050505]/50 border border-[var(--border-subtle)] dark:border-[#0d2a13]/80">
-      <div className="flex items-center justify-between mb-4">
-        <label htmlFor={inputId} className="text-[10px] uppercase text-[var(--foreground)]/60 dark:text-white/50 tracking-widest">
-          {label}
-        </label>
-        <span className="text-[#39ff14] text-xs font-mono neon-text">
-          {format ? format(value) : value.toFixed(step < 1 ? 2 : 0)}
-        </span>
-      </div>
-      <div className="relative pt-1">
-        <input
-          id={inputId}
-          type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          onChange={(e) => setValue(Number(e.target.value))}
-          className="w-full h-1 bg-black/10 dark:bg-[#1a1a1a] rounded-lg appearance-none cursor-pointer absolute top-1/2 -translate-y-1/2 z-10 opacity-0 w-full"
-        />
-        {/* Custom Track */}
-        <div className="w-full h-1 bg-black/10 dark:bg-[#1a1a1a] rounded-lg relative overflow-visible">
-          <div
-            className="h-full bg-[#39ff14] rounded-lg shadow-[0_0_10px_#39ff14]"
-            style={{ width: `${percentage}%` }}
-          />
-          {/* Thumb */}
-          <div
-            className="w-4 h-4 bg-white rounded-full absolute top-1/2 -translate-y-1/2 shadow-[0_0_15px_rgba(57,255,20,0.8)] border-2 border-[#39ff14] border-[#39ff14] pointer-events-none"
-            style={{ left: `calc(${percentage}% - 8px)` }}
-          />
-        </div>
-      </div>
-    </div>
-  );
+	const [value, setValue] = useState(defaultValue);
+	const inputId = useId();
+	return (
+		<div className="flex flex-col gap-2 p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)]">
+			<div className="flex justify-between items-center text-sm">
+				<label
+					htmlFor={inputId}
+					className="text-[var(--foreground)] font-medium"
+				>
+					{label}
+				</label>
+				<span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+					{format ? format(value) : value}
+				</span>
+			</div>
+			<input
+				id={inputId}
+				type="range"
+				min={min}
+				max={max}
+				step={step}
+				value={value}
+				onChange={(e) => setValue(Number(e.target.value))}
+				className="w-full accent-emerald-500 cursor-pointer"
+			/>
+		</div>
+	);
 }
 
 function TextInput({
-  label,
-  type = "text",
-  defaultValue,
+	label,
+	type = "text",
+	defaultValue,
 }: {
-  label: string;
-  type?: string;
-  defaultValue: string;
+	label: string;
+	type?: string;
+	defaultValue: string;
 }) {
-  const inputId = useId();
-  return (
-    <div>
-      <label htmlFor={inputId} className="text-[10px] uppercase text-[var(--foreground)]/60 dark:text-white/50 tracking-widest mb-2 block">
-        {label}
-      </label>
-      <input
-        id={inputId}
-        type={type}
-        defaultValue={defaultValue}
-        className="w-full bg-transparent dark:bg-[#050505]/80 border border-[var(--border-subtle)] dark:border-[#1a1a1a] focus:border-[#39ff14] focus:shadow-[0_0_15px_rgba(57,255,20,0.2)] text-[var(--foreground)] dark:text-white/90 text-sm px-4 py-3 rounded-xl outline-none transition-all"
-      />
-    </div>
-  );
+	const [value, setValue] = useState(defaultValue);
+	const inputId = useId();
+	return (
+		<div className="flex flex-col gap-1.5">
+			<label
+				htmlFor={inputId}
+				className="text-xs font-medium text-[var(--foreground-muted)]"
+			>
+				{label}
+			</label>
+			<input
+				id={inputId}
+				type={type}
+				value={value}
+				onChange={(e) => setValue(e.target.value)}
+				className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-sm text-[var(--foreground)] focus:outline-none focus:border-emerald-500 transition-colors"
+			/>
+		</div>
+	);
 }
 
 function SelectInput({
-  label,
-  options,
-  defaultValue,
+	label,
+	options,
+	defaultValue,
 }: {
-  label: string;
-  options: string[];
-  defaultValue: string;
+	label: string;
+	options: string[];
+	defaultValue: string;
 }) {
-  const inputId = useId();
-  return (
-    <div>
-      <label htmlFor={inputId} className="text-[10px] uppercase text-[var(--foreground)]/60 dark:text-white/50 tracking-widest mb-2 block">
-        {label}
-      </label>
-      <div className="relative">
-        <select
-          id={inputId}
-          defaultValue={defaultValue}
-          className="w-full bg-transparent dark:bg-[#050505]/80 border border-[var(--border-subtle)] dark:border-[#1a1a1a] focus:border-[#39ff14] focus:shadow-[0_0_15px_rgba(57,255,20,0.2)] text-[var(--foreground)] dark:text-white/90 text-sm px-4 py-3 rounded-xl outline-none transition-all appearance-none cursor-pointer"
-        >
-          {options.map((opt) => (
-            <option key={opt} value={opt} className="bg-[var(--surface-card)] dark:bg-[#050505]">
-              {opt}
-            </option>
-          ))}
-        </select>
-        <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--foreground)]/60 dark:text-white/40">
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-          >
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </div>
-      </div>
-    </div>
-  );
+	const [value, setValue] = useState(defaultValue);
+	const selectId = useId();
+	return (
+		<div className="flex flex-col gap-1.5">
+			<label
+				htmlFor={selectId}
+				className="text-xs font-medium text-[var(--foreground-muted)]"
+			>
+				{label}
+			</label>
+			<select
+				id={selectId}
+				value={value}
+				onChange={(e) => setValue(e.target.value)}
+				className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-sm text-[var(--foreground)] focus:outline-none focus:border-emerald-500 transition-colors"
+			>
+				{options.map((opt) => (
+					<option key={opt} value={opt}>
+						{opt}
+					</option>
+				))}
+			</select>
+		</div>
+	);
 }

@@ -150,14 +150,8 @@ describe("gated views, features present", () => {
 		expect(screen.getAllByText("Introspection").length).toBeGreaterThan(0);
 	});
 
-	it("shows Telegram settings and shortcut", async () => {
-		await renderLoaded(
-			<>
-				<TopStatusBar />
-				<MessagingConfigInner />
-			</>,
-		);
-		expect(screen.getByLabelText("Configure Telegram")).toBeInTheDocument();
+	it("shows Telegram settings", async () => {
+		await renderLoaded(<MessagingConfigInner />);
 		expect(screen.getByLabelText("Chat ID")).toBeInTheDocument();
 	});
 
@@ -195,18 +189,9 @@ describe.each(ABSENT)("gated views when %s", (_name, build) => {
 	});
 
 	it("hides Telegram but keeps Discord", async () => {
-		await renderLoaded(
-			<>
-				<TopStatusBar />
-				<MessagingConfigInner initialTab="telegram" />
-			</>,
-		);
-		expect(screen.getByLabelText("Configure Discord")).toBeInTheDocument();
+		await renderLoaded(<MessagingConfigInner initialTab="telegram" />);
 		expect(screen.getByLabelText("Webhook URL")).toBeInTheDocument();
 		expect(screen.queryByText("Telegram")).not.toBeInTheDocument();
-		expect(
-			screen.queryByLabelText("Configure Telegram"),
-		).not.toBeInTheDocument();
 	});
 
 	it("skips the Telegram onboarding step", async () => {

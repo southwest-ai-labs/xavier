@@ -1,4 +1,3 @@
-import { Brain, FlaskConical, MessageSquare, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authorizedFetch, getApiUrl } from "./api/client";
@@ -9,6 +8,14 @@ import { MasterKeyPage } from "./auth/MasterKeyPage";
 import { RecoveryPage } from "./auth/RecoveryPage";
 import { RegisterPage } from "./auth/RegisterPage";
 import { TwoFactorSetup } from "./auth/TwoFactorSetup";
+import AgentsView from "./components/AgentsView";
+import AppSidebar, {
+	type CoreViewId,
+	type NavViewId,
+	VIEW_TITLES,
+	type WorkspaceViewId,
+} from "./components/AppSidebar";
+import BookmarksView from "./components/BookmarksView";
 import { Brain2VramDashboard } from "./components/Brain2/Brain2VramDashboard";
 import ChatHistory from "./components/ChatHistory";
 import ChatThreadSwitcher from "./components/ChatThreadSwitcher";
@@ -20,6 +27,7 @@ import { OnboardingFlow } from "./components/Onboarding/OnboardingFlow";
 import { SecurityReminderBanner } from "./components/Onboarding/SecurityReminderBanner";
 import ParticleBackground from "./components/ParticleBackground";
 import { PureRagView } from "./components/PureRag/PureRagView";
+import RoadmapGraphView from "./components/RoadmapGraphView";
 import SystemAlertBanner from "./components/SystemAlertBanner";
 import { AgentResponderSelect } from "./components/Telecom/AgentResponderSelect";
 import DirectChatView from "./components/Telecom/DirectChatView";
@@ -27,6 +35,7 @@ import GroupRoomView from "./components/Telecom/GroupRoomView";
 import TelecomAuditTrailView from "./components/Telecom/TelecomAuditTrailView";
 import TelecomHubView from "./components/Telecom/TelecomHubView";
 import TopStatusBar from "./components/TopStatusBar";
+import UsageMetricsPanel from "./components/UsageMetricsPanel";
 import ErrorToast from "./components/ui/ErrorToast";
 import WalletView from "./components/WalletView";
 import { XavierLandingView } from "./components/XavierLandingView";
@@ -123,7 +132,7 @@ function AppContent() {
 	const graphSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const [activeTopTab, setActiveTopTab] = useState<
-		"chat" | "purerag" | "brain2" | "studio"
+		CoreViewId | WorkspaceViewId
 	>(() => {
 		if (typeof window !== "undefined") {
 			const params = new URLSearchParams(
@@ -149,15 +158,40 @@ function AppContent() {
 		return "chat";
 	});
 
-	const handleSelectTopTab = useCallback(
-		(tab: "chat" | "purerag" | "brain2" | "studio") => {
-			setActiveTopTab(tab);
+	const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+	const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+	const mainContentRef = useRef<HTMLDivElement>(null);
+
+	const handleSelectView = useCallback((view: NavViewId) => {
+		if (
+			view === "maloca" ||
+			view === "mesh" ||
+			view === "wallet" ||
+			view === "telecom"
+		) {
+			const targetHash = `#/${view}`;
 			if (typeof window !== "undefined") {
-				localStorage.setItem("xavier_active_top_tab", tab);
+				window.location.hash = targetHash;
 			}
-		},
-		[],
-	);
+			setHash(targetHash);
+			return;
+		}
+
+		if (typeof window !== "undefined" && window.location.hash) {
+			window.location.hash = "";
+		}
+		setHash("");
+		setActiveTopTab(view);
+		if (
+			typeof window !== "undefined" &&
+			(view === "chat" ||
+				view === "purerag" ||
+				view === "brain2" ||
+				view === "studio")
+		) {
+			localStorage.setItem("xavier_active_top_tab", view);
+		}
+	}, []);
 	const [hasConfig, setHasConfig] = useState(true);
 
 	const [isConfigOpen, setIsConfigOpen] = useState(false);
@@ -492,8 +526,8 @@ function AppContent() {
 		setStreamingMessageId((curr) => (curr === id ? null : curr));
 	}, []);
 
-	const handleOpenConfig = useCallback(() => {
-		setConfigModalTab("appearance");
+	const handleOpenConfig = useCallback((tab: MainTab = "appearance") => {
+		setConfigModalTab(tab);
 		setIsConfigOpen(true);
 	}, []);
 
@@ -511,10 +545,12 @@ function AppContent() {
 
 	const handleCloseMaloca = useCallback(() => {
 		window.location.hash = "";
+		setHash("");
 	}, []);
 
 	const handleCloseMesh = useCallback(() => {
 		window.location.hash = "";
+		setHash("");
 	}, []);
 
 	const handleCompleteOnboarding = useCallback(() => {
@@ -678,80 +714,35 @@ function AppContent() {
 	if (hash === "#/2fa/backup") return <BackupCodesPage />;
 	if (hash === "#/master-key") return <MasterKeyPage />;
 
-	if (hash === "#/maloca" || hash.startsWith("#/maloca/")) {
-		return <MalocaView onClose={handleCloseMaloca} />;
-	}
-
-	if (hash === "#/mesh" || hash.startsWith("#/mesh/")) {
-		return <MeshHubView token={token || undefined} onClose={handleCloseMesh} />;
-	}
-
-	if (
-		hasTelecom &&
-		(hash === "#/telecom" || hash.startsWith("#/telecom/hub"))
-	) {
-		return (
-			<TelecomHubView token={token || undefined} onClose={handleCloseMesh} />
-		);
-	}
-
-	if (
+	const isMalocaRoute = hash === "#/maloca" || hash.startsWith("#/maloca/");
+	const isMeshRoute = hash === "#/mesh" || hash.startsWith("#/mesh/");
+	const isWalletRoute = hash === "#/wallet" || hash.startsWith("#/wallet/");
+	const isTelecomHubRoute =
+		hasTelecom && (hash === "#/telecom" || hash.startsWith("#/telecom/hub"));
+	const isTelecomAuditRoute =
 		hasTelecom &&
 		(hash === "#/telecom/audit-trail" ||
-			hash.startsWith("#/telecom/audit-trail/"))
-	) {
-		// No telecom audit feed exists in the daemon yet, so start empty rather than
-		// showing the component's demo events as if they were real security history.
-		return (
-			<div className="min-h-screen bg-slate-950 p-4 sm:p-6">
-				<TelecomAuditTrailView
-					token={token || undefined}
-					initialEvents={[]}
-					onClose={() => {
-						window.location.hash = "#/telecom";
-					}}
-				/>
-			</div>
-		);
-	}
-
-	if (
+			hash.startsWith("#/telecom/audit-trail/"));
+	const isTelecomDirectRoute =
 		hasTelecom &&
-		(hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/"))
-	) {
-		return <DirectChatView onBack={handleCloseMesh} />;
-	}
-
-	if (
+		(hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/"));
+	const isTelecomGroupRoute =
 		hasTelecom &&
 		(hash === "#/telecom-group-room" ||
-			hash.startsWith("#/telecom-group-room/"))
-	) {
-		return <GroupRoomView onClose={handleCloseMesh} />;
-	}
-
-	if (
+			hash.startsWith("#/telecom-group-room/"));
+	const isTelecomResponderRoute =
 		hasTelecom &&
 		(hash === "#/telecom/agent-responder" ||
-			hash.startsWith("#/telecom/agent-responder/"))
-	) {
-		return (
-			<div className="p-8 max-w-xl mx-auto">
-				<AgentResponderSelect />
-			</div>
-		);
-	}
-
-	if (hash === "#/wallet" || hash.startsWith("#/wallet/")) {
-		return (
-			<div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-				<WalletView onClose={handleCloseMesh} />
-			</div>
-		);
-	}
+			hash.startsWith("#/telecom/agent-responder/"));
+	const isAnyTelecomRoute =
+		isTelecomHubRoute ||
+		isTelecomAuditRoute ||
+		isTelecomDirectRoute ||
+		isTelecomGroupRoute ||
+		isTelecomResponderRoute;
 
 	// A saved or linked tab may point at a view this binary does not serve.
-	const visibleTopTab =
+	const visibleTopTab: CoreViewId | WorkspaceViewId =
 		activeTopTab === "studio" && !hasTraining ? "chat" : activeTopTab;
 
 	const isCloudSession =
@@ -771,106 +762,247 @@ function AppContent() {
 		!securityOnboardingCompleted &&
 		!isCloudSession;
 
+	const activeNavView: NavViewId = isMalocaRoute
+		? "maloca"
+		: isMeshRoute
+			? "mesh"
+			: isWalletRoute
+				? "wallet"
+				: isAnyTelecomRoute
+					? "telecom"
+					: visibleTopTab;
+
+	const activeViewTitle = VIEW_TITLES[activeNavView];
+
 	return (
-		<div className="relative w-full h-screen font-sans bg-[var(--background)] flex flex-col overflow-hidden text-[var(--foreground)] transition-colors duration-200">
+		<div className="relative w-full h-screen font-sans bg-[var(--background)] flex flex-row overflow-hidden text-[var(--foreground)] transition-colors duration-200">
 			<ParticleBackground />
-			<TopStatusBar
-				isModalOpen={isConfigOpen}
-				isLoading={_isLoading}
-				onOpenConfig={handleOpenConfig}
-			/>
 			<ErrorToast message={toastError} onClose={() => setToastError(null)} />
 
-			{/* Top Navigation Bar: Clean Cybernetic Header Flow */}
-			<div className="w-full flex items-center justify-center mt-16 sm:mt-14 pb-2 px-3 sm:px-4 z-30 shrink-0">
-				<div className="flex items-center gap-1 sm:gap-1.5 p-1 bg-[var(--surface-card)]/90 backdrop-blur-md rounded-xl border border-[var(--border-subtle)] shadow-md max-w-full overflow-x-auto no-scrollbar">
-					<button
-						type="button"
-						data-testid="brain2-tab"
-						onClick={() => handleSelectTopTab("brain2")}
-						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-							visibleTopTab === "brain2"
-								? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40 shadow-xs"
-								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-						}`}
-					>
-						<Brain className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
-						<span className="truncate">Brain 2 VRAM</span>
-					</button>
-					<button
-						type="button"
-						data-testid="purerag-tab"
-						onClick={() => handleSelectTopTab("purerag")}
-						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-							visibleTopTab === "purerag"
-								? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40 shadow-xs"
-								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-						}`}
-					>
-						<Zap className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
-						<span className="truncate">PURERAG</span>
-					</button>
-					{hasTraining && (
-						<button
-							type="button"
-							data-testid="studio-tab"
-							onClick={() => handleSelectTopTab("studio")}
-							className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-								visibleTopTab === "studio"
-									? "bg-orange-500/20 text-orange-600 dark:text-orange-300 border border-orange-500/40 shadow-xs"
-									: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-							}`}
-						>
-							<FlaskConical className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400 shrink-0" />
-							<span className="truncate">Training Studio</span>
-						</button>
+			{/* Unified Left Navigation Sidebar */}
+			<AppSidebar
+				activeView={activeNavView}
+				onSelectView={handleSelectView}
+				onOpenSettings={() => handleOpenConfig("appearance")}
+				hasTraining={hasTraining}
+				hasTelecom={hasTelecom}
+				collapsed={sidebarCollapsed}
+				onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+				mobileOpen={mobileSidebarOpen}
+				onCloseMobile={() => setMobileSidebarOpen(false)}
+			/>
+
+			{/* Right Main Column: Slim Header + Bounded Content Area */}
+			<div className="flex flex-col flex-1 min-w-0 h-full overflow-hidden relative z-10 bg-[var(--background)]">
+				<TopStatusBar
+					activeTitle={activeViewTitle}
+					isModalOpen={isConfigOpen}
+					isLoading={_isLoading}
+					onOpenConfig={handleOpenConfig}
+					onOpenMobileMenu={() => setMobileSidebarOpen(true)}
+				/>
+
+				{shouldShowSecurityBanner && (
+					<SecurityReminderBanner
+						health={health}
+						onSetup2FA={handleSetup2FAFromBanner}
+						onDismiss={handleDismissSecurityBanner}
+					/>
+				)}
+
+				<SystemAlertBanner
+					alerts={systemAlerts}
+					onDismiss={() => setHealthAlertDismissed(true)}
+					onOpenConfig={() => handleOpenConfig("appearance")}
+					onRetry={() => void checkHealth()}
+				/>
+
+				{/* Main Content Area (also bounds DraggableWidget overlays) */}
+				<div
+					ref={mainContentRef}
+					data-testid="main-content-area"
+					className="flex-1 w-full relative min-h-0 flex flex-col overflow-hidden"
+				>
+					{/* Pinned Widgets Layer — bounded strictly inside main content area */}
+					<div className="absolute inset-0 pointer-events-none z-30 overflow-hidden">
+						<AnimatePresence>
+							{widgets.map((widget) => (
+								<DraggableWidget
+									key={widget.id}
+									widget={widget}
+									onRemove={handleRemoveWidget}
+									onUpdatePosition={handleUpdateWidgetPosition}
+									dragConstraints={mainContentRef}
+								/>
+							))}
+						</AnimatePresence>
+					</div>
+
+					{/* Active View Content */}
+					{isMalocaRoute ? (
+						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+							<MalocaView onClose={handleCloseMaloca} />
+						</div>
+					) : isMeshRoute ? (
+						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+							<MeshHubView
+								embedded
+								token={token || undefined}
+								onClose={handleCloseMesh}
+							/>
+						</div>
+					) : isTelecomHubRoute ? (
+						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+							<TelecomHubView
+								embedded
+								token={token || undefined}
+								onClose={handleCloseMesh}
+							/>
+						</div>
+					) : isTelecomAuditRoute ? (
+						<div className="flex-1 w-full relative overflow-y-auto bg-slate-950 p-4 sm:p-6">
+							<TelecomAuditTrailView
+								token={token || undefined}
+								initialEvents={[]}
+								onClose={() => {
+									window.location.hash = "#/telecom";
+								}}
+							/>
+						</div>
+					) : isTelecomDirectRoute ? (
+						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+							<DirectChatView onBack={handleCloseMesh} />
+						</div>
+					) : isTelecomGroupRoute ? (
+						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+							<GroupRoomView onClose={handleCloseMesh} />
+						</div>
+					) : isTelecomResponderRoute ? (
+						<main className="flex-1 w-full relative overflow-y-auto p-6 sm:p-8 max-w-xl mx-auto">
+							<AgentResponderSelect />
+						</main>
+					) : isWalletRoute ? (
+						<main className="flex-1 w-full relative overflow-y-auto p-4 sm:p-6 flex items-start justify-center">
+							<WalletView onClose={handleCloseMesh} />
+						</main>
+					) : visibleTopTab === "brain2" ? (
+						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+							<Brain2VramDashboard token={token || undefined} />
+						</main>
+					) : visibleTopTab === "purerag" ? (
+						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+							<PureRagView
+								token={token || undefined}
+								onNavigateToGraph={(_nodeId, _nodeTitle) => {
+									handleSelectView("roadmap");
+								}}
+							/>
+						</main>
+					) : visibleTopTab === "studio" ? (
+						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+							<TrainingStudioView token={token || undefined} />
+						</main>
+					) : visibleTopTab === "roadmap" ? (
+						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+							<RoadmapGraphView
+								graphData={graphData}
+								onUpdateGraphData={handleUpdateGraphData}
+								token={token || undefined}
+							/>
+						</main>
+					) : visibleTopTab === "artifacts" ? (
+						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+							<BookmarksView
+								bookmarks={
+									bookmarks.length > 0
+										? (bookmarks as unknown as BookmarkArtifact[])
+										: initialBookmarks
+								}
+								onPinArtifact={handlePinArtifact}
+								onUpdateBookmark={handleUpdateBookmark}
+							/>
+						</main>
+					) : visibleTopTab === "agents" ? (
+						<main className="flex-1 w-full relative z-20 overflow-y-auto p-4 sm:p-6 md:p-8">
+							<AgentsView token={token || ""} />
+						</main>
+					) : visibleTopTab === "usage" ? (
+						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+							<UsageMetricsPanel token={token || ""} />
+						</main>
+					) : (
+						<div className="flex-1 w-full relative flex flex-col min-h-0">
+							<ChatThreadSwitcher
+								threads={threads}
+								selectedThreadId={selectedThreadId}
+								activeThread={activeThread}
+								onSelectThread={(threadId) => void openThread(threadId)}
+								onCreateThread={() => void createThread()}
+								isLoading={_isLoading}
+							/>
+
+							<div className="flex-1 w-full relative min-h-0">
+								<main className="h-full w-full flex items-center justify-center relative pb-24 sm:pb-28 z-10 px-4">
+									{messages.length === 0 && !_isLoading && (
+										<section
+											className="w-full max-w-2xl mx-auto flex flex-col items-center justify-center text-center px-4 py-8"
+											data-testid="chat-empty-state"
+										>
+											<h1 className="text-2xl font-semibold tracking-tight text-[var(--foreground)]">
+												Start a session with Xavier
+											</h1>
+											<p className="text-sm text-[var(--foreground-muted)] mt-2 max-w-md">
+												Select a recent thread or begin a new technical
+												reasoning session below.
+											</p>
+											<div className="flex flex-wrap items-center justify-center gap-2.5 mt-6">
+												{STARTER_PROMPTS.map((prompt) => (
+													<button
+														key={prompt}
+														type="button"
+														onClick={() => void sendMessage(prompt)}
+														disabled={_isLoading}
+														data-testid="starter-prompt-chip"
+														className="px-3.5 py-2 rounded-xl bg-[var(--surface-card)]/90 border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--accent)]/40 text-[var(--foreground-muted)] hover:text-[var(--foreground)] text-xs sm:text-sm transition-all duration-150 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+													>
+														{prompt}
+													</button>
+												))}
+											</div>
+										</section>
+									)}
+								</main>
+
+								<ChatHistory
+									messages={messages}
+									streamingMessageId={streamingMessageId}
+									isLoading={_isLoading}
+									onStreamingComplete={handleStreamingComplete}
+								/>
+
+								<AnimatePresence>
+									{!isConfigOpen && (
+										<motion.div
+											initial={{ opacity: 0, y: 20 }}
+											animate={{ opacity: 1, y: 0 }}
+											exit={{ opacity: 0, y: 20 }}
+										>
+											<InputArea
+												onSendMessage={sendMessage}
+												onOpenConfig={() => handleOpenConfig("appearance")}
+												onSystemMessage={handleSystemMessage}
+												isLoading={_isLoading}
+											/>
+										</motion.div>
+									)}
+								</AnimatePresence>
+							</div>
+						</div>
 					)}
-					<button
-						type="button"
-						data-testid="chat-tab"
-						onClick={() => handleSelectTopTab("chat")}
-						className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs font-mono font-medium transition-all shrink-0 cursor-pointer ${
-							visibleTopTab === "chat"
-								? "bg-[var(--surface)] dark:bg-white/15 text-[var(--foreground)] border border-[var(--border-subtle)] dark:border-white/20 shadow-xs"
-								: "text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] border border-transparent"
-						}`}
-					>
-						<MessageSquare className="w-3.5 h-3.5 text-[var(--foreground-muted)] dark:text-slate-300 shrink-0" />
-						<span className="truncate">Chat</span>
-					</button>
 				</div>
 			</div>
 
-			{shouldShowSecurityBanner && (
-				<SecurityReminderBanner
-					health={health}
-					onSetup2FA={handleSetup2FAFromBanner}
-					onDismiss={handleDismissSecurityBanner}
-				/>
-			)}
-
-			<SystemAlertBanner
-				alerts={systemAlerts}
-				onDismiss={() => setHealthAlertDismissed(true)}
-				onOpenConfig={handleOpenConfig}
-				onRetry={() => void checkHealth()}
-			/>
-
-			{/* Pinned Widgets Layer */}
-			<div className="absolute inset-0 pointer-events-none z-20">
-				<AnimatePresence>
-					{widgets.map((widget) => (
-						<DraggableWidget
-							key={widget.id}
-							widget={widget}
-							onRemove={handleRemoveWidget}
-							onUpdatePosition={handleUpdateWidgetPosition}
-						/>
-					))}
-				</AnimatePresence>
-			</div>
-
-			{/* Modal Layer: Accessible from both Chat and PURERAG */}
+			{/* Modal Layer: Focused 8-tab Settings Modal */}
 			<AnimatePresence mode="wait">
 				{isConfigOpen && (
 					<motion.div
@@ -884,108 +1016,11 @@ function AppContent() {
 							initialTab={configModalTab}
 							onClose={handleCloseConfig}
 							graphData={graphData}
-							onUpdateGraphData={handleUpdateGraphData}
-							bookmarks={
-								bookmarks.length > 0
-									? (bookmarks as unknown as BookmarkArtifact[])
-									: initialBookmarks
-							}
-							onPinArtifact={handlePinArtifact}
-							onUpdateBookmark={handleUpdateBookmark}
 							token={token || undefined}
 						/>
 					</motion.div>
 				)}
 			</AnimatePresence>
-
-			{/* Main Content Area */}
-			{visibleTopTab === "brain2" ? (
-				<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
-					<Brain2VramDashboard token={token || undefined} />
-				</main>
-			) : visibleTopTab === "purerag" ? (
-				<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
-					<PureRagView
-						token={token || undefined}
-						onNavigateToGraph={(_nodeId, _nodeTitle) => {
-							setConfigModalTab("graph");
-							setIsConfigOpen(true);
-						}}
-					/>
-				</main>
-			) : visibleTopTab === "studio" ? (
-				<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
-					<TrainingStudioView token={token || undefined} />
-				</main>
-			) : (
-				<div className="flex-1 w-full relative flex flex-col min-h-0">
-					<ChatThreadSwitcher
-						threads={threads}
-						selectedThreadId={selectedThreadId}
-						activeThread={activeThread}
-						onSelectThread={(threadId) => void openThread(threadId)}
-						onCreateThread={() => void createThread()}
-						isLoading={_isLoading}
-					/>
-
-					<div className="flex-1 w-full relative min-h-0">
-						<main className="h-full w-full flex items-center justify-center relative pb-24 sm:pb-28 z-10 px-4">
-							{messages.length === 0 && !_isLoading && (
-								<section
-									className="w-full max-w-2xl mx-auto flex flex-col items-center justify-center text-center px-4 py-8"
-									data-testid="chat-empty-state"
-								>
-									<h1 className="text-2xl font-semibold tracking-tight text-[var(--foreground)]">
-										Start a session with Xavier
-									</h1>
-									<p className="text-sm text-[var(--foreground-muted)] mt-2 max-w-md">
-										Select a recent thread or begin a new technical reasoning
-										session below.
-									</p>
-									<div className="flex flex-wrap items-center justify-center gap-2.5 mt-6">
-										{STARTER_PROMPTS.map((prompt) => (
-											<button
-												key={prompt}
-												type="button"
-												onClick={() => void sendMessage(prompt)}
-												disabled={_isLoading}
-												data-testid="starter-prompt-chip"
-												className="px-3.5 py-2 rounded-xl bg-[var(--surface-card)]/90 border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--accent)]/40 text-[var(--foreground-muted)] hover:text-[var(--foreground)] text-xs sm:text-sm transition-all duration-150 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-											>
-												{prompt}
-											</button>
-										))}
-									</div>
-								</section>
-							)}
-						</main>
-
-						<ChatHistory
-							messages={messages}
-							streamingMessageId={streamingMessageId}
-							isLoading={_isLoading}
-							onStreamingComplete={handleStreamingComplete}
-						/>
-
-						<AnimatePresence>
-							{!isConfigOpen && (
-								<motion.div
-									initial={{ opacity: 0, y: 20 }}
-									animate={{ opacity: 1, y: 0 }}
-									exit={{ opacity: 0, y: 20 }}
-								>
-									<InputArea
-										onSendMessage={sendMessage}
-										onOpenConfig={handleOpenConfig}
-										onSystemMessage={handleSystemMessage}
-										isLoading={_isLoading}
-									/>
-								</motion.div>
-							)}
-						</AnimatePresence>
-					</div>
-				</div>
-			)}
 			{shouldShowOnboarding && (
 				<OnboardingFlow onComplete={handleCompleteOnboarding} />
 			)}

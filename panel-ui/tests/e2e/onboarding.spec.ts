@@ -268,7 +268,7 @@ test.describe("Onboarding Flow", () => {
 		await expect(page.locator("#root")).toBeVisible();
 		await expect(page.getByTestId("quickstart-modal")).toBeHidden();
 		await expect(page.getByTestId("security-2fa-banner")).toBeHidden();
-		await expect(page.getByTitle("Abrir Maloca (ops workspace)")).toBeVisible({
+		await expect(page.getByTestId("top-status-bar")).toBeVisible({
 			timeout: 10000,
 		});
 

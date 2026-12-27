@@ -1,8 +1,12 @@
 # ADR-031: SWAL Versioning Gate and Preflight Release Verification
 
-*Status: ACCEPTED | Date: 2026-09-01 | Deciders: SWAL Ecosystem Architecture Guild*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-031 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-09-01 |
+| **Autores** | SWAL Ecosystem Architecture Guild |
+| **Relacionados** | — |
 
 ## Context
 

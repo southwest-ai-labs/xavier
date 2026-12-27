@@ -85,8 +85,8 @@ jobs:
 
       - name: Build installers (WiX msi + Inno Setup)
         run: |
-          $Version = if ("${{ github.ref_name }}" -like "v*") {
-            "${{ github.ref_name }}".Substring(1)
+          $Version = if ($env:GITHUB_REF_NAME -like "v*") {
+            $env:GITHUB_REF_NAME.Substring(1)
           } else {
             (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
           }

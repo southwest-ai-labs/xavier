@@ -776,7 +776,7 @@ export default function SecurityConfigPanel({
 								onClick={() => setActiveSection(s.id)}
 								className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[10px] uppercase tracking-widest transition-all ${
 									activeSection === s.id
-										? "bg-[var(--foreground)]/10 dark:bg-white/10 text-white/90"
+										? "bg-[var(--foreground)]/10 dark:bg-white/10 text-[var(--foreground)] dark:text-white/90"
 										: "text-[var(--foreground)]/30 dark:text-white/30 hover:text-[var(--foreground)]/60 dark:text-white/60"
 								}`}
 							>

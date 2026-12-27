@@ -71,7 +71,7 @@ test.describe("Settings Security Light Theme", () => {
     const tokenSection = page.locator("text=API Tokens").locator("..").locator("..");
 
     // Actually, just find the background of `body` or a large container and text color of heading.
-    const heading = page.locator("text=API Tokens").first();
+    const heading = page.getByRole("heading", { name: "API Tokens" });
 
     // Evaluate luminance
     const colors = await heading.evaluate((el) => {

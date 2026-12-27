@@ -1,6 +1,6 @@
 # FEATURE: Autonomous Delivery Pipeline (verifiable ship/show/ask + DONE)
 
-**Status:** `planned`
+**Status:** `stable`
 **Ledger feature ID:** `feat-autonomous-delivery`
 
 ## Overview

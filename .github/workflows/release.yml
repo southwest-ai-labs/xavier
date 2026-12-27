@@ -119,8 +119,8 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           # Runs WiX (candle/light/heat) and Inno Setup (iscc) to produce XavierInstaller.msi and XavierSetup.exe in dist/
-          $Version = if ("${{ github.ref_name }}" -like "v*") {
-            "${{ github.ref_name }}".Substring(1)
+          $Version = if ($env:GITHUB_REF_NAME -like "v*") {
+            $env:GITHUB_REF_NAME.Substring(1)
           } else {
             (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
           }
@@ -170,7 +170,13 @@ jobs:
 
   server-packages:
     name: Headless server packages
+    needs: [ci-gate, contracts-evm-pin]
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/server-packages.yml
     with:
       version: ${{ github.ref_name }}
@@ -281,13 +287,15 @@ jobs:
         working-directory: release-assets
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::MINISIGN_SECRET_KEY is not set"; exit 1; }
           sudo apt-get update -qq && sudo apt-get install -y -qq minisign
           umask 077
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig \
-            -t "xavier ${{ github.ref_name }} ${{ github.sha }}"
+            -t "xavier $REF_NAME $COMMIT_SHA"
           rm -f "$RUNNER_TEMP/minisign.key"
           minisign -V -P RWRBGHxtA7gdtA0Iyo7pJSqKroh5scTi2qrZPJ03GMwt6JWCkE5I+FJd -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
 
@@ -319,12 +327,14 @@ jobs:
 
   docker-publish:
     name: Publish Docker Image to GHCR
-    needs: build-binaries
+    needs: [ci-gate, contracts-evm-pin, build-binaries]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -346,6 +356,7 @@ jobs:
         run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Docker image
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -355,7 +366,14 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ github.repository }}:${{ steps.version.outputs.VERSION }}
-            ghcr.io/${{ github.repository }}:latest
+            ${{ !contains(github.ref_name, '-') && format('ghcr.io/{0}:latest', github.repository) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
 

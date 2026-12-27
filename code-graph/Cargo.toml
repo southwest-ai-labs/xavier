@@ -60,6 +60,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 
 # Plugin types
 codegraph-types = { path = "../codegraph-types" }
+codegraph-parser-common = { path = "parsers/parser-common", optional = true }
 dirs = "6"
 which = "8"
 jiff = { version = "0.2", features = ["serde"] }
@@ -83,6 +84,7 @@ path = "src/main.rs"
 [features]
 default = ["native-parsers"]
 native-parsers = [
+    "dep:codegraph-parser-common",
     "dep:tree-sitter",
     "dep:tree-sitter-rust",
     "dep:tree-sitter-typescript",
