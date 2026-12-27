@@ -1358,6 +1358,11 @@ jobs:
             exit 1
           fi
 
+          if ! jq -e '."hooks-self-test".result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+            echo "::error::hooks-self-test must succeed."
+            exit 1
+          fi
+
           if [ "$RUST_EXPECTED" = "true" ]; then
             for job in rust-test rust-fmt rust-clippy workspace-crates-test; do
               if ! jq -e --arg job "$job" '.[$job].result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
