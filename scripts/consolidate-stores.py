@@ -10,10 +10,9 @@ Usage:
 """
 
 import argparse
-import os
 import sqlite3
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -115,9 +114,6 @@ def insert_or_ignore(
     """Insert record into canonical store, skip if duplicate.
     Returns True if inserted, False if skipped (duplicate)."""
     _id, workspace_id, path, content, metadata, embedding = record
-
-    # Build dedup key: path + workspace_id, or session_id from metadata
-    dedup_key = f"{workspace_id}::{path}"
 
     if dry_run:
         return True

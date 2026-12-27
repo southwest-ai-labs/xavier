@@ -1,7 +1,6 @@
 import importlib.util
 from io import StringIO
 import os
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -119,7 +118,7 @@ class TestSkillsInventory(unittest.TestCase):
                 f.write("---\nname: json_skill\n---\n")
 
             out_file = os.path.join(td, "out.json")
-            out = self.run_main(["--root", root1, "--json", "--out", out_file])
+            self.run_main(["--root", root1, "--json", "--out", out_file])
 
             with open(out_file, "r") as f:
                 data = json.load(f)

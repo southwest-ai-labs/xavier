@@ -6,7 +6,6 @@ verify_fase4_contracts.py — Offline Contract & SQL/Schema Verifier for Fase 4 
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
