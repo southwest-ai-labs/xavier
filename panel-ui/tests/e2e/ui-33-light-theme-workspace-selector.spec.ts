@@ -161,7 +161,7 @@ test.describe("WorkspaceSelector Light Theme Compliance", () => {
     const popupLabel = page.locator('span:has-text("Workspaces / Vaults")').first();
     await expect(popupLabel).toBeVisible();
 
-    const popupBgColor = await page.locator('.absolute.top-full').first().evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    const popupBgColor = await page.locator('.absolute.bottom-full, .absolute.top-full').first().evaluate((el) => window.getComputedStyle(el).backgroundColor);
 
     if (popupBgColor.includes('oklch') || popupBgColor.includes('oklab')) {
         const matches = popupBgColor.match(/[\d.]+/g);

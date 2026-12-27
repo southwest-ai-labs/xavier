@@ -65,14 +65,15 @@ test.describe("GraphView and GraphCanvas Light Theme Contrast", () => {
       await loginButton.click();
     }
 
+    // Open Roadmap Graph from left sidebar
+    const roadmapBtn = page.getByTestId("nav-roadmap");
+    await expect(roadmapBtn).toBeVisible();
+    await roadmapBtn.click();
+
+    // Open Settings modal to verify theme switching
     const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
     await expect(brainButton).toBeVisible();
     await brainButton.click();
-
-    // Look for a tab with text "Projects"
-    const projectsBtn = page.locator('text="Projects"').first();
-    await expect(projectsBtn).toBeVisible();
-    await projectsBtn.click();
 
     // Check light mode styles - we expect surface-card background which is white in bone theme
     await page.waitForTimeout(500);

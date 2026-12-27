@@ -8,6 +8,7 @@ interface DraggableWidgetProps {
   widget: CanvasWidget;
   onRemove: (id: string) => void;
   onUpdatePosition: (id: string, x: number, y: number) => void;
+  dragConstraints?: React.RefObject<Element | null>;
 }
 
 /**
@@ -21,6 +22,7 @@ export default React.memo(function DraggableWidget({
   widget,
   onRemove,
   onUpdatePosition,
+  dragConstraints,
 }: DraggableWidgetProps) {
   const controls = useDragControls();
   const [isDragging, setIsDragging] = useState(false);
@@ -28,6 +30,8 @@ export default React.memo(function DraggableWidget({
   return (
     <motion.div
       drag
+      dragConstraints={dragConstraints}
+      dragElastic={0}
       dragControls={controls}
       dragListener={false}
       dragMomentum={false}

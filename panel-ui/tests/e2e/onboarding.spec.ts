@@ -231,7 +231,7 @@ test.describe("Onboarding Flow (pending wave-theme)", () => {
     await expect(page.getByText('INITIALIZING XAVIER_')).toBeHidden();
 
     // Assert that TopStatusBar or main dashboard layout is immediately visible
-    await expect(page.getByTitle('Abrir Maloca (ops workspace)')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('top-status-bar')).toBeVisible({ timeout: 10000 });
 
     const unauthErrors = consoleErrors.filter((e) => e.includes("401"));
     expect(unauthErrors).toHaveLength(0);

@@ -96,12 +96,8 @@ test.describe("GraphCanvas interactive roadmap navigation & node filtering", () 
     ).toBeVisible();
   });
 
-  test("should open ConfigModal, switch to roadmap, interact with filters, and capture screenshot", async ({ page }) => {
-    const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
-    await expect(brainButton).toBeVisible();
-    await brainButton.click();
-
-    const roadmapTabBtn = page.locator('button:has-text("Roadmap")').first();
+  test("should open Roadmap Graph from sidebar, interact with filters, and capture screenshot", async ({ page }) => {
+    const roadmapTabBtn = page.getByTestId("nav-roadmap");
     await expect(roadmapTabBtn).toBeVisible();
     await roadmapTabBtn.click();
 
