@@ -42,9 +42,7 @@ run() { # run <name> <command...>: prints the log tail only on failure
 }
 
 sandbox_audit() {
-    local missing
-    missing="$(grep -L 'isolate_test_process!' tests/*.rs benches/*.rs || true)"
-    [ -z "$missing" ] || { printf 'missing xavier::isolate_test_process!():\n%s\n' "$missing"; return 1; }
+    bash scripts/check-test-sandbox.sh
 }
 
 for tool in git python3 jq; do need "$tool" || FAILED=1; done
