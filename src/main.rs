@@ -6,9 +6,6 @@
 //! Provides the implementation and data structures for this module's
 //! responsibilities within the Xavier cognitive memory system.
 #![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
     clippy::bool_comparison,
     clippy::clone_on_copy,
     clippy::derivable_impls,
