@@ -13,12 +13,12 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.2",
-    "astro": "^7.4.13",
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "^7.5.3",
     "destr": "^2.0.5",
     "ufo": "^1.6.3"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8"
+    "@biomejs/biome": "^2.6.12"
   }
 }
