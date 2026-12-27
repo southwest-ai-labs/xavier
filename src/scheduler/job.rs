@@ -83,7 +83,7 @@ pub fn compute_next_run(schedule: &str, after: Timestamp) -> Result<Timestamp> {
         .parse()
         .map_err(|e| anyhow::anyhow!("invalid cron expression: {schedule}: {e}"))?;
 
-    let after_zoned = after.to_zoned(jiff::tz::TimeZone::UTC);
+    let after_zoned = after.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     cron.find_next_occurrence(&after_zoned, false)
         .map(|z| z.timestamp())
         .map_err(|e| anyhow::anyhow!("no future run found for cron expression: {e}"))

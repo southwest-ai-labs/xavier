@@ -62,7 +62,7 @@ impl CronSchedule {
     /// Next run.
     pub fn next_run(&self) -> Option<Timestamp> {
         let cron = self.expression.parse::<Cron>().ok()?;
-        cron.find_next_occurrence(&jiff::Zoned::now(), false)
+        cron.find_next_occurrence(&jiff::ZonedDateTime::now(), false)
             .ok()
             .map(|z| z.timestamp())
     }

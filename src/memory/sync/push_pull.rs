@@ -30,7 +30,7 @@ pub async fn collect_changes_since(
         if rec.updated_at > since_ts {
             let hash = chunk_hash(rec);
             let data = serialise_chunk(rec)?;
-            let timestamp = std::time::SystemTime::from(rec.updated_at);
+            let timestamp = std::time::SystemTime::try_from(rec.updated_at)?;
             diffs.push(ChunkDiff {
                 chunk_hash: hash,
                 namespace: workspace_id.to_string(),
@@ -67,7 +67,7 @@ pub async fn entries_as_push_diffs(
                 namespace: entry.namespace.clone(),
                 action: DiffAction::Update,
                 data: Some(data),
-                timestamp: std::time::SystemTime::from(rec.updated_at),
+                timestamp: std::time::SystemTime::try_from(rec.updated_at)?,
                 record_path: Some(rec.path.clone()),
             });
         } else {
@@ -97,7 +97,7 @@ pub async fn collect_all_chunks(
     for rec in &records {
         let hash = chunk_hash(rec);
         let data = serialise_chunk(rec)?;
-        let timestamp = std::time::SystemTime::from(rec.updated_at);
+        let timestamp = std::time::SystemTime::try_from(rec.updated_at)?;
         diffs.push(ChunkDiff {
             chunk_hash: hash,
             namespace: workspace_id.to_string(),

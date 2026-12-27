@@ -654,7 +654,7 @@ pub(crate) fn temporal_decay_multiplier_at(
                 .parse::<jiff::civil::DateTime>()
                 .ok()
                 .and_then(|dt| {
-                    dt.to_zoned(jiff::tz::TimeZone::UTC)
+                    dt.to_zoned_datetime(jiff::tz::TimeZone::UTC)
                         .ok()
                         .map(|z| z.timestamp())
                 })
@@ -665,7 +665,7 @@ pub(crate) fn temporal_decay_multiplier_at(
                 .parse::<jiff::civil::Date>()
                 .ok()
                 .and_then(|nd| {
-                    nd.to_zoned(jiff::tz::TimeZone::UTC)
+                    nd.to_zoned_datetime(jiff::tz::TimeZone::UTC)
                         .ok()
                         .map(|z| z.timestamp())
                 })

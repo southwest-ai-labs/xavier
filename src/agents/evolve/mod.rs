@@ -390,7 +390,7 @@ impl EvolveModule {
 
 /// Get current date-based tag (e.g., "mar24")
 fn current_date_tag() -> String {
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
     format!(
         "{}{}",
         now.strftime("%b").to_string().to_lowercase(),
