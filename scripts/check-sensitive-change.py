@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
 """Detect sensitive path changes and deleted/renamed tests for CI gating.
 
-Shared source of truth for `.github/workflows/ci.yml` (`changes` job) and
-`.github/workflows/fast-gate.yml` (`Shadow Fast Gate`) so sensitive-path and
-test-removal rules never drift.
+Used by `.github/workflows/ci.yml` (`changes` job) to automatically trigger
+integration suites when a pull request touches sensitive paths or deletes/renames
+tests.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 # Canonical sensitive path patterns. Must stay in sync with the `sensitive:`
 # filter under `dorny/paths-filter` in `.github/workflows/ci.yml` (enforced by
@@ -46,9 +45,6 @@ TEST_REMOVAL_PATTERNS: tuple[str, ...] = (
     "tests/**",
     "crates/**/tests/**",
 )
-
-FULL_CI_LABEL = "full-ci"
-NEEDS_LABEL_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])NEEDS-LABEL:\s*full-ci(?![A-Za-z0-9_-])")
 
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -183,26 +179,6 @@ def analyze_git_diff(
     }
 
 
-def has_full_ci_declaration(labels: Iterable[str], pr_body: str) -> bool:
-    """Return True if `full-ci` label or `NEEDS-LABEL: full-ci` body marker is present."""
-    if any(label == FULL_CI_LABEL for label in labels):
-        return True
-    if pr_body and NEEDS_LABEL_PATTERN.search(pr_body):
-        return True
-    return False
-
-
-def parse_labels_json(raw: str | None) -> list[str]:
-    if not raw or not raw.strip():
-        return []
-    parsed = json.loads(raw)
-    if parsed is None:
-        return []
-    if not isinstance(parsed, list):
-        raise ValueError("PR_LABELS_JSON must be a JSON array of label names")
-    return [str(item) for item in parsed]
-
-
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Check whether a PR touches sensitive paths or deletes/renames tests."
@@ -217,21 +193,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--github-output",
         help="Path to $GITHUB_OUTPUT file to write `sensitive=true|false`.",
-    )
-    parser.add_argument(
-        "--enforce-label",
-        action="store_true",
-        help="Fail with exit 1 when sensitive and neither `full-ci` label nor `NEEDS-LABEL: full-ci` is present.",
-    )
-    parser.add_argument(
-        "--labels-json",
-        default=None,
-        help="JSON array of PR label names (defaults to PR_LABELS_JSON env var).",
-    )
-    parser.add_argument(
-        "--pr-body",
-        default=None,
-        help="PR description body text (defaults to PR_BODY env var).",
     )
     parser.add_argument(
         "--json",
@@ -268,54 +229,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.json_output:
         print(json.dumps(result))
-
-    if not args.enforce_label:
-        if not args.json_output:
-            print(f"sensitive={'true' if is_sensitive else 'false'}")
-            if sensitive_paths:
-                print("Matched sensitive paths:")
-                for p in sensitive_paths:
-                    print(f"  - {p}")
-            if deleted_or_renamed_tests:
-                print("Deleted or renamed test paths:")
-                for p in deleted_or_renamed_tests:
-                    print(f"  - {p}")
-        return 0
-
-    if not is_sensitive:
-        if not args.json_output:
-            print("No sensitive paths or deleted/renamed tests detected; full-ci declaration not required.")
-        return 0
-
-    labels_raw = args.labels_json if args.labels_json is not None else os.environ.get("PR_LABELS_JSON", "[]")
-    pr_body = args.pr_body if args.pr_body is not None else os.environ.get("PR_BODY", "")
-    try:
-        labels = parse_labels_json(labels_raw)
-    except ValueError as exc:
-        print(f"::error::Invalid PR_LABELS_JSON: {exc}", file=sys.stderr)
-        return 2
-
-    if has_full_ci_declaration(labels, pr_body):
-        if not args.json_output:
-            print("Sensitive change detected and full-ci declaration verified.")
-        return 0
-
-    lines = [
-        "Sensitive PR requires explicit full-ci declaration.",
-    ]
-    if sensitive_paths:
-        lines.append("Matched sensitive paths:")
-        lines.extend(f"  - {p}" for p in sensitive_paths)
-    if deleted_or_renamed_tests:
-        lines.append("Deleted or renamed test paths:")
-        lines.extend(f"  - {p}" for p in deleted_or_renamed_tests)
-    lines.append(
-        "Required action: apply the `full-ci` label to this PR, or add `NEEDS-LABEL: full-ci` to the PR description body."
-    )
-    message = "\n".join(lines)
-    print(f"::error::{lines[0]} Add the `full-ci` label or include `NEEDS-LABEL: full-ci` in the PR body.")
-    print(message, file=sys.stderr)
-    return 1
+    else:
+        print(f"sensitive={'true' if is_sensitive else 'false'}")
+        if sensitive_paths:
+            print("Matched sensitive paths:")
+            for p in sensitive_paths:
+                print(f"  - {p}")
+        if deleted_or_renamed_tests:
+            print("Deleted or renamed test paths:")
+            for p in deleted_or_renamed_tests:
+                print(f"  - {p}")
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -72,16 +71,6 @@ class TestSensitivePathMatching(unittest.TestCase):
         self.assertFalse(mod.is_test_path("src/tests/unit.rs"))
         self.assertFalse(mod.is_test_path("docs/tests/readme.md"))
 
-    def test_full_ci_declaration(self):
-        self.assertTrue(mod.has_full_ci_declaration(["full-ci"], ""))
-        self.assertTrue(mod.has_full_ci_declaration(["bug", "full-ci"], ""))
-        self.assertTrue(mod.has_full_ci_declaration([], "NEEDS-LABEL: full-ci"))
-        self.assertTrue(mod.has_full_ci_declaration([], "Summary\n- NEEDS-LABEL:   full-ci\n"))
-        self.assertTrue(mod.has_full_ci_declaration([], "Please note `NEEDS-LABEL: full-ci`"))
-        self.assertFalse(mod.has_full_ci_declaration([], ""))
-        self.assertFalse(mod.has_full_ci_declaration(["ci"], "NEEDS-LABEL: full-ci-extra"))
-        self.assertFalse(mod.has_full_ci_declaration(["not-full-ci"], "regular description"))
-
 
 class TestCiWorkflowSync(unittest.TestCase):
     def test_ci_yml_sensitive_filter_matches_helper_script(self):
@@ -147,22 +136,16 @@ class TestGitDiffAndCli(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
 
-    def _run_cli(self, *args: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env.pop("PR_LABELS_JSON", None)
-        env.pop("PR_BODY", None)
-        if env_extra:
-            env.update(env_extra)
+    def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SCRIPT_PATH), *args],
             cwd=self.repo,
             capture_output=True,
             text=True,
-            env=env,
             check=False,
         )
 
-    def test_sensitive_path_triggers_and_enforces_label(self):
+    def test_sensitive_path_triggers_sensitive(self):
         self._git("checkout", "-b", "pr-sensitive")
         self._write("src/mesh/transport/mod.rs", "pub fn send() { /* v2 */ }\n")
         self._write("src/security/egress.rs", "pub fn check() { /* v2 */ }\n")
@@ -170,34 +153,24 @@ class TestGitDiffAndCli(unittest.TestCase):
         self._git("commit", "-m", "touch mesh and security")
         head = self._git("rev-parse", "HEAD").strip()
 
-        # Without label or body marker -> fails with matched paths and instructions
-        res = self._run_cli("--base", self.base, "--head", head, "--enforce-label")
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("src/mesh/transport/mod.rs", res.stderr)
-        self.assertIn("src/security/egress.rs", res.stderr)
-        self.assertIn("NEEDS-LABEL: full-ci", res.stderr)
-
-        # With NEEDS-LABEL: full-ci in PR_BODY -> passes
-        res_body = self._run_cli(
+        gh_out = self.repo / "gh_output.txt"
+        res = self._run_cli(
             "--base",
             self.base,
             "--head",
             head,
-            "--enforce-label",
-            env_extra={"PR_BODY": "Touches mesh.\n\nNEEDS-LABEL: full-ci"},
+            "--github-output",
+            str(gh_out),
+            "--json",
         )
-        self.assertEqual(res_body.returncode, 0, res_body.stderr)
-
-        # With full-ci label in PR_LABELS_JSON -> passes
-        res_label = self._run_cli(
-            "--base",
-            self.base,
-            "--head",
-            head,
-            "--enforce-label",
-            env_extra={"PR_LABELS_JSON": json.dumps(["full-ci"])},
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("sensitive=true", gh_out.read_text(encoding="utf-8"))
+        payload = json.loads(res.stdout)
+        self.assertTrue(payload["sensitive"])
+        self.assertEqual(
+            payload["sensitive_paths"],
+            ["src/mesh/transport/mod.rs", "src/security/egress.rs"],
         )
-        self.assertEqual(res_label.returncode, 0, res_label.stderr)
 
     def test_deleted_test_triggers_sensitive(self):
         self._git("checkout", "-b", "pr-delete-test")
@@ -207,13 +180,20 @@ class TestGitDiffAndCli(unittest.TestCase):
         head = self._git("rev-parse", "HEAD").strip()
 
         gh_out = self.repo / "gh_output.txt"
-        res = self._run_cli("--base", self.base, "--head", head, "--github-output", str(gh_out))
+        res = self._run_cli(
+            "--base",
+            self.base,
+            "--head",
+            head,
+            "--github-output",
+            str(gh_out),
+            "--json",
+        )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("sensitive=true", gh_out.read_text(encoding="utf-8"))
-
-        res_enforce = self._run_cli("--base", self.base, "--head", head, "--enforce-label")
-        self.assertEqual(res_enforce.returncode, 1)
-        self.assertIn("tests/old_test.rs", res_enforce.stderr)
+        payload = json.loads(res.stdout)
+        self.assertTrue(payload["sensitive"])
+        self.assertEqual(payload["deleted_or_renamed_tests"], ["tests/old_test.rs"])
 
     def test_renamed_crate_test_triggers_sensitive(self):
         self._git("checkout", "-b", "pr-rename-test")
@@ -241,7 +221,7 @@ class TestGitDiffAndCli(unittest.TestCase):
         payload = json.loads(res.stdout)
         self.assertFalse(payload["sensitive"])
 
-    def test_non_sensitive_doc_change_skips_enforcement(self):
+    def test_non_sensitive_doc_change_is_not_sensitive(self):
         self._git("checkout", "-b", "pr-docs")
         self._write("docs/guide.md", "updated docs\n")
         self._git("add", ".")
@@ -252,9 +232,6 @@ class TestGitDiffAndCli(unittest.TestCase):
         res = self._run_cli("--base", self.base, "--head", head, "--github-output", str(gh_out))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("sensitive=false", gh_out.read_text(encoding="utf-8"))
-
-        res_enforce = self._run_cli("--base", self.base, "--head", head, "--enforce-label")
-        self.assertEqual(res_enforce.returncode, 0, res_enforce.stderr)
 
 
 if __name__ == "__main__":
