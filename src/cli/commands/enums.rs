@@ -1081,6 +1081,9 @@ pub enum RegenCommand {
         /// Emit metrics as JSON
         #[arg(long)]
         json: bool,
+        /// Seed an isolated temporary store and evaluate offline with search_pipelined
+        #[arg(long)]
+        offline: bool,
     },
     /// Run the RRF tuner over the benchmark dataset and print the proposal
     Tune {
