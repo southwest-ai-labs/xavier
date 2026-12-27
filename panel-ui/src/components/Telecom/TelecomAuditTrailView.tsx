@@ -478,6 +478,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 					/>
 					<input
 						type="text"
+						aria-label="Filter audit events by participant, channel, action, or details"
 						value={searchQuery}
 						onChange={(e) => setSearchQuery(e.target.value)}
 						placeholder="Filter by participant, channel, action, or details..."
@@ -487,6 +488,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 
 				{/* Category Filter Pills */}
 				<div
+					role="toolbar"
 					className="flex flex-wrap items-center gap-1.5 bg-[var(--surface-card)] p-1 rounded-xl border border-[var(--border-subtle)]"
 					aria-label="Filter events by category"
 				>

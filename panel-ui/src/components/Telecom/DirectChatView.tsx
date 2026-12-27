@@ -197,7 +197,7 @@ export const MessageItem = React.memo(function MessageItem({
 				);
 			case "read":
 				return (
-					<span title="Read" aria-label="Read receipt confirmed">
+					<span role="img" title="Read" aria-label="Read receipt confirmed">
 						<CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
 					</span>
 				);
@@ -568,6 +568,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 						<Search className="w-3.5 h-3.5 absolute left-3 text-[var(--foreground)]/50" />
 						<input
 							type="text"
+							aria-label="Search in encrypted chat"
 							placeholder="Search in encrypted chat..."
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
@@ -747,6 +748,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 					{/* Text Input */}
 					<input
 						type="text"
+						aria-label={`Send encrypted message to ${peer.alias}`}
 						placeholder={`Send encrypted message to ${peer.alias}...`}
 						value={inputText}
 						onChange={(e) => setInputText(e.target.value)}

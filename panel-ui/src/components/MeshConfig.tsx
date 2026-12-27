@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
+import { FormField } from "./ui/FormField";
 
 interface MeshConfigProps {
   token: string;
@@ -37,7 +38,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
   const loadData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const status = await client.getMeshStatus();
+      const status = await new ApiClient(token).getMeshStatus();
       setPeers(status?.peers ?? []);
       setLocalNodeId(status.local_node_id);
       setError(null);
@@ -126,32 +127,37 @@ export default function MeshConfig({ token }: MeshConfigProps) {
         <section className="space-y-4">
           <h3 className="text-sm font-medium text-white/80">Link New Node</h3>
           <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
-            <div className="space-y-2">
-              <label className="text-[10px] uppercase tracking-widest text-white/40 block">
-                Enter Pairing Code
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={pairingCode}
-                  onChange={(e) => setPairingCode(e.target.value)}
-                  placeholder="Paste code from another node"
-                  className="flex-1 bg-black/30 border border-white/10 text-white/80 text-xs px-3 py-2 rounded-lg outline-none focus:border-[#39ff14]/30 transition-all font-mono"
-                />
-                <button
-                  onClick={handlePair}
-                  disabled={isPairing || !pairingCode}
-                  className="px-4 py-2 bg-[#39ff14]/10 border border-[#39ff14]/20 text-[#39ff14] text-xs rounded-lg hover:bg-[#39ff14]/20 disabled:opacity-50 transition-all flex items-center gap-2"
-                >
-                  {isPairing ? (
-                    <RefreshCw className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Link className="w-3 h-3" />
-                  )}
-                  Join
-                </button>
-              </div>
-            </div>
+            <FormField
+              className="space-y-2"
+              label="Enter Pairing Code"
+              labelClassName="text-[10px] uppercase tracking-widest text-white/40 block"
+            >
+              {(id) => (
+                <div className="flex gap-2">
+                  <input
+                    id={id}
+                    type="text"
+                    value={pairingCode}
+                    onChange={(e) => setPairingCode(e.target.value)}
+                    placeholder="Paste code from another node"
+                    className="flex-1 bg-black/30 border border-white/10 text-white/80 text-xs px-3 py-2 rounded-lg outline-none focus:border-[#39ff14]/30 transition-all font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePair}
+                    disabled={isPairing || !pairingCode}
+                    className="px-4 py-2 bg-[#39ff14]/10 border border-[#39ff14]/20 text-[#39ff14] text-xs rounded-lg hover:bg-[#39ff14]/20 disabled:opacity-50 transition-all flex items-center gap-2"
+                  >
+                    {isPairing ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Link className="w-3 h-3" />
+                    )}
+                    Join
+                  </button>
+                </div>
+              )}
+            </FormField>
 
             <div className="pt-4 border-t border-white/[0.04] space-y-4">
               <div className="flex items-center justify-between">
@@ -159,6 +165,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                   Generate my pairing code
                 </p>
                 <button
+                  type="button"
                   onClick={handleGenerateCode}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-white/70 border border-white/10 rounded-lg hover:border-white/20 transition-all"
                 >
@@ -176,14 +183,15 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                     className="p-4 rounded-xl bg-[#39ff14]/[0.03] border border-[#39ff14]/10 space-y-3"
                   >
                     <div>
-                      <label className="text-[9px] uppercase tracking-widest text-[#39ff14]/60 block mb-1">
+                      <p className="text-[9px] uppercase tracking-widest text-[#39ff14]/60 block mb-1">
                         Pairing Code (Share with peer)
-                      </label>
+                      </p>
                       <div className="flex gap-2">
                         <code className="flex-1 bg-black/40 p-2 rounded text-[10px] text-white/80 font-mono break-all line-clamp-2">
                           {generatedCode.code}
                         </code>
                         <button
+                          type="button"
                           onClick={() =>
                             navigator.clipboard.writeText(generatedCode.code)
                           }
@@ -194,9 +202,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       </div>
                     </div>
                     <div>
-                      <label className="text-[9px] uppercase tracking-widest text-amber-400/60 block mb-1">
+                      <p className="text-[9px] uppercase tracking-widest text-amber-400/60 block mb-1">
                         Verification Secret (Share separately)
-                      </label>
+                      </p>
                       <code className="text-xs text-amber-200/70 font-mono">
                         {generatedCode.secret}
                       </code>
@@ -295,10 +303,11 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                 </div>
 
                 <div className="flex items-center gap-4">
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase text-white/30 tracking-widest mb-1">
-                      Clearance Depth
-                    </p>
+                  <FormField
+                    className="text-right"
+                    label="Clearance Depth"
+                    labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block"
+                  >
                     <select
                       value={peer.clearance}
                       onChange={(e) =>
@@ -315,11 +324,12 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <option value="secret">Secret</option>
                       <option value="top_secret">Top Secret</option>
                     </select>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase text-white/30 tracking-widest mb-1">
-                      Role
-                    </p>
+                  </FormField>
+                  <FormField
+                    className="text-right"
+                    label="Role"
+                    labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block"
+                  >
                     <select
                       value={peer.role}
                       onChange={(e) =>
@@ -335,8 +345,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <option value="editor">Editor</option>
                       <option value="admin">Admin</option>
                     </select>
-                  </div>
+                  </FormField>
                   <button
+                    type="button"
                     onClick={() => handleRemovePeer(peer.node_id)}
                     className="p-2 text-white/10 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all opacity-0 group-hover:opacity-100"
                   >

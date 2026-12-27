@@ -1139,6 +1139,8 @@ jobs:
           else
             echo "No changed panel-ui/src .ts/.tsx/.css files — skipping biome lint."
           fi
+          echo "Running full-repo biome lint/a11y/noLabelWithoutControl gate on panel-ui/src/..."
+          pnpm --filter xavier-panel-ui exec biome lint --only=lint/a11y/noLabelWithoutControl src/
           pnpm --filter xavier-panel-ui run typecheck
 
       - name: Build Frontend (panel-ui)

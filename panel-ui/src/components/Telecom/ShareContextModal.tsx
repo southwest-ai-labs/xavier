@@ -13,6 +13,7 @@ import {
 	X,
 } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
+import { FormField } from "../ui/FormField";
 import type { ChatAttachment, ClearanceLevel } from "./DirectChatView";
 
 export interface ContextItem {
@@ -194,6 +195,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 						<Search className="w-4 h-4 absolute left-3 top-2.5 text-white/40" />
 						<input
 							type="text"
+							aria-label="Buscar memorias, símbolos o especificaciones"
 							placeholder="Buscar memorias, símbolos o especificaciones..."
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
@@ -261,10 +263,11 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 						filteredContexts.map((ctx) => {
 							const isSelected = selectedContext?.id === ctx.id;
 							return (
-								<div
+								<button
+									type="button"
 									key={ctx.id}
 									onClick={() => setSelectedContext(ctx)}
-									className={`p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
+									className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
 										isSelected
 											? "bg-emerald-500/10 border-emerald-500/40 shadow-lg shadow-emerald-950/40"
 											: "bg-slate-900/60 border-white/5 hover:border-white/20 hover:bg-slate-900/90"
@@ -322,7 +325,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 											{isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
 										</div>
 									</div>
-								</div>
+								</button>
 							);
 						})
 					)}
@@ -330,10 +333,11 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 
 				{/* Footer Options */}
 				<footer className="px-6 py-3.5 bg-slate-950/80 border-t border-white/10 flex items-center justify-between gap-4">
-					<div className="flex items-center gap-3">
-						<span className="text-xs text-white/60 font-mono">
-							Nivel de Autorización:
-						</span>
+					<FormField
+						className="flex items-center gap-3"
+						label="Nivel de Autorización:"
+						labelClassName="text-xs text-white/60 font-mono"
+					>
 						<select
 							value={selectedClearance}
 							onChange={(e) =>
@@ -347,7 +351,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 							<option value="Secret">Secret</option>
 							<option value="TopSecret">TopSecret</option>
 						</select>
-					</div>
+					</FormField>
 
 					<div className="flex items-center gap-2">
 						<button

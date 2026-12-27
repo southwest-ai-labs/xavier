@@ -81,11 +81,11 @@ function DepthDots({ score }: { score: number }) {
   const filled = Math.round(score * 5);
   return (
     <div className="flex gap-1 items-center">
-      {Array.from({ length: 5 }).map((_, i) => (
+      {[0, 1, 2, 3, 4].map((dot) => (
         <div
-          key={i}
+          key={`depth-dot-${dot}`}
           className={`w-2 h-2 rounded-full transition-colors ${
-            i < filled ? "bg-emerald-400" : "bg-white/15"
+            dot < filled ? "bg-emerald-400" : "bg-white/15"
           }`}
         />
       ))}
@@ -209,11 +209,12 @@ function IntrospectionChat({
   }
 
   // Start session on mount
+  // biome-ignore lint/correctness/useExhaustiveDependencies: start introspection session once on mount
   useEffect(() => {
     void startSession();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to bottom when new turns arrive
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [turns.length]);
@@ -301,9 +302,9 @@ function IntrospectionChat({
       {/* Messages */}
       <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
         <AnimatePresence initial={false}>
-          {turns.map((turn, i) => (
+          {turns.map((turn) => (
             <motion.div
-              key={i}
+              key={`${turn.role}-${turn.content}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.2 }}
@@ -358,7 +359,7 @@ function IntrospectionChat({
             </div>
             <ul className="space-y-2">
               {session.insights.map((insight, i) => (
-                <li key={i} className="flex items-start gap-2">
+                <li key={insight} className="flex items-start gap-2">
                   <span className="text-emerald-400/50 text-xs mt-0.5 font-mono">{i + 1}.</span>
                   <p className="text-xs text-[var(--foreground)] leading-relaxed">{insight}</p>
                 </li>
@@ -392,6 +393,7 @@ function IntrospectionChat({
         <div className="pt-3 border-t border-[var(--border-subtle)] shrink-0">
           <div className="flex gap-2">
             <textarea
+              aria-label="Escribe tu respuesta de introspección"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -440,6 +442,7 @@ export function IntrospectionTab() {
   const [selectedTechnique, setSelectedTechnique] = useState<Technique | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: load available introspection sessions on mount
   useEffect(() => {
     void fetchAvailable();
   }, []);

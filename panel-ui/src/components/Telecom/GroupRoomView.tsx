@@ -885,6 +885,7 @@ export const GroupRoomView: React.FC<GroupRoomViewProps> = ({
 
 							<input
 								type="text"
+								aria-label={`Broadcast message to #${activeRoom.name}`}
 								value={inputText}
 								onChange={(e) => setInputText(e.target.value)}
 								onKeyDown={(e) => e.key === "Enter" && handleSend()}
