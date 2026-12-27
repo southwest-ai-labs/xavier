@@ -1,7 +1,5 @@
 //! Xavier - Cognitive Memory System
 #![deny(unsafe_code)]
-#![allow(unused_imports)]
-#![allow(dead_code)]
 #![allow(clippy::vec_init_then_push)]
 #![allow(clippy::useless_format)]
 #![allow(clippy::needless_borrow)]
@@ -17,88 +15,234 @@ extern crate self as xavier_lib;
 pub mod agents;
 pub mod api;
 pub mod auth2;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod auto_improvement;
 pub mod billing;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod checkpoint;
 #[cfg(feature = "chronicle")]
 pub mod chronicle;
 pub mod clavis;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod cli;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod codebase;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod collections;
 pub mod consistency;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod consolidation;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod context;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
 pub mod coordination;
 pub mod crypto;
 pub mod curation;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod data_commons;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod documents;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod drive;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod embedding;
 pub mod enterprise;
 pub mod error;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
 pub mod espacio;
 pub mod explain;
 pub mod governance;
 pub mod health;
 #[cfg(feature = "experimental-humanchallenge")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod humanchallenge;
 pub mod kernel;
 pub mod keystore;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod maloca;
 #[cfg(feature = "market-v2")]
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod market_v2;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
 pub mod maturity;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod memory;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod mesh;
 pub mod messaging;
 pub mod middleware;
 pub mod node_identity;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod nodes;
 pub mod notifications;
 pub mod observability;
 #[cfg(feature = "pageindex")]
 pub mod pageindex_glue;
 pub mod polygon_anchor;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod rag;
 pub mod recovery;
 pub mod retrieval;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod scheduler;
 pub mod search;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod secrets;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod security;
 pub mod self_manage;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod server;
 pub mod session;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod settings;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod storage;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod sync;
 pub mod system;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod tasks;
 #[cfg(feature = "experimental-telecom")]
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod telecom;
 #[cfg(feature = "telegram")]
 pub mod telegram;
 pub mod test_support;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod tgd;
 pub mod tools;
 #[cfg(feature = "experimental-training")]
 pub mod training;
 pub mod ui;
 pub mod utils;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod verification;
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod wiki;
 pub mod workspace;
 
 // Hexagonal architecture modules
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod adapters;
 pub mod app;
+#[allow(
+    unused_imports,
+    reason = "legacy module pending unused-imports cleanup"
+)]
 pub mod domain;
 pub mod ports;
 pub mod time;
 
 #[cfg(all(unix, any(test, feature = "test-utils")))]
+#[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
 pub mod packaging_contract;
 
 use std::sync::Arc;

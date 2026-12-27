@@ -787,8 +787,7 @@ xavier/
 │   │   ├── stripe_client.rs
 │   │   └── webhook.rs
 │   ├── bin/
-│   │   ├── backfill_embeddings.rs
-│   │   └── cortex.rs
+│   │   └── backfill_embeddings.rs
 │   ├── checkpoint/
 │   │   ├── mod.rs
 │   │   ├── session.rs
