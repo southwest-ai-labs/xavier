@@ -385,7 +385,8 @@ pub fn rank_candidates(mut candidates: Vec<ScoredCandidate>, limit: usize) -> Ve
     let now = jiff::Timestamp::now();
     for candidate in candidates.iter_mut() {
         let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        candidate.fused *= decay;
+        let lifecycle = crate::retrieval::scoring::document_lifecycle_penalty(&candidate.doc);
+        candidate.fused *= decay * lifecycle;
     }
     candidates.sort_by(|left, right| {
         right
@@ -483,7 +484,8 @@ pub async fn query_with_hybrid_search(
     let now = jiff::Timestamp::now();
     for candidate in fused.iter_mut() {
         let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        candidate.fused *= decay;
+        let lifecycle = crate::retrieval::scoring::document_lifecycle_penalty(&candidate.doc);
+        candidate.fused *= decay * lifecycle;
     }
     fused.sort_by(|left, right| {
         right
@@ -1470,5 +1472,45 @@ mod latency_regression {
                 cache.remove(&key);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn issue_4330_superseded_skill_demoted_in_hybrid_search_and_historical_still_reachable() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let now_str = jiff::Timestamp::now().to_string();
+        let superseded = MemoryDocument {
+            id: Some("rust-build-ramdisk".into()),
+            path: "skills/rust-build-ramdisk#Lecciones janitor de targets".into(),
+            content: "---\nstatus: SUPERSEDED\nsuperseded_by: rust-build-cache#The one rule\n---\n# rust-build-ramdisk\nRust build cache target janitor ramdisk rust build cache target".into(),
+            metadata: serde_json::json!({"status": "SUPERSEDED", "updated_at": now_str}),
+            ..Default::default()
+        };
+        let active = MemoryDocument {
+            id: Some("rust-build-cache".into()),
+            path: "skills/rust-build-cache#The one rule".into(),
+            content: "# rust-build-cache\nThe one rule for rust build cache target directories."
+                .into(),
+            metadata: serde_json::json!({"status": "active", "updated_at": now_str}),
+            ..Default::default()
+        };
+        let memory = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![superseded, active])));
+        let (hits, _) =
+            search_hybrid_optimized_with_mode(&memory, "rust build cache target", 5, None)
+                .await
+                .expect("hybrid search succeeds");
+        assert_eq!(
+            hits.first().and_then(|d| d.id.as_deref()),
+            Some("rust-build-cache")
+        );
+
+        // Historical query with no active match still returns the superseded document.
+        let (hist, _) = search_hybrid_optimized_with_mode(&memory, "janitor ramdisk", 5, None)
+            .await
+            .expect("historical search succeeds");
+        assert_eq!(
+            hist.first().and_then(|d| d.id.as_deref()),
+            Some("rust-build-ramdisk")
+        );
     }
 }

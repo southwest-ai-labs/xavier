@@ -105,7 +105,9 @@ impl Reranker for HttpReranker {
 
         for (i, result) in results.iter_mut().enumerate() {
             if let Some(score) = index_to_score.get(&i) {
-                result.score = *score;
+                let penalty =
+                    crate::retrieval::scoring::lifecycle_status_penalty(&result.content, None);
+                result.score = *score * penalty;
             }
         }
 
@@ -792,5 +794,49 @@ mod tests {
         let mut filters = None;
         hook.pre_query(&mut query, &mut filters).await.unwrap();
         assert_eq!(query, "exact query");
+    }
+
+    #[tokio::test]
+    async fn test_http_reranker_preserves_lifecycle_penalty() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"results":[{"index":0,"relevance_score":0.95},{"index":1,"relevance_score":0.80}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let reranker = HttpReranker::new(format!("http://{addr}/v1/rerank"), "test".into(), None);
+        let mut results = vec![
+            ScoredResult {
+                id: "old".into(),
+                content: "---\nstatus: SUPERSEDED\n---\nrust build cache".into(),
+                score: 1.8832,
+                ..Default::default()
+            },
+            ScoredResult {
+                id: "active".into(),
+                content: "# The one rule\nrust build cache".into(),
+                score: 1.8811,
+                ..Default::default()
+            },
+        ];
+        reranker
+            .rerank("rust build cache", &mut results)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(results[0].id, "active");
+        assert!(results[0].score > results[1].score);
     }
 }

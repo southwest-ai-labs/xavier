@@ -2545,6 +2545,22 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_SUPERSEDED_PENALTY"
+type = "f32"
+default = "0.35"
+description = "Multiplicative retrieval score penalty for SUPERSEDED documents, clamped to (0.0, 1.0]."
+category = "Retrieval"
+secret = false
+
+[[variables]]
+name = "XAVIER_DEPRECATED_PENALTY"
+type = "f32"
+default = "0.50"
+description = "Multiplicative retrieval score penalty for DEPRECATED documents, clamped to (0.0, 1.0]."
+category = "Retrieval"
+secret = false
+
+[[variables]]
 name = "XAVIER_TEST"
 type = "string"
 default = ""

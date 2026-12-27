@@ -120,6 +120,8 @@ pub fn rerank_with_pipeline(
             .and_then(|value| value.parse::<jiff::Timestamp>().ok())
             .map(|ts| ts.as_millisecond().max(0) as u64)
             .unwrap_or(0);
+        let lifecycle_multiplier =
+            f64::from(crate::retrieval::scoring::document_lifecycle_penalty(&doc));
         candidates.insert(
             key.clone(),
             RetrievalCandidate {
@@ -130,6 +132,7 @@ pub fn rerank_with_pipeline(
                 dedupe_key: None,
                 updated_at_ms,
                 symbols: Vec::new(),
+                lifecycle_multiplier,
             },
         );
         docs_by_key.insert(key.clone(), doc);
@@ -511,6 +514,46 @@ mod tests {
         assert!(
             engine.search(&memory, query).await.is_err(),
             "the query engine must not mask a backend error as Ok(empty)"
+        );
+    }
+
+    #[test]
+    fn issue_4330_rerank_with_pipeline_preserves_lifecycle_penalty() {
+        let mut superseded = doc(
+            "rust-build-ramdisk",
+            "skills/rust-build-ramdisk#Lecciones janitor de targets",
+            "Superseded by rust-build-cache#The one rule\nrust build cache target janitor ramdisk",
+        );
+        superseded.metadata = serde_json::json!({"kind": "skill", "status": "SUPERSEDED"});
+        let active = doc(
+            "rust-build-cache",
+            "skills/rust-build-cache#The one rule",
+            "The one rule for rust build cache target directories.",
+        );
+        // Place superseded first with exact phrase match; pipeline must still rank active first.
+        let (ordered, _) = rerank_with_pipeline(
+            global_pipeline(),
+            "rust build cache target",
+            vec![superseded.clone(), active],
+            true,
+        )
+        .expect("pipeline succeeds");
+        assert_eq!(
+            ordered.first().and_then(|d| d.id.as_deref()),
+            Some("rust-build-cache")
+        );
+
+        // Historical lookup with only the superseded doc still returns it.
+        let (hist, _) = rerank_with_pipeline(
+            global_pipeline(),
+            "janitor ramdisk",
+            vec![superseded],
+            false,
+        )
+        .expect("historical pipeline succeeds");
+        assert_eq!(
+            hist.first().and_then(|d| d.id.as_deref()),
+            Some("rust-build-ramdisk")
         );
     }
 }

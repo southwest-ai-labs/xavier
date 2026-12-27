@@ -82,6 +82,7 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
             dedupe_key: Some("codegraph-main".to_string()),
             updated_at_ms: 1000,
             symbols: vec!["QueryEngine".to_string(), "code_graph_db_path".to_string()],
+            lifecycle_multiplier: 1.0,
         },
     );
     cands.insert(
@@ -94,6 +95,7 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
             dedupe_key: Some("codegraph-main".to_string()),
             updated_at_ms: 999,
             symbols: vec![],
+            lifecycle_multiplier: 1.0,
         },
     );
     cands.insert(
@@ -106,6 +108,7 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
             dedupe_key: None,
             updated_at_ms: 900,
             symbols: vec![],
+            lifecycle_multiplier: 1.0,
         },
     );
 
