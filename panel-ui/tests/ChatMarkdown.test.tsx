@@ -102,6 +102,42 @@ describe("ChatHistory Markdown rendering, code copy, actions, and immediate disp
 		).toBeUndefined();
 	});
 
+	it("renders Markdown images as plain external links instead of <img> elements", () => {
+		const messages: PanelMessage[] = [
+			{
+				id: "a-md-img",
+				role: "assistant",
+				plain_text: [
+					"See ![Architecture diagram](https://example.com/arch.png)",
+					"",
+					"Fallback: ![](https://example.com/pixel.gif)",
+				].join("\n"),
+				created_at: new Date().toISOString(),
+			},
+		];
+
+		const { container } = render(
+			<ChatHistory messages={messages} streamingMessageId={null} />,
+		);
+
+		expect(container.querySelector("img")).toBeNull();
+
+		const altLink = screen.getByRole("link", { name: "Architecture diagram" });
+		expect(altLink).toHaveAttribute("href", "https://example.com/arch.png");
+		expect(altLink).toHaveAttribute("target", "_blank");
+		expect(altLink).toHaveAttribute("rel", "noopener noreferrer");
+
+		const urlFallbackLink = screen.getByRole("link", {
+			name: "https://example.com/pixel.gif",
+		});
+		expect(urlFallbackLink).toHaveAttribute(
+			"href",
+			"https://example.com/pixel.gif",
+		);
+		expect(urlFallbackLink).toHaveAttribute("target", "_blank");
+		expect(urlFallbackLink).toHaveAttribute("rel", "noopener noreferrer");
+	});
+
 	it("exposes Copy and Regenerate actions on assistant message cards", async () => {
 		const onRegenerate = vi.fn();
 		const messages: PanelMessage[] = [

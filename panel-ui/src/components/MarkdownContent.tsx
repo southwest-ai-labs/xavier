@@ -115,6 +115,9 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 	);
 }
 
+const LINK_CLASS_NAME =
+	"text-[var(--accent)] underline underline-offset-2 hover:opacity-80 break-all";
+
 const markdownComponents: Components = {
 	h1: ({ children }) => (
 		<h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)] mt-3 mb-1.5 first:mt-0">
@@ -162,11 +165,27 @@ const markdownComponents: Components = {
 			href={href}
 			target="_blank"
 			rel="noopener noreferrer"
-			className="text-[var(--accent)] underline underline-offset-2 hover:opacity-80 break-all"
+			className={LINK_CLASS_NAME}
 		>
 			{children}
 		</a>
 	),
+	img: ({ src, alt }) => {
+		const label = alt?.trim() || src;
+		if (!src) {
+			return label ? <span>{label}</span> : null;
+		}
+		return (
+			<a
+				href={src}
+				target="_blank"
+				rel="noopener noreferrer"
+				className={LINK_CLASS_NAME}
+			>
+				{label}
+			</a>
+		);
+	},
 	hr: () => <hr className="my-3 border-[var(--border-subtle)]" />,
 	table: ({ children }) => (
 		<div className="my-2 overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
