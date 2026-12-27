@@ -111,7 +111,11 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 
 ## 9. Pull requests
 
-- 1 PR = 1 feature (or a bounded part of it), referencing its feature id.
+- **3-lane sprint workflow** (avoid piling micro-PRs directly onto `main`):
+  - **Inner loop (local):** iterate with `scripts/cargo-agent.sh check` and `scripts/cargo-agent.sh test <module>` (uses `cargo-nextest` automatically when installed); run `clippy --all-targets` and full `--lib` once at batch close.
+  - **Sprint batches (`integration/v1.x`):** group cohesive fixes/features into PRs targeting `integration/<version>` so `.github/workflows/ci.yml` runs the fast lane and skips heavy suites until milestone close.
+  - **Milestone merge (`integration/v1.x → main`):** one consolidated PR with the `full-ci` label per release/sprint milestone; urgent security or broken-`main` hotfixes still target `main` directly.
+  - **Feature `%` cadence:** never hand-promote `status` in `.gitcore/features.json`, and recalculate internal maturity `%` once per milestone merge rather than per PR.
 - **PR lane**: `bash scripts/ci-fast.sh --static` (includes `python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0`), `cargo fmt --all -- --check`, `cargo check --package xavier --all-targets --features ci-safe`, `cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`, `cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, `cargo nextest run --profile ci --no-tests=fail -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite`, `cargo clippy -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite --all-targets -- -D warnings`, plus the secret scan.
 - Never commit: session state, output artifacts, `.env`, logs, databases.
 
