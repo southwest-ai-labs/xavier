@@ -1272,6 +1272,13 @@ impl MemoryStore for InMemoryMemoryStore {
     }
 
     async fn update(&self, record: MemoryRecord) -> Result<()> {
+        let record = if let Some(existing) = self.get(&record.workspace_id, &record.id).await? {
+            revisioned_record(existing, record)
+        } else if let Some(existing) = self.get(&record.workspace_id, &record.path).await? {
+            revisioned_record(existing, record)
+        } else {
+            record
+        };
         self.put(record).await
     }
 
@@ -1443,13 +1450,35 @@ impl MemoryStore for InMemoryMemoryStore {
 // Shared helper functions
 // ---------------------------------------------------------------------------
 
-/// Revisioned record.
-pub(crate) fn revisioned_record(existing: MemoryRecord, mut next: MemoryRecord) -> MemoryRecord {
+/// Default maximum number of revisions retained per memory record.
+pub const DEFAULT_MAX_MEMORY_REVISIONS: usize = 50;
+
+/// Revisioned record with default bounded retention.
+pub(crate) fn revisioned_record(existing: MemoryRecord, next: MemoryRecord) -> MemoryRecord {
+    revisioned_record_with_limit(existing, next, DEFAULT_MAX_MEMORY_REVISIONS)
+}
+
+/// Revisioned record with an explicit retention limit.
+pub(crate) fn revisioned_record_with_limit(
+    existing: MemoryRecord,
+    mut next: MemoryRecord,
+    max_revisions: usize,
+) -> MemoryRecord {
     next.id = existing.id;
     next.created_at = existing.created_at;
     next.updated_at = Timestamp::now();
-    next.revision = existing.revision + 1;
+    let base_revision = existing.revision.max(1);
+    next.revision = base_revision + 1;
     next.revisions = existing.revisions.clone();
+    if next.revisions.is_empty() && (!existing.content.is_empty() || existing.revision > 0) {
+        next.revisions.push(MemoryRevision {
+            revision: base_revision,
+            recorded_at: existing.updated_at,
+            path: existing.path.clone(),
+            content: existing.content.clone(),
+            metadata: existing.metadata.clone(),
+        });
+    }
     next.revisions.push(MemoryRevision {
         revision: next.revision,
         recorded_at: next.updated_at,
@@ -1457,6 +1486,10 @@ pub(crate) fn revisioned_record(existing: MemoryRecord, mut next: MemoryRecord) 
         content: next.content.clone(),
         metadata: next.metadata.clone(),
     });
+    if max_revisions > 0 && next.revisions.len() > max_revisions {
+        let excess = next.revisions.len() - max_revisions;
+        next.revisions.drain(..excess);
+    }
     next
 }
 
@@ -1469,6 +1502,9 @@ pub(crate) fn record_matches_filters(
     workspace_id: &str,
     filters: Option<&MemoryQueryFilters>,
 ) -> bool {
+    if !crate::memory::schema::matches_lifecycle_filter(&record.metadata, filters) {
+        return false;
+    }
     filters.is_none_or(|filters| {
         let matches_hierarchical = filters.cluster_ids.as_ref().is_none_or(|ids| {
             record
@@ -1566,6 +1602,7 @@ pub(crate) fn filters_require_post_decrypt_match(filters: &MemoryQueryFilters) -
         || filters.recorded_before.is_some()
         || filters.zones.is_some()
         || filters.clearances.is_some()
+        || filters.lifecycle_states.is_some()
 }
 
 #[async_trait]

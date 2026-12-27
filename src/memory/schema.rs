@@ -7,7 +7,49 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub use crate::domain::cycle_breaks::w30_01::MemoryKind;
+pub use crate::domain::cycle_breaks::w30_01::{MemoryKind, MemoryLifecycleState};
+
+impl MemoryLifecycleState {
+    /// Parse a lifecycle state name.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "active" | "resumed" => Some(Self::Active),
+            "archived" | "archive" => Some(Self::Archived),
+            "paused" | "pause" => Some(Self::Paused),
+            _ => None,
+        }
+    }
+
+    /// As str.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+/// Extract lifecycle state from memory metadata, defaulting to `Active`.
+pub fn lifecycle_state_from_metadata(metadata: &Value) -> MemoryLifecycleState {
+    metadata
+        .get("lifecycle_state")
+        .and_then(Value::as_str)
+        .and_then(MemoryLifecycleState::parse)
+        .unwrap_or(MemoryLifecycleState::Active)
+}
+
+/// True when `metadata` satisfies the lifecycle state filter (or is `Active` by default).
+pub fn matches_lifecycle_filter(metadata: &Value, filters: Option<&MemoryQueryFilters>) -> bool {
+    let state = lifecycle_state_from_metadata(metadata);
+    match filters
+        .and_then(|f| f.lifecycle_states.as_ref())
+        .filter(|states| !states.is_empty())
+    {
+        Some(states) => states.contains(&state),
+        None => state == MemoryLifecycleState::Active,
+    }
+}
 
 impl MemoryKind {
     /// Parse.
@@ -36,6 +78,8 @@ impl MemoryKind {
             "content_project" | "content-project" | "content project" => Some(Self::ContentProject),
             "video_asset" | "video-asset" | "video asset" => Some(Self::VideoAsset),
             "document" | "memory" | "note" => Some(Self::Document),
+            "preference" => Some(Self::Preference),
+            "context" => Some(Self::Context),
             "harness" => Some(Self::Harness),
             _ => None,
         }
@@ -67,6 +111,8 @@ impl MemoryKind {
             Self::ContentProject => "content_project",
             Self::VideoAsset => "video_asset",
             Self::Document => "document",
+            Self::Preference => "preference",
+            Self::Context => "context",
             Self::Harness => "harness",
         }
     }
@@ -393,6 +439,10 @@ pub fn matches_filters(
 ) -> bool {
     let include_activity = filters.and_then(|f| f.include_activity).unwrap_or(false);
     if !include_activity && is_noise_memory(path, metadata) {
+        return false;
+    }
+
+    if !matches_lifecycle_filter(metadata, filters) {
         return false;
     }
 

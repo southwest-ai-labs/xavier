@@ -353,6 +353,24 @@ pub fn memory_routes() -> Router<CliState> {
             post(xavier::server::v1_api::v1_memories_search),
         )
         .route(
+            "/v1/memories/bulk/delete",
+            post(xavier::server::v1_api::v1_memories_bulk_delete).layer(middleware::from_fn(
+                require_permission(|r| r.can_delete_memory()),
+            )),
+        )
+        .route(
+            "/v1/memories/bulk/lifecycle",
+            post(xavier::server::v1_api::v1_memories_bulk_lifecycle).layer(middleware::from_fn(
+                require_permission(|r| r.can_add_memory()),
+            )),
+        )
+        .route(
+            "/v1/memories/bulk/import",
+            post(xavier::server::v1_api::v1_memories_bulk_import).layer(middleware::from_fn(
+                require_permission(|r| r.can_add_memory()),
+            )),
+        )
+        .route(
             "/v1/memories/prune",
             post(xavier::server::v1_api::v1_memories_prune).layer(middleware::from_fn(
                 require_permission(|r| r.can_edit_config()),
@@ -401,6 +419,16 @@ pub fn memory_routes() -> Router<CliState> {
         .route(
             "/v1/memories/{id}/outline",
             get(xavier::server::v1_api::v1_memories_outline),
+        )
+        .route(
+            "/v1/memories/{id}/revisions",
+            get(xavier::server::v1_api::v1_memories_revisions),
+        )
+        .route(
+            "/v1/memories/{id}/revisions/{revision}/restore",
+            post(xavier::server::v1_api::v1_memories_revision_restore).layer(middleware::from_fn(
+                require_permission(|r| r.can_add_memory()),
+            )),
         )
         .route(
             "/v1/memories/graph",

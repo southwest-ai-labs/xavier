@@ -77,6 +77,7 @@ pub struct V1AddParams {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct V1AddMemoryRequest {
     pub messages: Option<Vec<V1Message>>,
+    #[serde(alias = "content")]
     pub text: Option<String>,
     pub metadata: Option<serde_json::Value>,
     pub user_id: Option<String>,
@@ -134,6 +135,8 @@ pub struct V1MemoryListResponse {
 pub struct V1SearchRequest {
     pub query: String,
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
     pub filters: Option<MemoryQueryFilters>,
     pub active_zones: Option<Vec<ContextZone>>,
     pub mode: Option<String>,
@@ -1739,6 +1742,8 @@ pub async fn v1_memories_search(
     Json(payload): Json<V1SearchRequest>,
 ) -> impl IntoResponse {
     let limit = payload.limit.unwrap_or(10);
+    let offset = payload.offset.unwrap_or(0);
+    let fetch_limit = limit.saturating_add(offset);
 
     let mut filters = payload.filters.clone().unwrap_or_default();
     // Filtered inside the search: dropping derived documents from an already
@@ -1752,6 +1757,7 @@ pub async fn v1_memories_search(
         docs_before_search = search_docs,
         query_len = payload.query.len(),
         limit = limit,
+        offset = offset,
         "v1 search start"
     );
 
@@ -1766,7 +1772,7 @@ pub async fn v1_memories_search(
     let search_result = match query_with_embedding_filtered(
         &workspace.workspace.memory,
         &payload.query,
-        limit,
+        fetch_limit,
         Some(&filters),
     )
     .await
@@ -1828,6 +1834,8 @@ pub async fn v1_memories_search(
                 crate::security::clearance::level_from_metadata(&doc.metadata),
             )
         })
+        .skip(offset)
+        .take(limit)
         .collect::<Vec<_>>();
 
     // Phase 1 access instrumentation (D6): only documents the requester can
@@ -2864,6 +2872,604 @@ pub async fn v1_memories_delete(
     }
 }
 
+/// Maximum number of items accepted in a single bulk memory request.
+pub const MAX_BULK_MEMORY_BATCH: usize = 100;
+
+fn is_valid_memory_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1BulkIdsRequest {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1BulkLifecycleRequest {
+    pub ids: Vec<String>,
+    pub action: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct V1BulkItemError {
+    pub id: String,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1BulkActionResponse {
+    pub status: String,
+    pub action: String,
+    pub succeeded: Vec<String>,
+    pub failed: Vec<V1BulkItemError>,
+    pub total: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1BulkImportItem {
+    pub content: String,
+    pub kind: Option<String>,
+    pub path: Option<String>,
+    pub priority: Option<String>,
+    pub source: Option<String>,
+    pub metadata: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1BulkImportRequest {
+    pub items: Vec<V1BulkImportItem>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct V1BulkImportError {
+    pub index: usize,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1BulkImportResponse {
+    pub status: String,
+    pub imported: usize,
+    pub failed_count: usize,
+    pub created_ids: Vec<String>,
+    pub failures: Vec<V1BulkImportError>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1MemoryRevisionResponse {
+    pub revision: u64,
+    pub recorded_at: String,
+    pub path: String,
+    pub content: String,
+    pub metadata: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct V1MemoryRevisionsResponse {
+    pub status: String,
+    pub id: String,
+    pub current_revision: u64,
+    pub revisions: Vec<V1MemoryRevisionResponse>,
+}
+
+/// V1 bulk delete memories.
+pub async fn v1_memories_bulk_delete(
+    Extension(workspace): Extension<WorkspaceContext>,
+    Json(payload): Json<V1BulkIdsRequest>,
+) -> impl IntoResponse {
+    if payload.ids.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": "At least one memory ID is required",
+            })),
+        )
+            .into_response();
+    }
+    if payload.ids.len() > MAX_BULK_MEMORY_BATCH {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("Bulk delete exceeds maximum batch size of {MAX_BULK_MEMORY_BATCH}"),
+            })),
+        )
+            .into_response();
+    }
+
+    let total = payload.ids.len();
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+
+    for id in payload.ids {
+        if !is_valid_memory_id(&id) {
+            failed.push(V1BulkItemError {
+                id,
+                error: "Invalid memory ID".to_string(),
+            });
+            continue;
+        }
+        match workspace.workspace.memory.delete(&id).await {
+            Ok(Some(doc)) => {
+                if let Some(memory_id) = doc.id.clone().or_else(|| Some(doc.path.clone())) {
+                    if let Err(error) = workspace.workspace.remove_memory_entities(&memory_id).await
+                    {
+                        tracing::warn!(%error, memory_id = %memory_id, "failed to remove entity graph memory index in bulk delete");
+                    }
+                }
+                succeeded.push(id);
+            }
+            Ok(None) => failed.push(V1BulkItemError {
+                id,
+                error: "Memory not found".to_string(),
+            }),
+            Err(err) => failed.push(V1BulkItemError {
+                id,
+                error: err.to_string(),
+            }),
+        }
+    }
+
+    Json(V1BulkActionResponse {
+        status: if failed.is_empty() {
+            "ok".to_string()
+        } else {
+            "partial".to_string()
+        },
+        action: "delete".to_string(),
+        succeeded,
+        failed,
+        total,
+    })
+    .into_response()
+}
+
+/// V1 bulk lifecycle state transition (`archive`, `pause`, `resume`).
+pub async fn v1_memories_bulk_lifecycle(
+    Extension(workspace): Extension<WorkspaceContext>,
+    Json(payload): Json<V1BulkLifecycleRequest>,
+) -> impl IntoResponse {
+    if payload.ids.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": "At least one memory ID is required",
+            })),
+        )
+            .into_response();
+    }
+    if payload.ids.len() > MAX_BULK_MEMORY_BATCH {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("Bulk lifecycle action exceeds maximum batch size of {MAX_BULK_MEMORY_BATCH}"),
+            })),
+        )
+            .into_response();
+    }
+
+    let action = payload.action.trim().to_ascii_lowercase();
+    let target_state = match action.as_str() {
+        "archive" | "archived" => crate::memory::schema::MemoryLifecycleState::Archived,
+        "pause" | "paused" => crate::memory::schema::MemoryLifecycleState::Paused,
+        "resume" | "active" => crate::memory::schema::MemoryLifecycleState::Active,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "error": format!("Unsupported lifecycle action: {}", payload.action),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let total = payload.ids.len();
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+
+    for id in payload.ids {
+        if !is_valid_memory_id(&id) {
+            failed.push(V1BulkItemError {
+                id,
+                error: "Invalid memory ID".to_string(),
+            });
+            continue;
+        }
+        let existing = match workspace.workspace.memory.get(&id).await {
+            Ok(Some(doc)) => doc,
+            Ok(None) => {
+                failed.push(V1BulkItemError {
+                    id,
+                    error: "Memory not found".to_string(),
+                });
+                continue;
+            }
+            Err(err) => {
+                failed.push(V1BulkItemError {
+                    id,
+                    error: err.to_string(),
+                });
+                continue;
+            }
+        };
+
+        let mut metadata = existing.metadata.clone();
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                "lifecycle_state".to_string(),
+                serde_json::json!(target_state.as_str()),
+            );
+        } else {
+            metadata = serde_json::json!({ "lifecycle_state": target_state.as_str() });
+        }
+
+        match workspace
+            .workspace
+            .update_primary_memory(&id, existing.path, existing.content, metadata, None)
+            .await
+        {
+            Ok(Some(_)) => succeeded.push(id),
+            Ok(None) => failed.push(V1BulkItemError {
+                id,
+                error: "Memory not found".to_string(),
+            }),
+            Err(err) => failed.push(V1BulkItemError {
+                id,
+                error: err.to_string(),
+            }),
+        }
+    }
+
+    Json(V1BulkActionResponse {
+        status: if failed.is_empty() {
+            "ok".to_string()
+        } else {
+            "partial".to_string()
+        },
+        action,
+        succeeded,
+        failed,
+        total,
+    })
+    .into_response()
+}
+
+/// V1 bulk import memories (used by Panel UI Import Vault).
+pub async fn v1_memories_bulk_import(
+    Extension(workspace): Extension<WorkspaceContext>,
+    Json(payload): Json<V1BulkImportRequest>,
+) -> impl IntoResponse {
+    if payload.items.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": "At least one memory item is required",
+            })),
+        )
+            .into_response();
+    }
+    if payload.items.len() > MAX_BULK_MEMORY_BATCH {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("Bulk import exceeds maximum batch size of {MAX_BULK_MEMORY_BATCH}"),
+            })),
+        )
+            .into_response();
+    }
+
+    let mut created_ids = Vec::new();
+    let mut failures = Vec::new();
+
+    for (index, item) in payload.items.into_iter().enumerate() {
+        let content = item.content.trim().to_string();
+        if content.is_empty() {
+            failures.push(V1BulkImportError {
+                index,
+                error: "Memory content cannot be empty".to_string(),
+            });
+            continue;
+        }
+
+        let mut meta = match item.metadata {
+            Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+            _ => serde_json::json!({}),
+        };
+        if let Some(obj) = meta.as_object_mut() {
+            if let Some(kind) = item.kind.as_deref().filter(|k| !k.trim().is_empty()) {
+                obj.insert("kind".to_string(), serde_json::json!(kind));
+            }
+            if let Some(priority) = item.priority.as_deref().filter(|p| !p.trim().is_empty()) {
+                obj.insert("priority".to_string(), serde_json::json!(priority));
+            } else if obj.get("priority").is_none() {
+                obj.insert("priority".to_string(), serde_json::json!("medium"));
+            }
+            if let Some(source) = item.source.as_deref().filter(|s| !s.trim().is_empty()) {
+                obj.insert("source".to_string(), serde_json::json!(source));
+            } else if obj.get("source").is_none() {
+                obj.insert("source".to_string(), serde_json::json!("vault-import"));
+            }
+            obj.entry("lifecycle_state".to_string())
+                .or_insert_with(|| serde_json::json!("active"));
+        }
+
+        let path = item
+            .path
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| format!("vault-import/{}", uuid::Uuid::new_v4()));
+
+        if let Err(error) = workspace
+            .workspace
+            .ensure_within_storage_limit(&path, &content, &meta)
+            .await
+        {
+            failures.push(V1BulkImportError {
+                index,
+                error: error.to_string(),
+            });
+            continue;
+        }
+
+        let resolved_kind = item
+            .kind
+            .as_deref()
+            .and_then(MemoryKind::parse)
+            .or_else(|| {
+                meta.get("kind")
+                    .and_then(|v| v.as_str())
+                    .and_then(MemoryKind::parse)
+            });
+
+        let content_for_graph = content.clone();
+        let meta_for_graph = meta.clone();
+
+        match workspace
+            .workspace
+            .memory
+            .add_document_typed(
+                path,
+                content,
+                meta,
+                Some(TypedMemoryPayload {
+                    kind: resolved_kind,
+                    ..Default::default()
+                }),
+            )
+            .await
+        {
+            Ok(id) => {
+                if let Err(error) = workspace
+                    .workspace
+                    .index_memory_entities(&id, &content_for_graph, &meta_for_graph)
+                    .await
+                {
+                    tracing::warn!(%error, memory_id = %id, "failed to index entity graph in bulk import");
+                }
+                created_ids.push(id);
+            }
+            Err(err) => failures.push(V1BulkImportError {
+                index,
+                error: err.to_string(),
+            }),
+        }
+    }
+
+    let imported = created_ids.len();
+    let failed_count = failures.len();
+    Json(V1BulkImportResponse {
+        status: if failed_count == 0 {
+            "ok".to_string()
+        } else {
+            "partial".to_string()
+        },
+        imported,
+        failed_count,
+        created_ids,
+        failures,
+    })
+    .into_response()
+}
+
+/// V1 list revisions for a memory in reverse chronological order.
+pub async fn v1_memories_revisions(
+    Extension(workspace): Extension<WorkspaceContext>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_memory_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": "Invalid memory ID",
+            })),
+        )
+            .into_response();
+    }
+
+    match workspace.workspace.memory.get_revisions(&id).await {
+        Ok(Some(mut revisions)) => {
+            revisions.sort_by_key(|a| std::cmp::Reverse(a.revision));
+            let current_revision = revisions.first().map(|r| r.revision).unwrap_or(1);
+            let mapped = revisions
+                .into_iter()
+                .map(|rev| V1MemoryRevisionResponse {
+                    revision: rev.revision,
+                    recorded_at: rev.recorded_at.to_string(),
+                    path: rev.path,
+                    content: rev.content,
+                    metadata: rev.metadata,
+                })
+                .collect();
+            Json(V1MemoryRevisionsResponse {
+                status: "ok".to_string(),
+                id,
+                current_revision,
+                revisions: mapped,
+            })
+            .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": "Memory not found",
+            })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": err.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// V1 restore a memory to a prior revision snapshot (recorded as a new revision).
+pub async fn v1_memories_revision_restore(
+    Extension(workspace): Extension<WorkspaceContext>,
+    Path((id, revision)): Path<(String, u64)>,
+) -> impl IntoResponse {
+    if !is_valid_memory_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": "Invalid memory ID",
+            })),
+        )
+            .into_response();
+    }
+
+    let existing = match workspace.workspace.memory.get(&id).await {
+        Ok(Some(doc)) => doc,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "error": "Memory not found",
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "error": err.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let revisions = match workspace.workspace.memory.get_revisions(&id).await {
+        Ok(Some(revs)) => revs,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "error": "Memory not found",
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "error": err.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(target) = revisions.into_iter().find(|r| r.revision == revision) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("Revision {revision} not found"),
+            })),
+        )
+            .into_response();
+    };
+
+    let current_lifecycle =
+        crate::memory::schema::lifecycle_state_from_metadata(&existing.metadata);
+    let mut restored_metadata = target.metadata.clone();
+    if let Some(obj) = restored_metadata.as_object_mut() {
+        obj.insert(
+            "restored_from_revision".to_string(),
+            serde_json::json!(revision),
+        );
+        obj.insert(
+            "lifecycle_state".to_string(),
+            serde_json::json!(current_lifecycle.as_str()),
+        );
+    }
+
+    let restored_content = target.content.clone();
+    match workspace
+        .workspace
+        .update_primary_memory(&id, target.path, target.content, restored_metadata, None)
+        .await
+    {
+        Ok(Some(updated_id)) => {
+            let new_revision = workspace
+                .workspace
+                .memory
+                .get_revisions(&id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|revs| revs.into_iter().map(|r| r.revision).max())
+                .unwrap_or(revision + 1);
+            Json(serde_json::json!({
+                "status": "ok",
+                "id": updated_id,
+                "restored_from_revision": revision,
+                "revision": new_revision,
+                "content": restored_content,
+            }))
+            .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": "Memory not found",
+            })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": err.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct CloudNodeRequest {
     pub url: String,
@@ -3841,6 +4447,17 @@ mod tests {
                     .delete(v1_memories_delete),
             )
             .route("/v1/memories/{id}/outline", get(v1_memories_outline))
+            .route("/v1/memories/{id}/revisions", get(v1_memories_revisions))
+            .route(
+                "/v1/memories/{id}/revisions/{revision}/restore",
+                post(v1_memories_revision_restore),
+            )
+            .route("/v1/memories/bulk/delete", post(v1_memories_bulk_delete))
+            .route(
+                "/v1/memories/bulk/lifecycle",
+                post(v1_memories_bulk_lifecycle),
+            )
+            .route("/v1/memories/bulk/import", post(v1_memories_bulk_import))
             .route("/v1/memories/search", post(v1_memories_search))
             .route("/v1/memories/prune", post(v1_memories_prune))
             .route("/v1/memories/consolidate", post(v1_memories_consolidate))
@@ -6766,5 +7383,312 @@ mod tests {
         assert_eq!(lazy_live_json, pop_live_json);
         assert_eq!(lazy_live_json["matched"], 2);
         assert_eq!(lazy_live_json["deleted"], 2);
+    }
+
+    #[tokio::test]
+    async fn test_v1_bulk_lifecycle_search_exclusion_and_bulk_delete() {
+        let (state, workspace) = test_state().await;
+        let app = test_router(state, workspace.clone());
+
+        let id1 = workspace
+            .workspace
+            .memory
+            .add_document_typed(
+                "notes/alpha.md".to_string(),
+                "Alpha lifecycle memory".to_string(),
+                serde_json::json!({ "kind": "fact" }),
+                Some(TypedMemoryPayload {
+                    kind: Some(MemoryKind::Fact),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let id2 = workspace
+            .workspace
+            .memory
+            .add_document_typed(
+                "notes/beta.md".to_string(),
+                "Beta lifecycle memory".to_string(),
+                serde_json::json!({ "kind": "preference" }),
+                Some(TypedMemoryPayload {
+                    kind: Some(MemoryKind::Preference),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+
+        // Bulk archive id1 and missing-id (partial failure)
+        let archive_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/bulk/lifecycle")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "ids": [id1, "does-not-exist"],
+                            "action": "archive"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(archive_res.status(), StatusCode::OK);
+        let archive_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(archive_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(archive_json["status"], "partial");
+        assert_eq!(archive_json["succeeded"], serde_json::json!([id1]));
+        assert_eq!(archive_json["failed"].as_array().unwrap().len(), 1);
+
+        // Default search excludes archived id1
+        let default_search = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/search")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "query": "lifecycle memory",
+                            "limit": 10
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let default_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(default_search.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let default_ids: Vec<&str> = default_json["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert!(!default_ids.contains(&id1.as_str()));
+        assert!(default_ids.contains(&id2.as_str()));
+
+        // Explicit archived status filter returns id1
+        let archived_search = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/search")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "query": "lifecycle memory",
+                            "limit": 10,
+                            "filters": { "lifecycle_states": ["archived"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let archived_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(archived_search.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let archived_ids: Vec<&str> = archived_json["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert_eq!(archived_ids, vec![id1.as_str()]);
+
+        // Bulk resume restores id1 to active
+        let resume_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/bulk/lifecycle")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "ids": [id1],
+                            "action": "resume"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resume_res.status(), StatusCode::OK);
+
+        // Bulk delete both
+        let delete_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/bulk/delete")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "ids": [id1, id2] }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(delete_res.status(), StatusCode::OK);
+        let delete_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(delete_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(delete_json["status"], "ok");
+        assert_eq!(delete_json["succeeded"].as_array().unwrap().len(), 2);
+
+        // Batch limit guard
+        let oversized: Vec<String> = (0..=MAX_BULK_MEMORY_BATCH)
+            .map(|i| format!("id-{i}"))
+            .collect();
+        let over_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/bulk/delete")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "ids": oversized }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(over_res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_v1_bulk_import_and_revision_history_restore() {
+        let (state, workspace) = test_state().await;
+        let app = test_router(state, workspace.clone());
+
+        // Bulk import 1 valid + 1 empty (partial)
+        let import_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/bulk/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "items": [
+                                { "content": "Version one content", "kind": "note", "priority": "high" },
+                                { "content": "   ", "kind": "note" }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(import_res.status(), StatusCode::OK);
+        let import_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(import_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(import_json["status"], "partial");
+        assert_eq!(import_json["imported"], 1);
+        assert_eq!(import_json["failed_count"], 1);
+        let mem_id = import_json["created_ids"][0].as_str().unwrap().to_string();
+
+        // Update via PUT /v1/memories/{id} using `content` alias
+        let update_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/v1/memories/{mem_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "content": "Version two edited content" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_res.status(), StatusCode::OK);
+
+        // List revisions (reverse chronological)
+        let revs_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/memories/{mem_id}/revisions"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revs_res.status(), StatusCode::OK);
+        let revs_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(revs_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let revs = revs_json["revisions"].as_array().unwrap();
+        assert!(revs.len() >= 2);
+        assert_eq!(revs[0]["content"], "Version two edited content");
+        assert_eq!(revs[1]["content"], "Version one content");
+        let v1_rev = revs[1]["revision"].as_u64().unwrap();
+
+        // Restore v1 -> creates a new revision with v1 content
+        let restore_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/memories/{mem_id}/revisions/{v1_rev}/restore"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(restore_res.status(), StatusCode::OK);
+        let restore_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(restore_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(restore_json["content"], "Version one content");
+        assert_eq!(restore_json["restored_from_revision"], v1_rev);
+        assert!(restore_json["revision"].as_u64().unwrap() > v1_rev);
+
+        // Verify bounded revision pruning
+        let mut record = crate::memory::store::MemoryRecord {
+            id: "bounded-1".to_string(),
+            workspace_id: "ws".to_string(),
+            path: "notes/b".to_string(),
+            content: "v1".to_string(),
+            revision: 1,
+            ..Default::default()
+        };
+        for i in 2..=10 {
+            let next = crate::memory::store::MemoryRecord {
+                path: "notes/b".to_string(),
+                content: format!("v{i}"),
+                ..Default::default()
+            };
+            record = crate::memory::store::revisioned_record_with_limit(record, next, 3);
+        }
+        assert_eq!(record.revisions.len(), 3);
+        assert_eq!(record.revisions.last().unwrap().content, "v10");
     }
 }

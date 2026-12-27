@@ -542,6 +542,15 @@ impl QmdMemory {
         reader::get(self, path_or_id).await
     }
 
+    /// Get revision history for a memory.
+    pub async fn get_revisions(
+        &self,
+        path_or_id: &str,
+    ) -> Result<Option<Vec<crate::memory::store::MemoryRevision>>> {
+        self.ensure_loaded().await?;
+        reader::get_revisions(self, path_or_id).await
+    }
+
     /// Add.
     pub async fn add(&self, doc: MemoryDocument) -> Result<()> {
         writer::add(self, doc).await
