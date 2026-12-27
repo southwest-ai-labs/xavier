@@ -472,9 +472,16 @@ impl AdaptiveGating {
         let now = jiff::Timestamp::now();
         let start_time = std::time::Instant::now();
 
-        // 1. Score each layer independently (may use parallel execution internally)
+        // 1. Score each layer independently (may use parallel execution internally).
+        // Lifecycle penalty is deferred until after fusion/reranking so it is applied exactly once.
         let working_results = self
-            .score_working_layer_at(working, query, now, user_id.as_deref())
+            .score_working_layer_at_with_penalties(
+                working,
+                query,
+                now,
+                user_id.as_deref(),
+                crate::retrieval::scoring::LifecyclePenalties::NONE,
+            )
             .await;
         let episodic_results = self.score_episodic_layer_at(episodic, query, now).await;
         let mut semantic_results = self.score_semantic_layer_at(semantic, query, now).await;
@@ -555,7 +562,7 @@ impl AdaptiveGating {
             None => reciprocal_rank_fusion(layers, self.config.rrf_k),
         };
 
-        // 4. Optional Reranking for precision boost
+        // 4. Optional Reranking for precision boost + single lifecycle status penalty
         if let Some(hook) = crate::search::rerank::RerankHook::from_env() {
             let rerank_limit = crate::retrieval::config::DEFAULT_RERANK_LIMIT;
             if fused.len() > rerank_limit {
@@ -563,6 +570,21 @@ impl AdaptiveGating {
             }
 
             let _ = crate::search::hooks::SearchHook::post_query(&hook, query, &mut fused).await;
+        } else {
+            let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
+            let working_meta: std::collections::HashMap<&str, &serde_json::Value> = working
+                .iter()
+                .filter_map(|doc| doc.id.as_deref().map(|id| (id, &doc.metadata)))
+                .collect();
+            for item in fused.iter_mut() {
+                let meta = working_meta.get(item.id.as_str()).copied();
+                item.score *= penalties.penalty_for(&item.content, meta);
+            }
+            fused.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
         }
 
         // 5. Filter by threshold
@@ -784,6 +806,19 @@ impl AdaptiveGating {
         now: jiff::Timestamp,
         user_id: Option<&str>,
     ) -> Vec<ScoredResult> {
+        let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
+        self.score_working_layer_at_with_penalties(working, query, now, user_id, penalties)
+            .await
+    }
+
+    async fn score_working_layer_at_with_penalties(
+        &self,
+        working: &[MemoryDocument],
+        query: &str,
+        now: jiff::Timestamp,
+        user_id: Option<&str>,
+        lifecycle_penalties: crate::retrieval::scoring::LifecyclePenalties,
+    ) -> Vec<ScoredResult> {
         let query_lower = query.to_lowercase();
         let query_terms_owned: Vec<String> = query_lower
             .split_whitespace()
@@ -826,6 +861,7 @@ impl AdaptiveGating {
                                 now: now_ts,
                                 recency_weight,
                                 half_life_hours: half_life,
+                                lifecycle_penalties,
                             },
                         )
                     })
@@ -849,6 +885,7 @@ impl AdaptiveGating {
                             now: now_ts,
                             recency_weight: self.config.recency_weight,
                             half_life_hours: self.config.half_life_hours,
+                            lifecycle_penalties,
                         },
                     )
                 })
@@ -1494,6 +1531,8 @@ mod tests {
                         now: jiff::Timestamp::now(),
                         recency_weight: 0.3,
                         half_life_hours: 168.0,
+                        lifecycle_penalties: crate::retrieval::scoring::LifecyclePenalties::default(
+                        ),
                     },
                 )
             })

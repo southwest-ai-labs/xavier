@@ -379,9 +379,38 @@ impl QmdMemory {
         limit: usize,
         filters: Option<&MemoryQueryFilters>,
     ) -> Result<(Vec<MemoryDocument>, SearchMode)> {
-        let (optimized, vector_used) = self
-            .search_hybrid_optimized_with_mode(query_text, limit, filters)
-            .await?;
+        self.search_filtered_with_mode_impl(query_text, limit, filters, true)
+            .await
+    }
+
+    /// Variant used by `search_pipelined` so the lifecycle penalty is applied once
+    /// in the reranker rather than both in `rank_candidates` and in `LexicalWindowReranker`.
+    pub(crate) async fn search_filtered_with_mode_unpenalized(
+        &self,
+        query_text: &str,
+        limit: usize,
+        filters: Option<&MemoryQueryFilters>,
+    ) -> Result<(Vec<MemoryDocument>, SearchMode)> {
+        self.search_filtered_with_mode_impl(query_text, limit, filters, false)
+            .await
+    }
+
+    async fn search_filtered_with_mode_impl(
+        &self,
+        query_text: &str,
+        limit: usize,
+        filters: Option<&MemoryQueryFilters>,
+        apply_lifecycle_penalty: bool,
+    ) -> Result<(Vec<MemoryDocument>, SearchMode)> {
+        let (optimized, vector_used) = if apply_lifecycle_penalty {
+            self.search_hybrid_optimized_with_mode(query_text, limit, filters)
+                .await?
+        } else {
+            search::hybrid::search_hybrid_optimized_with_mode_unpenalized(
+                self, query_text, limit, filters,
+            )
+            .await?
+        };
         if !optimized.is_empty() {
             return Ok((optimized, SearchMode::from_vector_used(vector_used)));
         }

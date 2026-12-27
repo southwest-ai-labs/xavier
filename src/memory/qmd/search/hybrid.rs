@@ -79,6 +79,27 @@ pub async fn search_hybrid_optimized_with_mode(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<(Vec<MemoryDocument>, bool)> {
+    search_hybrid_optimized_with_mode_impl(memory, query_text, limit, filters, true).await
+}
+
+/// Internal variant used by [`crate::memory::hybrid_retrieval::search_pipelined`], where the
+/// downstream reranker applies the lifecycle penalty once so documents are never penalized twice.
+pub(crate) async fn search_hybrid_optimized_with_mode_unpenalized(
+    memory: &QmdMemory,
+    query_text: &str,
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+) -> Result<(Vec<MemoryDocument>, bool)> {
+    search_hybrid_optimized_with_mode_impl(memory, query_text, limit, filters, false).await
+}
+
+async fn search_hybrid_optimized_with_mode_impl(
+    memory: &QmdMemory,
+    query_text: &str,
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+    apply_lifecycle_penalty: bool,
+) -> Result<(Vec<MemoryDocument>, bool)> {
     let deadline_ms = std::env::var("XAVIER_SEARCH_DEADLINE_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -271,7 +292,10 @@ pub async fn search_hybrid_optimized_with_mode(
             });
     }
 
-    let reranked = rank_candidates(candidate_scores.into_values().collect(), limit);
+    let penalties =
+        apply_lifecycle_penalty.then(crate::retrieval::scoring::LifecyclePenalties::from_env);
+    let reranked =
+        rank_candidates_with_penalties(candidate_scores.into_values().collect(), limit, penalties);
 
     Ok((
         reranked
@@ -381,11 +405,22 @@ pub fn compute_dynamic_decay_multiplier(doc: &MemoryDocument, now: jiff::Timesta
 /// Sorting before truncating is the point: truncating first drops the best
 /// document whenever it is not among the first values of a HashMap
 /// iteration.
-pub fn rank_candidates(mut candidates: Vec<ScoredCandidate>, limit: usize) -> Vec<ScoredCandidate> {
+pub fn rank_candidates(candidates: Vec<ScoredCandidate>, limit: usize) -> Vec<ScoredCandidate> {
+    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
+    rank_candidates_with_penalties(candidates, limit, Some(penalties))
+}
+
+fn rank_candidates_with_penalties(
+    mut candidates: Vec<ScoredCandidate>,
+    limit: usize,
+    penalties: Option<crate::retrieval::scoring::LifecyclePenalties>,
+) -> Vec<ScoredCandidate> {
     let now = jiff::Timestamp::now();
     for candidate in candidates.iter_mut() {
         let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        let lifecycle = crate::retrieval::scoring::document_lifecycle_penalty(&candidate.doc);
+        let lifecycle = penalties
+            .map(|p| p.penalty_for_doc(&candidate.doc))
+            .unwrap_or(1.0);
         candidate.fused *= decay * lifecycle;
     }
     candidates.sort_by(|left, right| {
@@ -482,9 +517,10 @@ pub async fn query_with_hybrid_search(
     // discard genuine direct matches whenever any vector hit survives.
     let mut fused: Vec<ScoredCandidate> = scores.into_values().collect();
     let now = jiff::Timestamp::now();
+    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
     for candidate in fused.iter_mut() {
         let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        let lifecycle = crate::retrieval::scoring::document_lifecycle_penalty(&candidate.doc);
+        let lifecycle = penalties.penalty_for_doc(&candidate.doc);
         candidate.fused *= decay * lifecycle;
     }
     fused.sort_by(|left, right| {

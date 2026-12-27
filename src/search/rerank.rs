@@ -103,10 +103,10 @@ impl Reranker for HttpReranker {
             index_to_score.insert(res.index, res.relevance_score);
         }
 
+        let penalties = xavier_core_logic::scoring::LifecyclePenalties::from_env();
         for (i, result) in results.iter_mut().enumerate() {
             if let Some(score) = index_to_score.get(&i) {
-                let penalty =
-                    xavier_core_logic::scoring::lifecycle_status_penalty(&result.content, None);
+                let penalty = penalties.penalty_for(&result.content, None);
                 result.score = *score * penalty;
             }
         }

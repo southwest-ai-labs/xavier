@@ -94,6 +94,7 @@ pub fn rerank_with_pipeline(
     let mut docs_by_key: HashMap<String, MemoryDocument> = HashMap::with_capacity(docs.len());
     let mut ranked_ids: Vec<String> = Vec::with_capacity(docs.len());
 
+    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
     for (index, doc) in docs.into_iter().enumerate() {
         let base_key = doc
             .id
@@ -120,8 +121,7 @@ pub fn rerank_with_pipeline(
             .and_then(|value| value.parse::<jiff::Timestamp>().ok())
             .map(|ts| ts.as_millisecond().max(0) as u64)
             .unwrap_or(0);
-        let lifecycle_multiplier =
-            f64::from(crate::retrieval::scoring::document_lifecycle_penalty(&doc));
+        let lifecycle_multiplier = f64::from(penalties.penalty_for_doc(&doc));
         candidates.insert(
             key.clone(),
             RetrievalCandidate {
@@ -145,7 +145,11 @@ pub fn rerank_with_pipeline(
     let ordered_docs = response
         .items
         .iter()
-        .filter_map(|item| docs_by_key.get(&item.id).cloned())
+        .filter_map(|item| {
+            let mut doc = docs_by_key.get(&item.id)?.clone();
+            doc.score = item.score as f32;
+            Some(doc)
+        })
         .collect::<Vec<_>>();
 
     Ok((ordered_docs, response))
@@ -164,7 +168,7 @@ pub async fn search_pipelined(
     // an empty result set.
     memory.ensure_loaded().await?;
     let (docs, mode) = memory
-        .search_filtered_with_mode(query, limit, filters)
+        .search_filtered_with_mode_unpenalized(query, limit, filters)
         .await?;
     let hybrid_signal = mode == SearchMode::Hybrid;
     let embedder_was_configured = embedder_configured();
@@ -554,6 +558,67 @@ mod tests {
         assert_eq!(
             hist.first().and_then(|d| d.id.as_deref()),
             Some("rust-build-ramdisk")
+        );
+    }
+
+    #[tokio::test]
+    async fn full_search_path_applies_lifecycle_penalty_exactly_once() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        std::env::remove_var("XAVIER_SUPERSEDED_PENALTY");
+        std::env::remove_var("XAVIER_DEPRECATED_PENALTY");
+        let now_str = jiff::Timestamp::now().to_string();
+
+        let make_mem = |status: &str| {
+            let mut d = doc(
+                "doc-1",
+                "skills/rust-build-cache.md",
+                "The one rule for rust build cache target directories.",
+            );
+            d.metadata =
+                serde_json::json!({"kind": "skill", "status": status, "updated_at": now_str});
+            QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![d])))
+        };
+
+        let active_mem = make_mem("active");
+        let sup_mem = make_mem("SUPERSEDED");
+        let dep_mem = make_mem("DEPRECATED");
+
+        // 1. Full pipelined path (`search_pipelined`: QmdMemory -> HybridRetrievalPipeline -> LexicalWindowReranker)
+        let active_pipe = search_pipelined(&active_mem, "rust build cache target", 5, None)
+            .await
+            .expect("active pipelined search");
+        let sup_pipe = search_pipelined(&sup_mem, "rust build cache target", 5, None)
+            .await
+            .expect("superseded pipelined search");
+        let dep_pipe = search_pipelined(&dep_mem, "rust build cache target", 5, None)
+            .await
+            .expect("deprecated pipelined search");
+
+        let ratio_sup = sup_pipe.docs[0].score / active_pipe.docs[0].score;
+        let ratio_dep = dep_pipe.docs[0].score / active_pipe.docs[0].score;
+        assert!(
+            (ratio_sup - crate::retrieval::scoring::DEFAULT_SUPERSEDED_PENALTY).abs() < 1e-5,
+            "search_pipelined must apply 0.35 exactly once, got {ratio_sup}"
+        );
+        assert!(
+            (ratio_dep - crate::retrieval::scoring::DEFAULT_DEPRECATED_PENALTY).abs() < 1e-5,
+            "search_pipelined must apply 0.50 exactly once, got {ratio_dep}"
+        );
+
+        // 2. Direct QmdMemory hybrid path (`search_filtered_with_mode` -> `rank_candidates`)
+        let (active_direct, _) = active_mem
+            .search_filtered_with_mode("rust build cache target", 5, None)
+            .await
+            .expect("active direct search");
+        let (sup_direct, _) = sup_mem
+            .search_filtered_with_mode("rust build cache target", 5, None)
+            .await
+            .expect("superseded direct search");
+        let direct_ratio = sup_direct[0].score / active_direct[0].score;
+        assert!(
+            (direct_ratio - crate::retrieval::scoring::DEFAULT_SUPERSEDED_PENALTY).abs() < 1e-5,
+            "search_filtered_with_mode must apply 0.35 exactly once, got {direct_ratio}"
         );
     }
 }
