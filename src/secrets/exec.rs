@@ -608,7 +608,7 @@ mod tests {
             ("XAVIER_TOKEN", "inert-daemon-token"),
             ("XAVIER_JWT_SECRET", "inert-jwt-secret"),
             ("TEST_PROVIDER_API_KEY", "inert-provider-key"),
-            ("XAVIER_EXEC_NON_SECRET_MARKER", "keep-me"),
+            ("EXEC_NON_SECRET_MARKER", "keep-me"),
         ]);
 
         let f = setup(Some(CANARY)).await;
@@ -616,7 +616,7 @@ mod tests {
         let script = format!(
             "printf 'INJECTED=%s\\nXAVIER_TOKEN=%s\\nXAVIER_JWT_SECRET=%s\\nTEST_PROVIDER_API_KEY=%s\\nNON_SECRET=%s\\n' \
              \"${{{CANARY_VAR}:-}}\" \"${{XAVIER_TOKEN:-}}\" \"${{XAVIER_JWT_SECRET:-}}\" \
-             \"${{TEST_PROVIDER_API_KEY:-}}\" \"${{XAVIER_EXEC_NON_SECRET_MARKER:-}}\""
+             \"${{TEST_PROVIDER_API_KEY:-}}\" \"${{EXEC_NON_SECRET_MARKER:-}}\""
         );
         let spec = spec(&f.key, "sh", &["-c", &script], 30).with_stdout_path(&out);
 
