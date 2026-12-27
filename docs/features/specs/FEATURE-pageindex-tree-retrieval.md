@@ -2,7 +2,7 @@
 
 **Base:** `origin/main bcfc2e06` | **ADR:** ADR-036 | **REQ:** REQ-080..084
 **Ledger:** `feat-pageindex-tree-core` (F1), `feat-pageindex-pdf` (F2), `feat-pageindex-hybrid` (F3)
-**Status:** `stable` (ledger promoted; ADR-036 accepted) | **Wave:** `.gitcore/waves/wave-pageindex/`
+**Status:** `stable` | **Wave:** `.gitcore/waves/wave-pageindex/`
 
 ---
 

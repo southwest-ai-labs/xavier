@@ -1,6 +1,12 @@
-# ADR-032: Rúbrica única de confidence + honestidad etiquetada (O1)
+# ADR-032A — Rúbrica única de confidence + honestidad etiquetada (O1)
 
-**Status:** accepted | **Date:** 2026-09-18 | **Relates:** REQ-053, `feat-cg-honest-confidence`
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-032A |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-09-18 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | REQ-053, `feat-cg-honest-confidence`; legacy ID `ADR-032` (disambiguated from `ADR-032B` / `ADR-032-stability-wave-s1.md`) |
 
 ## Context
 

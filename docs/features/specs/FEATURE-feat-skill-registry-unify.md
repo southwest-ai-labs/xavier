@@ -1,6 +1,6 @@
 # FEATURE: Unified Skill Registry Constructor and Thresholds
 
-**Status:** `planned`
+**Status:** `stable`
 **Ledger feature ID:** `feat-skill-registry-unify`
 
 ## Overview

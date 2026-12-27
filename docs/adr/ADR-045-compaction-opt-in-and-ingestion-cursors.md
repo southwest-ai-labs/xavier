@@ -6,6 +6,7 @@
 | **Estado** | Aceptado |
 | **Fecha** | 2026-10-12 |
 | **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Context
 

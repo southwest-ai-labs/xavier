@@ -1,6 +1,6 @@
 # FEATURE: CodeGraph Walk Hardening (tgrep-extracted)
 
-**Status:** `planned` | **Score:** 0% | **Last Tested:** 2026-09-08
+**Status:** `stable` | **Score:** 0% | **Last Tested:** 2026-09-08
 
 ## Overview
 Harden the `code-graph` file walk with three cheap techniques extracted from `microsoft/tgrep` (MIT, v1.0.5, evaluated 2026-09-08): binary-extension rejection, 8 KiB NUL-content sniff, and a 64 MiB size cap — plus per-reason skip counters. No index format change, no new dependency, no daemon: same walk, fewer pathological reads.

@@ -1,6 +1,6 @@
 # FEATURE: Cloudflare Turnstile Frictionless CAPTCHA
 
-**Status:** `planned` | **Category:** `security`
+**Status:** `stable` | **Category:** `security`
 
 ## Overview
 Invisible and frictionless Cloudflare Turnstile CAPTCHA protection for authentication endpoints (`/auth/magic-link`), preventing automated spam and credential stuffing at edge.

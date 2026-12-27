@@ -1,8 +1,12 @@
 # ADR-030: Panel-UI Dual-Mode Browser Compatibility Pattern
 
-*Status: ACCEPTED | Date: 2026-09-01 | Deciders: Xavier Core & Panel Teams*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-030 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-09-01 |
+| **Autores** | Xavier Core & Panel Teams |
+| **Relacionados** | — |
 
 ## Context
 

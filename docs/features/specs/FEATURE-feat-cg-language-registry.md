@@ -1,6 +1,6 @@
 # FEATURE: Code-Graph Language Registry (O2)
 
-**Status:** `planned` (implemented 2026-09-18, pending verify-pipeline) | **Score:** 80% | **Wave:** O2
+**Status:** `stable` | **Score:** 80% | **Wave:** O2
 
 ## Overview
 

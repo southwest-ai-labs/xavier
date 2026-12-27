@@ -1,8 +1,12 @@
 # ADR-015: SWAL Node Provisioning — BaaS tokens + SSH keys (Olas M6/M7)
 
-*Status: PROPOSED (DISEÑO) | Date: 2026-08-14*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-015 |
+| **Estado** | Propuesto (DISEÑO) |
+| **Fecha** | 2026-08-14 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Contexto
 
