@@ -1,9 +1,14 @@
 use crate::cli::commands::enums::ServiceCommand;
+use crate::system::service::{
+    configured_log_source, detect_platform, read_log_file_lines, resolve_log_file_in,
+    CommandResult, CommandRunner, ServicePlatform, SystemCommandRunner,
+};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::env;
 use std::io::Write;
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn systemctl_cmd() -> String {
@@ -14,48 +19,93 @@ fn journalctl_cmd() -> String {
     env::var("XAVIER_JOURNALCTL_CMD").unwrap_or_else(|_| "journalctl".to_string())
 }
 
-fn systemctl(action: &str) -> Result<Output> {
-    Command::new(systemctl_cmd())
-        .args(["--user", action, "xavier.service", "--no-pager"])
-        .output()
+fn systemctl_with(runner: &dyn CommandRunner, action: &str) -> Result<CommandResult> {
+    let program = systemctl_cmd();
+    runner
+        .run(
+            &program,
+            &["--user", action, "xavier.service", "--no-pager"],
+        )
         .with_context(|| format!("failed to execute systemctl {action}"))
 }
 
-fn require_success(action: &str, output: &Output) -> Result<()> {
-    if !output.status.success() {
+fn require_success(action: &str, output: &CommandResult) -> Result<()> {
+    if !output.success() {
+        let status = output
+            .exit_code
+            .map(|c| format!("exit status: {c}"))
+            .unwrap_or_else(|| "terminated by signal".to_string());
         bail!(
-            "systemctl {action} failed ({}): {} {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout).trim(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            "systemctl {action} failed ({status}): {} {}",
+            output.stdout.trim(),
+            output.stderr.trim()
         );
     }
     Ok(())
 }
 
-async fn service_response(cmd: &ServiceCommand) -> Result<(Value, i32)> {
+async fn service_response_with(
+    cmd: &ServiceCommand,
+    platform: ServicePlatform,
+    runner: &dyn CommandRunner,
+    base_url: &str,
+) -> Result<(Value, i32)> {
+    if !platform.is_systemd() {
+        let lbl = platform.label();
+        return match cmd {
+            ServiceCommand::Status { .. } => {
+                let url = format!("{}/ready", base_url.trim_end_matches('/'));
+                let ok = reqwest::Client::new()
+                    .get(&url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success());
+                let details = if ok {
+                    format!("Xavier daemon is responding at {url} on {lbl}.")
+                } else {
+                    format!("Xavier daemon is not reachable at {url} on {lbl}. Run 'xavier http' to start it.")
+                };
+                Ok((
+                    json!({ "status": if ok { "active" } else { "inactive" }, "platform": lbl, "endpoint": url, "details": details, "stderr": "" }),
+                    if ok { 0 } else { 1 },
+                ))
+            }
+            _ => {
+                let action = match cmd {
+                    ServiceCommand::Restart { .. } => "restart",
+                    ServiceCommand::Reload { .. } => "reload",
+                    ServiceCommand::Start { .. } => "start",
+                    ServiceCommand::Stop { .. } => "stop",
+                    ServiceCommand::Status { .. } => unreachable!(),
+                };
+                Ok((
+                    json!({ "error": platform.service_guidance(action), "platform": lbl, "supported": false }),
+                    1,
+                ))
+            }
+        };
+    }
+
     match cmd {
         ServiceCommand::Status { .. } => {
-            let output = systemctl("status")?;
-            let active = output.status.success();
+            let output = systemctl_with(runner, "status")?;
+            let active = output.success();
             Ok((
                 json!({
                     "status": if active { "active" } else { "inactive" },
-                    "details": String::from_utf8_lossy(&output.stdout).trim(),
-                    "stderr": String::from_utf8_lossy(&output.stderr).trim()
+                    "details": output.stdout.trim(),
+                    "stderr": output.stderr.trim()
                 }),
                 if active { 0 } else { 1 },
             ))
         }
         ServiceCommand::Restart { timeout, .. } => {
-            require_success("restart", &systemctl("restart")?)?;
+            require_success("restart", &systemctl_with(runner, "restart")?)?;
             let start = Instant::now();
             let timeout_dur = Duration::from_secs(*timeout);
             let http_client = reqwest::Client::new();
-            let url = format!(
-                "{}/ready",
-                crate::cli::config::resolve_base_url().trim_end_matches('/')
-            );
+            let url = format!("{}/ready", base_url.trim_end_matches('/'));
 
             loop {
                 let remaining = timeout_dur.saturating_sub(start.elapsed());
@@ -80,26 +130,33 @@ async fn service_response(cmd: &ServiceCommand) -> Result<(Value, i32)> {
             ))
         }
         ServiceCommand::Reload { .. } => {
-            if let Ok(output) = systemctl("reload") {
-                if output.status.success() {
+            if let Ok(output) = systemctl_with(runner, "reload") {
+                if output.success() {
                     return Ok((json!({ "status": "reloaded" }), 0));
                 }
             }
-            require_success("restart", &systemctl("restart")?)?;
+            require_success("restart", &systemctl_with(runner, "restart")?)?;
             Ok((json!({ "status": "restarted" }), 0))
         }
         ServiceCommand::Start { .. } => {
-            require_success("start", &systemctl("start")?)?;
+            require_success("start", &systemctl_with(runner, "start")?)?;
             Ok((json!({ "status": "started" }), 0))
         }
         ServiceCommand::Stop { .. } => {
-            require_success("stop", &systemctl("stop")?)?;
+            require_success("stop", &systemctl_with(runner, "stop")?)?;
             Ok((json!({ "status": "stopped" }), 0))
         }
     }
 }
 
-async fn service_exit_code(cmd: &ServiceCommand, stdout: &mut impl Write) -> Result<i32> {
+async fn service_exit_code_with(
+    cmd: &ServiceCommand,
+    platform: ServicePlatform,
+    runner: &dyn CommandRunner,
+    base_url: &str,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<i32> {
     let json = match cmd {
         ServiceCommand::Status { json }
         | ServiceCommand::Restart { json, .. }
@@ -107,30 +164,51 @@ async fn service_exit_code(cmd: &ServiceCommand, stdout: &mut impl Write) -> Res
         | ServiceCommand::Start { json }
         | ServiceCommand::Stop { json } => *json,
     };
-    let (response, code) = match service_response(cmd).await {
+    let (response, code) = match service_response_with(cmd, platform, runner, base_url).await {
         Ok(response) => response,
         Err(error) => (json!({ "error": format!("{error:#}") }), 1),
     };
     if json {
         writeln!(stdout, "{response}")?;
     } else if let Some(error) = response["error"].as_str() {
-        eprintln!("{error}");
+        writeln!(stderr, "{error}")?;
     } else {
         match cmd {
             ServiceCommand::Status { .. } => {
-                eprintln!("{}", response["details"].as_str().unwrap_or_default());
-                eprintln!("{}", response["stderr"].as_str().unwrap_or_default());
+                writeln!(
+                    stderr,
+                    "{}",
+                    response["details"].as_str().unwrap_or_default()
+                )?;
+                let err_text = response["stderr"].as_str().unwrap_or_default();
+                if !err_text.is_empty() {
+                    writeln!(stderr, "{err_text}")?;
+                }
             }
-            ServiceCommand::Restart { .. } => eprintln!("Service restarted successfully."),
+            ServiceCommand::Restart { .. } => writeln!(stderr, "Service restarted successfully.")?,
             ServiceCommand::Reload { .. } if response["status"] == "restarted" => {
-                eprintln!("Service restarted (reload unavailable).");
+                writeln!(stderr, "Service restarted (reload unavailable).")?;
             }
-            ServiceCommand::Reload { .. } => eprintln!("Service reloaded."),
-            ServiceCommand::Start { .. } => eprintln!("Service started."),
-            ServiceCommand::Stop { .. } => eprintln!("Service stopped."),
+            ServiceCommand::Reload { .. } => writeln!(stderr, "Service reloaded.")?,
+            ServiceCommand::Start { .. } => writeln!(stderr, "Service started.")?,
+            ServiceCommand::Stop { .. } => writeln!(stderr, "Service stopped.")?,
         }
     }
     Ok(code)
+}
+
+async fn service_exit_code(cmd: &ServiceCommand, stdout: &mut impl Write) -> Result<i32> {
+    let platform = detect_platform(env::var_os("XAVIER_SYSTEMCTL_CMD").is_some());
+    let base_url = crate::cli::config::resolve_base_url();
+    service_exit_code_with(
+        cmd,
+        platform,
+        &SystemCommandRunner,
+        &base_url,
+        stdout,
+        &mut std::io::stderr(),
+    )
+    .await
 }
 
 pub async fn run_service_cmd(cmd: &ServiceCommand) -> Result<()> {
@@ -190,6 +268,72 @@ fn logs_exit_code(cmd: &mut Command, json: bool, stdout: &mut impl Write) -> Res
     Ok(0)
 }
 
+#[derive(Default)]
+struct LogFilter<'a> {
+    since: Option<&'a str>,
+    grep: Option<&'a str>,
+    lines: Option<usize>,
+    follow: bool,
+    json: bool,
+}
+
+fn logs_file_exit_code(
+    platform: ServicePlatform,
+    explicit_file: Option<&Path>,
+    log_dir: &Path,
+    f: &LogFilter<'_>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<i32> {
+    let lbl = platform.label();
+    let emit_err = |msg: &str, out: &mut dyn Write, err: &mut dyn Write| -> Result<i32> {
+        if f.json {
+            writeln!(out, "{}", json!({ "error": msg, "platform": lbl }))?;
+        } else {
+            writeln!(err, "{msg}")?;
+        }
+        Ok(1)
+    };
+    let Some(path) = resolve_log_file_in(explicit_file, log_dir) else {
+        let msg = platform.logs_guidance(Some(explicit_file.unwrap_or(log_dir)));
+        return emit_err(&msg, out, err);
+    };
+    let pstr = path.display().to_string();
+    let entries = match read_log_file_lines(&path, f.grep, f.lines) {
+        Ok(entries) => entries,
+        Err(e) => return emit_err(&format!("Failed to read log file '{pstr}': {e}"), out, err),
+    };
+    if entries.is_empty() {
+        let msg = format!("Log file '{pstr}' exists but contains no matching entries.");
+        if f.json {
+            writeln!(
+                out,
+                "{}",
+                json!({ "file": pstr, "platform": lbl, "lines": [], "message": msg })
+            )?;
+        } else {
+            writeln!(err, "{msg}")?;
+        }
+        return Ok(0);
+    }
+    for line in &entries {
+        let is_obj =
+            line.trim_start().starts_with('{') && serde_json::from_str::<Value>(line).is_ok();
+        if f.json && !is_obj {
+            writeln!(out, "{}", json!({ "file": pstr, "line": line }))?;
+        } else {
+            writeln!(out, "{line}")?;
+        }
+    }
+    if !f.json && (f.since.is_some() || f.follow) {
+        writeln!(
+            err,
+            "Note: --since/--follow require journalctl; showing entries from '{pstr}'."
+        )?;
+    }
+    Ok(0)
+}
+
 pub async fn run_logs_cmd(
     since: &Option<String>,
     grep: &Option<String>,
@@ -197,8 +341,29 @@ pub async fn run_logs_cmd(
     follow: bool,
     json: bool,
 ) -> Result<()> {
-    let mut cmd = logs_command(since, grep, lines, follow, json);
-    if logs_exit_code(&mut cmd, json, &mut std::io::stdout())? != 0 {
+    let platform = detect_platform(env::var_os("XAVIER_JOURNALCTL_CMD").is_some());
+    let code = if platform.is_systemd() {
+        let mut cmd = logs_command(since, grep, lines, follow, json);
+        logs_exit_code(&mut cmd, json, &mut std::io::stdout())?
+    } else {
+        let (explicit_file, log_dir) = configured_log_source();
+        let filter = LogFilter {
+            since: since.as_deref(),
+            grep: grep.as_deref(),
+            lines: *lines,
+            follow,
+            json,
+        };
+        logs_file_exit_code(
+            platform,
+            explicit_file.as_deref(),
+            &log_dir,
+            &filter,
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        )?
+    };
+    if code != 0 {
         bail!("logs command failed");
     }
     Ok(())
@@ -483,6 +648,162 @@ exit 9
             assert!(run_logs_cmd(&None, &None, &None, false, false)
                 .await
                 .is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod platform_fallback_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::fs;
+    use tempfile::TempDir;
+
+    struct PanicRunner(Cell<bool>);
+    impl CommandRunner for PanicRunner {
+        fn run(&self, _: &str, _: &[&str]) -> std::io::Result<CommandResult> {
+            self.0.set(true);
+            panic!("systemctl must not be spawned when systemd is unavailable");
+        }
+    }
+
+    async fn run_svc(
+        cmd: &ServiceCommand,
+        platform: ServicePlatform,
+        runner: &PanicRunner,
+        url: &str,
+    ) -> (i32, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = service_exit_code_with(cmd, platform, runner, url, &mut out, &mut err)
+            .await
+            .unwrap();
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    fn run_log(p: ServicePlatform, dir: &Path, f: &LogFilter<'_>) -> (i32, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = logs_file_exit_code(p, None, dir, f, &mut out, &mut err).unwrap();
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn non_systemd_service_and_status_fallback() {
+        let runner = PanicRunner(Cell::new(false));
+        for (platform, needle) in [
+            (ServicePlatform::LinuxNonSystemd { wsl: true }, "WSL"),
+            (ServicePlatform::MacOs, "macOS"),
+            (ServicePlatform::Windows, "Windows"),
+        ] {
+            for cmd in [
+                ServiceCommand::Start { json: true },
+                ServiceCommand::Stop { json: true },
+                ServiceCommand::Reload { json: true },
+                ServiceCommand::Restart {
+                    timeout: 1,
+                    json: true,
+                },
+            ] {
+                let (code, out, _) = run_svc(&cmd, platform, &runner, "http://127.0.0.1:1").await;
+                let val: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!((code, val["supported"].as_bool()), (1, Some(false)));
+                assert!(val["error"].as_str().unwrap().contains(needle));
+            }
+            let (code, _, err) = run_svc(
+                &ServiceCommand::Start { json: false },
+                platform,
+                &runner,
+                "http://127.0.0.1:1",
+            )
+            .await;
+            assert_eq!(code, 1);
+            assert!(err.contains(needle) && err.contains("xavier http"), "{err}");
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0; 1024]).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let (code, out, _) = run_svc(
+            &ServiceCommand::Status { json: true },
+            ServicePlatform::MacOs,
+            &runner,
+            &url,
+        )
+        .await;
+        srv.await.unwrap();
+        let val: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            (code, val["status"].as_str(), val["platform"].as_str()),
+            (0, Some("active"), Some("macos"))
+        );
+        assert!(!runner.0.get());
+    }
+
+    #[test]
+    fn non_systemd_logs_reads_temp_file_or_returns_guidance() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("xavier.2026-12-27"),
+            "info\nerror a\nerror timeout\n",
+        )
+        .unwrap();
+        let filter = LogFilter {
+            since: None,
+            grep: Some("error"),
+            lines: Some(1),
+            follow: false,
+            json: true,
+        };
+        let (code, out, _) = run_log(ServicePlatform::Windows, dir.path(), &filter);
+        assert_eq!(code, 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap()["line"],
+            "error timeout"
+        );
+
+        let empty = TempDir::new().unwrap();
+        let jf = LogFilter {
+            since: None,
+            grep: None,
+            lines: None,
+            follow: false,
+            json: true,
+        };
+        let tf = LogFilter {
+            since: None,
+            grep: None,
+            lines: None,
+            follow: false,
+            json: false,
+        };
+        for (platform, needle) in [
+            (ServicePlatform::LinuxNonSystemd { wsl: true }, "WSL"),
+            (ServicePlatform::MacOs, "macOS"),
+            (ServicePlatform::Windows, "Windows"),
+        ] {
+            let (jc, jo, _) = run_log(platform, empty.path(), &jf);
+            assert_eq!(jc, 1);
+            assert!(serde_json::from_str::<Value>(&jo).unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains(needle));
+            let (tc, _, te) = run_log(platform, empty.path(), &tf);
+            assert_eq!(tc, 1);
+            assert!(te.contains(needle), "{te}");
         }
     }
 }

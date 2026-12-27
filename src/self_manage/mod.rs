@@ -1319,60 +1319,20 @@ pub fn parse_service_status_output(
     }
 }
 
-/// Helper to query systemd service status safely using argv execution.
+/// Helper to query service status safely across Linux systemd, non-systemd WSL, macOS, and Windows.
 ///
-/// Queries the user manager (`systemctl --user`) first, falling back to system
-/// scope (`systemctl --system`) if the unit is not found in user scope or user systemd is unavailable.
-/// Returns status formatted with scope (e.g. "active (user)", "inactive (user)", "not-found").
+/// On Linux with systemd, queries user scope (`systemctl --user`) first and falls back to
+/// system scope (`systemctl --system`). When systemd is unavailable, probes the configured
+/// local Xavier daemon endpoint (for `xavier.service`) or reports an actionable platform status.
 pub fn check_service_status(service: &str) -> String {
-    use std::process::Command;
-
-    // 1. Query user scope: systemctl --user is-active <service>
-    let user_res = Command::new("systemctl")
-        .args(["--user", "is-active", service])
-        .output();
-
-    match user_res {
-        Ok(output) => {
-            let parsed = parse_service_status_output(
-                output.status.code(),
-                &String::from_utf8_lossy(&output.stdout),
-                &String::from_utf8_lossy(&output.stderr),
-                "user",
-            );
-            match parsed {
-                ServiceScopeResult::Found(status) => return status,
-                ServiceScopeResult::NotFound | ServiceScopeResult::Unavailable(_) => {
-                    // Fall back to system scope
-                }
-            }
-        }
-        Err(_) => {
-            // systemctl unavailable or failed to execute, try system scope
-        }
-    }
-
-    // 2. Query system scope: systemctl --system is-active <service>
-    let system_res = Command::new("systemctl")
-        .args(["--system", "is-active", service])
-        .output();
-
-    match system_res {
-        Ok(output) => {
-            let parsed = parse_service_status_output(
-                output.status.code(),
-                &String::from_utf8_lossy(&output.stdout),
-                &String::from_utf8_lossy(&output.stderr),
-                "system",
-            );
-            match parsed {
-                ServiceScopeResult::Found(status) => status,
-                ServiceScopeResult::NotFound => "not-found".to_string(),
-                ServiceScopeResult::Unavailable(_) => "unknown (systemctl unavailable)".to_string(),
-            }
-        }
-        Err(_) => "unknown (systemctl unavailable)".to_string(),
-    }
+    use crate::system::service::{
+        check_service_status_with, detect_platform, resolve_daemon_addr, SystemCommandRunner,
+    };
+    let platform = detect_platform(std::env::var_os("XAVIER_SYSTEMCTL_CMD").is_some());
+    let addr = resolve_daemon_addr();
+    check_service_status_with(service, platform, &SystemCommandRunner, &addr, |a| {
+        tcp_probe(a) == "established"
+    })
 }
 
 /// Performs a synchronous TCP connection check with 2s timeout
@@ -1523,6 +1483,54 @@ mod env_status_tests {
         assert_ne!(
             status, "inactive",
             "missing unit must not be reported as plain 'inactive'"
+        );
+    }
+
+    #[test]
+    fn check_service_status_reports_platform_aware_fallback_when_systemctl_absent() {
+        use crate::system::service::{
+            check_service_status_with, CommandResult, CommandRunner, ServicePlatform,
+        };
+        struct MockRunner(Option<CommandResult>);
+        impl CommandRunner for MockRunner {
+            fn run(&self, _: &str, _: &[&str]) -> std::io::Result<CommandResult> {
+                self.0
+                    .clone()
+                    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))
+            }
+        }
+        let check = |p, r: &MockRunner, ok| {
+            check_service_status_with("xavier.service", p, r, "127.0.0.1:8006", |_| ok)
+        };
+        let ok = MockRunner(Some(CommandResult {
+            exit_code: Some(0),
+            stdout: "active\n".into(),
+            stderr: String::new(),
+        }));
+        assert_eq!(
+            check(ServicePlatform::LinuxSystemd, &ok, false),
+            "active (user)"
+        );
+        let missing = MockRunner(None);
+        for (p, lbl) in [
+            (
+                ServicePlatform::LinuxNonSystemd { wsl: true },
+                "wsl (non-systemd)",
+            ),
+            (ServicePlatform::MacOs, "macos"),
+            (ServicePlatform::Windows, "windows"),
+        ] {
+            let s = check(p, &missing, true);
+            assert!(
+                s.contains(lbl) && !s.contains("unknown (systemctl unavailable)"),
+                "{s}"
+            );
+        }
+        let degraded = check(ServicePlatform::LinuxSystemd, &missing, false);
+        assert!(
+            degraded.starts_with("inactive (")
+                && !degraded.contains("unknown (systemctl unavailable)"),
+            "{degraded}"
         );
     }
 }
