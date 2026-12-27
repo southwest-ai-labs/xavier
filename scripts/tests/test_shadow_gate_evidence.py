@@ -1,8 +1,6 @@
 import importlib.util
 from io import StringIO
 import os
-import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 import json

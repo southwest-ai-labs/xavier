@@ -10,6 +10,7 @@ DEFAULT_DOC = "docs/FEATURE_STATUS.md"
 DEFAULT_ADR_DIR = "docs/adr"
 DEFAULT_ADR_README = "docs/adr/README.md"
 DEFAULT_SPECS_DIR = "docs/features/specs"
+DEFAULT_SITE_FEATURES_DIR = "docs/site/src/content/docs/features"
 
 SUMMARY_START_MARKER = "<!-- ledger:summary:start -->"
 SUMMARY_END_MARKER = "<!-- ledger:summary:end -->"
@@ -35,6 +36,10 @@ ADR_SKIP_FILES = {"README.md", "TEMPLATE-ADR.md"}
 
 STATUS_FIELD_RE = re.compile(r"(\*\*Status:\*\*\s*)([^|\n]+)")
 FEAT_ID_RE = re.compile(r"\bfeat-[a-z0-9-]+\b")
+SCORE_SEGMENT_RE = re.compile(
+    r"^\*\*Score:\*\*\s*`?\d+(?:\.\d+)?%`?(?:\s*\([^)]*\))?$", re.IGNORECASE
+)
+SCORE_PCT_RE = re.compile(r"\*\*Score:\*\*\s*`?\d+(?:\.\d+)?%`?", re.IGNORECASE)
 
 
 def build_feature_status_block(features):
@@ -447,9 +452,169 @@ def sync_feature_specs(specs_dir, features, check_mode):
     return 0
 
 
+def _find_site_header_bounds(lines):
+    body_start = 0
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                body_start = idx + 1
+                break
+
+    header_end = len(lines)
+    for idx in range(body_start, len(lines)):
+        if lines[idx].startswith("## "):
+            header_end = idx
+            break
+
+    return body_start, header_end
+
+
+def resolve_site_feature_ids(page_path, lines, features, body_start, header_end):
+    # 1. Explicit ledger header tags before first ## section
+    for line in lines[body_start:header_end]:
+        if any(tag in line for tag in ("Ledger feature ID", "Feature ID", "Ledger:")):
+            raw_ids = FEAT_ID_RE.findall(line)
+            if not raw_ids:
+                return [], f"{page_path}: **Ledger:** tag contains no valid feat-* IDs"
+            unknown = [fid for fid in raw_ids if fid not in features]
+            if unknown:
+                return (
+                    [],
+                    f"{page_path}: unknown ledger ID(s) in **Ledger:** header: {', '.join(unknown)}",
+                )
+            fids = []
+            for fid in raw_ids:
+                if fid not in fids:
+                    fids.append(fid)
+            return fids, None
+
+    # 2. Filename stem match (feat-*.md -> feat-*)
+    bn = os.path.basename(page_path)
+    stem = bn[:-3] if bn.lower().endswith(".md") else bn
+    stem_lower = stem.lower()
+    if stem_lower in features:
+        return [stem_lower], None
+
+    return [], f"{page_path}: missing matching ledger ID in features.json"
+
+
+def _sync_site_status_line(line, canonical_status_val):
+    segments = [seg.strip() for seg in line.split("|")]
+    kept = []
+    for seg in segments:
+        if not seg:
+            continue
+        if SCORE_SEGMENT_RE.match(seg):
+            continue
+        if "**Status:**" in seg:
+            seg = STATUS_FIELD_RE.sub(
+                lambda _m: f"**Status:** {canonical_status_val}", seg, count=1
+            ).strip()
+        kept.append(seg)
+    return " | ".join(kept)
+
+
+def sync_single_site_feature(page_path, features, check_mode):
+    with open(page_path, "r", encoding="utf-8") as f:
+        original = f.read()
+
+    has_trailing_newline = original.endswith("\n")
+    lines = original.splitlines()
+    body_start, header_end = _find_site_header_bounds(lines)
+
+    fids, err = resolve_site_feature_ids(page_path, lines, features, body_start, header_end)
+    if err:
+        return original, original, [err]
+
+    expected_status = compute_expected_spec_status(fids, features)
+    canonical_status_val = f"`{expected_status}`"
+
+    status_idx = None
+    for idx in range(body_start, header_end):
+        if "**Status:**" in lines[idx]:
+            status_idx = idx
+            break
+
+    errors = []
+    if status_idx is None:
+        if check_mode:
+            errors.append(f"{page_path}: missing **Status:** header line")
+        else:
+            insert_line = f"**Status:** {canonical_status_val}"
+            if body_start < len(lines) and lines[body_start].strip() == "":
+                lines.insert(body_start + 1, insert_line)
+                if body_start + 2 < len(lines) and lines[body_start + 2].strip() != "":
+                    lines.insert(body_start + 2, "")
+            else:
+                lines.insert(body_start, "")
+                lines.insert(body_start + 1, insert_line)
+                if body_start + 2 < len(lines) and lines[body_start + 2].strip() != "":
+                    lines.insert(body_start + 2, "")
+            body_start, header_end = _find_site_header_bounds(lines)
+    else:
+        lines[status_idx] = _sync_site_status_line(lines[status_idx], canonical_status_val)
+
+    # Strip any standalone **Score:** <N>% lines or segments elsewhere in header
+    new_lines = []
+    for idx, line in enumerate(lines):
+        if body_start <= idx < header_end and idx != status_idx and SCORE_PCT_RE.search(line):
+            cleaned = _sync_site_status_line(line, canonical_status_val)
+            if cleaned:
+                new_lines.append(cleaned)
+            continue
+        new_lines.append(line)
+    lines = new_lines
+
+    updated = "\n".join(lines) + ("\n" if has_trailing_newline else "")
+    if check_mode and SCORE_PCT_RE.search(updated):
+        errors.append(f"{page_path}: contains unmeasured **Score:** percentage")
+
+    return original, updated, errors
+
+
+def sync_site_features(site_features_dir, features, check_mode):
+    if not os.path.isdir(site_features_dir):
+        print(f"Site features directory not found: {site_features_dir}", file=sys.stderr)
+        return 1
+
+    page_files = sorted(glob.glob(os.path.join(site_features_dir, "*.md")))
+    errors = []
+    stale_files = []
+
+    for page_path in page_files:
+        original, updated, page_errors = sync_single_site_feature(
+            page_path, features, check_mode
+        )
+        if page_errors:
+            errors.extend(page_errors)
+            continue
+        if updated != original:
+            if check_mode:
+                stale_files.append(page_path)
+            else:
+                with open(page_path, "w", encoding="utf-8") as f:
+                    f.write(updated)
+
+    if errors:
+        for err in errors:
+            print(f"Starlight feature validation error: {err}", file=sys.stderr)
+        return 1
+
+    if check_mode and stale_files:
+        print(
+            f"Starlight feature docs are stale ({len(stale_files)} file(s)): "
+            + ", ".join(stale_files)
+            + ". Run 'python3 scripts/ledger-docs-sync.py --write' to sync.",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Sync ledger docs, ADR registry, and feature spec status headers"
+        description="Sync ledger docs, ADR registry, feature specs, and Starlight feature pages"
     )
     parser.add_argument(
         "--features", default=None, help=f"Path to features.json (default: {DEFAULT_FEATURES})"
@@ -470,6 +635,11 @@ def main():
         default=None,
         help=f"Path to feature specs directory (default: {DEFAULT_SPECS_DIR})",
     )
+    parser.add_argument(
+        "--site-features-dir",
+        default=None,
+        help=f"Path to Starlight site features directory (default: {DEFAULT_SITE_FEATURES_DIR})",
+    )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--write", action="store_true", help="Write synced docs")
     group.add_argument("--check", action="store_true", help="Check if docs are up to date")
@@ -477,7 +647,7 @@ def main():
     args = parser.parse_args()
 
     # Target selection:
-    # - When called with no path overrides (e.g. `--check` or `--write`), sync all 3 targets.
+    # - When called with no path overrides (e.g. `--check` or `--write`), sync all 4 targets.
     # - When called with any explicit path override, only sync the explicitly requested targets
     #   (always including `--doc` when `--features` or `--doc` is provided) so isolated/test
     #   invocations never read or modify unrelated repository directories.
@@ -487,6 +657,7 @@ def main():
         and args.adr_dir is None
         and args.adr_readme is None
         and args.specs_dir is None
+        and args.site_features_dir is None
     )
 
     features_path = args.features if args.features is not None else DEFAULT_FEATURES
@@ -495,6 +666,7 @@ def main():
     run_doc = no_path_overrides or (args.features is not None or args.doc is not None)
     run_adr = no_path_overrides or (args.adr_dir is not None or args.adr_readme is not None)
     run_specs = no_path_overrides or (args.specs_dir is not None)
+    run_site_features = no_path_overrides or (args.site_features_dir is not None)
 
     adr_dir = args.adr_dir if args.adr_dir is not None else DEFAULT_ADR_DIR
     if args.adr_readme is not None:
@@ -505,6 +677,11 @@ def main():
         adr_readme = DEFAULT_ADR_README
 
     specs_dir = args.specs_dir if args.specs_dir is not None else DEFAULT_SPECS_DIR
+    site_features_dir = (
+        args.site_features_dir
+        if args.site_features_dir is not None
+        else DEFAULT_SITE_FEATURES_DIR
+    )
 
     try:
         with open(features_path, "r", encoding="utf-8") as f:
@@ -540,6 +717,12 @@ def main():
         rc_specs = sync_feature_specs(specs_dir, features, args.check)
         if rc_specs != 0:
             sys.exit(rc_specs)
+
+    # 4. Sync Starlight site feature pages
+    if run_site_features:
+        rc_site = sync_site_features(site_features_dir, features, args.check)
+        if rc_site != 0:
+            sys.exit(rc_site)
 
     sys.exit(0)
 

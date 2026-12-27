@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -147,7 +146,6 @@ def run_gemini(prompt: str, mcp_config: Path | None, timeout: int = 180) -> tupl
 
 def run_codex(prompt: str, mcp_config: Path | None, timeout: int = 180) -> tuple[str, int]:
     # codex no soporta MCP; el mcp_config aqui es el system-prompt fallback
-    sp_flag = []
     if mcp_config and mcp_config.exists():
         # usar el system-prompt de codex (curl fallback) + el prompt de tarea
         fallback = mcp_config.read_text(encoding="utf-8")

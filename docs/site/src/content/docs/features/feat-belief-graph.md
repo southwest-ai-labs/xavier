@@ -3,7 +3,7 @@ title: "Belief Graph"
 description: "Belief Graph for conceptual relationship mapping and cognitive inference"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 The Belief Graph maps concepts and their semantic relationships, serving as an in-memory knowledge representation. It is designed to support conceptual relationship mapping, cognitive inference, and RAG-based context enrichment.

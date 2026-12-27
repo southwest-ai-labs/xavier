@@ -1,9 +1,9 @@
 ---
 title: "SRC Reference Documentation"
-description: "Source Code Reference (SRC) â€” comprehensive documentation per GitCore protocol"
+description: "Source Code Reference (SRC) — comprehensive documentation per GitCore protocol"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-06-16
+**Status:** `stable` | **Last Tested:** 2026-06-16
 
 ## Overview
 Source Code Reference (SRC) and metadata mapping per the GitCore Protocol v3 specification. This provides internal AI agents and new developers with a precise source directory map, configuration schemas, module details, and building/verification commands.

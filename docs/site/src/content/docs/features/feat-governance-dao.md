@@ -1,9 +1,9 @@
 ---
 title: "Bicameral Governance DAO"
-description: "Bicameral governance system â€” 50% node operators + 50% Xavier Core Council â€” with weighted voting, veto, XIP lifecycle, and on-chain integration"
+description: "Bicameral governance system — 50% node operators + 50% Xavier Core Council — with weighted voting, veto, XIP lifecycle, and on-chain integration"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `deferred` | **Last Tested:** 2026-07-18
 
 ## Overview
 A decentralized, bicameral governance framework to coordinate network updates, protocol standards (XIPs), and community standards. The DAO partitions power between active peer-to-peer node operators (50%) and the Xavier Core Council (50%) to ensure democratic yet secure protocol evolutions.

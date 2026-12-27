@@ -3,7 +3,7 @@ title: "Context Regeneration & Perfect Recall"
 description: "Continuous context regeneration using real usage data to drive recall@k toward 100% on production benchmarks"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 Context Regeneration and Perfect Recall implements an automated context assembly and verification pipeline. By processing real message sequences, it evaluates and optimizes Recall@K and MRR (Mean Reciprocal Rank), rebuilding working memories to maximize retrieval accuracy under varying token limits.

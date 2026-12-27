@@ -102,7 +102,7 @@ def main():
         sys.exit(0)
     except SystemExit:
         raise
-    except Exception as e:
+    except Exception:
         print(f"Error: malformed input or missing file", file=sys.stderr)
         sys.exit(2)
 
