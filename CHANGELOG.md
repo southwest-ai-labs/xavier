@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+- **The panel has one side menu.** The top bar keeps only status and search.
+- **Peer sync refuses loopback and private addresses** unless they are listed in `XAVIER_ALLOWED_SYNC_PEERS`.
+
+### Fixed
+- **Skill lists work on Windows without `HOME`**: the default store is found through `USERPROFILE`, and an empty list says how to set `XAVIER_SKILL_STORE`.
+
 ## [1.4.1] — 2026-12-26
 
 ### Added

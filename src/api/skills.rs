@@ -237,11 +237,15 @@ pub async fn list_skills(
         })
         .collect();
 
-    Json(serde_json::json!({
+    let mut payload = serde_json::json!({
         "ok": true,
         "count": skills.len(),
         "skills": skills
-    }))
+    });
+    if payload["count"] == 0 {
+        payload["hint"] = crate::context::skill_registry::NO_SKILLS_HINT.into();
+    }
+    Json(payload)
 }
 
 /// Dedicated skill telemetry database, separate from the memory store.
