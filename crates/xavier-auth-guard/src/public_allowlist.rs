@@ -58,12 +58,24 @@ fn is_suspicious_path(path: &str) -> bool {
         return true;
     }
     let lower = path.to_ascii_lowercase();
-    path.contains("..")
+    if path.contains("..")
         || path.contains("//")
         || path.contains('\\')
         || path.contains('\0')
         || lower.contains("%2e")
-        || lower.contains("%2f")
         || lower.contains("%5c")
         || lower.contains("%00")
+    {
+        return true;
+    }
+    if lower.contains("%2f") {
+        let is_v1_memory_id = lower.strip_prefix("/v1/memories/").is_some_and(|rest| {
+            !rest.is_empty()
+                && !rest.contains('/')
+                && !rest.starts_with("%2f")
+                && !rest.contains("%2f%2f")
+        });
+        return !is_v1_memory_id;
+    }
+    false
 }

@@ -444,7 +444,7 @@ async fn xtsp_persist() {
     let get_res = get_v1(app.clone(), &format!("/v1/memories/{}", id)).await;
     assert_eq!(get_res.status(), StatusCode::OK);
     let get_body = read_v1_json_body(get_res).await;
-    assert_eq!(get_body["memory"]["memory"].as_str().unwrap(), text);
+    assert_eq!(get_body["content"].as_str().unwrap(), text);
 
     // Retrieve by search
     let search_res = post_v1_json(
@@ -648,9 +648,9 @@ async fn xtsp_full_flow() {
     let get_res = get_v1(app.clone(), &format!("/v1/memories/{}", found_id)).await;
     assert_eq!(get_res.status(), StatusCode::OK);
     let get_body = read_v1_json_body(get_res).await;
-    let paged_text = get_body["memory"]["memory"]
+    let paged_text = get_body["content"]
         .as_str()
-        .expect("memory should be string");
+        .expect("content should be string");
     assert_eq!(paged_text, original_text);
 
     // 3. Modify -> 4. Persist (PUT update)
@@ -670,9 +670,9 @@ async fn xtsp_full_flow() {
     let get_verify_res = get_v1(app.clone(), &format!("/v1/memories/{}", found_id)).await;
     assert_eq!(get_verify_res.status(), StatusCode::OK);
     let get_verify_body = read_v1_json_body(get_verify_res).await;
-    let final_text = get_verify_body["memory"]["memory"]
+    let final_text = get_verify_body["content"]
         .as_str()
-        .expect("memory should be string");
+        .expect("content should be string");
     assert_eq!(final_text, modified_text);
 }
 

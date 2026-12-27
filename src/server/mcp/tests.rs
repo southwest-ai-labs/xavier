@@ -670,11 +670,11 @@ async fn fragment_tools_integration() {
     )
     .await;
     let body = get_json_body(response).await;
-    assert_eq!(body["result"]["isError"], true, "{body}");
-    assert!(body["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("DELETE /v1/memories/{id}"));
+    assert_eq!(body["result"]["isError"], false, "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["deleted"], true,
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -748,6 +748,7 @@ async fn http_memory_delete_evicts_mcp_get_and_search() {
 
     let response = crate::server::v1_api::v1_memories_delete(
         axum::Extension(workspace),
+        None,
         axum::extract::Path(id.clone()),
     )
     .await;
@@ -2541,7 +2542,7 @@ async fn espacio_channel_mcp_tools_schema_and_dispatch() {
         !names.iter().any(|n| n.starts_with("espacio_")),
         "{names:?}"
     );
-    assert!(!names.contains(&"memoryfragment_delete"));
+    assert!(names.contains(&"memoryfragment_delete"));
     assert!(names.contains(&"memory_prune"));
 
     // 2. The tools used to answer from a throwaway in-memory manager. They now
@@ -3788,18 +3789,14 @@ async fn memoryfragment_delete_stdio_refuses_imported_session() {
         json!({"id": id}),
     )
     .await;
-    assert_eq!(result["isError"], true, "{result}");
-    assert_eq!(result["structuredContent"]["error"]["kind"], "validation");
-    assert!(result["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("DELETE /v1/memories/{id}"));
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["structuredContent"]["deleted"], true);
     assert!(workspace
         .workspace
         .get_memory_record(&id)
         .await
         .unwrap()
-        .is_some());
+        .is_none());
 }
 
 #[tokio::test]

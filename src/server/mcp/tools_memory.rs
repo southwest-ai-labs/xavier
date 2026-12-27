@@ -278,7 +278,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         },
         MCPTool {
             name: "memoryfragment_delete".to_string(),
-            description: "Delete a memory fragment via the HTTP endpoint DELETE /v1/memories/{id}".to_string(),
+            description: "Delete a specific memory fragment by ID".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1802,8 +1802,13 @@ pub async fn handle_memory_update(
                     ))));
                 };
 
-            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
-                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
+            if !crate::security::clearance::can_access(
+                caller_clearance(),
+                crate::security::clearance::level_from_metadata(&metadata),
+            ) {
+                return Err(anyhow::Error::new(McpToolError::security_policy(
+                    "Memory clearance exceeds caller clearance",
+                )));
             }
             scan_memory_metadata(state, &content, &mut metadata).await;
             let content = render_memory_body(&metadata, &content, usize::MAX)
@@ -1827,7 +1832,14 @@ pub async fn handle_memory_update(
                         serde_json::to_string_pretty(&public_meta)?
                     ),
                 })],
-                structured_content: None,
+                structured_content: Some(serde_json::json!({
+                    "id": record_id,
+                    "path": path,
+                    "revision": revision,
+                    "primary": primary,
+                    "content": content,
+                    "metadata": public_meta,
+                })),
                 is_error: Some(false),
             })?)
         }
@@ -1864,8 +1876,13 @@ pub async fn handle_memory_update(
                     ))));
                 };
 
-            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
-                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
+            if !crate::security::clearance::can_access(
+                caller_clearance(),
+                crate::security::clearance::level_from_metadata(&metadata),
+            ) {
+                return Err(anyhow::Error::new(McpToolError::security_policy(
+                    "Memory clearance exceeds caller clearance",
+                )));
             }
             scan_memory_metadata(state, &content, &mut metadata).await;
             let content = render_memory_body(&metadata, &content, usize::MAX)
@@ -1881,7 +1898,15 @@ pub async fn handle_memory_update(
                     content_type: "text".to_string(),
                     text: format!("Id: {}\nPath: {}\nRevision: {}\nContent:{separator}{}\nContext: {:?}\nTags: {:?}\nMetadata: {}", record_id, path, revision, content, gestalt_context, tags, serde_json::to_string_pretty(&public_meta)?),
                 })],
-                structured_content: None,
+                structured_content: Some(serde_json::json!({
+                    "id": record_id,
+                    "path": path,
+                    "revision": revision,
+                    "content": content,
+                    "gestalt_context": gestalt_context,
+                    "tags": tags,
+                    "metadata": public_meta,
+                })),
                 is_error: Some(false),
             })?)
         }
@@ -1916,10 +1941,42 @@ pub async fn handle_memory_delete(
 ) -> anyhow::Result<Value> {
     match name {
         "memoryfragment_delete" => {
-            require_str_arg(arguments, "id")?;
-            Err(anyhow::Error::new(McpToolError::validation(
-                "Use the HTTP endpoint DELETE /v1/memories/{id}",
-            )))
+            let id = require_str_arg(arguments, "id")?;
+            let meta = if let Ok(Some(r)) = workspace.workspace.get_memory_record(id).await {
+                r.metadata
+            } else if let Ok(Some(d)) = workspace.workspace.memory.get(id).await {
+                d.metadata
+            } else {
+                return Err(anyhow::Error::new(McpToolError::not_found(format!(
+                    "Memory not found: {id}"
+                ))));
+            };
+            if !crate::security::clearance::can_access(
+                caller_clearance(),
+                crate::security::clearance::level_from_metadata(&meta),
+            ) {
+                return Err(anyhow::Error::new(McpToolError::security_policy(
+                    "Memory clearance exceeds caller clearance",
+                )));
+            }
+            match workspace.workspace.memory.delete(id).await {
+                Ok(Some(doc)) => {
+                    let deleted_id = doc.id.clone().unwrap_or_else(|| id.to_string());
+                    if let Err(error) = workspace
+                        .workspace
+                        .remove_memory_entities(&deleted_id)
+                        .await
+                    {
+                        tracing::warn!(%error, memory_id = %deleted_id, "failed to remove entity graph memory index");
+                    }
+                    let out = serde_json::json!({"status": "ok", "deleted": true, "id": deleted_id, "path": doc.path});
+                    Ok(serde_json::to_value(MCPToolResult::structured(out, false))?)
+                }
+                Ok(None) => Err(anyhow::Error::new(McpToolError::not_found(format!(
+                    "Memory not found: {id}"
+                )))),
+                Err(e) => Err(anyhow::Error::new(McpToolError::internal(e.to_string()))),
+            }
         }
         "memory_prune" => {
             let kind = arguments
@@ -2451,15 +2508,16 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("frag body"));
-        let err = handle_memory_delete(
+        let deleted = handle_memory_delete(
             &state,
             &workspace,
             "memoryfragment_delete",
             &json!({"id": id}),
         )
         .await
-        .expect_err("fragment deletion requires HTTP");
-        assert!(err.to_string().contains("DELETE /v1/memories/{id}"));
+        .expect("fragment deletion succeeds");
+        assert_eq!(deleted["structuredContent"]["deleted"], true);
+        assert_eq!(deleted["structuredContent"]["id"], id);
     }
 
     #[tokio::test]
