@@ -261,8 +261,9 @@ Run `xavier code scan .` in the repository root."
             Command::Recall {
                 query,
                 limit,
+                json,
                 offline_ok,
-            } => http::recall_memories(query, *limit, *offline_ok).await,
+            } => http::recall_memories(query, *limit, *json, *offline_ok).await,
             Command::ExportPack {
                 topic,
                 max_level,
