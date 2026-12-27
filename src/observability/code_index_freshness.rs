@@ -95,7 +95,7 @@ pub fn probe(db_path: &Path, stale_after: Duration) -> CodeIndexFreshness {
     if let Ok(mut stmt) = conn.prepare("SELECT value FROM metadata WHERE key = 'last_indexed_at'") {
         if let Ok(val) = stmt.query_row([], |row| row.get::<_, String>(0)) {
             if let Ok(ts) = val.parse::<Timestamp>() {
-                last_indexed = Some(SystemTime::from(ts));
+                last_indexed = SystemTime::try_from(ts).ok();
             }
         }
     }

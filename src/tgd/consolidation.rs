@@ -256,7 +256,7 @@ async fn run_cycle_loop<F, Fut>(
     F: Fn() -> Fut,
     Fut: Future<Output = anyhow::Result<()>>,
 {
-    while let Ok(next) = schedule.find_next_occurrence(&jiff::Zoned::now(), false) {
+    while let Ok(next) = schedule.find_next_occurrence(&jiff::ZonedDateTime::now(), false) {
         let next_ts = next.timestamp();
         let now = jiff::Timestamp::now();
         if next_ts > now {
