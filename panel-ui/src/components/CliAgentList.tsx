@@ -45,7 +45,7 @@ const CliAgentItem = React.memo(function CliAgentItem({
           </div>
           <div>
             <h4 className="text-sm font-bold capitalize">{agent.name}</h4>
-            <p className="text-[10px] text-white/40 uppercase tracking-tighter">
+            <p className="text-[10px] text-foreground-muted uppercase tracking-tighter">
               CLI Agent Core
             </p>
           </div>
@@ -117,7 +117,7 @@ function StatusBadge({ status }: { status: CliAgent["status"] }) {
     );
   }
   return (
-    <div className="flex items-center gap-1.5 text-white/30 text-[11px] font-medium bg-white/5 px-2 py-0.5 rounded-full">
+    <div className="flex items-center gap-1.5 text-foreground-muted text-[11px] font-medium bg-white/5 px-2 py-0.5 rounded-full">
       Not Installed
     </div>
   );

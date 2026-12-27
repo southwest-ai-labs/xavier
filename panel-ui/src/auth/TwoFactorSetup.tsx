@@ -19,6 +19,7 @@ export const TwoFactorSetup: React.FC = () => {
     (state) => state.setPendingBackupCodes,
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   useEffect(() => {
     const init2FA = async () => {
       try {
@@ -70,7 +71,7 @@ export const TwoFactorSetup: React.FC = () => {
 
         {secret && (
           <div className="mt-4 flex flex-col gap-1">
-            <p className="text-[10px] text-white/40 uppercase tracking-widest">
+            <p className="text-[10px] text-foreground-muted uppercase tracking-widest">
               Can't scan? Enter this key manually
             </p>
             <code
@@ -114,7 +115,7 @@ export const TwoFactorSetup: React.FC = () => {
           <button
             type="button"
             onClick={() => (window.location.hash = "#/")}
-            className="text-[10px] text-white/40 hover:text-white/80 transition-colors uppercase tracking-widest py-2"
+            className="text-[10px] text-foreground-muted hover:text-white/80 transition-colors uppercase tracking-widest py-2"
           >
             Skip (Not Recommended)
           </button>

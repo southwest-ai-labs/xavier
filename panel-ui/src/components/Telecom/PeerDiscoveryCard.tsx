@@ -184,7 +184,7 @@ export const PeerDiscoveryCard: React.FC<PeerDiscoveryCardProps> = ({
               />
             </div>
             {nodeId && (
-              <p className="text-[11px] font-mono text-[var(--foreground)]/50 tracking-tight">
+              <p className="text-[11px] font-mono text-foreground-muted tracking-tight">
                 Node ID: {nodeId}
               </p>
             )}
@@ -206,7 +206,7 @@ export const PeerDiscoveryCard: React.FC<PeerDiscoveryCardProps> = ({
 
       {/* Public Key Snippet with Copy Button */}
       <div className="p-3 rounded-xl bg-[var(--surface-card)] border border-[var(--border-subtle)] space-y-1.5">
-        <div className="flex items-center justify-between text-[10px] text-[var(--foreground)]/40 uppercase tracking-wider font-mono">
+        <div className="flex items-center justify-between text-[10px] text-foreground-muted uppercase tracking-wider font-mono">
           <span>Cryptographic Public Key</span>
           <span>Ed25519 / Secp256k1</span>
         </div>
@@ -239,9 +239,9 @@ export const PeerDiscoveryCard: React.FC<PeerDiscoveryCardProps> = ({
       </div>
 
       {/* Footer / Action Controls */}
-      <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)] text-xs text-[var(--foreground)]/50">
+      <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)] text-xs text-foreground-muted">
         <div className="flex items-center gap-1.5 text-[11px] font-mono">
-          <Activity className="w-3.5 h-3.5 text-[var(--foreground)]/40" aria-hidden="true" />
+          <Activity className="w-3.5 h-3.5 text-foreground-muted" aria-hidden="true" />
           <span>Last active: {lastSeen}</span>
         </div>
 
@@ -252,7 +252,7 @@ export const PeerDiscoveryCard: React.FC<PeerDiscoveryCardProps> = ({
               onClick={handlePingNode}
               disabled={isPinging}
               aria-label={`Ping node ${displayAlias}`}
-              className="p-2 rounded-xl bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 border border-[var(--border-subtle)] text-[var(--foreground)]/70 hover:text-[var(--foreground)] transition-all disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
+              className="p-2 rounded-xl bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 border border-[var(--border-control)] text-[var(--foreground)]/70 hover:text-[var(--foreground)] transition-all disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${isPinging ? "animate-spin text-cyan-400" : ""}`}

@@ -409,7 +409,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
               >
                 {percentage}%
               </span>
-              <span className="text-[9px] uppercase font-mono text-slate-500 dark:text-white/40">
+              <span className="text-[9px] uppercase font-mono text-slate-500 dark:text-foreground-muted">
                 Quota
               </span>
             </div>
@@ -471,7 +471,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
                 })
               : "Not synced yet"}
           </div>
-          <span className="text-[10px] text-slate-500 dark:text-white/40 font-mono mt-0.5">
+          <span className="text-[10px] text-slate-500 dark:text-foreground-muted font-mono mt-0.5">
             {status.lastSyncedAt
               ? new Date(status.lastSyncedAt).toLocaleDateString()
               : "Awaiting sync trigger"}
@@ -533,7 +533,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
           )}
         </div>
 
-        <div className="text-[11px] font-mono text-slate-400 dark:text-white/30 flex items-center gap-1.5">
+        <div className="text-[11px] font-mono text-slate-400 dark:text-foreground-muted flex items-center gap-1.5">
           <Shield className="w-3.5 h-3.5 text-slate-400" />
           Zero-Knowledge Encrypted
         </div>

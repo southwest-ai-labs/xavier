@@ -215,7 +215,7 @@ const AgentOptionCard = React.memo(function AgentOptionCard({
 								{agent.model}
 							</span>
 						</div>
-						<p className="text-xs text-[var(--foreground)]/50 leading-relaxed line-clamp-2">
+						<p className="text-xs text-foreground-muted leading-relaxed line-clamp-2">
 							{agent.description}
 						</p>
 						<div className="flex flex-wrap gap-1.5 pt-1">
@@ -403,13 +403,13 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 								className={`px-2 py-0.5 text-[10px] font-mono rounded-full uppercase border ${
 									activeEnabled
 										? "bg-[#39ff14]/10 text-[#39ff14] border-[#39ff14]/30"
-										: "bg-[var(--foreground)]/5 text-[var(--foreground)]/40 border-[var(--border-subtle)]"
+										: "bg-[var(--foreground)]/5 text-foreground-muted border-[var(--border-subtle)]"
 								}`}
 							>
 								{activeEnabled ? "Active" : "Disabled"}
 							</span>
 						</h3>
-						<p className="text-xs text-[var(--foreground)]/40 mt-0.5">
+						<p className="text-xs text-foreground-muted mt-0.5">
 							Local AI agent that automatically processes incoming peer
 							telemetry & queries
 						</p>
@@ -431,7 +431,7 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 						className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-black shadow-lg ring-0 transition duration-200 ease-in-out flex items-center justify-center ${
 							activeEnabled
 								? "translate-x-5 text-[#39ff14]"
-								: "translate-x-0 text-[var(--foreground)]/40"
+								: "translate-x-0 text-foreground-muted"
 						}`}
 					>
 						<Power size={11} className="stroke-[3]" />
@@ -457,7 +457,7 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 						onKeyDown={handleKeyDown}
 						className={`w-full flex items-center justify-between p-3.5 rounded-xl border text-left transition-all ${
 							!activeEnabled
-								? "bg-[var(--foreground)]/[0.01] border-[var(--border-subtle)] text-[var(--foreground)]/30 cursor-not-allowed"
+								? "bg-[var(--foreground)]/[0.01] border-[var(--border-subtle)] text-foreground-muted cursor-not-allowed"
 								: isOpen
 									? "bg-[var(--foreground)]/10 border-[#39ff14]/50 text-[var(--foreground)] shadow-lg shadow-[#39ff14]/5 ring-1 ring-[#39ff14]/30"
 									: "bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/[0.08] border-[var(--border-subtle)] text-[var(--foreground)]"
@@ -490,19 +490,19 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 											{selectedAgent.model}
 										</span>
 									</div>
-									<p className="text-xs text-[var(--foreground)]/40 truncate mt-0.5">
+									<p className="text-xs text-foreground-muted truncate mt-0.5">
 										{selectedAgent.role} • {selectedAgent.capabilities.length}{" "}
 										capabilities
 									</p>
 								</div>
 							</div>
 						) : (
-							<span className="text-sm text-[var(--foreground)]/40">Select an agent...</span>
+							<span className="text-sm text-foreground-muted">Select an agent...</span>
 						)}
 
 						<ChevronDown
 							size={18}
-							className={`text-[var(--foreground)]/50 shrink-0 transition-transform duration-200 ${
+							className={`text-foreground-muted shrink-0 transition-transform duration-200 ${
 								isOpen ? "rotate-180 text-[#39ff14]" : ""
 							}`}
 						/>
@@ -512,7 +512,7 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 					{isOpen && activeEnabled && (
 						<div className="absolute z-50 left-0 right-0 mt-2 p-2 bg-[#0d1117] border border-[var(--border-subtle)] rounded-2xl shadow-2xl backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150">
 							<div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between mb-2">
-								<span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--foreground)]/40">
+								<span className="text-[11px] font-semibold uppercase tracking-wider text-foreground-muted">
 									Available AI Responders ({agents.length})
 								</span>
 								<span className="text-[10px] font-mono text-[#39ff14]">
@@ -544,10 +544,10 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 			{selectedAgent && activeEnabled && (
 				<div className="p-3.5 bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)] rounded-xl space-y-2">
 					<div className="flex items-center justify-between text-xs text-[var(--foreground)]/60">
-						<span className="font-semibold uppercase tracking-wider text-[10px] text-[var(--foreground)]/40 flex items-center gap-1.5">
+						<span className="font-semibold uppercase tracking-wider text-[10px] text-foreground-muted flex items-center gap-1.5">
 							<Zap size={12} className="text-[#39ff14]" /> Active Capabilities
 						</span>
-						<span className="font-mono text-[10px] text-[var(--foreground)]/40">
+						<span className="font-mono text-[10px] text-foreground-muted">
 							Model: {selectedAgent.model}
 						</span>
 					</div>
@@ -593,7 +593,7 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 											<div className="w-2 h-2 rounded-full bg-[#39ff14]" />
 										)}
 									</div>
-									<p className="text-[11px] text-[var(--foreground)]/40 leading-snug">
+									<p className="text-[11px] text-foreground-muted leading-snug">
 										{pol.description}
 									</p>
 								</button>

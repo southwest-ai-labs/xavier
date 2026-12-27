@@ -65,7 +65,7 @@ const BookmarkItem = React.memo(
 									type="button"
 									onClick={cancelEdit}
 									aria-label="Cancel editing"
-									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-[var(--foreground)]/30 hover:text-red-400 hover:bg-red-400/10 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
+									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-foreground-muted hover:text-red-400 hover:bg-red-400/10 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
 									title="Cancel"
 								>
 									<X className="w-4 h-4" aria-hidden="true" />
@@ -86,7 +86,7 @@ const BookmarkItem = React.memo(
 									type="button"
 									onClick={() => onPinArtifact(bookmark)}
 									aria-label="Pin artifact to canvas"
-									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-[var(--foreground)]/30 hover:text-[#39ff14] hover:bg-[#39ff14]/10 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50"
+									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-foreground-muted hover:text-[#39ff14] hover:bg-[#39ff14]/10 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50"
 									title="Pin to Canvas"
 								>
 									<Plus className="w-4 h-4" aria-hidden="true" />
@@ -95,7 +95,7 @@ const BookmarkItem = React.memo(
 									type="button"
 									onClick={startEdit}
 									aria-label="Edit properties"
-									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-[var(--foreground)]/30 hover:text-black dark:hover:text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-foreground-muted hover:text-black dark:hover:text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
 									title="Edit Properties"
 								>
 									<PenSquare className="w-4 h-4" aria-hidden="true" />
@@ -103,7 +103,7 @@ const BookmarkItem = React.memo(
 								<button
 									type="button"
 									aria-label="Share artifact"
-									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-[var(--foreground)]/30 hover:text-black dark:hover:text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+									className="p-1.5 rounded-lg bg-black/5 dark:bg-white/5 text-foreground-muted hover:text-black dark:hover:text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
 									title="Share Artifact"
 								>
 									<Share2 className="w-4 h-4" aria-hidden="true" />
@@ -123,7 +123,7 @@ const BookmarkItem = React.memo(
 							className="text-lg text-[var(--foreground)] font-medium bg-[var(--surface)] border border-black/10 dark:border-white/10 rounded px-2 py-1 outline-none focus:border-[#39ff14]/50 focus-visible:ring-2 focus-visible:ring-[#39ff14]/50"
 						/>
 						<div className="flex items-center gap-2">
-							<span className="text-xs text-[var(--foreground)]/40 font-mono">
+							<span className="text-xs text-foreground-muted font-mono">
 								Category:
 							</span>
 							<input
@@ -140,7 +140,7 @@ const BookmarkItem = React.memo(
 						<h3 className="text-lg text-[var(--foreground)] font-medium mb-1">
 							{bookmark.title}
 						</h3>
-						<p className="text-xs text-[var(--foreground)]/40 mb-6 font-mono">
+						<p className="text-xs text-foreground-muted mb-6 font-mono">
 							Category: {bookmark.category} • Gen: {bookmark.date}
 						</p>
 					</>

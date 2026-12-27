@@ -79,13 +79,13 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
               </div>
               <div>
                 <h3 className="text-sm font-semibold text-black/95 dark:text-white/95">Keyboard Shortcuts</h3>
-                <p className="text-xs text-black/45 dark:text-white/45">Quick navigation & action key bindings</p>
+                <p className="text-xs text-black/45 dark:text-foreground-muted">Quick navigation & action key bindings</p>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="p-1 rounded-lg text-black/40 dark:text-white/40 hover:text-black dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
+              className="p-1 rounded-lg text-black/40 dark:text-foreground-muted hover:text-black dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
               aria-label="Close Shortcuts Dialog"
             >
               <X className="w-4 h-4" />
@@ -99,7 +99,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
               if (items.length === 0) return null;
               return (
                 <div key={cat} className="space-y-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-black/40 dark:text-white/40 px-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-black/40 dark:text-foreground-muted px-1">
                     {cat}
                   </div>
                   <div className="rounded-xl border border-black/[0.06] dark:border-white/[0.06] bg-black/[0.02] dark:bg-white/[0.02] divide-y divide-black/[0.04] dark:divide-white/[0.04]">

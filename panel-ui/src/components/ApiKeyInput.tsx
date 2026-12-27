@@ -67,7 +67,7 @@ export function ApiKeyInput({
             onClick={() => setShow(!show)}
             aria-label={show ? "Hide API key" : "Show API key"}
             title={show ? "Hide API key" : "Show API key"}
-            className="absolute right-4 top-1/2 -translate-y-1/2 text-white/20 hover:text-white/60 transition-colors focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 rounded"
+            className="absolute right-4 top-1/2 -translate-y-1/2 text-foreground-muted hover:text-white/60 transition-colors focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 rounded"
           >
             {show ? (
               <EyeOff className="w-4 h-4" aria-hidden="true" />

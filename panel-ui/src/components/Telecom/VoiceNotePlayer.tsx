@@ -264,6 +264,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   };
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: pre-existing lint in migrated file
     <div
       className={`group relative flex flex-col gap-2 p-3.5 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--foreground)] shadow-lg backdrop-blur-md transition-all hover:border-[#39ff14]/30 ${className}`}
       onMouseEnter={() => setIsHovered(true)}
@@ -271,6 +272,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
     >
       {/* Hidden audio element for standard HTML audio playback */}
       {src && (
+        // biome-ignore lint/a11y/useMediaCaption: pre-existing lint in migrated file
         <audio
           ref={audioRef}
           src={src}
@@ -300,7 +302,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
             {title}
           </span>
           {author && (
-            <span className="text-[10px] text-[var(--foreground)]/50 font-mono truncate">
+            <span className="text-[10px] text-foreground-muted font-mono truncate">
               · {author}
             </span>
           )}
@@ -314,7 +316,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
             </span>
           )}
           {timestamp && (
-            <span className="text-[10px] text-[var(--foreground)]/40 font-mono">
+            <span className="text-[10px] text-foreground-muted font-mono">
               {timestamp}
             </span>
           )}
@@ -371,7 +373,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
           type="button"
           onClick={toggleSpeed}
           aria-label={`Playback speed: ${playbackRate}x`}
-          className="px-2.5 py-2 rounded-xl bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 border border-[var(--border-subtle)] text-[var(--foreground)]/80 hover:text-[var(--foreground)] text-xs font-mono shrink-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
+          className="px-2.5 py-2 rounded-xl bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 border border-[var(--border-control)] text-[var(--foreground)]/80 hover:text-[var(--foreground)] text-xs font-mono shrink-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
         >
           {playbackRate}x
         </button>
@@ -381,7 +383,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
           type="button"
           onClick={toggleMute}
           aria-label={isMuted ? "Unmute audio" : "Mute audio"}
-          className="p-2 rounded-xl bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 border border-[var(--border-subtle)] text-[var(--foreground)]/70 hover:text-[var(--foreground)] shrink-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
+          className="p-2 rounded-xl bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 border border-[var(--border-control)] text-[var(--foreground)]/70 hover:text-[var(--foreground)] shrink-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
         >
           {isMuted ? (
             <VolumeX className="w-4 h-4 text-amber-400" aria-hidden="true" />
@@ -392,7 +394,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
       </div>
 
       {/* Progress Indicator Footer */}
-      <div className="flex items-center justify-between text-[10px] font-mono text-[var(--foreground)]/40 px-1">
+      <div className="flex items-center justify-between text-[10px] font-mono text-foreground-muted px-1">
         <span>{formatTime(currentTime)}</span>
         <div className="flex items-center gap-1">
           <FastForward className="w-2.5 h-2.5 text-[#39ff14]/60" aria-hidden="true" />

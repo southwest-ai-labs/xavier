@@ -219,7 +219,7 @@ export default function OperationModeBadge() {
 
       {mode !== "offline" && (
         <>
-          <span className="mx-1.5 text-white/20">|</span>
+          <span className="mx-1.5 text-foreground-muted">|</span>
           <span className="text-white/60">
             {capitalize(activeProvider)}
             {mode === "local" && modelName && ` (${modelName})`}
@@ -234,20 +234,20 @@ export default function OperationModeBadge() {
           <span style={textColorStyle}>{title}</span>
         </div>
         <div>
-          <span className="text-white/40 font-semibold mr-1">Modo:</span>
+          <span className="text-foreground-muted font-semibold mr-1">Modo:</span>
           <span className="capitalize">{mode}</span>
         </div>
         {mode !== "offline" && (
           <>
             <div>
-              <span className="text-white/40 font-semibold mr-1">
+              <span className="text-foreground-muted font-semibold mr-1">
                 Proveedor:
               </span>
               <span className="capitalize">{activeProvider}</span>
             </div>
             {modelName && (
               <div>
-                <span className="text-white/40 font-semibold mr-1">
+                <span className="text-foreground-muted font-semibold mr-1">
                   Modelo:
                 </span>
                 <span>{modelName}</span>

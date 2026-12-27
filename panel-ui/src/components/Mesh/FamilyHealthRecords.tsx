@@ -310,7 +310,7 @@ export function FamilyHealthRecords({
 
                 <div className="flex items-center gap-4 text-xs text-white/50 mb-3">
                   <span className="flex items-center gap-1">
-                    <Calendar className="w-3.5 h-3.5 text-white/40" aria-hidden="true" />
+                    <Calendar className="w-3.5 h-3.5 text-foreground-muted" aria-hidden="true" />
                     {ep.date}
                   </span>
                   <span>{ep.doctor}</span>
@@ -335,7 +335,7 @@ export function FamilyHealthRecords({
                       <span className="truncate max-w-[180px]" title={att.name}>
                         {att.name}
                       </span>
-                      <span className="text-[10px] font-mono text-white/40">
+                      <span className="text-[10px] font-mono text-foreground-muted">
                         {att.fileSize}
                       </span>
                     </div>
@@ -365,7 +365,7 @@ export function FamilyHealthRecords({
         </h3>
 
         {activeTokens.length === 0 ? (
-          <div className="bg-white/5 border border-white/5 rounded-xl p-6 text-center text-xs text-white/40">
+          <div className="bg-white/5 border border-white/5 rounded-xl p-6 text-center text-xs text-foreground-muted">
             No active share tokens found. Generate a time-locked or read-once pass to grant doctor access.
           </div>
         ) : (
@@ -414,12 +414,12 @@ export function FamilyHealthRecords({
       {/* Revocation History Table */}
       {revokedTokens.length > 0 && (
         <div className="pt-4 space-y-3">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-white/40">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground-muted">
             Revocation & Expiration History ({revokedTokens.length})
           </h4>
           <div className="overflow-x-auto rounded-xl border border-white/5 bg-black/30">
             <table className="w-full text-left text-xs text-white/50">
-              <thead className="bg-white/5 text-white/40 text-[10px] uppercase border-b border-white/5">
+              <thead className="bg-white/5 text-foreground-muted text-[10px] uppercase border-b border-white/5">
                 <tr>
                   <th scope="col" className="p-2.5">Token</th>
                   <th scope="col" className="p-2.5">Doctor</th>
@@ -439,7 +439,7 @@ export function FamilyHealthRecords({
                       </span>
                     </td>
                     <td className="p-2.5 font-sans">{tok.scope}</td>
-                    <td className="p-2.5 text-white/30">{tok.createdAt}</td>
+                    <td className="p-2.5 text-foreground-muted">{tok.createdAt}</td>
                   </tr>
                 ))}
               </tbody>

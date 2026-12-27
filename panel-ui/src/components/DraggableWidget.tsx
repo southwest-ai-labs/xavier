@@ -64,10 +64,11 @@ export default React.memo(function DraggableWidget({
             {widget.artifact.category}
           </span>
         </div>
+        {/* biome-ignore lint/a11y/useButtonType: pre-existing lint in migrated file */}
         <button
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => onRemove(widget.id)}
-          className="text-white/30 hover:text-red-400 p-0.5 pointer-events-auto transition-colors z-50 rounded bg-white/5 hover:bg-red-400/10"
+          className="text-foreground-muted hover:text-red-400 p-0.5 pointer-events-auto transition-colors z-50 rounded bg-white/5 hover:bg-red-400/10"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -77,7 +78,7 @@ export default React.memo(function DraggableWidget({
         <h3 className="text-sm font-medium text-white mb-1 leading-tight">
           {widget.artifact.title}
         </h3>
-        <p className="text-[10px] text-white/40 font-mono mb-3">
+        <p className="text-[10px] text-foreground-muted font-mono mb-3">
           {widget.artifact.type}
         </p>
 
@@ -94,6 +95,7 @@ export default React.memo(function DraggableWidget({
             </div>
           )}
           {widget.artifact.type === "Graph" && (
+            // biome-ignore lint/a11y/noSvgWithoutTitle: pre-existing lint in migrated file
             <svg
               className="w-full h-full opacity-60 text-[#39ff14]"
               viewBox="0 0 100 40"

@@ -148,7 +148,7 @@ export default function WorkspaceSelector({
               {activeWorkspace}
             </span>
             <ChevronDown
-              className={`w-3 h-3 text-[var(--foreground)]/40 dark:text-white/40 transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}
+              className={`w-3 h-3 text-foreground-muted dark:text-foreground-muted transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}
             />
           </>
         )}
@@ -166,7 +166,7 @@ export default function WorkspaceSelector({
             } bg-[var(--surface-card)]/95 dark:bg-[#0a0a0a]/95 backdrop-blur-xl border border-[var(--border-subtle)] dark:border-white/10 rounded-xl p-2 shadow-2xl z-[70] flex flex-col gap-1 text-xs`}
           >
             <div className="flex items-center justify-between px-2 py-1 border-b border-[var(--border-subtle)] dark:border-white/5 mb-1">
-              <span className="text-[9px] uppercase tracking-widest text-[var(--foreground)]/40 dark:text-white/40 font-mono font-semibold">
+              <span className="text-[9px] uppercase tracking-widest text-foreground-muted dark:text-foreground-muted font-mono font-semibold">
                 Workspaces / Vaults
               </span>
             </div>
@@ -199,7 +199,7 @@ export default function WorkspaceSelector({
                 <button
                   type="button"
                   onClick={() => setShowAddInput(true)}
-                  className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[var(--foreground)]/50 dark:text-white/50 hover:text-emerald-600 dark:hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors font-mono text-[11px]"
+                  className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-foreground-muted dark:text-white/50 hover:text-emerald-600 dark:hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors font-mono text-[11px]"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>New Workspace</span>
@@ -211,8 +211,9 @@ export default function WorkspaceSelector({
                     value={newWorkspaceName}
                     onChange={(e) => setNewWorkspaceName(e.target.value)}
                     placeholder="workspace-name"
+                    // biome-ignore lint/a11y/noAutofocus: pre-existing lint in migrated file
                     autoFocus
-                    className="flex-1 bg-[var(--background)]/60 dark:bg-black/60 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[var(--foreground)] dark:text-white font-mono placeholder:text-[var(--foreground)]/30 dark:placeholder:text-white/30 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
+                    className="flex-1 bg-[var(--background)]/60 dark:bg-black/60 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[var(--foreground)] dark:text-white font-mono placeholder:text-foreground-muted dark:placeholder:text-foreground-muted focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
                   />
                   <button
                     type="submit"

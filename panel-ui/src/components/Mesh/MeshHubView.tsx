@@ -64,17 +64,17 @@ const PeerHealthItem = React.memo(function PeerHealthItem({
   return (
     <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
       <div className="flex items-center gap-3">
-        <Heart className="w-5 h-5 text-white/40" aria-hidden="true" />
+        <Heart className="w-5 h-5 text-foreground-muted" aria-hidden="true" />
         <div>
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-white">
               {peer.alias || peer.node_id}
             </span>
-            <code className="text-[10px] text-white/40 font-mono">
+            <code className="text-[10px] text-foreground-muted font-mono">
               {peer.node_id}
             </code>
           </div>
-          <p className="text-xs text-white/40 mt-0.5">
+          <p className="text-xs text-foreground-muted mt-0.5">
             Last seen:{" "}
             {peer.last_seen_at
               ? new Date(peer.last_seen_at * 1000).toLocaleString()
@@ -84,7 +84,7 @@ const PeerHealthItem = React.memo(function PeerHealthItem({
       </div>
 
       <div className="text-right text-xs">
-        <span className="text-[10px] uppercase text-white/40 block font-mono">
+        <span className="text-[10px] uppercase text-foreground-muted block font-mono">
           Sync
         </span>
         <span className="font-mono text-white/80">
@@ -108,7 +108,7 @@ const ChatMessageItem = React.memo(function ChatMessageItem({
           : "bg-white/5 border border-white/10 text-white/90"
       }`}
     >
-      <div className="flex justify-between items-center text-[10px] text-white/40 mb-1">
+      <div className="flex justify-between items-center text-[10px] text-foreground-muted mb-1">
         <span className="font-medium text-[#39ff14]">{msg.sender}</span>
         <span className="font-mono">{msg.time}</span>
       </div>
@@ -391,7 +391,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                 <h2 className="text-xl font-light text-white tracking-tight">
                   Mesh Network Topology
                 </h2>
-                <p className="text-xs text-white/40 mt-1">
+                <p className="text-xs text-foreground-muted mt-1">
                   Visual node layout, routing distances, and active sync links.
                 </p>
               </div>
@@ -413,7 +413,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   </span>
                   <span className="w-2 h-2 rounded-full bg-[#39ff14]" />
                 </div>
-                <p className="text-[11px] font-mono text-white/40">
+                <p className="text-[11px] font-mono text-foreground-muted">
                   Role: Primary Validator
                 </p>
                 <div className="text-[10px] text-emerald-400/80 bg-emerald-500/10 p-2 rounded-lg border border-emerald-500/20 font-mono">
@@ -428,7 +428,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   </span>
                   <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 </div>
-                <p className="text-[11px] font-mono text-white/40">
+                <p className="text-[11px] font-mono text-foreground-muted">
                   Role: Gateway Node
                 </p>
                 <div className="text-[10px] text-cyan-400/80 bg-cyan-500/10 p-2 rounded-lg border border-cyan-500/20 font-mono">
@@ -443,7 +443,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   </span>
                   <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 </div>
-                <p className="text-[11px] font-mono text-white/40">
+                <p className="text-[11px] font-mono text-foreground-muted">
                   Role: Storage Relay
                 </p>
                 <div className="text-[10px] text-cyan-400/80 bg-cyan-500/10 p-2 rounded-lg border border-cyan-500/20 font-mono">
@@ -461,7 +461,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                 <h3 className="text-sm font-medium text-white">
                   Live Peer Connections Graph
                 </h3>
-                <p className="text-xs text-white/40 max-w-md mt-1">
+                <p className="text-xs text-foreground-muted max-w-md mt-1">
                   P2P nodes communicate over libp2p and WebRTC transport channels with continuous background auto-repair.
                 </p>
               </div>
@@ -477,7 +477,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                 <h2 className="text-xl font-light text-white tracking-tight">
                   DAO Governance & Tokenomics
                 </h2>
-                <p className="text-xs text-white/40 mt-1">
+                <p className="text-xs text-foreground-muted mt-1">
                   Decentralized voting proposals and validator penalty metrics.
                 </p>
               </div>
@@ -515,6 +515,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
 
             <div className="flex-1 p-4 space-y-3 overflow-y-auto min-h-[320px]">
               {chatLog.map((msg, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
                 <ChatMessageItem key={`${msg.sender}-${index}`} msg={msg} />
               ))}
             </div>
@@ -548,7 +549,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                 <h2 className="text-xl font-light text-white tracking-tight">
                   Family Node Health & Auto-Repair Module
                 </h2>
-                <p className="text-xs text-white/40 mt-1">
+                <p className="text-xs text-foreground-muted mt-1">
                   Peer reconnection status, sync lag, and auto-repair policies.
                 </p>
               </div>

@@ -18,13 +18,13 @@ export function HeadlessToggle({
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-4">
           <div
-            className={`p-3 rounded-xl transition-colors ${enabled ? "bg-[#39ff14]/10 text-[#39ff14]" : "bg-white/5 text-white/30"}`}
+            className={`p-3 rounded-xl transition-colors ${enabled ? "bg-[#39ff14]/10 text-[#39ff14]" : "bg-white/5 text-foreground-muted"}`}
           >
             <MonitorOff className="w-6 h-6" aria-hidden="true" />
           </div>
           <div>
             <h3 className="text-lg font-bold tracking-tight">Headless Mode</h3>
-            <p className="text-xs text-white/40">
+            <p className="text-xs text-foreground-muted">
               Expose Xavier as a background service API.
             </p>
           </div>
@@ -69,7 +69,7 @@ export function HeadlessToggle({
             <span className="w-1 h-1 rounded-full bg-[#39ff14]/20" />
           </div>
         </div>
-        <p className="text-[10px] text-white/30 mt-2 italic">
+        <p className="text-[10px] text-foreground-muted mt-2 italic">
           Requires restart to apply new port configuration.
         </p>
       </div>

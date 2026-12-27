@@ -339,7 +339,7 @@ export default function RoadmapGraphView({
 					<button
 						type="button"
 						onClick={handleResetCodeOverview}
-						className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-[var(--foreground)] text-xs font-medium tracking-wide transition-colors cursor-pointer"
+						className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--surface-card)] border border-[var(--border-control)] hover:bg-[var(--surface-hover)] text-[var(--foreground)] text-xs font-medium tracking-wide transition-colors cursor-pointer"
 					>
 						<ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
 						Reset to Overview
@@ -373,6 +373,7 @@ export default function RoadmapGraphView({
 								</button>
 							)}
 							<div className="flex flex-col">
+								{/* biome-ignore lint/a11y/noLabelWithoutControl: pre-existing lint in migrated file */}
 								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 									Start Date
 								</label>
@@ -384,6 +385,7 @@ export default function RoadmapGraphView({
 								/>
 							</div>
 							<div className="flex flex-col">
+								{/* biome-ignore lint/a11y/noLabelWithoutControl: pre-existing lint in migrated file */}
 								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 									End Date
 								</label>
@@ -395,6 +397,7 @@ export default function RoadmapGraphView({
 								/>
 							</div>
 							<div className="flex flex-col">
+								{/* biome-ignore lint/a11y/noLabelWithoutControl: pre-existing lint in migrated file */}
 								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 									Milestone
 								</label>

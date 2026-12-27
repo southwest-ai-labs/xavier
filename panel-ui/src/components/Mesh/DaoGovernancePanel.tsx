@@ -200,7 +200,7 @@ const ProposalItem = React.memo(function ProposalItem({
 				<div className="space-y-1">
 					<div className="flex items-center gap-2.5 flex-wrap">
 						<StatusBadge status={proposal.status} />
-						<code className="text-[10px] text-white/30 font-mono bg-white/5 px-2 py-0.5 rounded">
+						<code className="text-[10px] text-foreground-muted font-mono bg-white/5 px-2 py-0.5 rounded">
 							{proposal.id}
 						</code>
 					</div>
@@ -212,7 +212,7 @@ const ProposalItem = React.memo(function ProposalItem({
 				{/* Active user vote tag */}
 				{proposal.userVote && (
 					<div className="shrink-0 flex items-center gap-1.5 px-2.5 py-1 bg-white/5 border border-white/10 rounded-lg text-[11px] font-mono">
-						<span className="text-white/40">Your Vote:</span>
+						<span className="text-foreground-muted">Your Vote:</span>
 						<span
 							className={
 								proposal.userVote === "for"
@@ -236,7 +236,7 @@ const ProposalItem = React.memo(function ProposalItem({
 			{/* Metadata Badges */}
 			<div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-[11px] text-white/50 border-t border-white/[0.04]">
 				<div className="flex items-center gap-1.5">
-					<User className="w-3.5 h-3.5 text-white/30 shrink-0" />
+					<User className="w-3.5 h-3.5 text-foreground-muted shrink-0" />
 					<span>Author:</span>
 					<code className="text-white/80 font-mono text-[10px]">
 						{proposal.authorNode}
@@ -244,7 +244,7 @@ const ProposalItem = React.memo(function ProposalItem({
 				</div>
 
 				<div className="flex items-center gap-1.5">
-					<Award className="w-3.5 h-3.5 text-white/30 shrink-0" />
+					<Award className="w-3.5 h-3.5 text-foreground-muted shrink-0" />
 					<span>Required Endorsement:</span>
 					<span
 						className={
@@ -258,7 +258,7 @@ const ProposalItem = React.memo(function ProposalItem({
 				</div>
 
 				<div className="flex items-center gap-1.5">
-					<Clock className="w-3.5 h-3.5 text-white/30 shrink-0" />
+					<Clock className="w-3.5 h-3.5 text-foreground-muted shrink-0" />
 					<span>Time:</span>
 					<span className="text-white/80">
 						{formatTimeRemaining(proposal.expiresAt)}
@@ -331,7 +331,7 @@ const ProposalItem = React.memo(function ProposalItem({
 
 			{/* Ballot Action Buttons */}
 			<div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-white/[0.04]">
-				<div className="text-[11px] text-white/40">
+				<div className="text-[11px] text-foreground-muted">
 					Total Votes Cast:{" "}
 					<strong className="text-white/70 font-mono">{totalVotes}</strong>
 				</div>
@@ -475,7 +475,7 @@ export function DaoGovernancePanel({
 							<h2 className="text-2xl font-light tracking-tight text-white">
 								DAO Governance & Voting Center
 							</h2>
-							<p className="text-xs text-white/40 mt-0.5">
+							<p className="text-xs text-foreground-muted mt-0.5">
 								Review mesh governance proposals, verify quorum parameters, and
 								submit ballot actions.
 							</p>
@@ -485,7 +485,7 @@ export function DaoGovernancePanel({
 
 				<div className="flex items-center gap-3">
 					<div className="text-right hidden sm:block">
-						<p className="text-[10px] uppercase text-white/30 tracking-widest">
+						<p className="text-[10px] uppercase text-foreground-muted tracking-widest">
 							Active Node
 						</p>
 						<code className="text-xs text-[#39ff14] font-mono select-all">
@@ -521,18 +521,18 @@ export function DaoGovernancePanel({
 			{/* Filter and Search Bar */}
 			<div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
 				<div className="relative sm:col-span-2">
-					<Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-white/30" />
+					<Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
 					<input
 						type="text"
 						value={searchQuery}
 						onChange={(e) => setSearchQuery(e.target.value)}
 						placeholder="Search proposals by title, description, or author node..."
-						className="w-full bg-black/40 border border-white/10 text-white/80 text-xs pl-9 pr-3 py-2.5 rounded-xl outline-none focus:border-[#39ff14]/40 transition-all font-mono placeholder:text-white/25"
+						className="w-full bg-black/40 border border-white/10 text-white/80 text-xs pl-9 pr-3 py-2.5 rounded-xl outline-none focus:border-[#39ff14]/40 transition-all font-mono placeholder:text-foreground-muted"
 					/>
 				</div>
 
 				<div className="relative flex items-center">
-					<Filter className="w-3.5 h-3.5 absolute left-3 text-white/30" />
+					<Filter className="w-3.5 h-3.5 absolute left-3 text-foreground-muted" />
 					<select
 						value={statusFilter}
 						onChange={(e) => setStatusFilter(e.target.value)}
@@ -551,8 +551,8 @@ export function DaoGovernancePanel({
 			<div className="space-y-4">
 				{filteredProposals.length === 0 && (
 					<div className="text-center py-12 bg-white/[0.01] border border-dashed border-white/5 rounded-2xl">
-						<Vote className="w-8 h-8 text-white/20 mx-auto mb-2" />
-						<p className="text-sm text-white/40">
+						<Vote className="w-8 h-8 text-foreground-muted mx-auto mb-2" />
+						<p className="text-sm text-foreground-muted">
 							No DAO proposals match the selected filters.
 						</p>
 					</div>

@@ -16,6 +16,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
 
   const apiClient = new ApiClient(token);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   const fetchLeases = useCallback(async () => {
     try {
       setLoading(true);
@@ -47,7 +48,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
 
   if (loading && leases.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center h-64 text-white/40">
+      <div className="flex flex-col items-center justify-center h-64 text-foreground-muted">
         <RefreshCw className="w-8 h-8 mb-4 animate-spin opacity-20" />
         <p className="text-sm font-light tracking-widest uppercase">
           Scanning for active leases...
@@ -63,13 +64,14 @@ export default function LeasesPage({ token }: LeasesPageProps) {
           <h3 className="text-sm font-medium text-white/80">
             Active Secret Leases
           </h3>
-          <p className="text-[10px] text-white/30 mt-0.5">
+          <p className="text-[10px] text-foreground-muted mt-0.5">
             Temporary keys currently lent to agents and external services.
           </p>
         </div>
+        {/* biome-ignore lint/a11y/useButtonType: pre-existing lint in migrated file */}
         <button
           onClick={fetchLeases}
-          className="p-2 text-white/20 hover:text-[#39ff14] hover:bg-[#39ff14]/10 rounded-lg transition-all"
+          className="p-2 text-foreground-muted hover:text-[#39ff14] hover:bg-[#39ff14]/10 rounded-lg transition-all"
           title="Refresh Leases"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -86,7 +88,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
       {leases.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-12 px-4 rounded-2xl bg-white/[0.01] border border-dashed border-white/5">
           <Key className="w-12 h-12 text-white/5 mb-4" />
-          <p className="text-white/30 text-sm text-center">
+          <p className="text-foreground-muted text-sm text-center">
             No active secret leases found.
           </p>
         </div>

@@ -147,7 +147,7 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
           <h2 className="text-3xl font-light text-[var(--foreground)] dark:text-white tracking-tight">
             AI Provider Ecosystem
           </h2>
-          <p className="text-sm text-[var(--foreground)]/40 dark:text-white/40 mt-1">
+          <p className="text-sm text-foreground-muted dark:text-foreground-muted mt-1">
             Manage LLM backends, API keys and system-wide routing.
           </p>
         </div>
@@ -187,7 +187,7 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
                   <ShieldCheck className="w-5 h-5 text-[#39ff14]" />
                 </div>
                 <div>
-                  <p className="text-[10px] text-[var(--foreground)]/40 dark:text-white/40 uppercase font-bold tracking-wider">
+                  <p className="text-[10px] text-foreground-muted dark:text-foreground-muted uppercase font-bold tracking-wider">
                     Security Policy
                   </p>
                   <p className="text-sm text-[var(--foreground)]/90 dark:text-white/90">Hardware-Backed Keys</p>
@@ -205,8 +205,8 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
           {/* API Credentials */}
           <section className="space-y-6">
             <div className="flex items-center gap-2 px-2">
-              <Cpu className="w-4 h-4 text-[var(--foreground)]/40 dark:text-white/40" />
-              <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/40 dark:text-white/40">
+              <Cpu className="w-4 h-4 text-foreground-muted dark:text-foreground-muted" />
+              <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-foreground-muted dark:text-foreground-muted">
                 Model Credentials
               </h3>
             </div>
@@ -235,8 +235,8 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
           {/* CLI Agents */}
           <section className="space-y-4">
             <div className="flex items-center gap-2 px-2">
-              <Zap className="w-4 h-4 text-[var(--foreground)]/40 dark:text-white/40" />
-              <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/40 dark:text-white/40">
+              <Zap className="w-4 h-4 text-foreground-muted dark:text-foreground-muted" />
+              <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-foreground-muted dark:text-foreground-muted">
                 CLI Agents
               </h3>
             </div>
@@ -253,12 +253,12 @@ export default function ProvidersPage({ token }: ProvidersPageProps) {
       <section className="space-y-4 mt-4">
         <div className="flex items-center justify-between px-2">
           <div className="flex items-center gap-2">
-            <RefreshCcw className="w-4 h-4 text-[var(--foreground)]/40 dark:text-white/40" />
-            <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/40 dark:text-white/40">
+            <RefreshCcw className="w-4 h-4 text-foreground-muted dark:text-foreground-muted" />
+            <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-foreground-muted dark:text-foreground-muted">
               Usage & Quotas
             </h3>
           </div>
-          <span className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30 italic">
+          <span className="text-[10px] text-foreground-muted dark:text-foreground-muted italic">
             Auto-refreshes every 30s
           </span>
         </div>
@@ -295,7 +295,7 @@ const ProviderConfigCard = React.memo(function ProviderConfigCard({
           <div className="flex flex-col items-end">
             <label
               htmlFor={`${config.provider}-model-input`}
-              className="text-[9px] text-[var(--foreground)]/30 dark:text-white/30 uppercase font-bold"
+              className="text-[9px] text-foreground-muted dark:text-foreground-muted uppercase font-bold"
             >
               Model
             </label>
@@ -323,7 +323,7 @@ const ProviderConfigCard = React.memo(function ProviderConfigCard({
         <div className="mt-4">
           <label
             htmlFor={`${config.provider}-endpoint-input`}
-            className="text-[10px] uppercase text-[var(--foreground)]/50 dark:text-white/50 tracking-widest block mb-2"
+            className="text-[10px] uppercase text-foreground-muted dark:text-white/50 tracking-widest block mb-2"
           >
             Endpoint URL
           </label>

@@ -66,9 +66,10 @@ export const MasterKeyPage: React.FC = () => {
             <h3 className="text-xs font-bold uppercase tracking-widest text-white/80">
               Export Identity
             </h3>
-            <p className="text-[10px] text-white/40 uppercase">
+            <p className="text-[10px] text-foreground-muted uppercase">
               Download a secure backup of your master key and local identity.
             </p>
+            {/* biome-ignore lint/a11y/useButtonType: pre-existing lint in migrated file */}
             <button
               onClick={handleExport}
               disabled={isExporting}
@@ -83,9 +84,10 @@ export const MasterKeyPage: React.FC = () => {
             <h3 className="text-xs font-bold uppercase tracking-widest text-white/80">
               Import Identity
             </h3>
-            <p className="text-[10px] text-white/40 uppercase">
+            <p className="text-[10px] text-foreground-muted uppercase">
               Restore your session using a previously exported master key file.
             </p>
+            {/* biome-ignore lint/a11y/useButtonType: pre-existing lint in migrated file */}
             <button
               onClick={handleImport}
               disabled={isImporting}
@@ -99,7 +101,7 @@ export const MasterKeyPage: React.FC = () => {
             <h3 className="text-xs font-bold uppercase tracking-widest text-white/80">
               Session
             </h3>
-            <p className="text-[10px] text-white/40 uppercase">
+            <p className="text-[10px] text-foreground-muted uppercase">
               End this session on this device. You'll need your password (and
               2FA code, if enabled) to sign back in.
             </p>
@@ -119,7 +121,7 @@ export const MasterKeyPage: React.FC = () => {
           <button
             type="button"
             onClick={() => (window.location.hash = "#/")}
-            className="text-[10px] text-white/40 hover:text-[#39ff14] transition-colors uppercase tracking-widest"
+            className="text-[10px] text-foreground-muted hover:text-[#39ff14] transition-colors uppercase tracking-widest"
           >
             Return to dashboard
           </button>

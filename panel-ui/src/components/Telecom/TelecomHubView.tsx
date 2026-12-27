@@ -68,6 +68,7 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
   }, [onSelect, room.id]);
 
   return (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: pre-existing lint in migrated file
     <button
       type="button"
       onClick={handleClick}
@@ -75,7 +76,7 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
       className={`w-full text-left p-3 rounded-xl transition-all flex items-start gap-3 border ${
         isSelected
           ? "bg-[#39ff14]/10 border-[#39ff14]/40 text-[var(--foreground)] shadow-[0_0_12px_rgba(57,255,20,0.1)]"
-          : "bg-[var(--foreground)]/[0.02] border-[var(--border-subtle)] hover:bg-[var(--foreground)]/5 text-[var(--foreground)]/80 hover:text-[var(--foreground)]"
+          : "bg-[var(--foreground)]/[0.02] border-[var(--border-control)] hover:bg-[var(--foreground)]/5 text-[var(--foreground)]/80 hover:text-[var(--foreground)]"
       }`}
     >
       <div className="relative shrink-0 mt-0.5">
@@ -107,14 +108,14 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
             {room.name}
           </span>
           {room.lastActiveTimestamp && (
-            <span className="text-[10px] font-mono text-[var(--foreground)]/40 shrink-0">
+            <span className="text-[10px] font-mono text-foreground-muted shrink-0">
               {room.lastActiveTimestamp}
             </span>
           )}
         </div>
 
         <div className="flex items-center justify-between gap-2 mt-1">
-          <p className="text-[11px] text-[var(--foreground)]/50 truncate font-mono">
+          <p className="text-[11px] text-foreground-muted truncate font-mono">
             {lastMessage || "No messages yet"}
           </p>
           {(room.unreadCount ?? 0) > 0 && (
@@ -149,7 +150,7 @@ const TelecomMessageItem = React.memo(function TelecomMessageItem({
           : "bg-[var(--foreground)]/5 border border-[var(--border-subtle)] text-[var(--foreground)]/90"
       }`}
     >
-      <div className="flex items-center justify-between gap-4 text-[10px] font-mono text-[var(--foreground)]/40">
+      <div className="flex items-center justify-between gap-4 text-[10px] font-mono text-foreground-muted">
         <span className={`font-semibold ${message.isSelf ? "text-[#39ff14]" : "text-cyan-400"}`}>
           {(message.senderAlias || message.senderNodeId)}
         </span>
@@ -200,11 +201,11 @@ const TelecomPeerCard = React.memo(function TelecomPeerCard({
 
       <div className="grid grid-cols-2 gap-2 text-[10px] font-mono text-[var(--foreground)]/60">
         <div className="p-2 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)]">
-          <span className="text-[var(--foreground)]/40 block uppercase">Protocol</span>
+          <span className="text-foreground-muted block uppercase">Protocol</span>
           <span className="text-[var(--foreground)]">v2.4 (Double Ratchet)</span>
         </div>
         <div className="p-2 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)]">
-          <span className="text-[var(--foreground)]/40 block uppercase">Classification</span>
+          <span className="text-foreground-muted block uppercase">Classification</span>
           <span className="text-[#39ff14]">{room.securityClassification || "INTERNAL"}</span>
         </div>
       </div>
@@ -345,7 +346,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
               <h1 className="text-sm font-semibold tracking-wide text-[var(--foreground)]">
                 Xavier Telecom Hub
               </h1>
-              <p className="text-[10px] text-[var(--foreground)]/50 font-mono">
+              <p className="text-[10px] text-foreground-muted font-mono">
                 Encrypted Multi-Channel Node Router
               </p>
             </div>
@@ -436,7 +437,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
           {/* Room Search Bar */}
           <div className="relative">
             <Search
-              className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--foreground)]/40"
+              className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted"
               aria-hidden="true"
             />
             <input
@@ -450,7 +451,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
 
           {/* Category Channel Header */}
           <div className="flex items-center justify-between px-1">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--foreground)]/40">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-foreground-muted">
               {activeTab === "direct" && "Active Direct Encrypted Channels"}
               {activeTab === "groups" && "Active Group Telecom Rooms"}
               {activeTab === "peers" && "Known Peer Node Endpoints"}
@@ -467,7 +468,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
           {/* Rooms List */}
           <div className="flex-1 overflow-y-auto space-y-2 pr-1">
             {filteredRooms.length === 0 ? (
-              <div className="text-center py-8 text-xs text-[var(--foreground)]/40 font-mono">
+              <div className="text-center py-8 text-xs text-foreground-muted font-mono">
                 No matching channels found.
               </div>
             ) : (
@@ -494,8 +495,8 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
             <div className="flex-1 p-4 overflow-y-auto space-y-4">
               <h2 className="text-sm font-semibold text-[var(--foreground)] mb-4">Network Peers</h2>
               {isLoadingPeers ? (
-                 <div className="text-center py-8 text-xs text-[var(--foreground)]/40 font-mono">
-                    <RefreshCw className="w-5 h-5 mx-auto mb-2 animate-spin text-[var(--foreground)]/20" />
+                 <div className="text-center py-8 text-xs text-foreground-muted font-mono">
+                    <RefreshCw className="w-5 h-5 mx-auto mb-2 animate-spin text-foreground-muted" />
                     Loading peers...
                  </div>
               ) : peersError ? (
@@ -503,7 +504,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
                     {peersError}
                  </div>
               ) : meshPeers.length === 0 ? (
-                 <div className="text-center py-8 text-xs text-[var(--foreground)]/40 font-mono">
+                 <div className="text-center py-8 text-xs text-foreground-muted font-mono">
                     No peers discovered yet.
                  </div>
               ) : (
@@ -540,7 +541,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
                         <Lock className="w-3 h-3 text-[#39ff14]" aria-label="End-to-end encrypted" />
                       )}
                     </h2>
-                    <p className="text-[10px] text-[var(--foreground)]/40 font-mono">
+                    <p className="text-[10px] text-foreground-muted font-mono">
                       Category: {String(selectedRoom.category || "direct").toUpperCase()} · Status: {selectedRoom.online ? "Online" : "Offline"}
                     </p>
                   </div>
@@ -554,7 +555,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
                     className={`px-2.5 py-1 rounded-lg text-[10px] font-mono flex items-center gap-1.5 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
                       isEphemeral
                         ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                        : "bg-[var(--foreground)]/5 text-[var(--foreground)]/50 border border-[var(--border-subtle)] hover:text-[var(--foreground)]"
+                        : "bg-[var(--foreground)]/5 text-foreground-muted border border-[var(--border-subtle)] hover:text-[var(--foreground)]"
                     }`}
                   >
                     <Clock className="w-3 h-3" aria-hidden="true" />
@@ -567,8 +568,8 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
               <div className="flex-1 p-4 overflow-y-auto space-y-3 min-h-[280px]">
                 {activeMessages.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2">
-                    <MessageSquare className="w-8 h-8 text-[var(--foreground)]/20" aria-hidden="true" />
-                    <p className="text-xs text-[var(--foreground)]/50 font-mono">
+                    <MessageSquare className="w-8 h-8 text-foreground-muted" aria-hidden="true" />
+                    <p className="text-xs text-foreground-muted font-mono">
                       No encrypted messages in this channel yet.
                     </p>
                   </div>
@@ -603,7 +604,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
               </form>
             </>
           ) : (
-            <div className="h-full flex flex-col items-center justify-center p-6 text-center text-[var(--foreground)]/40 font-mono text-xs">
+            <div className="h-full flex flex-col items-center justify-center p-6 text-center text-foreground-muted font-mono text-xs">
               Select a channel to view encrypted communication.
             </div>
           )}

@@ -37,8 +37,8 @@ export const PasswordInput: React.FC<PasswordInputProps> = ({
           type={show ? "text" : "password"}
           className={
             isStudio
-              ? `w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] pl-3.5 pr-10 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20 ${className || ""}`
-              : `w-full bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono ${className || ""}`
+              ? `w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-control,#6f7480)] pl-3.5 pr-10 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#9499a6)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20 ${className || ""}`
+              : `w-full bg-[var(--surface)] border border-[var(--border-control)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono ${className || ""}`
           }
         />
         <button

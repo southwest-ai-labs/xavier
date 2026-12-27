@@ -174,7 +174,7 @@ function ScopeChip({ scope }: { scope: string }) {
 	};
 	return (
 		<span
-			className={`px-1.5 py-0.5 rounded text-[9px] font-mono border uppercase tracking-wider ${colors[scope] || "bg-[var(--foreground)]/5 dark:bg-white/5 text-[var(--foreground)]/40 dark:text-white/40 border-[var(--border-subtle)] dark:border-white/10"}`}
+			className={`px-1.5 py-0.5 rounded text-[9px] font-mono border uppercase tracking-wider ${colors[scope] || "bg-[var(--foreground)]/5 dark:bg-white/5 text-foreground-muted dark:text-foreground-muted border-[var(--border-subtle)] dark:border-white/10"}`}
 		>
 			{scope}
 		</span>
@@ -207,7 +207,7 @@ function TokensSection() {
 			<div className="flex items-center justify-between">
 				<div>
 					<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">API Tokens</h3>
-					<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30 mt-0.5">
+					<p className="text-[10px] text-foreground-muted dark:text-foreground-muted mt-0.5">
 						Manage tokens for accessing the Xavier API
 					</p>
 				</div>
@@ -237,7 +237,7 @@ function TokensSection() {
 							<div>
 								<label
 									htmlFor="token-label"
-									className="text-[10px] text-[var(--foreground)]/40 dark:text-white/40 mb-1 block"
+									className="text-[10px] text-foreground-muted dark:text-foreground-muted mb-1 block"
 								>
 									Label
 								</label>
@@ -245,13 +245,13 @@ function TokensSection() {
 									id="token-label"
 									type="text"
 									placeholder="e.g. Jules Agent v2"
-									className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none"
+									className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-control)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none"
 								/>
 							</div>
 							<div>
 								<span
 									id="scopes-label"
-									className="text-[10px] text-[var(--foreground)]/40 dark:text-white/40 mb-1 block"
+									className="text-[10px] text-foreground-muted dark:text-foreground-muted mb-1 block"
 								>
 									Scopes
 								</span>
@@ -278,14 +278,14 @@ function TokensSection() {
 							<div>
 								<label
 									htmlFor="expiration-date"
-									className="text-[10px] text-[var(--foreground)]/40 dark:text-white/40 mb-1 block"
+									className="text-[10px] text-foreground-muted dark:text-foreground-muted mb-1 block"
 								>
 									Expiration (optional)
 								</label>
 								<input
 									id="expiration-date"
 									type="date"
-									className="bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none [color-scheme:dark]"
+									className="bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-control)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none [color-scheme:dark]"
 								/>
 							</div>
 							<div className="flex gap-2 pt-1">
@@ -301,7 +301,7 @@ function TokensSection() {
 									type="button"
 									onClick={() => setCreating(false)}
 									aria-label="Cancel Token Creation"
-									className="px-3 py-2 text-[var(--foreground)]/30 dark:text-white/30 hover:text-[var(--foreground)]/60 dark:text-white/60 text-xs border border-[var(--border-subtle)] dark:border-white/10 rounded-lg transition-all"
+									className="px-3 py-2 text-foreground-muted dark:text-foreground-muted hover:text-[var(--foreground)]/60 dark:text-white/60 text-xs border border-[var(--border-subtle)] dark:border-white/10 rounded-lg transition-all"
 								>
 									Cancel
 								</button>
@@ -333,7 +333,7 @@ function TokensSection() {
 									{token.active ? (
 										<Key className="w-3 h-3 text-[#39ff14]/70" />
 									) : (
-										<Lock className="w-3 h-3 text-[var(--foreground)]/20 dark:text-white/20" />
+										<Lock className="w-3 h-3 text-foreground-muted dark:text-foreground-muted" />
 									)}
 								</div>
 								<div>
@@ -341,7 +341,7 @@ function TokensSection() {
 										{token.label}
 									</p>
 									<div className="flex items-center gap-1.5 mt-1">
-										<code className="text-[10px] font-mono text-[var(--foreground)]/40 dark:text-white/40">
+										<code className="text-[10px] font-mono text-foreground-muted dark:text-foreground-muted">
 											{revealed.includes(token.id)
 												? token.prefix.replace(/\*/g, "•")
 												: token.prefix}
@@ -354,7 +354,7 @@ function TokensSection() {
 													? "Hide token"
 													: "Reveal token"
 											}
-											className="text-[var(--foreground)]/20 dark:text-white/20 hover:text-[var(--foreground)]/50 dark:text-white/50 transition-colors"
+											className="text-foreground-muted dark:text-foreground-muted hover:text-foreground-muted dark:text-white/50 transition-colors"
 										>
 											{revealed.includes(token.id) ? (
 												<EyeOff className="w-3 h-3" />
@@ -371,7 +371,7 @@ function TokensSection() {
 											}}
 											aria-label="Copy token"
 											title="Copy token prefix (secret is not retained in browser)"
-											className="text-[var(--foreground)]/20 dark:text-white/20 hover:text-[var(--foreground)]/50 dark:text-white/50 transition-colors"
+											className="text-foreground-muted dark:text-foreground-muted hover:text-foreground-muted dark:text-white/50 transition-colors"
 										>
 											<Copy className="w-3 h-3" />
 										</button>
@@ -396,7 +396,7 @@ function TokensSection() {
 									<ScopeChip key={s} scope={s} />
 								))}
 							</div>
-							<div className="flex items-center gap-1 text-[9px] text-[var(--foreground)]/25 dark:text-white/25 ml-auto">
+							<div className="flex items-center gap-1 text-[9px] text-foreground-muted dark:text-foreground-muted ml-auto">
 								<Clock className="w-2.5 h-2.5" />
 								<span>Created {formatRelative(token.created)}</span>
 								{token.lastUsed && (
@@ -412,7 +412,7 @@ function TokensSection() {
 											className={
 												token.expiresAt < new Date()
 													? "text-red-400"
-													: "text-[var(--foreground)]/25 dark:text-white/25"
+													: "text-foreground-muted dark:text-foreground-muted"
 											}
 										>
 											{token.expiresAt < new Date()
@@ -444,7 +444,7 @@ function ApiKeysSection() {
 				<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">
 					AI Provider API Keys
 				</h3>
-				<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30 mt-0.5">
+				<p className="text-[10px] text-foreground-muted dark:text-foreground-muted mt-0.5">
 					Configure API keys for LLM providers. Stored encrypted locally.
 				</p>
 			</div>
@@ -456,7 +456,7 @@ function ApiKeysSection() {
 					>
 						<div className="flex items-center justify-between">
 							<div className="flex items-center gap-2.5">
-								<div className="w-6 h-6 rounded bg-[var(--foreground)]/5 dark:bg-white/5 flex items-center justify-center text-[9px] font-bold text-[var(--foreground)]/40 dark:text-white/40">
+								<div className="w-6 h-6 rounded bg-[var(--foreground)]/5 dark:bg-white/5 flex items-center justify-center text-[9px] font-bold text-foreground-muted dark:text-foreground-muted">
 									{key.provider[0]}
 								</div>
 								<span className="text-xs font-medium text-[var(--foreground)]/80 dark:text-white/80">
@@ -469,7 +469,7 @@ function ApiKeysSection() {
 								)}
 							</div>
 							<div className="flex items-center gap-1.5">
-								<span className="text-[9px] text-[var(--foreground)]/25 dark:text-white/25">
+								<span className="text-[9px] text-foreground-muted dark:text-foreground-muted">
 									{key.lastValidated
 										? `Validated ${formatRelative(key.lastValidated)}`
 										: "Not validated"}
@@ -493,7 +493,7 @@ function ApiKeysSection() {
 								disabled
 								placeholder="Managed via env / CLI (xavier config set-key)"
 								title="API key secret is managed by daemon environment variables and not exposed to the browser"
-								className="flex-1 bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/40 dark:text-white/40 text-xs px-3 py-2 rounded-lg outline-none font-mono cursor-not-allowed"
+								className="flex-1 bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-control)] dark:border-white/10 text-foreground-muted dark:text-foreground-muted text-xs px-3 py-2 rounded-lg outline-none font-mono cursor-not-allowed"
 							/>
 							<button
 								type="button"
@@ -504,7 +504,7 @@ function ApiKeysSection() {
 										: "Reveal provider key"
 								}
 								title="Zero-trust: provider key secrets cannot be revealed in browser"
-								className="px-2 text-[var(--foreground)]/20 dark:text-white/20 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg cursor-not-allowed"
+								className="px-2 text-foreground-muted dark:text-foreground-muted border border-[var(--border-control)] dark:border-white/10 rounded-lg cursor-not-allowed"
 							>
 								{revealed.includes(key.id) ? (
 									<EyeOff className="w-3.5 h-3.5" />
@@ -550,7 +550,7 @@ function AuditLogSection() {
 			<div className="flex items-center justify-between">
 				<div>
 					<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">Audit Log</h3>
-					<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30 mt-0.5">
+					<p className="text-[10px] text-foreground-muted dark:text-foreground-muted mt-0.5">
 						Recent security-relevant events. Persistence pending backend.
 					</p>
 				</div>
@@ -559,7 +559,7 @@ function AuditLogSection() {
 					disabled
 					aria-label="Refresh Audit Log"
 					title="Audit log live stream API is pending backend integration"
-					className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-[var(--foreground)]/20 dark:text-white/20 border border-[var(--border-subtle)] dark:border-white/5 rounded-lg cursor-not-allowed transition-all"
+					className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-foreground-muted dark:text-foreground-muted border border-[var(--border-control)] dark:border-white/5 rounded-lg cursor-not-allowed transition-all"
 				>
 					<RefreshCw className="w-3 h-3" />
 					Refresh
@@ -581,11 +581,11 @@ function AuditLogSection() {
 								>
 									{entry.event}
 								</p>
-								<span className="flex-shrink-0 text-[9px] text-[var(--foreground)]/20 dark:text-white/20">
+								<span className="flex-shrink-0 text-[9px] text-foreground-muted dark:text-foreground-muted">
 									{formatRelative(entry.timestamp)}
 								</span>
 							</div>
-							<p className="text-[9px] text-[var(--foreground)]/25 dark:text-white/25 mt-0.5 font-mono">
+							<p className="text-[9px] text-foreground-muted dark:text-foreground-muted mt-0.5 font-mono">
 								{entry.source}
 							</p>
 						</div>
@@ -614,7 +614,7 @@ function ProxySection() {
 				<h3 className="text-sm font-medium text-[var(--foreground)]/80 dark:text-white/80">
 					Proxy & Network Security
 				</h3>
-				<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30 mt-0.5">
+				<p className="text-[10px] text-foreground-muted dark:text-foreground-muted mt-0.5">
 					Configure outbound proxy, CORS, and network policies.
 				</p>
 			</div>
@@ -622,7 +622,7 @@ function ProxySection() {
 				<div>
 					<label
 						htmlFor="http-proxy"
-						className="text-[10px] uppercase tracking-widest text-[var(--foreground)]/40 dark:text-white/40 mb-1.5 block"
+						className="text-[10px] uppercase tracking-widest text-foreground-muted dark:text-foreground-muted mb-1.5 block"
 					>
 						HTTP Proxy URL
 					</label>
@@ -630,13 +630,13 @@ function ProxySection() {
 						id="http-proxy"
 						type="url"
 						placeholder="http://proxy.internal:8080"
-						className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none transition-all focus:border-[#39ff14]/30"
+						className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-control)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none transition-all focus:border-[#39ff14]/30"
 					/>
 				</div>
 				<div>
 					<label
 						htmlFor="cors-origins"
-						className="text-[10px] uppercase tracking-widest text-[var(--foreground)]/40 dark:text-white/40 mb-1.5 block"
+						className="text-[10px] uppercase tracking-widest text-foreground-muted dark:text-foreground-muted mb-1.5 block"
 					>
 						Allowed CORS Origins
 					</label>
@@ -644,13 +644,13 @@ function ProxySection() {
 						id="cors-origins"
 						rows={2}
 						placeholder="https://app.xavier.local&#10;http://localhost:3000"
-						className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono resize-none focus:border-[#39ff14]/30 transition-all"
+						className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-control)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono resize-none focus:border-[#39ff14]/30 transition-all"
 					/>
 				</div>
 				<div className="flex items-center justify-between p-3 rounded-lg bg-[var(--foreground)]/[0.02] dark:bg-white/[0.02] border border-[var(--border-subtle)] dark:border-white/[0.05]">
 					<div>
 						<p className="text-xs text-[var(--foreground)]/70 dark:text-white/70">Enforce HTTPS Only</p>
-						<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30">
+						<p className="text-[10px] text-foreground-muted dark:text-foreground-muted">
 							Reject all non-TLS outbound connections
 						</p>
 					</div>
@@ -667,7 +667,7 @@ function ProxySection() {
 				<div className="flex items-center justify-between p-3 rounded-lg bg-[var(--foreground)]/[0.02] dark:bg-white/[0.02] border border-[var(--border-subtle)] dark:border-white/[0.05]">
 					<div>
 						<p className="text-xs text-[var(--foreground)]/70 dark:text-white/70">TPM Hardware Encryption</p>
-						<p className="text-[10px] text-[var(--foreground)]/30 dark:text-white/30">
+						<p className="text-[10px] text-foreground-muted dark:text-foreground-muted">
 							Use platform TPM for token storage (if available)
 						</p>
 					</div>
@@ -754,7 +754,7 @@ export default function SecurityConfigPanel({
 							className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs transition-all ${
 								activeSection === s.id
 									? "active-tab text-[#39ff14]"
-									: "text-[var(--foreground)]/40 dark:text-white/40 hover:text-[var(--foreground)]/70 dark:text-white/70 hover:bg-[var(--foreground)]/5 dark:bg-white/5"
+									: "text-foreground-muted dark:text-foreground-muted hover:text-[var(--foreground)]/70 dark:text-white/70 hover:bg-[var(--foreground)]/5 dark:bg-white/5"
 							}`}
 						>
 							{s.icon}
@@ -777,7 +777,7 @@ export default function SecurityConfigPanel({
 								className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[10px] uppercase tracking-widest transition-all ${
 									activeSection === s.id
 										? "bg-[var(--foreground)]/10 dark:bg-white/10 text-[var(--foreground)] dark:text-white/90"
-										: "text-[var(--foreground)]/30 dark:text-white/30 hover:text-[var(--foreground)]/60 dark:text-white/60"
+										: "text-foreground-muted dark:text-foreground-muted hover:text-[var(--foreground)]/60 dark:text-white/60"
 								}`}
 							>
 								{s.icon}

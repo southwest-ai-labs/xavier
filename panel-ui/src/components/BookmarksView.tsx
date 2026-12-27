@@ -49,7 +49,7 @@ export default React.memo(function BookmarksView({
 					<h2 className="text-3xl font-light text-[var(--foreground)] tracking-tight">
 						Saved Artifacts
 					</h2>
-					<p className="text-sm text-[var(--foreground)]/40 mt-1">
+					<p className="text-sm text-foreground-muted mt-1">
 						Generations and visual references bookmarked during conversations.
 					</p>
 				</div>
