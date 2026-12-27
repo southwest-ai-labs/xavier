@@ -484,7 +484,6 @@ xavier/
 │       └── style.css
 ├── scripts/
 │   ├── README.md
-│   ├── _check_dbs.py
 │   ├── agent-sync-cron.sh
 │   ├── agent-sync.ps1
 │   ├── api-test.ps1
@@ -641,7 +640,6 @@ xavier/
 │   ├── test_agent_with_memory.ps1
 │   ├── test_sevier2.ps1
 │   ├── training/
-│   │   └── train_lora_colab.py
 │   ├── update-version.js
 │   ├── validate-cron.js
 │   ├── verify-pipeline.sh

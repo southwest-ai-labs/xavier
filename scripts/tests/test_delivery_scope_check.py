@@ -5,7 +5,6 @@ import subprocess
 import json
 import importlib.util
 import sys
-from pathlib import Path
 
 # Load the script
 script_path = os.path.join(os.path.dirname(__file__), '..', 'delivery-scope-check.py')
@@ -109,7 +108,7 @@ class TestDeliveryScopeCheck(unittest.TestCase):
         subprocess.run(["git", "commit", "-m", "test"], cwd=self.repo_path, check=True, env=self.env)
 
         head_sha = self._get_sha("HEAD")
-        result = self._run_check(head_sha, "test.txt,/test.txt")
+        self._run_check(head_sha, "test.txt,/test.txt")
         # However, the script checks if a *changed* path is absolute or in the list.
         # But if we change an absolute path? Git doesn't allow absolute paths natively.
         # We can just manually invoke the script's validation logic, or make the script parse the list of changed paths with a leading slash.

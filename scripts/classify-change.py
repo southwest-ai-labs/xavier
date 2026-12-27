@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 
 FLOW_SEVERITY = {
     "flow:ship": 1,

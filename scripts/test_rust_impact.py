@@ -2,7 +2,6 @@ import unittest
 import subprocess
 import json
 import os
-from unittest.mock import patch
 
 class TestRustImpact(unittest.TestCase):
     def setUp(self):

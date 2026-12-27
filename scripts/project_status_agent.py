@@ -80,8 +80,6 @@ def parse_status_file() -> list[dict]:
     # Split by project sections (lines starting with ###)
     sections = re.split(r'\n(?=### )', content)
 
-    current_project = None
-
     for section in sections:
         lines = section.strip().split('\n')
 

@@ -40,7 +40,6 @@ def validate_inventory(payload: dict, now: datetime, max_evidence_age: timedelta
     for i, target in enumerate(targets):
         tid = target.get("id", f"index_{i}")
         kind = target.get("kind")
-        enabled = target.get("enabled", False)  # default stays False
 
         if kind not in TARGET_KINDS:
             reasons.append(f"Target '{tid}' has unknown kind: {kind}")

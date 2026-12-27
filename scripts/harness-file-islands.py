@@ -7,7 +7,6 @@ Verifies that the file islands configured for wave-1 are strictly disjoint
 """
 
 import sys
-import os
 import glob
 from pathlib import Path
 
