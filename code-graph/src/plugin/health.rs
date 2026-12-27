@@ -50,126 +50,6 @@ impl MetricsRingBuffer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn ring_buffer_evicts_oldest_at_capacity() {
-        let mut buffer = MetricsRingBuffer::new(10);
-        for i in 0..11 {
-            buffer.push(MetricsEntry {
-                ts: Timestamp::now(),
-                latency_ms: i,
-                success: true,
-                error: None,
-            });
-        }
-        assert_eq!(buffer.len(), 10);
-        assert_eq!(buffer.iter().next().unwrap().latency_ms, 1);
-    }
-
-    #[tokio::test]
-    async fn circuit_opens_after_3_failures_in_window() {
-        let monitor = PluginHealthMonitor::new(Duration::from_secs(1));
-        let name = "test-plugin";
-
-        // 3 failures
-        for _ in 0..3 {
-            monitor.record(name, 100, false, Some("fail".into()));
-        }
-
-        assert!(monitor.is_open(name));
-        assert_eq!(monitor.circuit_state(name), CircuitState::Open);
-    }
-
-    #[tokio::test]
-    async fn circuit_closes_after_success_in_half_open() {
-        let monitor = PluginHealthMonitor::new(Duration::from_millis(100));
-        let name = "test-plugin";
-
-        // Open it
-        for _ in 0..3 {
-            monitor.record(name, 100, false, Some("fail".into()));
-        }
-        assert!(monitor.is_open(name));
-
-        // Wait for check_interval to pass → HalfOpen
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(monitor.circuit_state(name), CircuitState::HalfOpen);
-
-        // Success should close it
-        monitor.record(name, 50, true, None);
-        assert_eq!(monitor.circuit_state(name), CircuitState::Closed);
-        assert!(!monitor.is_open(name));
-    }
-
-    #[tokio::test]
-    async fn circuit_does_not_open_for_isolated_failures() {
-        let monitor = PluginHealthMonitor::new(Duration::from_secs(60));
-        let name = "test-plugin";
-
-        monitor.record(name, 100, false, Some("fail".into()));
-        monitor.record(name, 100, false, Some("fail".into()));
-        monitor.record(name, 100, true, None); // Success resets the streak if we were looking for consecutive, but our rule is 3 in 60s.
-        monitor.record(name, 100, false, Some("fail".into()));
-
-        // That's 3 failures in a row (if we count them all in the window)
-        // Wait, the spec says "3 failures within a 60s window → Open".
-        // 2 fails + 1 success + 1 fail = 3 fails.
-        // Let's re-read the spec: "2 failures then a success then a failure within the window → still Closed (3-in-60s is the threshold)."
-        // Ah, if I have 2 fails + 1 success + 1 fail, that is 3 fails in the window.
-        // Let's check my implementation:
-        // let recent_failures = buffer.iter().rev().take_while(...).filter(|e| !e.success).count();
-        // Yes, it counts ALL failures in the window.
-        // The test case in the spec says: "2 failures then a success then a failure within the window → still Closed (3-in-60s is the threshold)."
-        // 2 + 1 = 3. So 3 is the threshold to OPEN.
-        // If I have 2 failures and then 1 failure, that's 3.
-
-        // Re-reading: "2 failures then a success then a failure" = 2 + 1 = 3 failures.
-        // "still Closed (3-in-60s is the threshold)".
-        // This means it opens ON THE 4th failure? Or strictly MORE THAN 3?
-        // Usually "3 failures" means 3 is enough.
-        // Let's look at the requirement: "3 failures within a 60s window → Open".
-        // So 3 IS the threshold.
-        // My test `circuit_opens_after_3_failures_in_window` used 3 failures and expected Open.
-
-        // Let's adjust to match the spec's "2 then 1 then 1" logic if 3 is the threshold.
-        // If 2 failures + 1 success + 1 failure = 3 failures, it SHOULD open.
-        // Wait, "isolated failures": 2 failures ... (gap) ... 1 failure.
-
-        let monitor = PluginHealthMonitor::new(Duration::from_secs(60));
-        monitor.record(name, 100, false, None);
-        monitor.record(name, 100, false, None);
-        assert_eq!(monitor.circuit_state(name), CircuitState::Closed);
-        monitor.record(name, 100, true, None);
-        assert_eq!(monitor.circuit_state(name), CircuitState::Closed);
-        // Still closed after 2 fails.
-    }
-
-    #[tokio::test]
-    async fn metrics_aggregate() {
-        let monitor = PluginHealthMonitor::new(Duration::from_secs(60));
-        let name = "test-plugin";
-
-        for i in 1..=5 {
-            monitor.record(name, i * 10, true, None);
-        }
-        monitor.record(name, 1000, false, Some("fail".into()));
-
-        let metrics = monitor.metrics(name).expect("metrics exist");
-        assert_eq!(metrics.success_count, 5);
-        assert_eq!(metrics.failure_count, 1);
-        // avg: (10+20+30+40+50+1000) / 6 = 1150 / 6 = 191.66
-        assert!((metrics.avg_latency_ms - 191.66).abs() < 0.1);
-        // p95 of 6 elements: index = 6 * 0.95 = 5.7 -> 5.
-        // Sorted: 10, 20, 30, 40, 50, 1000. Index 5 is 1000.
-        assert_eq!(metrics.p95_latency_ms, 1000.0);
-        assert_eq!(metrics.last_error, Some("fail".into()));
-    }
-}
-
 /// States of a circuit breaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CircuitState {
@@ -393,5 +273,125 @@ impl PluginHealthMonitor {
                 self.check_all(&manager).await;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn ring_buffer_evicts_oldest_at_capacity() {
+        let mut buffer = MetricsRingBuffer::new(10);
+        for i in 0..11 {
+            buffer.push(MetricsEntry {
+                ts: Timestamp::now(),
+                latency_ms: i,
+                success: true,
+                error: None,
+            });
+        }
+        assert_eq!(buffer.len(), 10);
+        assert_eq!(buffer.iter().next().unwrap().latency_ms, 1);
+    }
+
+    #[tokio::test]
+    async fn circuit_opens_after_3_failures_in_window() {
+        let monitor = PluginHealthMonitor::new(Duration::from_secs(1));
+        let name = "test-plugin";
+
+        // 3 failures
+        for _ in 0..3 {
+            monitor.record(name, 100, false, Some("fail".into()));
+        }
+
+        assert!(monitor.is_open(name));
+        assert_eq!(monitor.circuit_state(name), CircuitState::Open);
+    }
+
+    #[tokio::test]
+    async fn circuit_closes_after_success_in_half_open() {
+        let monitor = PluginHealthMonitor::new(Duration::from_millis(100));
+        let name = "test-plugin";
+
+        // Open it
+        for _ in 0..3 {
+            monitor.record(name, 100, false, Some("fail".into()));
+        }
+        assert!(monitor.is_open(name));
+
+        // Wait for check_interval to pass → HalfOpen
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(monitor.circuit_state(name), CircuitState::HalfOpen);
+
+        // Success should close it
+        monitor.record(name, 50, true, None);
+        assert_eq!(monitor.circuit_state(name), CircuitState::Closed);
+        assert!(!monitor.is_open(name));
+    }
+
+    #[tokio::test]
+    async fn circuit_does_not_open_for_isolated_failures() {
+        let monitor = PluginHealthMonitor::new(Duration::from_secs(60));
+        let name = "test-plugin";
+
+        monitor.record(name, 100, false, Some("fail".into()));
+        monitor.record(name, 100, false, Some("fail".into()));
+        monitor.record(name, 100, true, None); // Success resets the streak if we were looking for consecutive, but our rule is 3 in 60s.
+        monitor.record(name, 100, false, Some("fail".into()));
+
+        // That's 3 failures in a row (if we count them all in the window)
+        // Wait, the spec says "3 failures within a 60s window → Open".
+        // 2 fails + 1 success + 1 fail = 3 fails.
+        // Let's re-read the spec: "2 failures then a success then a failure within the window → still Closed (3-in-60s is the threshold)."
+        // Ah, if I have 2 fails + 1 success + 1 fail, that is 3 fails in the window.
+        // Let's check my implementation:
+        // let recent_failures = buffer.iter().rev().take_while(...).filter(|e| !e.success).count();
+        // Yes, it counts ALL failures in the window.
+        // The test case in the spec says: "2 failures then a success then a failure within the window → still Closed (3-in-60s is the threshold)."
+        // 2 + 1 = 3. So 3 is the threshold to OPEN.
+        // If I have 2 failures and then 1 failure, that's 3.
+
+        // Re-reading: "2 failures then a success then a failure" = 2 + 1 = 3 failures.
+        // "still Closed (3-in-60s is the threshold)".
+        // This means it opens ON THE 4th failure? Or strictly MORE THAN 3?
+        // Usually "3 failures" means 3 is enough.
+        // Let's look at the requirement: "3 failures within a 60s window → Open".
+        // So 3 IS the threshold.
+        // My test `circuit_opens_after_3_failures_in_window` used 3 failures and expected Open.
+
+        // Let's adjust to match the spec's "2 then 1 then 1" logic if 3 is the threshold.
+        // If 2 failures + 1 success + 1 failure = 3 failures, it SHOULD open.
+        // Wait, "isolated failures": 2 failures ... (gap) ... 1 failure.
+
+        let monitor = PluginHealthMonitor::new(Duration::from_secs(60));
+        monitor.record(name, 100, false, None);
+        monitor.record(name, 100, false, None);
+        assert_eq!(monitor.circuit_state(name), CircuitState::Closed);
+        monitor.record(name, 100, true, None);
+        assert_eq!(monitor.circuit_state(name), CircuitState::Closed);
+        // Still closed after 2 fails.
+    }
+
+    #[tokio::test]
+    async fn metrics_aggregate() {
+        let monitor = PluginHealthMonitor::new(Duration::from_secs(60));
+        let name = "test-plugin";
+
+        for i in 1..=5 {
+            monitor.record(name, i * 10, true, None);
+        }
+        monitor.record(name, 1000, false, Some("fail".into()));
+
+        let metrics = monitor.metrics(name).expect("metrics exist");
+        assert_eq!(metrics.success_count, 5);
+        assert_eq!(metrics.failure_count, 1);
+        // avg: (10+20+30+40+50+1000) / 6 = 1150 / 6 = 191.66
+        assert!((metrics.avg_latency_ms - 191.66).abs() < 0.1);
+        // p95 of 6 elements: index = 6 * 0.95 = 5.7 -> 5.
+        // Sorted: 10, 20, 30, 40, 50, 1000. Index 5 is 1000.
+        assert_eq!(metrics.p95_latency_ms, 1000.0);
+        assert_eq!(metrics.last_error, Some("fail".into()));
     }
 }

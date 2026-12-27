@@ -47,10 +47,12 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 - Linter verification: `scripts/cargo-agent.sh clippy` (`cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`)
 - Workflow security lint: `uvx zizmor==1.33.1 --offline .github/workflows/` (or `pipx run zizmor==1.33.1 --offline .github/workflows/`)
 - Test validation: `scripts/cargo-agent.sh test [filter]` (`cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, requiring `N passed > 0` and raw last 20 lines pasted)
+- Workspace member crate tests: `cargo nextest run --profile ci --no-tests=fail -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite`
+- Workspace member crate Clippy: `cargo clippy -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite --all-targets -- -D warnings`
 
 ### panel-ui / UI tasks (owner rule, 2026-11-06)
 
-- Package manager is **pnpm** (`pnpm install`, `pnpm run build`, `pnpm exec vitest run`, `pnpm exec playwright test`). Never `npm install` / `npx` installs that write a `package-lock.json`.
+- Package manager is **pnpm** (`pnpm install`, `pnpm --filter xavier-panel-ui exec biome lint <touched-files>`, `pnpm run build`, `pnpm exec vitest run`, `pnpm exec playwright test`). Never `npm install` / `npx` installs that write a `package-lock.json`.
 - Base branch for UI work is **`main`** (unless the task names another); open the PR against it.
 - One task = one outcome: touch only the files the task needs, one PR per gap, no drive-by refactors.
 - No fake DOM: never `page.setContent`, `innerHTML` or `page.evaluate` that injects markup to make a locator pass. Tests load the real route of the real app.
@@ -59,7 +61,7 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 - Playwright: web-first assertions (`await expect(locator).toBeVisible()/toHaveText()/toHaveAttribute()`), `expect.poll` for non-DOM state, `page.routeWebSocket` for sockets. Never `page.waitForTimeout`. Collect `pageerror`s into an array and assert it is empty; do not throw inside the handler.
 - Screenshots go to `testInfo.outputPath(...)`; never commit screenshots or write to absolute/home paths.
 - Never weaken or delete an assertion to get green. Do not touch auth/session/crypto/WebAuthn code; stop and say so if a task needs it.
-- Validation to paste in the PR body: `pnpm run build`, vitest for touched files, and `pnpm exec playwright test --project=chromium` counts.
+- Validation to paste in the PR body: `pnpm --filter xavier-panel-ui exec biome lint <touched-files>`, `pnpm --filter xavier-panel-ui run typecheck`, `pnpm run build`, vitest for touched files, and `pnpm exec playwright test --project=chromium` counts.
 
 ## 3. Development by waves
 
@@ -108,7 +110,7 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 ## 9. Pull requests
 
 - 1 PR = 1 feature (or a bounded part of it), referencing its feature id.
-- **PR lane**: `cargo fmt --all -- --check`, `cargo check --package xavier --all-targets --features ci-safe`, `cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`, `cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, plus the secret scan.
+- **PR lane**: `cargo fmt --all -- --check`, `cargo check --package xavier --all-targets --features ci-safe`, `cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`, `cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, `cargo nextest run --profile ci --no-tests=fail -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite`, `cargo clippy -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite --all-targets -- -D warnings`, plus the secret scan.
 - Never commit: session state, output artifacts, `.env`, logs, databases.
 
 ## 10. Canonical Directory Protocol & Agent Hygiene

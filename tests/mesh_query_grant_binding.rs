@@ -82,6 +82,11 @@ impl GrantFixture {
                 "XAVIER_RUNTIME_STATE_PATH",
                 &temp.path().join("runtime.json"),
             ),
+            // The mock peers listen on loopback, which peer requests refuse by default.
+            (
+                "XAVIER_ALLOWED_SYNC_PEERS",
+                std::path::Path::new("127.0.0.1"),
+            ),
         ]);
         let app = router_harness::test_app().await;
         let host = NodeIdentity::load_or_create().unwrap();

@@ -3169,10 +3169,14 @@ mod tests {
                 }
             }
         }
-        db.conn.lock().unwrap().trace_v2(
-            rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
-            Some(count_fts_deletes),
-        );
+        db.conn
+            .lock()
+            .unwrap()
+            .trace_v2(
+                rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(count_fts_deletes),
+            )
+            .unwrap();
         db.insert_symbols(&second).unwrap();
         assert_eq!(FTS_DELETES.load(std::sync::atomic::Ordering::SeqCst), 1);
 
