@@ -343,7 +343,7 @@ pub async fn search_handler(
             "Search blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
+        let body = axum::Json(serde_json::json!({
             "results": <Vec<serde_json::Value>>::new(),
             "query": payload.query,
             "count": 0,
@@ -355,8 +355,8 @@ pub async fn search_handler(
                 "attack_type": sec_result.attack_type,
             },
             "workspace_id": scoped.workspace_id,
-        }))
-        .into_response();
+        }));
+        return (axum::http::StatusCode::FORBIDDEN, body).into_response();
     }
 
     let effective_query = sec_result.effective_input();
@@ -2062,8 +2062,9 @@ pub async fn memory_query_handler(
         });
 
     if !sec_result.allowed {
-        return axum::Json(serde_json::json!({
+        let body = axum::Json(serde_json::json!({
             "status": "blocked",
+            "blocked": true,
             "reason": "security_policy_violation",
             "detection": {
                 "is_injection": sec_result.is_injection,
@@ -2071,6 +2072,7 @@ pub async fn memory_query_handler(
                 "attack_type": sec_result.attack_type,
             }
         }));
+        return (axum::http::StatusCode::FORBIDDEN, body).into_response();
     }
 
     let limit = payload.limit.unwrap_or(10).clamp(1, 100);
@@ -2093,6 +2095,7 @@ pub async fn memory_query_handler(
 
     // 1. Local workspace search future
     let local_query = payload.query.clone();
+    let local_filters = payload.filters.clone();
     let store = state.store.clone();
     let default_workspace = state.workspace_id.clone();
     let local_node_id_clone = local_node_id.clone();
@@ -2105,7 +2108,10 @@ pub async fn memory_query_handler(
         };
 
         for ws_id in target_dbs {
-            match store.search(&ws_id, &local_query, None).await {
+            match store
+                .search(&ws_id, &local_query, local_filters.as_ref())
+                .await
+            {
                 Ok(results) => {
                     for record in results {
                         let doc = record.to_document();
@@ -2229,6 +2235,8 @@ pub async fn memory_query_handler(
         }
     }
 
+    search_results.truncate(limit);
+
     axum::Json(serde_json::json!({
         "status": "ok",
         "query": payload.query,
@@ -2236,6 +2244,7 @@ pub async fn memory_query_handler(
         "results": search_results,
         "workspace_id": state.workspace_id,
     }))
+    .into_response()
 }
 
 /// Search memories filtered.
@@ -2244,6 +2253,7 @@ pub async fn search_memories_filtered(
     limit: usize,
     clusters: Vec<String>,
     levels: Vec<String>,
+    json: bool,
     offline_ok: bool,
 ) -> anyhow::Result<()> {
     use crate::cli::config::{
@@ -2297,6 +2307,7 @@ pub async fn search_memories_filtered(
         query: &str,
         limit: usize,
         filters: &xavier::memory::schema::MemoryQueryFilters,
+        json: bool,
     ) -> anyhow::Result<()> {
         match load_spawn_memory().await {
             Ok(memory) => {
@@ -2309,7 +2320,9 @@ pub async fn search_memories_filtered(
                 };
                 match engine.search(&memory, query_req).await {
                     Ok(res) => {
-                        println!("\n[OFFLINE] Search results for: {}", query);
+                        if !json {
+                            println!("\n[OFFLINE] Search results for: {}", query);
+                        }
                         let json_results = serde_json::json!({
                             "results": res.results.iter().map(|item| {
                                 serde_json::json!({
@@ -2325,70 +2338,89 @@ pub async fn search_memories_filtered(
                         Ok(())
                     }
                     Err(e) => {
-                        println!("❌ Local search failed: {}", e);
+                        if json {
+                            eprintln!("❌ Local search failed: {}", e);
+                        } else {
+                            println!("❌ Local search failed: {}", e);
+                        }
                         Err(anyhow::anyhow!("local offline search failed: {e}"))
                     }
                 }
             }
             Err(e) => {
-                println!(
-                    "❌ Failed to initialize local offline database store: {}",
-                    e
-                );
+                let msg = format!("❌ Failed to initialize local offline database store: {e}");
+                if json {
+                    eprintln!("{msg}");
+                } else {
+                    println!("{msg}");
+                }
                 Err(anyhow::anyhow!("offline store init failed: {e}"))
             }
         }
     }
 
+    let emit_diag = |msg: &str| {
+        if json {
+            eprintln!("{msg}");
+        } else {
+            println!("{msg}");
+        }
+    };
+
     match response {
         Ok(resp) if resp.status().is_success() => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            println!("\nSearch results for: {}", query);
+            if body["blocked"].as_bool() == Some(true)
+                || body["reason"].as_str() == Some("security_policy_violation")
+            {
+                return Err(anyhow::anyhow!("Search blocked by security policy"));
+            }
+            if !json {
+                println!("\nSearch results for: {}", query);
+            }
             println!("{}", serde_json::to_string_pretty(&body)?);
             Ok(())
         }
         Ok(resp) => {
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
+            if serde_json::from_str::<serde_json::Value>(&body_text).is_ok_and(|j| {
+                j["blocked"].as_bool() == Some(true)
+                    || j["reason"].as_str() == Some("security_policy_violation")
+            }) {
+                return Err(anyhow::anyhow!(
+                    "Search blocked by security policy (HTTP {})",
+                    status.as_u16()
+                ));
+            }
             match classify_error_response(status, body_text) {
                 CliHttpOutcome::AuthFailed { status } => {
                     if offline_ok {
                         eprintln!("{}", auth_failed_message(status));
-                        println!(
-                            "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline database index..."
-                        );
-                        offline_search(&query, limit, &filters).await
+                        emit_diag("⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline database index...");
+                        offline_search(&query, limit, &filters, json).await
                     } else {
                         eprintln!("{}", auth_failed_message(status));
                         Err(auth_failed_error(status))
                     }
                 }
                 CliHttpOutcome::HttpError { status, body } => {
-                    println!(
-                        "⚠️ Server HTTP {status} ({body}). Falling back to local offline database index..."
-                    );
-                    offline_search(&query, limit, &filters).await
+                    emit_diag(&format!("⚠️ Server HTTP {status} ({body}). Falling back to local offline database index..."));
+                    offline_search(&query, limit, &filters, json).await
                 }
                 CliHttpOutcome::ConnectionRefused { detail } => {
-                    println!(
-                        "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."
-                    );
-                    offline_search(&query, limit, &filters).await
+                    emit_diag(&format!("⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."));
+                    offline_search(&query, limit, &filters, json).await
                 }
             }
         }
         Err(e) => {
-            let outcome = classify_transport_error(&e);
-            if let CliHttpOutcome::ConnectionRefused { detail } = &outcome {
-                println!(
-                    "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."
-                );
+            if let CliHttpOutcome::ConnectionRefused { detail } = classify_transport_error(&e) {
+                emit_diag(&format!("⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."));
             } else {
-                println!(
-                    "⚠️ Server offline or request failed. Falling back to local offline database index..."
-                );
+                emit_diag("⚠️ Server offline or request failed. Falling back to local offline database index...");
             }
-            offline_search(&query, limit, &filters).await
+            offline_search(&query, limit, &filters, json).await
         }
     }
 }

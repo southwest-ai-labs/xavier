@@ -104,6 +104,9 @@ pub enum Command {
         cluster: Vec<String>,
         #[arg(long)]
         level: Vec<String>,
+        /// Output results as pure JSON without banner lines
+        #[arg(long)]
+        json: bool,
         /// Allow offline local fallback even when the server returns 401/403
         #[arg(long)]
         offline_ok: bool,

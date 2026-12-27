@@ -192,14 +192,24 @@ Run `xavier code scan .` in the repository root."
                 max_results,
                 cluster,
                 level,
+                json,
                 offline_ok,
             } => {
-                let base_url = resolve_base_url();
-                println!("Searching memories via HTTP API on {}", base_url);
+                if !*json {
+                    let base_url = resolve_base_url();
+                    println!("Searching memories via HTTP API on {}", base_url);
+                }
                 // Prefer --max-results / -n flag over positional limit
-                let lim = (*max_results).or(*limit).unwrap_or(10);
-                search_memories_filtered(query, lim, cluster.clone(), level.clone(), *offline_ok)
-                    .await
+                let lim = (*max_results).or(*limit).unwrap_or(10).clamp(1, 100);
+                search_memories_filtered(
+                    query,
+                    lim,
+                    cluster.clone(),
+                    level.clone(),
+                    *json,
+                    *offline_ok,
+                )
+                .await
             }
             Command::Chat {
                 prompt,
