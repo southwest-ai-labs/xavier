@@ -403,6 +403,18 @@ pub fn memory_routes() -> Router<CliState> {
             get(xavier::server::v1_api::v1_memories_outline),
         )
         .route(
+            "/v1/memories/{id}/access-logs",
+            get(xavier::server::v1_api::v1_memories_access_logs),
+        )
+        .route(
+            "/v1/memories/clients/counts",
+            get(xavier::server::v1_api::v1_memories_client_counts),
+        )
+        .route(
+            "/v1/memories/clients/{client}/memories",
+            get(xavier::server::v1_api::v1_memories_by_client),
+        )
+        .route(
             "/v1/memories/graph",
             get(xavier::server::v1_api::v1_memories_graph),
         )
@@ -1100,9 +1112,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/security/tokens/{id}",
-            delete(revoke_token_handler).layer(middleware::from_fn(require_permission(|r| {
-                r.can_manage_users()
-            }))),
+            delete(revoke_token_handler)
+                .patch(set_token_paused_handler)
+                .layer(middleware::from_fn(require_permission(|r| {
+                    r.can_manage_users()
+                }))),
         )
         .route(
             "/security/tokens/{id}/rotate",

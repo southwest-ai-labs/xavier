@@ -759,7 +759,37 @@ fn with_memory_write_caller(mut req: Request<Body>) -> Request<Body> {
         claims.map(|c| c.sub.as_str()),
         ip,
     );
+    let client_identity = if let Some(token) = session.and_then(|s| s.api_token.as_ref()) {
+        Some(xavier::memory::access::ClientIdentity {
+            client_name: token.name.clone(),
+            token_id: Some(token.id.clone()),
+        })
+    } else if let Some(lease) = session.and_then(|s| s.lease.as_ref()) {
+        Some(xavier::memory::access::ClientIdentity {
+            client_name: lease.agent_id.clone(),
+            token_id: None,
+        })
+    } else if let Some(uid) = session.and_then(|s| s.user_id.as_ref()) {
+        Some(xavier::memory::access::ClientIdentity {
+            client_name: uid.clone(),
+            token_id: None,
+        })
+    } else if req
+        .extensions()
+        .get::<xavier::adapters::inbound::http::routes::RootCredential>()
+        .is_some()
+    {
+        Some(xavier::memory::access::ClientIdentity {
+            client_name: "root".to_string(),
+            token_id: None,
+        })
+    } else {
+        None
+    };
     req.extensions_mut().insert(MemoryWriteCallerKey(key));
+    if let Some(identity) = client_identity {
+        req.extensions_mut().insert(identity);
+    }
     req
 }
 

@@ -11,7 +11,7 @@ import type React from "react";
 import { memo, useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useDebounce } from "../hooks/useDebounce";
-import type { MemoryEntry } from "../types";
+import type { ClientMemoryFilter, MemoryEntry } from "../types";
 import MemoryDetailModal from "./MemoryDetailModal";
 
 const PAGE_SIZE = 20;
@@ -28,9 +28,15 @@ const KIND_OPTIONS = [
 
 interface MemoryBrowserProps {
   token: string;
+  clientFilter?: ClientMemoryFilter | null;
+  onClearClientFilter?: () => void;
 }
 
-export default function MemoryBrowser({ token }: MemoryBrowserProps) {
+export default function MemoryBrowser({
+  token,
+  clientFilter,
+  onClearClientFilter,
+}: MemoryBrowserProps) {
   const api = new ApiClient(token);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
@@ -52,7 +58,31 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
     (q: string, k: string, p: number) => {
       setLoading(true);
       setError(null);
-      api
+      const clientApi = new ApiClient(token);
+      if (clientFilter) {
+        clientApi
+          .getClientMemories(
+            clientFilter.clientName,
+            clientFilter.mode,
+            clientFilter.tokenId,
+            PAGE_SIZE * p,
+          )
+          .then((results) => {
+            const filtered = results.filter((m) => {
+              const matchesQuery =
+                !q.trim() ||
+                m.content.toLowerCase().includes(q.trim().toLowerCase());
+              const matchesKind = !k || m.kind === k;
+              return matchesQuery && matchesKind;
+            });
+            const start = (p - 1) * PAGE_SIZE;
+            setMemories(filtered.slice(start, start + PAGE_SIZE));
+          })
+          .catch((e: Error) => setError(e.message))
+          .finally(() => setLoading(false));
+        return;
+      }
+      clientApi
         .searchMemories(q, k || undefined, PAGE_SIZE * p)
         .then((results) => {
           const start = (p - 1) * PAGE_SIZE;
@@ -61,7 +91,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
         .catch((e: Error) => setError(e.message))
         .finally(() => setLoading(false));
     },
-    [token],
+    [token, clientFilter],
   );
 
   useEffect(() => {
@@ -209,6 +239,32 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
         </form>
       )}
 
+      {/* Client Filter Banner */}
+      {clientFilter && (
+        <div
+          data-testid="client-memory-filter-banner"
+          className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-emerald-500/10 dark:bg-[#39ff14]/10 border border-emerald-500/20 dark:border-[#39ff14]/30 text-xs text-slate-800 dark:text-white"
+        >
+          <div className="flex items-center gap-2 font-mono">
+            <span className="font-bold">Client:</span>
+            <span>{clientFilter.clientName}</span>
+            <span className="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-[#39ff14]">
+              {clientFilter.mode}
+            </span>
+          </div>
+          {onClearClientFilter && (
+            <button
+              type="button"
+              onClick={onClearClientFilter}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/20 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <ChevronLeft size={13} aria-hidden="true" />
+              Back to Agents
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Search & Filters */}
       <div className="flex flex-col sm:flex-row gap-3 md:gap-4 lg:gap-6">
         <div className="relative flex-1">
@@ -310,6 +366,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
       {selectedMemory && (
         <MemoryDetailModal
           memory={selectedMemory}
+          token={token}
           onClose={() => setSelectedMemory(null)}
           onSave={async (updatedContent) => {
             await api.updateMemory(selectedMemory.id, updatedContent);
@@ -354,32 +411,35 @@ const MemoryCard = memo(function MemoryCard({
   };
 
   return (
-    <div
-      onClick={onSelect}
-      className="bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border border-slate-200 dark:border-white/10 p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm cursor-pointer group"
-    >
+    <div className="bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border border-slate-200 dark:border-white/10 p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm group">
       <div className="flex items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-2 flex-wrap">
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${kindColor[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-white/40 border-slate-200 dark:border-white/10"}`}
-            >
-              {memory.kind}
-            </span>
-            {memory.source && (
-              <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase font-mono">
-                {memory.source}
-              </span>
-            )}
-            <span className="text-[10px] text-slate-400 dark:text-white/30 ml-auto font-mono">
-              {new Date(memory.created_at).toLocaleDateString()}
-            </span>
-          </div>
-          <p
-            className={`text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded && "line-clamp-2"}`}
+          <button
+            type="button"
+            onClick={onSelect}
+            className="w-full text-left cursor-pointer"
           >
-            {memory.content}
-          </p>
+            <div className="flex items-center gap-2 mb-2 flex-wrap">
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${kindColor[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-white/40 border-slate-200 dark:border-white/10"}`}
+              >
+                {memory.kind}
+              </span>
+              {memory.source && (
+                <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase font-mono">
+                  {memory.source}
+                </span>
+              )}
+              <span className="text-[10px] text-slate-400 dark:text-white/30 ml-auto font-mono">
+                {new Date(memory.created_at).toLocaleDateString()}
+              </span>
+            </div>
+            <p
+              className={`text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded && "line-clamp-2"}`}
+            >
+              {memory.content}
+            </p>
+          </button>
           {memory.content.length > 200 && (
             <button
               type="button"

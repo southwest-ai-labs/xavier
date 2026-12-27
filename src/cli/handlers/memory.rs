@@ -888,6 +888,17 @@ pub async fn add_handler(
         }
     }
 
+    if let Some(token_meta) = session.and_then(|s| s.api_token.as_ref()) {
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.entry("client_name".to_string())
+                .or_insert_with(|| serde_json::json!(token_meta.name));
+            obj.entry("client_token_id".to_string())
+                .or_insert_with(|| serde_json::json!(token_meta.id));
+            obj.entry("source".to_string())
+                .or_insert_with(|| serde_json::json!(token_meta.name));
+        }
+    }
+
     // Extract typed memory fields (kind/evidence_kind/namespace/provenance) from
     // the payload metadata and normalize, so that /memory/search filters by project/agent_id/
     // session_id actually isolate memories (multi-tenancy for subagents). Previously this was

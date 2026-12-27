@@ -19,7 +19,7 @@ use jiff::Timestamp;
 use rusqlite::params;
 
 use super::VecSqliteMemoryStore;
-use crate::memory::access::AccessStats;
+use crate::memory::access::{AccessStats, ClientAccessCount, MemoryAccessLogEntry};
 
 /// Table holding the durable per-record access signal.
 pub(crate) const TABLE_MEMORY_ACCESS: &str = "memory_access";
@@ -35,6 +35,24 @@ CREATE TABLE IF NOT EXISTS memory_access (
     last_accessed_at TEXT,
     PRIMARY KEY (workspace_id, memory_id)
 );
+"#;
+
+const CREATE_MEMORY_ACCESS_LOG: &str = r#"
+CREATE TABLE IF NOT EXISTS memory_access_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    client_name TEXT NOT NULL,
+    token_id TEXT,
+    access_type TEXT NOT NULL DEFAULT 'read',
+    accessed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_access_log_ws_memory
+    ON memory_access_log (workspace_id, memory_id, accessed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_access_log_ws_client
+    ON memory_access_log (workspace_id, client_name, accessed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_access_log_ws_token
+    ON memory_access_log (workspace_id, token_id, accessed_at DESC);
 "#;
 
 const CREATE_MAINTENANCE_META: &str = r#"
@@ -53,6 +71,8 @@ impl VecSqliteMemoryStore {
     ) -> Result<()> {
         conn.execute_batch(CREATE_MEMORY_ACCESS)
             .context("failed to create memory_access table")?;
+        conn.execute_batch(CREATE_MEMORY_ACCESS_LOG)
+            .context("failed to create memory_access_log table")?;
         conn.execute_batch(CREATE_MAINTENANCE_META)
             .context("failed to create maintenance_meta table")?;
 
@@ -154,6 +174,153 @@ impl VecSqliteMemoryStore {
         };
         let value: String = row.get(0)?;
         Ok(value.parse::<jiff::Timestamp>().ok())
+    }
+
+    /// Ensure the `memory_access_log` table exists on this connection.
+    fn ensure_access_log_table_conn(conn: &rusqlite::Connection) -> Result<()> {
+        conn.execute_batch(CREATE_MEMORY_ACCESS_LOG)
+            .context("failed to ensure memory_access_log table")?;
+        Ok(())
+    }
+
+    /// Insert a batch of per-client read-access audit entries in a single transaction.
+    pub fn record_access_log_entries_conn(
+        conn: &rusqlite::Connection,
+        workspace_id: &str,
+        entries: &[MemoryAccessLogEntry],
+    ) -> Result<usize> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        Self::ensure_access_log_table_conn(conn)?;
+        let tx = conn
+            .unchecked_transaction()
+            .context("failed to begin access log transaction")?;
+        let written = {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO memory_access_log \
+                     (workspace_id, memory_id, client_name, token_id, access_type, accessed_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            let mut written = 0usize;
+            for entry in entries {
+                written += stmt.execute(params![
+                    workspace_id,
+                    entry.memory_id,
+                    entry.client_name,
+                    entry.token_id,
+                    entry.access_type,
+                    entry.accessed_at.to_string(),
+                ])?;
+            }
+            written
+        };
+        tx.commit()
+            .context("failed to commit access log transaction")?;
+        Ok(written)
+    }
+
+    /// Load reverse-chronological client read-access audit entries for a single memory.
+    pub fn load_memory_access_logs_conn(
+        conn: &rusqlite::Connection,
+        workspace_id: &str,
+        memory_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryAccessLogEntry>> {
+        Self::ensure_access_log_table_conn(conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, memory_id, client_name, token_id, access_type, accessed_at \
+             FROM memory_access_log \
+             WHERE workspace_id = ?1 AND memory_id = ?2 \
+             ORDER BY accessed_at DESC, id DESC \
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![workspace_id, memory_id, limit as i64], |row| {
+            let ts_str: String = row.get(5)?;
+            Ok(MemoryAccessLogEntry {
+                id: row.get(0)?,
+                memory_id: row.get(1)?,
+                client_name: row.get(2)?,
+                token_id: row.get(3)?,
+                access_type: row.get(4)?,
+                accessed_at: ts_str
+                    .parse::<Timestamp>()
+                    .unwrap_or_else(|_| Timestamp::now()),
+            })
+        })?;
+        let mut logs = Vec::new();
+        for row in rows {
+            logs.push(row?);
+        }
+        Ok(logs)
+    }
+
+    /// Load distinct accessed-memory counts grouped by `(client_name, token_id)` for a workspace.
+    pub fn load_client_access_counts_conn(
+        conn: &rusqlite::Connection,
+        workspace_id: &str,
+    ) -> Result<Vec<ClientAccessCount>> {
+        Self::ensure_access_log_table_conn(conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT client_name, token_id, COUNT(DISTINCT memory_id) AS accessed_count \
+             FROM memory_access_log \
+             WHERE workspace_id = ?1 \
+             GROUP BY client_name, token_id \
+             ORDER BY accessed_count DESC, client_name ASC",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |row| {
+            Ok(ClientAccessCount {
+                client_name: row.get(0)?,
+                token_id: row.get(1)?,
+                accessed_count: row.get::<_, i64>(2)?.max(0) as u64,
+            })
+        })?;
+        let mut counts = Vec::new();
+        for row in rows {
+            counts.push(row?);
+        }
+        Ok(counts)
+    }
+
+    /// Load distinct memory IDs accessed by a specific client in reverse chronological order.
+    pub fn load_client_accessed_memory_ids_conn(
+        conn: &rusqlite::Connection,
+        workspace_id: &str,
+        client_name: &str,
+        token_id: Option<&str>,
+    ) -> Result<Vec<String>> {
+        Self::ensure_access_log_table_conn(conn)?;
+        let mut ids = Vec::new();
+        if let Some(tid) = token_id {
+            let mut stmt = conn.prepare(
+                "SELECT memory_id \
+                 FROM memory_access_log \
+                 WHERE workspace_id = ?1 AND (token_id = ?2 OR LOWER(client_name) = LOWER(?3)) \
+                 GROUP BY memory_id \
+                 ORDER BY MAX(accessed_at) DESC",
+            )?;
+            let rows = stmt.query_map(params![workspace_id, tid, client_name], |row| {
+                row.get::<_, String>(0)
+            })?;
+            for row in rows {
+                ids.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT memory_id \
+                 FROM memory_access_log \
+                 WHERE workspace_id = ?1 AND LOWER(client_name) = LOWER(?2) \
+                 GROUP BY memory_id \
+                 ORDER BY MAX(accessed_at) DESC",
+            )?;
+            let rows = stmt.query_map(params![workspace_id, client_name], |row| {
+                row.get::<_, String>(0)
+            })?;
+            for row in rows {
+                ids.push(row?);
+            }
+        }
+        Ok(ids)
     }
 }
 

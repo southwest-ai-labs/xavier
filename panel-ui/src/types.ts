@@ -171,6 +171,39 @@ export interface Agent {
   metadata?: Record<string, unknown>;
 }
 
+export interface ApiTokenMetadata {
+  id: string;
+  name: string;
+  partial_hash: string;
+  scopes: string[];
+  expires_at?: string | null;
+  created_at: string;
+  last_used_at?: string | null;
+  paused: boolean;
+}
+
+export interface ClientMemoryCount {
+  client_name: string;
+  token_id?: string | null;
+  created_count: number;
+  accessed_count: number;
+}
+
+export interface MemoryAccessLogEntry {
+  id: number;
+  memory_id: string;
+  client_name: string;
+  token_id?: string | null;
+  access_type: "read" | "search" | string;
+  accessed_at: string;
+}
+
+export interface ClientMemoryFilter {
+  clientName: string;
+  tokenId?: string | null;
+  mode: "created" | "accessed";
+}
+
 export type MeshRole = "admin" | "editor" | "reader";
 
 export type ClearanceLevel =

@@ -1,6 +1,9 @@
 import type {
   Agent,
+  ApiTokenMetadata,
   ClearanceLevel,
+  ClientMemoryCount,
+  MemoryAccessLogEntry,
   MemoryEntry,
   MeshRole,
   MeshStatus,
@@ -905,9 +908,126 @@ export class ApiClient {
     return this.exportMarkdown(publicOnly);
   }
 
-  // Agents
-  async getAgents() {
-    return this.fetch<Agent[]>("/agents");
+  // Agents & Scoped Client Tokens
+  async getAgents(): Promise<Agent[]> {
+    const res = await this.fetch<
+      | Agent[]
+      | {
+          agents?: Array<{
+            id: string;
+            name?: string;
+            status?: Agent["status"];
+            last_seen?: string;
+            last_heartbeat?: string;
+            session_id?: string;
+          }>;
+        }
+    >("/agents");
+    if (Array.isArray(res)) {
+      return res;
+    }
+    const list = res?.agents ?? [];
+    return list.map((a) => ({
+      id: a.id,
+      name: a.name ?? a.id,
+      status: a.status ?? "running",
+      last_seen: a.last_seen ?? a.last_heartbeat ?? "",
+      metadata: a.session_id ? { session_id: a.session_id } : undefined,
+    }));
+  }
+
+  async listTokens(): Promise<ApiTokenMetadata[]> {
+    const res = await this.fetch<
+      { status?: string; tokens?: ApiTokenMetadata[] } | ApiTokenMetadata[]
+    >("/security/tokens");
+    if (Array.isArray(res)) {
+      return res;
+    }
+    return res?.tokens ?? [];
+  }
+
+  async setTokenPaused(id: string, paused: boolean): Promise<ApiTokenMetadata> {
+    const res = await this.fetch<{ status?: string; metadata: ApiTokenMetadata }>(
+      `/security/tokens/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ paused }),
+      },
+    );
+    return res.metadata;
+  }
+
+  async revokeToken(id: string): Promise<{ status: string }> {
+    return this.fetch<{ status: string }>(
+      `/security/tokens/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  async getClientMemoryCounts(): Promise<ClientMemoryCount[]> {
+    const res = await this.fetch<{
+      status?: string;
+      counts?: ClientMemoryCount[];
+    }>("/v1/memories/clients/counts");
+    return res?.counts ?? [];
+  }
+
+  async getClientMemories(
+    clientName: string,
+    mode: "created" | "accessed" = "created",
+    tokenId?: string | null,
+    limit = 100,
+  ): Promise<MemoryEntry[]> {
+    const params = new URLSearchParams({ mode, limit: String(limit) });
+    if (tokenId) {
+      params.set("token_id", tokenId);
+    }
+    const res = await this.fetch<{
+      status?: string;
+      memories?: Array<{
+        id: string;
+        memory?: string;
+        content?: string;
+        user_id?: string;
+        metadata?: Record<string, unknown>;
+        created_at?: string;
+      }>;
+    }>(
+      `/v1/memories/clients/${encodeURIComponent(clientName)}/memories?${params.toString()}`,
+    );
+    return (res?.memories ?? []).map((item) => {
+      const meta = item.metadata ?? {};
+      return {
+        id: item.id,
+        content: item.memory ?? item.content ?? "",
+        kind: typeof meta.kind === "string" ? meta.kind : "note",
+        priority: typeof meta.priority === "string" ? meta.priority : "medium",
+        source:
+          typeof meta.client_name === "string"
+            ? meta.client_name
+            : typeof meta.source === "string"
+              ? meta.source
+              : clientName,
+        created_at:
+          item.created_at ??
+          (typeof meta.created_at === "string"
+            ? meta.created_at
+            : new Date().toISOString()),
+      };
+    });
+  }
+
+  async getMemoryAccessLogs(
+    memoryId: string,
+    limit = 100,
+  ): Promise<MemoryAccessLogEntry[]> {
+    const res = await this.fetch<{
+      status?: string;
+      logs?: MemoryAccessLogEntry[];
+    }>(`/v1/memories/${encodeURIComponent(memoryId)}/access-logs?limit=${limit}`);
+    return res?.logs ?? [];
   }
 
   // Cloud relay
