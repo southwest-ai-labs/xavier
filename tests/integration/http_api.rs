@@ -670,7 +670,7 @@ async fn test_api_error_response_conformance() {
 }
 
 #[tokio::test]
-async fn test_api_error_ok_response_conformance() {
+async fn test_api_error_not_found_semantic_status_conformance() {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::response::IntoResponse;
@@ -679,23 +679,23 @@ async fn test_api_error_ok_response_conformance() {
     use tower::util::ServiceExt;
     use xavier::error::ApiError;
 
-    async fn error_trigger_ok() -> impl IntoResponse {
-        ApiError::not_found("Resource not found").into_ok_response()
+    async fn error_trigger_not_found() -> impl IntoResponse {
+        ApiError::not_found("Resource not found").into_response()
     }
 
-    let app = Router::new().route("/error_ok", get(error_trigger_ok));
+    let app = Router::new().route("/error_not_found", get(error_trigger_not_found));
 
     let response = app
         .oneshot(
             Request::builder()
-                .uri("/error_ok")
+                .uri("/error_not_found")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .expect("oneshot request failed");
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let body = response
         .into_body()
@@ -712,4 +712,143 @@ async fn test_api_error_ok_response_conformance() {
     assert_eq!(body_json["message"], "Resource not found");
     assert_eq!(body_json["error"], "Resource not found");
     assert!(body_json["timestamp"].is_number());
+}
+
+#[tokio::test]
+async fn test_v1_api_semantic_http_status_parity() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+        routing::{get, post},
+        Extension, Router,
+    };
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    use xavier::{
+        memory::{
+            qmd_memory::{MemoryDocument, QmdMemory},
+            store::{InMemoryMemoryStore, MemoryStore},
+        },
+        server::v1_api::{
+            v1_context_assemble, v1_context_package, v1_memories_delete, v1_memories_get,
+            v1_memories_outline, v1_memories_update, v1_memory_recall_eval,
+        },
+        workspace::{WorkspaceContext, WorkspaceState},
+    };
+
+    let root = tempfile::tempdir().expect("create tempdir");
+    let store: Arc<dyn MemoryStore> = Arc::new(InMemoryMemoryStore::default());
+    let docs = Arc::new(tokio::sync::RwLock::new(Vec::<MemoryDocument>::new()));
+    let workspace_id = "v1-semantic-status-parity";
+    let memory = Arc::new(QmdMemory::new_with_workspace(docs, workspace_id));
+    memory.set_store(store.clone()).await;
+    let state = WorkspaceState::new_minimal(
+        workspace_id.to_string(),
+        root.path().to_path_buf(),
+        memory,
+        store,
+    )
+    .await;
+
+    let app = Router::new()
+        .route(
+            "/v1/memories/{id}",
+            get(v1_memories_get)
+                .put(v1_memories_update)
+                .delete(v1_memories_delete),
+        )
+        .route("/v1/memories/{id}/outline", get(v1_memories_outline))
+        .route("/v1/context/assemble", post(v1_context_assemble))
+        .route("/v1/context/package", post(v1_context_package))
+        .route("/v1/memory/recall-eval", post(v1_memory_recall_eval))
+        .layer(Extension(WorkspaceContext {
+            workspace_id: workspace_id.to_string(),
+            workspace: Arc::new(state),
+        }));
+
+    async fn call(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        let req_body = if let Some(payload) = body {
+            builder = builder.header("content-type", "application/json");
+            Body::from(payload.to_string())
+        } else {
+            Body::empty()
+        };
+        let resp = app
+            .clone()
+            .oneshot(builder.body(req_body).unwrap())
+            .await
+            .expect("oneshot request failed");
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("response must be valid json");
+        (status, json)
+    }
+
+    // 1. Missing memory IDs return 404 NOT_FOUND with preserved error JSON envelope.
+    for (method, uri, payload) in [
+        ("GET", "/v1/memories/missing-id", None),
+        ("GET", "/v1/memories/missing-id/outline", None),
+        (
+            "PUT",
+            "/v1/memories/missing-id",
+            Some(json!({ "path": "notes/update", "text": "updated content" })),
+        ),
+        ("DELETE", "/v1/memories/missing-id", None),
+    ] {
+        let (status, body) = call(&app, method, uri, payload).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{method} {uri} should return 404, got {status}: {body}"
+        );
+        assert_eq!(body["status"], "error", "{method} {uri}: {body}");
+        assert_eq!(body["code"], "NOT_FOUND", "{method} {uri}: {body}");
+        assert!(body["message"].is_string(), "{method} {uri}: {body}");
+    }
+
+    // 2. Malformed memory IDs return 400 BAD_REQUEST with preserved error JSON envelope.
+    for (method, uri, payload) in [
+        ("GET", "/v1/memories/bad!id", None),
+        ("GET", "/v1/memories/bad!id/outline", None),
+        (
+            "PUT",
+            "/v1/memories/bad!id",
+            Some(json!({ "path": "notes/update", "text": "updated content" })),
+        ),
+        ("DELETE", "/v1/memories/bad!id", None),
+    ] {
+        let (status, body) = call(&app, method, uri, payload).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{method} {uri} should return 400, got {status}: {body}"
+        );
+        assert_eq!(body["status"], "error", "{method} {uri}: {body}");
+        assert_eq!(body["code"], "BAD_REQUEST", "{method} {uri}: {body}");
+        assert!(body["message"].is_string(), "{method} {uri}: {body}");
+    }
+
+    // 3. Empty/invalid query inputs return 400 BAD_REQUEST with VALIDATION_ERROR envelope.
+    for (uri, payload) in [
+        ("/v1/context/assemble", json!({ "task": "   " })),
+        ("/v1/context/package", json!({ "query": "   " })),
+        ("/v1/memory/recall-eval", json!({})),
+    ] {
+        let (status, body) = call(&app, "POST", uri, Some(payload)).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "POST {uri} should return 400, got {status}: {body}"
+        );
+        assert_eq!(body["status"], "error", "POST {uri}: {body}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "POST {uri}: {body}");
+        assert!(body["message"].is_string(), "POST {uri}: {body}");
+    }
 }

@@ -343,20 +343,23 @@ pub async fn search_handler(
             "Search blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "results": <Vec<serde_json::Value>>::new(),
-            "query": payload.query,
-            "count": 0,
-            "blocked": true,
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            },
-            "workspace_id": scoped.workspace_id,
-        }))
-        .into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "results": <Vec<serde_json::Value>>::new(),
+                "query": payload.query,
+                "count": 0,
+                "blocked": true,
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                },
+                "workspace_id": scoped.workspace_id,
+            })),
+        )
+            .into_response();
     }
 
     let effective_query = sec_result.effective_input();
@@ -829,16 +832,19 @@ pub async fn add_handler(
             "Add blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "status": "blocked",
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            }
-        }))
-        .into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "status": "blocked",
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                }
+            })),
+        )
+            .into_response();
     }
 
     let effective_content = sec_result
@@ -1193,16 +1199,19 @@ pub async fn update_handler(
             "Update blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "status": "blocked",
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            }
-        }))
-        .into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "status": "blocked",
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                }
+            })),
+        )
+            .into_response();
     }
 
     let effective_content = sec_result
@@ -2047,7 +2056,7 @@ pub async fn stats_handler(
 pub async fn memory_query_handler(
     State(state): State<CliState>,
     axum::Json(payload): axum::Json<MemoryQueryPayload>,
-) -> impl axum::response::IntoResponse {
+) -> axum::response::Response {
     let sec_result = state
         .security
         .process_input(&payload.query)
@@ -2062,15 +2071,19 @@ pub async fn memory_query_handler(
         });
 
     if !sec_result.allowed {
-        return axum::Json(serde_json::json!({
-            "status": "blocked",
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            }
-        }));
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "status": "blocked",
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                }
+            })),
+        )
+            .into_response();
     }
 
     let limit = payload.limit.unwrap_or(10).clamp(1, 100);
@@ -2236,6 +2249,7 @@ pub async fn memory_query_handler(
         "results": search_results,
         "workspace_id": state.workspace_id,
     }))
+    .into_response()
 }
 
 /// Search memories filtered.
@@ -2460,35 +2474,12 @@ pub async fn add_memory_hierarchical(
         .await;
 
     match response {
-        Ok(resp) if resp.status().is_success() => {
-            println!("Memory added successfully via HTTP API!");
-            Ok(())
-        }
         Ok(resp) => {
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
-            if crate::cli::config::is_auth_failure(status) {
-                eprintln!(
-                    "{}",
-                    crate::cli::config::auth_failed_message(status.as_u16())
-                );
-                return Err(crate::cli::config::auth_failed_error(status.as_u16()));
-            }
-            println!(
-                "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
-                status.as_u16(),
-                body_text
-            );
-            offline_add_memory(
-                &content,
-                title.as_deref(),
-                kind,
-                cluster_id,
-                level,
-                relation,
-                path,
-            )
-            .await
+            interpret_add_memory_http_response(status, &body_text)?;
+            println!("Memory added successfully via HTTP API!");
+            Ok(())
         }
         Err(e) => {
             println!(
@@ -2507,6 +2498,82 @@ pub async fn add_memory_hierarchical(
             .await
         }
     }
+}
+
+pub(crate) fn interpret_add_memory_http_response(
+    status: reqwest::StatusCode,
+    body_text: &str,
+) -> anyhow::Result<()> {
+    let parsed = serde_json::from_str::<serde_json::Value>(body_text).ok();
+    let json_status = parsed
+        .as_ref()
+        .and_then(|v| v.get("status"))
+        .and_then(|v| v.as_str());
+    let is_blocked = json_status == Some("blocked")
+        || parsed
+            .as_ref()
+            .and_then(|v| v.get("blocked"))
+            .and_then(|v| v.as_bool())
+            == Some(true);
+    let is_error = json_status == Some("error");
+    let detail = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.get("reason")
+                .or_else(|| v.get("message"))
+                .or_else(|| v.get("error"))
+                .and_then(|d| d.as_str())
+        })
+        .unwrap_or_else(|| body_text.trim());
+
+    if is_blocked {
+        let reason = if detail.is_empty() {
+            "security_policy_violation"
+        } else {
+            detail
+        };
+        anyhow::bail!(
+            "Memory write blocked by server (HTTP {}): {}",
+            status.as_u16(),
+            reason
+        );
+    }
+
+    if is_error {
+        let reason = if detail.is_empty() {
+            "server returned status=error"
+        } else {
+            detail
+        };
+        anyhow::bail!(
+            "Memory write rejected by server (HTTP {}): {}",
+            status.as_u16(),
+            reason
+        );
+    }
+
+    if status.is_success() {
+        return Ok(());
+    }
+
+    if crate::cli::config::is_auth_failure(status) {
+        eprintln!(
+            "{}",
+            crate::cli::config::auth_failed_message(status.as_u16())
+        );
+        return Err(crate::cli::config::auth_failed_error(status.as_u16()));
+    }
+
+    let reason = if detail.is_empty() {
+        status.canonical_reason().unwrap_or("request failed")
+    } else {
+        detail
+    };
+    anyhow::bail!(
+        "Memory write failed with server HTTP {}: {}",
+        status.as_u16(),
+        reason
+    )
 }
 
 async fn offline_add_memory(
@@ -3217,5 +3284,63 @@ mod tests_search_embeddings_opt_in {
             reduction_pct > 80.0,
             "serialized size should drop >80% (stripped={stripped_len}B full={full_len}B reduction={reduction_pct:.2}%)"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_semantic_http_status_codes {
+    use super::*;
+
+    #[test]
+    fn add_memory_hierarchical_accepts_200_ok() {
+        let ok = interpret_add_memory_http_response(
+            reqwest::StatusCode::OK,
+            r#"{"status":"ok","id":"mem-1","message":"Memory added"}"#,
+        );
+        assert!(ok.is_ok(), "expected Ok, got: {ok:?}");
+    }
+
+    #[test]
+    fn add_memory_hierarchical_rejects_blocked_and_error_envelopes_even_on_200() {
+        for (status, body, expected) in [
+            (
+                reqwest::StatusCode::OK,
+                r#"{"status":"blocked","reason":"security_policy_violation"}"#,
+                "blocked",
+            ),
+            (
+                reqwest::StatusCode::FORBIDDEN,
+                r#"{"status":"blocked","reason":"security_policy_violation"}"#,
+                "blocked",
+            ),
+            (
+                reqwest::StatusCode::OK,
+                r#"{"status":"error","message":"storage quota exceeded"}"#,
+                "storage quota exceeded",
+            ),
+            (
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"status":"error","code":"BAD_REQUEST","message":"invalid payload"}"#,
+                "invalid payload",
+            ),
+            (
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"status":"error","message":"policy rejected"}"#,
+                "policy rejected",
+            ),
+            (
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                r#"internal failure"#,
+                "500",
+            ),
+        ] {
+            let err = interpret_add_memory_http_response(status, body)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.to_lowercase().contains(&expected.to_lowercase()),
+                "expected '{expected}' in error for ({status}, {body}), got: {err}"
+            );
+        }
     }
 }

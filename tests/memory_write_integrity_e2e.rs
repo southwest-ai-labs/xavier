@@ -86,7 +86,11 @@ impl Fixture {
         }
     }
 
-    async fn request(&self, uri: &str, payload: Option<Value>) -> Value {
+    async fn request_with_status(
+        &self,
+        uri: &str,
+        payload: Option<Value>,
+    ) -> (axum::http::StatusCode, Value) {
         let request = Request::builder()
             .uri(uri)
             .method(if payload.is_some() { "POST" } else { "GET" })
@@ -96,16 +100,33 @@ impl Fixture {
             ))
             .unwrap();
         let response = self.app.clone().oneshot(request).await.unwrap();
-        // These legacy handlers document HTTP 200 even for API errors.
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn request(&self, uri: &str, payload: Option<Value>) -> Value {
+        let (status, body) = self.request_with_status(uri, payload).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        body
     }
 
     async fn add(&self, content: &str, index: u32) -> Value {
         self.add_at(PATH, content, index).await
+    }
+
+    async fn add_with_status(&self, content: &str, index: u32) -> (axum::http::StatusCode, Value) {
+        self.request_with_status(
+            "/v1/memories",
+            Some(json!({
+                "path": PATH,
+                "text": content,
+                "metadata": {"index": index, "clearance": "unclassified"}
+            })),
+        )
+        .await
     }
 
     async fn add_at(&self, path: &str, content: &str, index: u32) -> Value {
@@ -181,7 +202,11 @@ async fn http_add_rejects_corrupt_content_without_persisting() {
             "The audit contains an embedded \u{0} control character.",
             "La全区 prioritario no es agregar features: es dejar de mentir.",
         ] {
-            let response = fixture.add(content, 0).await;
+            let (status, response) = fixture.add_with_status(content, 0).await;
+            assert!(
+                status.is_client_error() || status.is_server_error(),
+                "expected semantic 4xx/5xx error status, got {status}: {response}"
+            );
             assert_eq!(response["status"], "error");
             // The error code is not asserted: validation failures are currently mapped to
             // INTERNAL_ERROR (src/server/v1_api.rs) instead of a 4xx; tracked as a follow-up.
