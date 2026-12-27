@@ -1585,7 +1585,7 @@ class TestLedgerPromoteEvidence(unittest.TestCase):
 
     def test_collect_workflow_dispatch_on_main(self):
         import importlib.util
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import patch
         spec = importlib.util.spec_from_file_location('evidence', 'scripts/ledger-promote-evidence.py')
         self.evidence = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.evidence)

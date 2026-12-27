@@ -3,7 +3,7 @@ title: "Telegram Bot Integration"
 description: "Telegram bot for receiving commands and sending notifications from Xavier"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 A lightweight Telegram bot integration allowing remote users or operators to issue memory searches, inspect offline model and engine statuses, check health metrics, and receive push notifications from the Xavier event bus.

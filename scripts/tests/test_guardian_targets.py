@@ -3,7 +3,7 @@ import importlib.util
 import tempfile
 import os
 import json
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 
 # Import the target validator using importlib
 spec = importlib.util.spec_from_file_location(

@@ -3,7 +3,7 @@ title: "MCP Server"
 description: "HTTP-first integration with optional Model Context Protocol (MCP) support exposing 16 tools"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 Xavier implements an HTTP-first integration server with optional Model Context Protocol (MCP) support. This protocol exposes 16 specialized tools allowing external LLMs or agents to query memory, retrieve documents, execute code searches, route code-graph queries, and manage contexts efficiently.

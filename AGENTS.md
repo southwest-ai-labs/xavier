@@ -46,6 +46,8 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 - Compiler & type checks: `scripts/cargo-agent.sh check` (`cargo check --package xavier --all-targets --features ci-safe`)
 - Linter verification: `scripts/cargo-agent.sh clippy` (`cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`)
 - Workflow security lint: `uvx zizmor==1.33.1 --offline .github/workflows/` (or `pipx run zizmor==1.33.1 --offline .github/workflows/`)
+- Static CI checks (matches `Hooks Self-Test` and `.husky/pre-push`): `bash scripts/ci-fast.sh --static`
+- Ledger honesty audit: `python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0`
 - Test validation: `scripts/cargo-agent.sh test [filter]` (`cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, requiring `N passed > 0` and raw last 20 lines pasted)
 - Workspace member crate tests: `cargo nextest run --profile ci --no-tests=fail -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite`
 - Workspace member crate Clippy: `cargo clippy -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite --all-targets -- -D warnings`
@@ -110,7 +112,7 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 ## 9. Pull requests
 
 - 1 PR = 1 feature (or a bounded part of it), referencing its feature id.
-- **PR lane**: `cargo fmt --all -- --check`, `cargo check --package xavier --all-targets --features ci-safe`, `cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`, `cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, `cargo nextest run --profile ci --no-tests=fail -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite`, `cargo clippy -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite --all-targets -- -D warnings`, plus the secret scan.
+- **PR lane**: `bash scripts/ci-fast.sh --static` (includes `python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0`), `cargo fmt --all -- --check`, `cargo check --package xavier --all-targets --features ci-safe`, `cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`, `cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, `cargo nextest run --profile ci --no-tests=fail -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite`, `cargo clippy -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite --all-targets -- -D warnings`, plus the secret scan.
 - Never commit: session state, output artifacts, `.env`, logs, databases.
 
 ## 10. Canonical Directory Protocol & Agent Hygiene

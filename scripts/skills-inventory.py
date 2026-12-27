@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 
 DEFAULT_ROOTS = [
     "~/.hermes/skills",

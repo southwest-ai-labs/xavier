@@ -135,7 +135,7 @@ def main():
     try:
         with open(args.event, 'r', encoding='utf-8') as f:
             event = json.load(f)
-    except Exception as e:
+    except Exception:
         print(f"Malformed event input", file=sys.stderr)
         sys.exit(2)
         

@@ -3,7 +3,7 @@ title: "OpenClaw Agent Scanner"
 description: "Scans clawd/agents/ directories for OpenClaw agent memory files (MEMORY.md, SOUL.md, USER.md, daily logs)"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-06-25
+**Status:** `stable` | **Last Tested:** 2026-06-25
 
 ## Overview
 Scans configured agent directories (e.g. `clawd/agents/`) for OpenClaw agent memory structures. It parses standard OpenClaw formats (including `MEMORY.md`, `SOUL.md`, `USER.md`, and daily activity logs), converting them into standardized memory records ready for semantic vector embedding.

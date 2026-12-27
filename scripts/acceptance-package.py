@@ -5,8 +5,6 @@ import subprocess
 import re
 import sys
 import os
-import urllib.request
-from datetime import datetime, timezone
 import tempfile
 
 def ensure_gh_token():
@@ -49,7 +47,7 @@ def default_git_runner(cmd):
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         return result.stdout.strip()
-    except subprocess.CalledProcessError as e:
+    except subprocess.CalledProcessError:
         return ""
 
 def get_args():
