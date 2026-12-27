@@ -146,6 +146,7 @@ pub struct CodeBlastRadiusPayload {
 
 #[derive(Debug, Deserialize)]
 pub struct AddPayload {
+    #[serde(default, alias = "text")]
     pub content: String,
     #[serde(default)]
     pub path: Option<String>,
@@ -159,6 +160,20 @@ pub struct AddPayload {
     pub level: Option<String>,
     #[serde(default)]
     pub relation: Option<String>,
+    #[serde(default)]
+    pub kind: Option<serde_json::Value>,
+    #[serde(default)]
+    pub evidence_kind: Option<serde_json::Value>,
+    #[serde(default)]
+    pub namespace: Option<serde_json::Value>,
+    #[serde(default)]
+    pub provenance: Option<serde_json::Value>,
+    #[serde(default)]
+    pub tags: Option<serde_json::Value>,
+    #[serde(default)]
+    pub importance: Option<serde_json::Value>,
+    #[serde(default)]
+    pub clearance: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]

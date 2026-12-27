@@ -278,6 +278,22 @@ pub fn mcp_text_result(text: impl Into<String>, is_error: bool) -> anyhow::Resul
     })?)
 }
 
+/// Mcp text result with a sibling `structuredContent` payload.
+pub fn mcp_text_with_structured_result(
+    text: impl Into<String>,
+    structured: Value,
+    is_error: bool,
+) -> anyhow::Result<Value> {
+    Ok(serde_json::to_value(MCPToolResult {
+        content: vec![MCPContent::Text(MCPTextContent {
+            content_type: "text".to_string(),
+            text: text.into(),
+        })],
+        structured_content: Some(structured),
+        is_error: Some(is_error),
+    })?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

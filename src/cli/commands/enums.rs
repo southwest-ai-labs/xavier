@@ -160,6 +160,9 @@ pub enum Command {
         relation: Option<String>,
         #[arg(long)]
         path: Option<String>,
+        /// Output result as structured JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Recall memories with score-based display
     Recall {

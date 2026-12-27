@@ -811,6 +811,12 @@ pub async fn add_handler(
         );
         return response;
     }
+    if payload.content.trim().is_empty() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"status": "error", "message": "content cannot be empty"}),
+        );
+    }
     let sec_result = state
         .security
         .process_input(&payload.content)
@@ -829,16 +835,18 @@ pub async fn add_handler(
             "Add blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "status": "blocked",
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            }
-        }))
-        .into_response();
+        return json_response(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "status": "blocked",
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                }
+            }),
+        );
     }
 
     let effective_content = sec_result
@@ -851,9 +859,15 @@ pub async fn add_handler(
         .unwrap_or_else(|| format!("memory/{}", ulid::Ulid::new()));
     // Normalizar separadores y bloquear traversal SIN destruir la jerarquía.
     // El path es el identificador canónico (hermes/2026-08-17/...): los slashes
-    // se PRESERVAN. Solo se rechazan segmentos "..", NUL y control chars.
+    // se PRESERVAN. Solo se rechazan segmentos ".." con HTTP 400.
     path = path.replace('\\', "/");
-    if path.split('/').any(|seg| seg == "..") || path.contains('\0') {
+    if path.split('/').any(|seg| seg == "..") {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"status": "error", "message": "Invalid path: '..' traversal segments are not allowed"}),
+        );
+    }
+    if path.contains('\0') {
         path = format!("memory/{}", ulid::Ulid::new());
     } else {
         path = path.chars().filter(|c| !c.is_control()).collect::<String>();
@@ -867,7 +881,16 @@ pub async fn add_handler(
         path = format!("memory/{}", ulid::Ulid::new());
     }
 
-    let mut metadata = payload.metadata.unwrap_or(serde_json::json!({}));
+    let mut metadata = match payload.metadata {
+        None | Some(serde_json::Value::Null) => serde_json::json!({}),
+        Some(v) if v.is_object() => v,
+        Some(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"status": "error", "message": "Invalid metadata: expected a JSON object"}),
+            );
+        }
+    };
 
     let cluster_id = payload.cluster_id.clone();
     let level = payload
@@ -882,48 +905,96 @@ pub async fn add_handler(
             inverse: None,
         });
 
-    if let Some(title) = payload.title {
-        if let Some(obj) = metadata.as_object_mut() {
+    if let Some(obj) = metadata.as_object_mut() {
+        for (k, v) in [
+            ("kind", payload.kind),
+            ("evidence_kind", payload.evidence_kind),
+            ("namespace", payload.namespace),
+            ("provenance", payload.provenance),
+            ("tags", payload.tags),
+            ("importance", payload.importance),
+            ("clearance", payload.clearance),
+        ] {
+            if let Some(v) = v.filter(|v| !v.is_null()) {
+                obj.insert(k.to_string(), v);
+            }
+        }
+        if let Some(title) = payload.title {
             obj.insert("title".to_string(), serde_json::json!(title));
         }
     }
 
-    // Extract typed memory fields (kind/evidence_kind/namespace/provenance) from
-    // the payload metadata and normalize, so that /memory/search filters by project/agent_id/
-    // session_id actually isolate memories (multi-tenancy for subagents). Previously this was
-    // hardcoded to {"kind":"Context","namespace":"Global"}, which broke all namespace filters.
+    fn parse_meta<T: serde::de::DeserializeOwned>(
+        meta: &serde_json::Value,
+        key: &str,
+    ) -> Result<Option<T>, String> {
+        match meta.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => serde_json::from_value(v.clone())
+                .map(Some)
+                .map_err(|e| format!("Invalid {key}: {e}")),
+        }
+    }
+    let bad_req = |msg: String| {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"status": "error", "message": msg}),
+        )
+    };
+
+    if let Err(msg) = parse_meta::<Vec<String>>(&metadata, "tags") {
+        return bad_req(msg);
+    }
+    if let Err(msg) = parse_meta::<f64>(&metadata, "importance") {
+        return bad_req(msg);
+    }
+    let kind = match parse_meta::<xavier::memory::schema::MemoryKind>(&metadata, "kind") {
+        Ok(v) => v,
+        Err(msg) => return bad_req(msg),
+    };
+    let evidence_kind =
+        match parse_meta::<xavier::memory::schema::EvidenceKind>(&metadata, "evidence_kind") {
+            Ok(v) => v,
+            Err(msg) => return bad_req(msg),
+        };
+    let namespace = match metadata.get("namespace") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(xavier::memory::schema::MemoryNamespace {
+            project: Some(s.clone()),
+            ..Default::default()
+        }),
+        Some(serde_json::Value::Object(_)) => {
+            match parse_meta::<xavier::memory::schema::MemoryNamespace>(&metadata, "namespace") {
+                Ok(v) => v,
+                Err(msg) => return bad_req(msg),
+            }
+        }
+        Some(_) => return bad_req("Invalid namespace: expected a string or object".to_string()),
+    };
+    let provenance =
+        if metadata.get("provenance").and_then(|v| v.as_str()) == Some("session_import") {
+            None
+        } else {
+            match parse_meta::<xavier::memory::schema::MemoryProvenance>(&metadata, "provenance") {
+                Ok(v) => v,
+                Err(msg) => return bad_req(msg),
+            }
+        };
+    let clearance =
+        match parse_meta::<xavier::security::clearance::ClearanceLevel>(&metadata, "clearance") {
+            Ok(v) => v,
+            Err(msg) => return bad_req(msg),
+        };
+
     let typed = xavier::memory::schema::TypedMemoryPayload {
-        kind: metadata
-            .get("kind")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::MemoryKind>)
-            .transpose()
-            .ok()
-            .flatten(),
-        evidence_kind: metadata
-            .get("evidence_kind")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::EvidenceKind>)
-            .transpose()
-            .ok()
-            .flatten(),
-        namespace: metadata
-            .get("namespace")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::MemoryNamespace>)
-            .transpose()
-            .ok()
-            .flatten(),
-        provenance: metadata
-            .get("provenance")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::MemoryProvenance>)
-            .transpose()
-            .ok()
-            .flatten(),
+        kind,
+        evidence_kind,
+        namespace,
+        provenance,
+        clearance,
         ..Default::default()
     };
-    let normalized_metadata = xavier::memory::schema::normalize_metadata(
+    let normalized_metadata = match xavier::memory::schema::normalize_metadata(
         &path,
         metadata,
         &scoped.workspace_id,
@@ -931,14 +1002,21 @@ pub async fn add_handler(
             || typed.namespace.is_some()
             || typed.provenance.is_some()
             || typed.evidence_kind.is_some()
+            || typed.clearance.is_some()
         {
             Some(&typed)
         } else {
             None
         },
-    );
-    let normalized_metadata = normalized_metadata
-        .unwrap_or_else(|_| serde_json::json!({"kind": "Context", "namespace": "Global"}));
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"status": "error", "message": format!("Invalid metadata: {e}")}),
+            );
+        }
+    };
     let effective_clearance =
         xavier::security::clearance::level_from_metadata(&normalized_metadata);
     let ceiling = requester
@@ -2394,6 +2472,7 @@ pub async fn search_memories_filtered(
 }
 
 /// Add memory hierarchical.
+#[allow(clippy::too_many_arguments)]
 pub async fn add_memory_hierarchical(
     content: &str,
     title: Option<&str>,
@@ -2402,7 +2481,11 @@ pub async fn add_memory_hierarchical(
     level: Option<&str>,
     relation: Option<&str>,
     path: Option<&str>,
+    json: bool,
 ) -> anyhow::Result<()> {
+    if content.trim().is_empty() {
+        anyhow::bail!("Invalid argument 'content': content cannot be empty");
+    }
     if let Some(p) = path {
         if p.trim().is_empty() {
             anyhow::bail!("Invalid argument 'path': path cannot be empty");
@@ -2461,12 +2544,65 @@ pub async fn add_memory_hierarchical(
 
     match response {
         Ok(resp) if resp.status().is_success() => {
-            println!("Memory added successfully via HTTP API!");
+            let body_text = resp.text().await.unwrap_or_default();
+            let parsed: serde_json::Value =
+                serde_json::from_str(&body_text).unwrap_or_else(|_| serde_json::json!({}));
+            if parsed.get("status").and_then(|v| v.as_str()) == Some("blocked") {
+                let reason = parsed
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("security_policy_violation");
+                anyhow::bail!("Memory write blocked by security policy: {reason}");
+            }
+            let id = parsed
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let created_path = parsed
+                .get("path")
+                .and_then(|v| v.as_str())
+                .or(path)
+                .unwrap_or_default();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "ok",
+                        "id": id,
+                        "path": created_path,
+                    })
+                );
+            } else {
+                println!("Memory added successfully via HTTP API!");
+                if !id.is_empty() {
+                    println!("Document ID: {id}");
+                }
+                if !created_path.is_empty() {
+                    println!("Path: {created_path}");
+                }
+            }
             Ok(())
         }
         Ok(resp) => {
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
+            let parsed: Option<serde_json::Value> = serde_json::from_str(&body_text).ok();
+            if parsed
+                .as_ref()
+                .and_then(|v| v.get("status"))
+                .and_then(|v| v.as_str())
+                == Some("blocked")
+            {
+                let reason = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("reason"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("security_policy_violation");
+                anyhow::bail!(
+                    "Memory write blocked by security policy (HTTP {}): {reason}",
+                    status.as_u16()
+                );
+            }
             if crate::cli::config::is_auth_failure(status) {
                 eprintln!(
                     "{}",
@@ -2474,11 +2610,15 @@ pub async fn add_memory_hierarchical(
                 );
                 return Err(crate::cli::config::auth_failed_error(status.as_u16()));
             }
-            println!(
-                "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
-                status.as_u16(),
-                body_text
-            );
+            anyhow::bail!("Server returned HTTP {}: {}", status.as_u16(), body_text);
+        }
+        Err(e) if e.is_connect() => {
+            if !json {
+                eprintln!(
+                    "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
+                    e
+                );
+            }
             offline_add_memory(
                 &content,
                 title.as_deref(),
@@ -2487,28 +2627,17 @@ pub async fn add_memory_hierarchical(
                 level,
                 relation,
                 path,
+                json,
             )
             .await
         }
         Err(e) => {
-            println!(
-                "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
-                e
-            );
-            offline_add_memory(
-                &content,
-                title.as_deref(),
-                kind,
-                cluster_id,
-                level,
-                relation,
-                path,
-            )
-            .await
+            anyhow::bail!("HTTP request failed: {e}");
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn offline_add_memory(
     content: &str,
     title: Option<&str>,
@@ -2517,12 +2646,13 @@ async fn offline_add_memory(
     level: Option<&str>,
     relation: Option<&str>,
     path: Option<&str>,
+    json: bool,
 ) -> anyhow::Result<()> {
     match load_spawn_memory().await {
         Ok(memory) => {
             let path = path
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("cli/add/{}", jiff::Timestamp::now().as_second()));
+                .unwrap_or_else(|| format!("memory/{}", ulid::Ulid::new()));
             let mut metadata = serde_json::json!({});
             if let Some(t) = title {
                 metadata["title"] = serde_json::json!(t);
@@ -2539,22 +2669,42 @@ async fn offline_add_memory(
             };
 
             match memory
-                .add_document_typed(path, content.to_string(), metadata, Some(typed_payload))
+                .add_document_typed(
+                    path.clone(),
+                    content.to_string(),
+                    metadata,
+                    Some(typed_payload),
+                )
                 .await
             {
                 Ok(id) => {
-                    println!("✅ Memory added successfully offline to local SQLite-Vec database!");
-                    println!("Document ID: {id}");
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "status": "ok",
+                                "id": id,
+                                "path": path,
+                                "offline": true,
+                            })
+                        );
+                    } else {
+                        println!(
+                            "✅ Memory added successfully offline to local SQLite-Vec database!"
+                        );
+                        println!("Document ID: {id}");
+                        println!("Path: {path}");
+                    }
                     Ok(())
                 }
                 Err(err) => {
-                    println!("❌ Local write failed: {}", err);
+                    eprintln!("❌ Local write failed: {}", err);
                     Err(anyhow::anyhow!("local offline write failed: {err}"))
                 }
             }
         }
         Err(e) => {
-            println!(
+            eprintln!(
                 "❌ Failed to initialize local offline database store: {}",
                 e
             );

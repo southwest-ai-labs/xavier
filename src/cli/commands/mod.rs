@@ -245,8 +245,11 @@ Run `xavier code scan .` in the repository root."
                 level,
                 relation,
                 path,
+                json,
             } => {
-                println!("Adding memory...");
+                if !*json {
+                    println!("Adding memory...");
+                }
                 add_memory_hierarchical(
                     content,
                     title.as_ref().map(|s| s.as_str()),
@@ -255,6 +258,7 @@ Run `xavier code scan .` in the repository root."
                     level.as_deref(),
                     relation.as_deref(),
                     path.as_deref(),
+                    *json,
                 )
                 .await
             }

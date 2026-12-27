@@ -155,9 +155,11 @@ Flags:
 | `--cluster <id>` | Cluster ID. |
 | `--level <level>` | Memory level. |
 | `--relation <relation>` | Relation name. |
+| `--path <path>` | Canonical relative path/identifier (`..` traversal and absolute paths are rejected). |
+| `--json` | Emit structured JSON (`{"status":"ok","id":"...","path":"..."}`) on stdout. |
 
 ```bash
-xavier add "Use signed manifests for mesh sync" "mesh decision" --kind decision --cluster mesh --level semantic
+xavier add "Use signed manifests for mesh sync" "mesh decision" --kind decision --cluster mesh --level semantic --path decisions/mesh-sync --json
 ```
 
 ### `xavier search <query> [limit]`
