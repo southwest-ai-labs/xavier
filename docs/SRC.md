@@ -117,7 +117,6 @@ xavier/
 │   │   │   ├── manager.rs
 │   │   │   ├── mod.rs
 │   │   │   └── types.rs
-│   │   ├── plugin_host.rs
 │   │   ├── query/
 │   │   │   ├── mod.rs
 │   │   │   └── tests.rs

@@ -5,8 +5,8 @@
 //! traits the engine/registry/health layers will implement in later phases.
 //!
 //! This module is dependency-light on purpose: it only pulls in `serde` and the
-//! crate's own [`crate::types`] so it can be referenced from the engine, the
-//! fallback chain, and the (deprecated) `plugin_host` shim without cycles.
+//! crate's own [`crate::types`] so it can be referenced from the engine and the
+//! fallback chain without cycles.
 
 use crate::error::{GraphError, Result};
 use crate::types::{Language, Symbol};
@@ -19,8 +19,8 @@ use std::collections::HashMap;
 
 /// Static description of an installed plugin.
 ///
-/// Mirrors a single entry in the legacy `plugins.json` config file so the
-/// deprecated [`crate::plugin_host::PluginHost`] can keep loading it unchanged.
+/// Mirrors a single entry in the legacy `plugins.json` config file so
+/// [`crate::plugin::PluginManager::load_config`] can keep loading it unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginConfig {
     /// The stable name of the plugin.
