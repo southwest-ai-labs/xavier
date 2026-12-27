@@ -1921,7 +1921,7 @@
       "verified_by": "automated",
       "github_issue": null,
       "last_tested": "2026-11-17",
-      "implemented_in": "crates/xavier-embed-ort, src/embedding/native.rs",
+      "implemented_in": "crates/xavier-embed-ort",
       "tests": [
         "test_embedding_parity_and_accuracy"
       ],
