@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass, field
 
 EXCLUDED_LOCKFILES = frozenset({"Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"})
+EXEMPT_BRANCH_PREFIXES = ("integration/", "sprint/", "ledger/promote-")
 DEFAULT_MAX_LINES = 500
 DEFAULT_EXEMPT_LABEL = "size-exempt"
 
@@ -21,6 +22,8 @@ class DiffStats:
     non_lockfile_deletions: int = 0
     non_lockfile_files: int = 0
     binary_files: int = 0
+    pure_deletion_lines: int = 0
+    pure_deletion_files: int = 0
     lockfile_lines: int = 0
     lockfile_files: int = 0
     file_deltas: list[tuple[str, int]] = field(default_factory=list)
@@ -32,6 +35,15 @@ class DiffStats:
 
 def is_lockfile_path(path: str) -> bool:
     return os.path.basename(path.replace("\\", "/")) in EXCLUDED_LOCKFILES
+
+
+def is_exempt_branch(head_ref: str | None, head_repo: str | None, repository: str | None) -> bool:
+    if not head_ref or not head_repo or not repository:
+        return False
+    if head_repo.strip().lower() != repository.strip().lower():
+        return False
+    ref = head_ref.strip()
+    return any(ref.startswith(prefix) and len(ref) > len(prefix) for prefix in EXEMPT_BRANCH_PREFIXES)
 
 
 def parse_labels_json(raw: str | None) -> set[str]:
@@ -94,6 +106,10 @@ def parse_numstat_z(raw_output: str) -> DiffStats:
             stats.binary_files += 1
             continue
         added, deleted = int(added_str), int(deleted_str)
+        if added == 0 and deleted > 0:
+            stats.pure_deletion_files += 1
+            stats.pure_deletion_lines += deleted
+            continue
         stats.non_lockfile_additions += added
         stats.non_lockfile_deletions += deleted
         stats.file_deltas.append((display_path, added + deleted))
@@ -133,6 +149,8 @@ def evaluate_pr_size(
         f"PR size check: {stats.non_lockfile_lines} non-lockfile changed line(s) "
         f"(+{stats.non_lockfile_additions}/-{stats.non_lockfile_deletions} across "
         f"{stats.non_lockfile_files} file(s), {stats.binary_files} binary file(s); "
+        f"skipped {stats.pure_deletion_lines} pure-deletion line(s) across "
+        f"{stats.pure_deletion_files} file(s); "
         f"excluded {stats.lockfile_lines} lockfile line(s) across "
         f"{stats.lockfile_files} lockfile(s); limit: {max_lines})."
     ]
@@ -163,7 +181,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-lines", type=int, default=int(os.environ.get("PR_SIZE_MAX_LINES", str(DEFAULT_MAX_LINES))))
     parser.add_argument("--exempt-label", default=os.environ.get("PR_SIZE_EXEMPT_LABEL", DEFAULT_EXEMPT_LABEL))
     parser.add_argument("--labels-json", default=os.environ.get("PR_LABELS_JSON", "[]"))
+    parser.add_argument("--head-ref", default=os.environ.get("PR_HEAD_REF", ""))
+    parser.add_argument("--head-repo", default=os.environ.get("PR_HEAD_REPO", ""))
+    parser.add_argument("--repo", default=os.environ.get("PR_REPO") or os.environ.get("GITHUB_REPOSITORY", ""))
     args = parser.parse_args(argv)
+
+    if is_exempt_branch(args.head_ref, args.head_repo, args.repo):
+        ref = args.head_ref.strip()
+        repo = args.repo.strip()
+        print(f"PR size check: skipped for trusted same-repository branch '{ref}' in '{repo}'.")
+        print(
+            f"::notice title=PR Size Gate (Skipped)::Skipping PR size gate for trusted "
+            f"branch '{ref}' in '{repo}'."
+        )
+        return 0
 
     if not args.base or not args.head:
         print("::error title=PR Size Gate Failed::Missing --base/BASE_SHA or --head/HEAD_SHA.", file=sys.stderr)

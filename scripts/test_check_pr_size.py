@@ -17,6 +17,18 @@ class TestCheckPrSizeUnit(unittest.TestCase):
         for p in ("Cargo.toml", "src/lockfile.rs"):
             self.assertFalse(MOD.is_lockfile_path(p))
 
+    def test_is_exempt_branch(self):
+        repo = "southwest-ai-labs/xavier"
+        for ref in ("integration/v1.0", "integration/v1.0/sub", "sprint/wave-4", "sprint/w4/sub", "ledger/promote-0cc152"):
+            self.assertTrue(MOD.is_exempt_branch(ref, repo, repo), msg=ref)
+            self.assertTrue(MOD.is_exempt_branch(ref, "Southwest-AI-Labs/Xavier", repo), msg=ref)
+            # Forks must never be able to spoof exempt branch names.
+            self.assertFalse(MOD.is_exempt_branch(ref, "fork-owner/xavier", repo), msg=ref)
+            self.assertFalse(MOD.is_exempt_branch(ref, "", repo), msg=ref)
+            self.assertFalse(MOD.is_exempt_branch(ref, repo, ""), msg=ref)
+        for ref in ("main", "feat/integration/v1", "integration/", "integration-v1", "sprint/", "ledger/promote", "ledger/promote-"):
+            self.assertFalse(MOD.is_exempt_branch(ref, repo, repo), msg=ref)
+
     def test_parse_labels_json(self):
         self.assertEqual(MOD.parse_labels_json(""), set())
         self.assertEqual(MOD.parse_labels_json("null"), set())
@@ -40,6 +52,21 @@ class TestCheckPrSizeUnit(unittest.TestCase):
         self.assertEqual(stats.binary_files, 1)
         self.assertEqual(stats.lockfile_files, 2)
         self.assertEqual(stats.lockfile_lines, 1560)
+
+    def test_parse_numstat_z_skips_pure_deletions(self):
+        raw = (
+            "0\t800\tsrc/dead_module.rs\0"
+            "0\t120\tsrc/cleanup.rs\0"
+            "10\t5\tsrc/lib.rs\0"
+            "0\t400\tCargo.lock\0"
+        )
+        stats = MOD.parse_numstat_z(raw)
+        self.assertEqual(stats.non_lockfile_lines, 15)
+        self.assertEqual(stats.pure_deletion_files, 2)
+        self.assertEqual(stats.pure_deletion_lines, 920)
+        self.assertEqual(stats.lockfile_files, 1)
+        self.assertEqual(stats.lockfile_lines, 400)
+        self.assertEqual(stats.file_deltas, [("src/lib.rs", 15)])
 
 
 class TestCheckPrSizeCLI(unittest.TestCase):
@@ -67,8 +94,24 @@ class TestCheckPrSizeCLI(unittest.TestCase):
         with open(full, mode) as fh:
             fh.write(content)
 
-    def _run_gate(self, base: str, head: str, labels: list[str] | None = None):
-        env = {**os.environ, "BASE_SHA": base, "HEAD_SHA": head, "PR_LABELS_JSON": json.dumps(labels or [])}
+    def _run_gate(
+        self,
+        base: str,
+        head: str,
+        labels: list[str] | None = None,
+        head_ref: str = "",
+        head_repo: str = "",
+        repo: str = "",
+    ):
+        env = {
+            **os.environ,
+            "BASE_SHA": base,
+            "HEAD_SHA": head,
+            "PR_LABELS_JSON": json.dumps(labels or []),
+            "PR_HEAD_REF": head_ref,
+            "PR_HEAD_REPO": head_repo,
+            "PR_REPO": repo,
+        }
         return subprocess.run([sys.executable, SCRIPT_PATH], cwd=self.repo, env=env, capture_output=True, text=True)
 
     def test_standard_pr_with_large_lockfiles_and_binary_passes(self):
@@ -133,6 +176,46 @@ class TestCheckPrSizeCLI(unittest.TestCase):
         res = self._run_gate(self._git("rev-parse", "HEAD").strip(), head_sha)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertIn("10 non-lockfile changed line(s)", res.stdout)
+
+    def test_pure_deletions_do_not_count_toward_limit(self):
+        self._write("src/dead.rs", "".join(f"dead {i}\n" for i in range(700)))
+        self._write("src/partial.rs", "".join(f"keep {i}\n" for i in range(250)))
+        self._git("add", ".")
+        self._git("commit", "-m", "add files to delete")
+        base_sha = self._git("rev-parse", "HEAD").strip()
+
+        self._git("checkout", "-b", "chore/remove-dead-code")
+        os.remove(os.path.join(self.repo, "src/dead.rs"))
+        self._write("src/partial.rs", "".join(f"keep {i}\n" for i in range(50)))
+        self._write("src/lib.rs", "".join(f"new {i}\n" for i in range(10)))
+        self._git("add", "-A")
+        self._git("commit", "-m", "remove dead code")
+        head_sha = self._git("rev-parse", "HEAD").strip()
+
+        res = self._run_gate(base_sha, head_sha)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("10 non-lockfile changed line(s)", res.stdout)
+        self.assertIn("skipped 900 pure-deletion line(s) across 2 file(s)", res.stdout)
+
+    def test_trusted_same_repo_branches_skip_gate_and_forks_do_not(self):
+        self._git("checkout", "-b", "integration/v1.2")
+        self._write("src/big_release.rs", "".join(f"line {i}\n" for i in range(750)))
+        self._git("add", ".")
+        self._git("commit", "-m", "consolidated milestone release")
+        head_sha = self._git("rev-parse", "HEAD").strip()
+
+        repo = "southwest-ai-labs/xavier"
+        for branch in ("integration/v1.2", "sprint/wave-5", "ledger/promote-deadbeef"):
+            res = self._run_gate(self.base_sha, head_sha, head_ref=branch, head_repo=repo, repo=repo)
+            self.assertEqual(res.returncode, 0, msg=f"{branch}: {res.stderr}")
+            self.assertIn("::notice title=PR Size Gate (Skipped)::", res.stdout)
+
+        res_fork = self._run_gate(self.base_sha, head_sha, head_ref="integration/v1.2", head_repo="fork-user/xavier", repo=repo)
+        self.assertEqual(res_fork.returncode, 1)
+        self.assertIn("::error title=PR Size Gate Failed::", res_fork.stderr)
+
+        res_empty_repo = self._run_gate(self.base_sha, head_sha, head_ref="integration/v1.2", head_repo="", repo=repo)
+        self.assertEqual(res_empty_repo.returncode, 1)
 
     def test_invalid_commit_returns_error(self):
         res = self._run_gate("nonexistent-sha", self.base_sha)
