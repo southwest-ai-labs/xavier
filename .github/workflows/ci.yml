@@ -172,6 +172,46 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Guard against crate-wide dead_code/unused_imports allows
+        run: |
+          python3 - <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          FORBIDDEN = ("dead_code", "unused_imports")
+          TARGETS = ("src/lib.rs", "src/main.rs")
+
+          def strip_comments(src: str) -> str:
+              src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+              src = re.sub(r"//[^\n]*", "", src)
+              return src
+
+          def strip_reason_strings(inner: str) -> str:
+              return re.sub(r'reason\s*=\s*"(?:\\.|[^"\\])*"', "", inner)
+
+          errors = []
+          for rel in TARGETS:
+              text = strip_comments(Path(rel).read_text(encoding="utf-8"))
+              for m in re.finditer(r"#!\s*\[\s*allow\s*\((.*?)\)\s*\]", text, flags=re.S):
+                  body = strip_reason_strings(m.group(1))
+                  for lint in FORBIDDEN:
+                      if re.search(rf"\b{lint}\b", body):
+                          errors.append(f"{rel}: forbidden crate-wide #![allow({lint})]")
+
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              print(
+                  "Crate-wide dead_code/unused_imports allows are disallowed in src/lib.rs and src/main.rs. "
+                  "Use scoped module-level allows with a reason instead.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print("OK: no crate-wide dead_code/unused_imports allows in src/lib.rs or src/main.rs")
+          PY
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:

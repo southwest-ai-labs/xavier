@@ -21,11 +21,42 @@ const IPV6_LINK_LOCAL_PREFIX: u16 = 0xfe80;
 /// Link-local metadata endpoint published by some cloud providers.
 const CLOUD_METADATA_V4: [u8; 4] = [100, 100, 100, 200];
 
+/// Returns true for IPv4 Carrier-Grade NAT (`100.64.0.0/10`, RFC 6598).
+fn is_ipv4_cgnat(v4: std::net::Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    octets[0] == 100 && (64..=127).contains(&octets[1])
+}
+
+/// Returns true for IPv4 benchmarking (`198.18.0.0/15`, RFC 2544).
+fn is_ipv4_benchmarking(v4: std::net::Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    octets[0] == 198 && (18..=19).contains(&octets[1])
+}
+
+/// Returns true when `ip` is a loopback address (including IPv4-mapped IPv6
+/// loopback such as `::ffff:127.0.0.1`).
+pub fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// Returns true for domains that are loopback by definition (`localhost` and
+/// `*.localhost`, case-insensitive, ignoring any trailing DNS root dot).
+pub fn is_loopback_domain(domain: &str) -> bool {
+    let name = domain.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost")
+}
+
 /// Public/multicast destinations a node secret must never reach.
 ///
-/// Covers IPv4 loopback/unspecified/link-local/private/multicast/broadcast,
-/// their IPv6 equivalents (loopback, unspecified, link-local, unique-local,
-/// multicast) and any IPv4-mapped IPv6 address in those ranges.
+/// Covers IPv4 loopback/unspecified/link-local/private/CGNAT/benchmarking/
+/// multicast/broadcast, their IPv6 equivalents (loopback, unspecified,
+/// link-local, unique-local, multicast) and any IPv4-mapped IPv6 address in
+/// those ranges.
 pub fn is_forbidden_egress_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -33,6 +64,8 @@ pub fn is_forbidden_egress_ip(ip: IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_link_local() // 169.254.0.0/16
                 || v4.is_private() // 10/8, 172.16/12, 192.168/16
+                || is_ipv4_cgnat(v4) // 100.64.0.0/10
+                || is_ipv4_benchmarking(v4) // 198.18.0.0/15
                 || v4.is_multicast() // 224.0.0.0/4
                 || v4.is_broadcast()
                 || v4.octets() == CLOUD_METADATA_V4
@@ -67,14 +100,50 @@ pub fn redirect_policy() -> reqwest::redirect::Policy {
 /// DNS is resolved once here and the connection is pinned to that answer, so a
 /// second, different answer cannot move the request.
 pub async fn pinned_client(url: &Url) -> Result<reqwest::Client, String> {
+    pinned_client_with_options(url, None, false).await
+}
+
+/// Builds a client pinned to `url`'s host, with redirects refused and an
+/// optional request timeout.
+pub async fn pinned_client_with_timeout(
+    url: &Url,
+    timeout: Option<std::time::Duration>,
+) -> Result<reqwest::Client, String> {
+    pinned_client_with_options(url, timeout, false).await
+}
+
+/// Builds a client pinned to `url`'s host for an explicitly allowlisted peer.
+///
+/// Redirects remain refused and domains are still resolved once and pinned via
+/// `reqwest::ClientBuilder::resolve`, but forbidden IP ranges (such as
+/// loopback or private VPC addresses) are permitted because the operator
+/// explicitly allowlisted this destination.
+pub async fn pinned_client_allow_private(
+    url: &Url,
+    timeout: Option<std::time::Duration>,
+) -> Result<reqwest::Client, String> {
+    pinned_client_with_options(url, timeout, true).await
+}
+
+async fn pinned_client_with_options(
+    url: &Url,
+    timeout: Option<std::time::Duration>,
+    allow_private: bool,
+) -> Result<reqwest::Client, String> {
     let port = url.port_or_known_default().ok_or("URL has no known port")?;
-    let builder = reqwest::Client::builder().redirect(redirect_policy());
+    let mut builder = reqwest::Client::builder().redirect(redirect_policy());
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
 
     match url.host().ok_or("URL has no host")? {
         // A literal address needs no resolver: vet it, then connect.
-        Host::Ipv4(ip) => literal_client(builder, ip.into()),
-        Host::Ipv6(ip) => literal_client(builder, ip.into()),
+        Host::Ipv4(ip) => literal_client(builder, ip.into(), allow_private),
+        Host::Ipv6(ip) => literal_client(builder, ip.into(), allow_private),
         Host::Domain(domain) => {
+            if !allow_private && is_loopback_domain(domain) {
+                return Err(format!("Host {domain} is a forbidden loopback address"));
+            }
             // `host_str()` keeps the brackets of an IPv6 literal, so only a
             // domain goes to the resolver verbatim.
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((domain, port))
@@ -84,11 +153,13 @@ pub async fn pinned_client(url: &Url) -> Result<reqwest::Client, String> {
             if addrs.is_empty() {
                 return Err(format!("Host did not resolve: {domain}"));
             }
-            if let Some(bad) = addrs.iter().find(|a| is_forbidden_egress_ip(a.ip())) {
-                return Err(format!(
-                    "Host {domain} resolves to a forbidden address: {}",
-                    bad.ip()
-                ));
+            if !allow_private {
+                if let Some(bad) = addrs.iter().find(|a| is_forbidden_egress_ip(a.ip())) {
+                    return Err(format!(
+                        "Host {domain} resolves to a forbidden address: {}",
+                        bad.ip()
+                    ));
+                }
             }
             builder
                 .resolve(domain, addrs[0])
@@ -98,9 +169,17 @@ pub async fn pinned_client(url: &Url) -> Result<reqwest::Client, String> {
     }
 }
 
-/// Rejects a forbidden literal, then hands back a client for a vetted one.
-fn literal_client(builder: reqwest::ClientBuilder, ip: IpAddr) -> Result<reqwest::Client, String> {
-    if is_forbidden_egress_ip(ip) {
+/// Rejects a forbidden literal (unless explicitly allowlisted), then hands
+/// back a client for a vetted one.
+fn literal_client(
+    builder: reqwest::ClientBuilder,
+    ip: IpAddr,
+    allow_private: bool,
+) -> Result<reqwest::Client, String> {
+    if !allow_private && is_forbidden_egress_ip(ip) {
+        if is_loopback_ip(ip) {
+            return Err(format!("Forbidden destination loopback address: {ip}"));
+        }
         return Err(format!("Forbidden destination address: {ip}"));
     }
     builder
@@ -172,6 +251,10 @@ mod tests {
             "10.1.2.3",        // IPv4 private 10/8
             "172.20.0.1",      // IPv4 private 172.16/12
             "192.168.1.1",     // IPv4 private 192.168/16
+            "100.64.0.1",      // IPv4 CGNAT 100.64.0.0/10
+            "100.127.255.254", // IPv4 CGNAT upper bound
+            "198.18.0.1",      // IPv4 benchmarking 198.18.0.0/15
+            "198.19.255.254",  // IPv4 benchmarking upper bound
             "fd00::1",         // IPv6 unique-local
             "224.0.0.1",       // IPv4 multicast
             "ff02::1",         // IPv6 multicast
@@ -184,7 +267,15 @@ mod tests {
 
     #[test]
     fn public_addresses_are_allowed() {
-        for ip in ["1.1.1.1", "8.8.8.8", "2001:4860:4860::8888"] {
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "100.63.255.255",
+            "100.128.0.0",
+            "198.17.255.255",
+            "198.20.0.0",
+            "2001:4860:4860::8888",
+        ] {
             assert!(!is_forbidden_egress_ip(ip.parse().unwrap()), "{ip}");
         }
     }
@@ -197,9 +288,28 @@ mod tests {
         assert!(is_forbidden_egress_ip(
             "::ffff:192.168.0.1".parse::<IpAddr>().unwrap()
         ));
+        assert!(is_forbidden_egress_ip(
+            "::ffff:100.64.0.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(is_forbidden_egress_ip(
+            "::ffff:198.18.0.1".parse::<IpAddr>().unwrap()
+        ));
         assert!(!is_forbidden_egress_ip(
             "::ffff:8.8.8.8".parse::<IpAddr>().unwrap()
         ));
+    }
+
+    #[tokio::test]
+    async fn pinned_client_refuses_subdomain_of_localhost() {
+        for bad in [
+            "http://foo.localhost:8080/",
+            "http://LOCALHOST.:8080/",
+            "http://a.b.localhost/",
+        ] {
+            let url = Url::parse(bad).unwrap();
+            let err = pinned_client(&url).await.unwrap_err();
+            assert!(err.contains("loopback"), "{bad} -> {err}");
+        }
     }
 
     #[test]

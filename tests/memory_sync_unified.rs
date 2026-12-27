@@ -94,9 +94,29 @@ fn record(id: &str, path: &str, content: &str) -> MemoryRecord {
 // Tests: New control-plane endpoints
 // ===========================================================================
 
+struct AllowedPeersGuard(Option<std::ffi::OsString>);
+
+impl AllowedPeersGuard {
+    fn allow_loopback() -> Self {
+        let prev = std::env::var_os("XAVIER_ALLOWED_SYNC_PEERS");
+        std::env::set_var("XAVIER_ALLOWED_SYNC_PEERS", "127.0.0.1");
+        Self(prev)
+    }
+}
+
+impl Drop for AllowedPeersGuard {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(prev) => std::env::set_var("XAVIER_ALLOWED_SYNC_PEERS", prev),
+            None => std::env::remove_var("XAVIER_ALLOWED_SYNC_PEERS"),
+        }
+    }
+}
+
 /// Full scenario exercising all new control-plane endpoints.
 #[tokio::test]
 async fn control_plane_push_pull_status_resolve() {
+    let _allow_loopback = AllowedPeersGuard::allow_loopback();
     // The sync singleton is process-global; other tests in this binary call
     // `init_memory_sync`, so reset it first to probe the uninitialised state.
     reset_memory_sync_for_test();
@@ -321,6 +341,7 @@ fn peer_memory_sync_with_control_plane_adapter() {
 /// Both legacy and control-plane push return the same session structure.
 #[tokio::test]
 async fn both_paths_return_consistent_session_structure() {
+    let _allow_loopback = AllowedPeersGuard::allow_loopback();
     let router = create_router().layer(axum::Extension(
         xavier::security::clearance::ClearanceLevel::Confidential,
     ));

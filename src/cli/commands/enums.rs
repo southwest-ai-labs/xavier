@@ -163,6 +163,9 @@ pub enum Command {
         query: String,
         #[arg(short, long, default_value_t = 10)]
         limit: usize,
+        /// Output results as structured JSON
+        #[arg(long)]
+        json: bool,
         /// Allow offline local fallback even when the server returns 401/403
         #[arg(long)]
         offline_ok: bool,

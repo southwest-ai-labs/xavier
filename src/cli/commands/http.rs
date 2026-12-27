@@ -12,8 +12,137 @@ use crate::cli::config::{
 
 use anyhow::Result;
 
+/// Normalize HTTP `/memory/search` response JSON into the compact `xavier recall --json` schema.
+pub(crate) fn format_recall_json_from_http(
+    query: &str,
+    resp_json: &serde_json::Value,
+) -> serde_json::Value {
+    let results: Vec<serde_json::Value> = resp_json["results"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    let id = item["id"].as_str().unwrap_or("mem");
+                    let kind = item["kind"]
+                        .as_str()
+                        .or_else(|| item["metadata"]["kind"].as_str())
+                        .unwrap_or("memory");
+                    let content = item["content"]
+                        .as_str()
+                        .or_else(|| item["summary"].as_str())
+                        .or_else(|| item["text"].as_str())
+                        .unwrap_or("");
+                    let score = item["score"].as_f64().unwrap_or(0.0);
+                    let mut entry = serde_json::json!({
+                        "id": id,
+                        "kind": kind,
+                        "content": content,
+                        "score": score,
+                    });
+                    if let Some(path) = item["path"].as_str() {
+                        entry["path"] = serde_json::json!(path);
+                    }
+                    if let Some(meta) = item.get("metadata") {
+                        if !meta.is_null() {
+                            entry["metadata"] = meta.clone();
+                        }
+                    }
+                    entry
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    serde_json::json!({
+        "query": query,
+        "count": results.len(),
+        "offline": false,
+        "results": results,
+    })
+}
+
+/// Normalize offline `MemoryDocument` results into the compact `xavier recall --json` schema.
+pub(crate) fn format_recall_json_from_docs(
+    query: &str,
+    docs: &[xavier::memory::qmd_memory::MemoryDocument],
+) -> serde_json::Value {
+    let results: Vec<serde_json::Value> = docs
+        .iter()
+        .map(|doc| {
+            let id = doc.id.as_deref().unwrap_or("mem");
+            let kind = doc
+                .metadata
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("memory");
+            let score = doc
+                .metadata
+                .get("score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(f64::from(doc.score));
+            let mut entry = serde_json::json!({
+                "id": id,
+                "kind": kind,
+                "content": doc.content,
+                "score": score,
+                "path": doc.path,
+            });
+            if !doc.metadata.is_null() {
+                entry["metadata"] = doc.metadata.clone();
+            }
+            entry
+        })
+        .collect();
+
+    serde_json::json!({
+        "query": query,
+        "count": results.len(),
+        "offline": true,
+        "results": results,
+    })
+}
+
+fn print_offline_recall(
+    query: &str,
+    docs: &[xavier::memory::qmd_memory::MemoryDocument],
+    json: bool,
+) -> Result<()> {
+    if json {
+        let payload = format_recall_json_from_docs(query, docs);
+        println!("{}", serde_json::to_string(&payload)?);
+        return Ok(());
+    }
+    println!("Found {} results offline for \"{}\":", docs.len(), query);
+    for (i, doc) in docs.iter().enumerate() {
+        let content = &doc.content;
+        let kind = doc
+            .metadata
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let score = doc
+            .metadata
+            .get("score")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
+        let preview = if content.len() > 120 {
+            format!("{}...", crate::memory::snippet::clip_chars(content, 120))
+        } else {
+            content.to_string()
+        };
+        println!("{:>3}. [{:>12}] σ={:.3}  {}", i + 1, kind, score, preview);
+    }
+    Ok(())
+}
+
 /// Search memories and display results with scores.
-pub async fn recall_memories(query: &str, limit: usize, offline_ok: bool) -> Result<()> {
+pub async fn recall_memories(
+    query: &str,
+    limit: usize,
+    json: bool,
+    offline_ok: bool,
+) -> Result<()> {
     let token = xavier_token();
     let base_url = resolve_base_url();
     let url = format!("{}/memory/search", base_url);
@@ -35,10 +164,18 @@ pub async fn recall_memories(query: &str, limit: usize, offline_ok: bool) -> Res
 
     match response {
         Ok(resp) if resp.status().is_success() => {
-            let json: serde_json::Value = resp.json().await.unwrap_or_default();
-            let results = json["results"].as_array().map(|r| r.len()).unwrap_or(0);
+            let resp_json: serde_json::Value = resp.json().await.unwrap_or_default();
+            if json {
+                let payload = format_recall_json_from_http(query, &resp_json);
+                println!("{}", serde_json::to_string(&payload)?);
+                return Ok(());
+            }
+            let results = resp_json["results"]
+                .as_array()
+                .map(|r| r.len())
+                .unwrap_or(0);
             println!("Found {} results for \"{}\":", results, query);
-            if let Some(items) = json["results"].as_array() {
+            if let Some(items) = resp_json["results"].as_array() {
                 for (i, item) in items.iter().enumerate() {
                     let content = item["content"].as_str().unwrap_or("(no content)");
                     let kind = item["metadata"]["kind"].as_str().unwrap_or("unknown");
@@ -56,46 +193,20 @@ pub async fn recall_memories(query: &str, limit: usize, offline_ok: bool) -> Res
         Ok(resp) => {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            handle_offline_or_fail(
+            handle_offline_or_fail_inner(
                 classify_error_response(status, body),
                 offline_ok,
                 "recall",
+                json,
                 |memory| async move {
                     match memory.search(query, limit).await {
-                        Ok(docs) => {
-                            println!("Found {} results offline for \"{}\":", docs.len(), query);
-                            for (i, doc) in docs.iter().enumerate() {
-                                let content = &doc.content;
-                                let kind = doc
-                                    .metadata
-                                    .get("kind")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("unknown");
-                                let score = doc
-                                    .metadata
-                                    .get("score")
-                                    .and_then(|v| v.as_f64())
-                                    .unwrap_or(1.0);
-                                let preview = if content.len() > 120 {
-                                    format!(
-                                        "{}...",
-                                        crate::memory::snippet::clip_chars(content, 120)
-                                    )
-                                } else {
-                                    content.to_string()
-                                };
-                                println!(
-                                    "{:>3}. [{:>12}] σ={:.3}  {}",
-                                    i + 1,
-                                    kind,
-                                    score,
-                                    preview
-                                );
-                            }
-                            Ok(())
-                        }
+                        Ok(docs) => print_offline_recall(query, &docs, json),
                         Err(e) => {
-                            println!("❌ Local search failed: {}", e);
+                            if json {
+                                eprintln!("❌ Local search failed: {}", e);
+                            } else {
+                                println!("❌ Local search failed: {}", e);
+                            }
                             Err(anyhow::anyhow!("local offline search failed: {e}"))
                         }
                     }
@@ -104,46 +215,20 @@ pub async fn recall_memories(query: &str, limit: usize, offline_ok: bool) -> Res
             .await
         }
         Err(e) => {
-            handle_offline_or_fail(
+            handle_offline_or_fail_inner(
                 classify_transport_error(&e),
                 offline_ok,
                 "recall",
+                json,
                 |memory| async move {
                     match memory.search(query, limit).await {
-                        Ok(docs) => {
-                            println!("Found {} results offline for \"{}\":", docs.len(), query);
-                            for (i, doc) in docs.iter().enumerate() {
-                                let content = &doc.content;
-                                let kind = doc
-                                    .metadata
-                                    .get("kind")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("unknown");
-                                let score = doc
-                                    .metadata
-                                    .get("score")
-                                    .and_then(|v| v.as_f64())
-                                    .unwrap_or(1.0);
-                                let preview = if content.len() > 120 {
-                                    format!(
-                                        "{}...",
-                                        crate::memory::snippet::clip_chars(content, 120)
-                                    )
-                                } else {
-                                    content.to_string()
-                                };
-                                println!(
-                                    "{:>3}. [{:>12}] σ={:.3}  {}",
-                                    i + 1,
-                                    kind,
-                                    score,
-                                    preview
-                                );
-                            }
-                            Ok(())
-                        }
+                        Ok(docs) => print_offline_recall(query, &docs, json),
                         Err(e) => {
-                            println!("❌ Local search failed: {}", e);
+                            if json {
+                                eprintln!("❌ Local search failed: {}", e);
+                            } else {
+                                println!("❌ Local search failed: {}", e);
+                            }
                             Err(anyhow::anyhow!("local offline search failed: {e}"))
                         }
                     }
@@ -230,21 +315,41 @@ where
     F: FnOnce(std::sync::Arc<xavier::memory::qmd_memory::QmdMemory>) -> Fut,
     Fut: std::future::Future<Output = Result<()>>,
 {
+    handle_offline_or_fail_inner(outcome, offline_ok, op, false, offline_fn).await
+}
+
+async fn handle_offline_or_fail_inner<F, Fut>(
+    outcome: CliHttpOutcome,
+    offline_ok: bool,
+    op: &str,
+    log_to_stderr: bool,
+    offline_fn: F,
+) -> Result<()>
+where
+    F: FnOnce(std::sync::Arc<xavier::memory::qmd_memory::QmdMemory>) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let emit_diag = |msg: String| {
+        if log_to_stderr {
+            eprintln!("{msg}");
+        } else {
+            println!("{msg}");
+        }
+    };
+
     match outcome {
         CliHttpOutcome::AuthFailed { status } => {
             if offline_ok {
                 eprintln!("{}", auth_failed_message(status));
-                println!(
-                    "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline {}...",
-                    op
-                );
+                emit_diag(format!(
+                    "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline {op}..."
+                ));
                 match load_spawn_memory().await {
                     Ok(memory) => offline_fn(memory).await,
                     Err(e) => {
-                        println!(
-                            "❌ Failed to initialize local offline database store: {}",
-                            e
-                        );
+                        emit_diag(format!(
+                            "❌ Failed to initialize local offline database store: {e}"
+                        ));
                         Err(anyhow::anyhow!(
                             "offline fallback failed after AUTH_FAILED: {e}"
                         ))
@@ -256,17 +361,15 @@ where
             }
         }
         CliHttpOutcome::ConnectionRefused { detail } => {
-            println!(
-                "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline {}...",
-                op
-            );
+            emit_diag(format!(
+                "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline {op}..."
+            ));
             match load_spawn_memory().await {
                 Ok(memory) => offline_fn(memory).await,
                 Err(e) => {
-                    println!(
-                        "❌ Failed to initialize local offline database store: {}",
-                        e
-                    );
+                    emit_diag(format!(
+                        "❌ Failed to initialize local offline database store: {e}"
+                    ));
                     Err(anyhow::anyhow!(
                         "offline fallback failed after CONNECTION_REFUSED: {e}"
                     ))
@@ -274,17 +377,15 @@ where
             }
         }
         CliHttpOutcome::HttpError { status, body } => {
-            println!(
-                "⚠️ Server HTTP {status} ({body}). Falling back to local offline {}...",
-                op
-            );
+            emit_diag(format!(
+                "⚠️ Server HTTP {status} ({body}). Falling back to local offline {op}..."
+            ));
             match load_spawn_memory().await {
                 Ok(memory) => offline_fn(memory).await,
                 Err(e) => {
-                    println!(
-                        "❌ Failed to initialize local offline database store: {}",
-                        e
-                    );
+                    emit_diag(format!(
+                        "❌ Failed to initialize local offline database store: {e}"
+                    ));
                     Err(anyhow::anyhow!(
                         "offline fallback failed after HTTP {status}: {e}"
                     ))
@@ -449,5 +550,98 @@ pub async fn session_save(session_id: &str, content: &str) -> Result<()> {
             println!("Is the server running? (xavier http)");
             Err(anyhow::anyhow!("session-save connection failed: {e}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::commands::enums::Command;
+    use crate::cli::state::Cli;
+    use clap::Parser;
+
+    #[test]
+    fn recall_cli_parses_json_flag_and_defaults_false() {
+        let cli_json =
+            Cli::try_parse_from(["xavier", "recall", "event bus", "--limit", "5", "--json"])
+                .expect("recall --json should parse");
+        match cli_json.cmd {
+            Some(Command::Recall {
+                query,
+                limit,
+                json,
+                offline_ok,
+            }) => {
+                assert_eq!(query, "event bus");
+                assert_eq!(limit, 5);
+                assert!(json);
+                assert!(!offline_ok);
+            }
+            other => panic!("expected Command::Recall, got {:?}", other),
+        }
+
+        let cli_default =
+            Cli::try_parse_from(["xavier", "recall", "event bus"]).expect("recall should parse");
+        match cli_default.cmd {
+            Some(Command::Recall {
+                query,
+                limit,
+                json,
+                offline_ok,
+            }) => {
+                assert_eq!(query, "event bus");
+                assert_eq!(limit, 10);
+                assert!(!json);
+                assert!(!offline_ok);
+            }
+            other => panic!("expected Command::Recall, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn format_recall_json_from_http_emits_compact_results() {
+        let raw = serde_json::json!({
+            "results": [
+                {
+                    "id": "mem-1",
+                    "path": "gestalt/decision/1",
+                    "content": "Use xavier add --kind decision",
+                    "metadata": { "kind": "decision" },
+                    "score": 0.91,
+                    "embedding": [0.1, 0.2, 0.3]
+                }
+            ]
+        });
+        let out = format_recall_json_from_http("decision", &raw);
+        assert_eq!(out["query"], "decision");
+        assert_eq!(out["count"], 1);
+        assert_eq!(out["offline"], false);
+        let first = &out["results"][0];
+        assert_eq!(first["id"], "mem-1");
+        assert_eq!(first["kind"], "decision");
+        assert_eq!(first["content"], "Use xavier add --kind decision");
+        assert!(first.get("embedding").is_none());
+    }
+
+    #[test]
+    fn format_recall_json_from_docs_emits_offline_results() {
+        let doc = xavier::memory::qmd_memory::MemoryDocument {
+            id: Some("doc-42".to_string()),
+            path: "gestalt/insight/42".to_string(),
+            content: "Offline recalled memory".to_string(),
+            metadata: serde_json::json!({ "kind": "insight", "score": 0.88 }),
+            embedding: vec![0.4, 0.5],
+            score: 0.88,
+            ..Default::default()
+        };
+        let out = format_recall_json_from_docs("recalled", &[doc]);
+        assert_eq!(out["query"], "recalled");
+        assert_eq!(out["count"], 1);
+        assert_eq!(out["offline"], true);
+        let first = &out["results"][0];
+        assert_eq!(first["id"], "doc-42");
+        assert_eq!(first["kind"], "insight");
+        assert_eq!(first["content"], "Offline recalled memory");
+        assert!(first.get("embedding").is_none());
     }
 }

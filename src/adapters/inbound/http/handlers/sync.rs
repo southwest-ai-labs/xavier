@@ -202,17 +202,27 @@ fn sync_uninitialized_response() -> (StatusCode, Json<SyncErrorResponse>) {
 }
 
 fn sync_error_response(e: SyncError, peer_url: String) -> (StatusCode, Json<SyncErrorResponse>) {
-    let status_code = match &e {
-        SyncError::Http { status, .. } => {
-            StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY)
+    let (status_code, message) = match &e {
+        SyncError::Http { status, url, body } => {
+            tracing::warn!(
+                status,
+                %url,
+                body_len = body.len(),
+                "sync peer returned non-success HTTP status"
+            );
+            (
+                StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY),
+                format!("peer returned HTTP {status}"),
+            )
         }
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
+        SyncError::InvalidPeerUrl(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
     (
         status_code,
         Json(SyncErrorResponse {
             status: "error",
-            message: e.to_string(),
+            message,
             peer_url: Some(peer_url),
         }),
     )
@@ -220,12 +230,12 @@ fn sync_error_response(e: SyncError, peer_url: String) -> (StatusCode, Json<Sync
 
 /// `POST /api/v1/memory/sync/push` — push local changes to a remote peer.
 pub async fn sync_push_handler(Json(req): Json<SyncPeerRequest>) -> impl IntoResponse {
-    if let Err(msg) = validate_peer_url(&req.peer_url) {
+    if let Err(msg) = validate_peer_url(&req.peer_url).await {
         return (
             StatusCode::BAD_REQUEST,
             Json(SyncErrorResponse {
                 status: "error",
-                message: msg.to_string(),
+                message: msg,
                 peer_url: Some(req.peer_url),
             }),
         )
@@ -272,12 +282,12 @@ pub async fn sync_push_handler(Json(req): Json<SyncPeerRequest>) -> impl IntoRes
 
 /// `POST /api/v1/memory/sync/pull` — pull changes from a remote peer.
 pub async fn sync_pull_handler(Json(req): Json<SyncPeerRequest>) -> impl IntoResponse {
-    if let Err(msg) = validate_peer_url(&req.peer_url) {
+    if let Err(msg) = validate_peer_url(&req.peer_url).await {
         return (
             StatusCode::BAD_REQUEST,
             Json(SyncErrorResponse {
                 status: "error",
-                message: msg.to_string(),
+                message: msg,
                 peer_url: Some(req.peer_url),
             }),
         )
@@ -420,111 +430,66 @@ pub async fn sync_resolve_handler(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Validate that a peer URL is well-formed http/https, has a valid host, and does not target
-/// private or internal IP ranges (SSRF protection) unless loopback/localhost or explicitly
-/// permitted via `XAVIER_ALLOWED_SYNC_PEERS`.
-pub fn validate_peer_url(peer_url: &str) -> Result<(), &'static str> {
-    let parsed = url::Url::parse(peer_url).map_err(|_| "Invalid peer_url: failed to parse URL")?;
+/// Parse and validate a peer base URL, resolve its DNS once against
+/// [`crate::security::egress::is_forbidden_egress_ip`] (unless explicitly
+/// permitted via `XAVIER_ALLOWED_SYNC_PEERS`), and return the normalized URL
+/// together with a `reqwest::Client` pinned to the vetted IP with redirects
+/// disabled.
+pub async fn build_pinned_peer_client(
+    peer_url: &str,
+    timeout: Option<Duration>,
+) -> Result<(url::Url, reqwest::Client), String> {
+    let parsed = url::Url::parse(peer_url)
+        .map_err(|_| "Invalid peer_url: failed to parse URL".to_string())?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
-        return Err("Invalid peer_url scheme: must be http or https");
+        return Err("Invalid peer_url scheme: must be http or https".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Invalid peer_url: userinfo is not allowed".to_string());
+    }
+    if parsed.query().is_some() {
+        return Err("Invalid peer_url: query strings are not allowed".to_string());
+    }
+    if parsed.fragment().is_some() {
+        return Err("Invalid peer_url: fragments are not allowed".to_string());
     }
     let host_str = match parsed.host_str() {
         Some(h) if !h.is_empty() => h,
-        _ => return Err("Invalid peer_url: missing host"),
+        _ => return Err("Invalid peer_url: missing host".to_string()),
     };
 
-    if is_peer_allowed_by_env(peer_url, host_str) {
-        return Ok(());
-    }
+    let client = if is_peer_allowed_by_env(peer_url, host_str) {
+        crate::security::egress::pinned_client_allow_private(&parsed, timeout).await?
+    } else {
+        crate::security::egress::pinned_client_with_timeout(&parsed, timeout).await?
+    };
 
-    if host_str.eq_ignore_ascii_case("localhost") {
-        return Ok(());
-    }
-
-    if let Some(host) = parsed.host() {
-        match host {
-            url::Host::Ipv4(ipv4) => {
-                if is_private_or_internal_ip(std::net::IpAddr::V4(ipv4)) {
-                    return Err("peer_url targets a private or internal network address");
-                }
-            }
-            url::Host::Ipv6(ipv6) => {
-                if is_private_or_internal_ip(std::net::IpAddr::V6(ipv6)) {
-                    return Err("peer_url targets a private or internal network address");
-                }
-            }
-            url::Host::Domain(_) => {}
-        }
-    }
-
-    Ok(())
+    Ok((parsed, client))
 }
 
-fn is_private_or_internal_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(ipv4) => {
-            if ipv4.is_loopback() {
-                return false;
-            }
-            if ipv4.is_private()
-                || ipv4.is_link_local()
-                || ipv4.is_broadcast()
-                || ipv4.is_unspecified()
-            {
-                return true;
-            }
-            let octets = ipv4.octets();
-            // Carrier-grade NAT (100.64.0.0/10)
-            if octets[0] == 100 && (64..=127).contains(&octets[1]) {
-                return true;
-            }
-            // Benchmarking (198.18.0.0/15)
-            if octets[0] == 198 && (18..=19).contains(&octets[1]) {
-                return true;
-            }
-            // Documentation (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24)
-            if (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
-                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
-                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113)
-            {
-                return true;
-            }
-            false
-        }
-        std::net::IpAddr::V6(ipv6) => {
-            if ipv6.is_loopback() {
-                return false;
-            }
-            if ipv6.is_unspecified() {
-                return true;
-            }
-            if let Some(ipv4) = ipv6.to_ipv4_mapped() {
-                return is_private_or_internal_ip(std::net::IpAddr::V4(ipv4));
-            }
-            // Unique local addresses (fc00::/7)
-            if (ipv6.segments()[0] & 0xfe00) == 0xfc00 {
-                return true;
-            }
-            // Link-local unicast (fe80::/10)
-            if (ipv6.segments()[0] & 0xffc0) == 0xfe80 {
-                return true;
-            }
-            false
-        }
-    }
+/// Validate that a peer URL is well-formed http/https, contains no userinfo,
+/// query string, or fragment, and resolves only to public IP addresses (SSRF
+/// protection) unless explicitly permitted via `XAVIER_ALLOWED_SYNC_PEERS`.
+pub async fn validate_peer_url(peer_url: &str) -> Result<(), String> {
+    build_pinned_peer_client(peer_url, None).await.map(|_| ())
 }
 
-fn is_peer_allowed_by_env(peer_url: &str, host_str: &str) -> bool {
+pub(crate) fn is_peer_allowed_by_env(peer_url: &str, host_str: &str) -> bool {
     let Ok(allowed) = std::env::var("XAVIER_ALLOWED_SYNC_PEERS") else {
         return false;
     };
+    let bare_host = host_str.trim_matches(|c| c == '[' || c == ']');
     for entry in allowed.split(',') {
         let trimmed = entry.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.eq_ignore_ascii_case(peer_url) || trimmed.eq_ignore_ascii_case(host_str) {
+        let bare_entry = trimmed.trim_matches(|c| c == '[' || c == ']');
+        if trimmed.eq_ignore_ascii_case(peer_url)
+            || trimmed.eq_ignore_ascii_case(host_str)
+            || bare_entry.eq_ignore_ascii_case(bare_host)
+        {
             return true;
         }
         if let Ok(entry_url) = url::Url::parse(trimmed) {
@@ -823,6 +788,28 @@ mod tests {
     use axum::{body::Body, http::StatusCode};
     use http_body_util::BodyExt;
 
+    struct AllowedPeersGuard(Option<std::ffi::OsString>);
+
+    impl AllowedPeersGuard {
+        fn set(val: Option<&str>) -> Self {
+            let prev = std::env::var_os("XAVIER_ALLOWED_SYNC_PEERS");
+            match val {
+                Some(v) => std::env::set_var("XAVIER_ALLOWED_SYNC_PEERS", v),
+                None => std::env::remove_var("XAVIER_ALLOWED_SYNC_PEERS"),
+            }
+            Self(prev)
+        }
+    }
+
+    impl Drop for AllowedPeersGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(prev) => std::env::set_var("XAVIER_ALLOWED_SYNC_PEERS", prev),
+                None => std::env::remove_var("XAVIER_ALLOWED_SYNC_PEERS"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn push_handler_returns_503_when_not_initialized() {
         use axum::response::IntoResponse;
@@ -830,7 +817,7 @@ mod tests {
         // The handler should return 503 Service Unavailable.
         let resp = super::sync_push_handler(Json(
             serde_json::from_value(serde_json::json!({
-                "peer_url": "http://peer:8080"
+                "peer_url": "http://1.1.1.1:8080"
             }))
             .unwrap(),
         ))
@@ -844,7 +831,7 @@ mod tests {
         use axum::response::IntoResponse;
         let resp = super::sync_pull_handler(Json(
             serde_json::from_value(serde_json::json!({
-                "peer_url": "http://peer:8080"
+                "peer_url": "http://1.1.1.1:8080"
             }))
             .unwrap(),
         ))
@@ -883,40 +870,96 @@ mod tests {
             .contains("resolution must be"));
     }
 
-    #[test]
-    fn test_validate_peer_url_schemes_and_hosts() {
-        // Valid localhost & domains
-        assert!(validate_peer_url("http://localhost:8080").is_ok());
-        assert!(validate_peer_url("https://localhost").is_ok());
-        assert!(validate_peer_url("http://127.0.0.1:8080").is_ok());
-        assert!(validate_peer_url("https://127.0.0.1").is_ok());
-        assert!(validate_peer_url("http://[::1]:8080").is_ok());
-        assert!(validate_peer_url("https://peer.example.com").is_ok());
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_validate_peer_url_schemes_and_hosts() {
+        let _guard = AllowedPeersGuard::set(None);
+
+        // Public literal IPs are allowed
+        assert!(validate_peer_url("http://1.1.1.1:8080").await.is_ok());
+        assert!(validate_peer_url("https://8.8.8.8").await.is_ok());
+        assert!(validate_peer_url("http://[2001:4860:4860::8888]:8080")
+            .await
+            .is_ok());
+
+        // Loopback targets are rejected by default when XAVIER_ALLOWED_SYNC_PEERS is unset
+        assert!(validate_peer_url("http://localhost:8080").await.is_err());
+        assert!(validate_peer_url("https://localhost").await.is_err());
+        assert!(validate_peer_url("http://sub.localhost:8080")
+            .await
+            .is_err());
+        assert!(validate_peer_url("http://127.0.0.1:8080").await.is_err());
+        assert!(validate_peer_url("https://127.0.0.1").await.is_err());
+        assert!(validate_peer_url("http://[::1]:8080").await.is_err());
+        assert!(validate_peer_url("http://[::ffff:127.0.0.1]:8080")
+            .await
+            .is_err());
 
         // Invalid schemes
-        assert!(validate_peer_url("ftp://localhost:8080").is_err());
-        assert!(validate_peer_url("file:///etc/passwd").is_err());
-        assert!(validate_peer_url("javascript:alert(1)").is_err());
+        assert!(validate_peer_url("ftp://1.1.1.1:8080").await.is_err());
+        assert!(validate_peer_url("file:///etc/passwd").await.is_err());
+        assert!(validate_peer_url("javascript:alert(1)").await.is_err());
 
-        // Private / internal IP ranges rejected
-        assert!(validate_peer_url("http://10.0.0.1:8080").is_err());
-        assert!(validate_peer_url("http://192.168.1.10:8080").is_err());
-        assert!(validate_peer_url("http://172.16.0.1").is_err());
-        assert!(validate_peer_url("http://169.254.169.254/latest/meta-data").is_err());
-        assert!(validate_peer_url("http://0.0.0.0").is_err());
+        // Userinfo, query strings, and fragments are rejected
+        assert!(validate_peer_url("http://user:pass@1.1.1.1:8080")
+            .await
+            .is_err());
+        assert!(validate_peer_url("http://user@1.1.1.1:8080").await.is_err());
+        assert!(validate_peer_url("http://1.1.1.1:8080?foo=bar")
+            .await
+            .is_err());
+        assert!(validate_peer_url("http://1.1.1.1:8080#frag").await.is_err());
+
+        // Private / internal / CGNAT / benchmarking / metadata IP ranges rejected
+        assert!(validate_peer_url("http://10.0.0.1:8080").await.is_err());
+        assert!(validate_peer_url("http://192.168.1.10:8080").await.is_err());
+        assert!(validate_peer_url("http://172.16.0.1").await.is_err());
+        assert!(validate_peer_url("http://169.254.169.254/latest/meta-data")
+            .await
+            .is_err());
+        assert!(validate_peer_url("http://100.64.0.1:8080").await.is_err());
+        assert!(validate_peer_url("http://198.18.0.1:8080").await.is_err());
+        assert!(validate_peer_url("http://0.0.0.0").await.is_err());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_validate_peer_url_allowlist() {
+        let _guard = AllowedPeersGuard::set(Some(
+            "10.0.0.5,http://192.168.1.50:8080,127.0.0.1,localhost",
+        ));
+        assert!(validate_peer_url("http://10.0.0.5:9000").await.is_ok());
+        assert!(validate_peer_url("http://192.168.1.50:8080").await.is_ok());
+        assert!(validate_peer_url("http://127.0.0.1:8080").await.is_ok());
+        assert!(validate_peer_url("http://localhost:8080").await.is_ok());
+        // Userinfo/query/fragment remain rejected even for allowlisted hosts
+        assert!(validate_peer_url("http://user@127.0.0.1:8080")
+            .await
+            .is_err());
+        assert!(validate_peer_url("http://127.0.0.1:8080?x=1")
+            .await
+            .is_err());
+        assert!(validate_peer_url("http://127.0.0.1:8080#frag")
+            .await
+            .is_err());
+        // Still rejects unlisted private / loopback IPs
+        assert!(validate_peer_url("http://10.0.0.6:9000").await.is_err());
+        assert!(validate_peer_url("http://[::1]:8080").await.is_err());
     }
 
     #[test]
-    fn test_validate_peer_url_allowlist() {
-        std::env::set_var(
-            "XAVIER_ALLOWED_SYNC_PEERS",
-            "10.0.0.5,http://192.168.1.50:8080",
+    fn sync_error_response_does_not_leak_upstream_body() {
+        let (status, Json(resp)) = super::sync_error_response(
+            SyncError::Http {
+                status: 502,
+                url: "http://1.1.1.1:8080/v1/memory/push".to_string(),
+                body: "SECRET_INTERNAL_STACK_TRACE".to_string(),
+            },
+            "http://1.1.1.1:8080".to_string(),
         );
-        assert!(validate_peer_url("http://10.0.0.5:9000").is_ok());
-        assert!(validate_peer_url("http://192.168.1.50:8080").is_ok());
-        // Still rejects unlisted private IPs
-        assert!(validate_peer_url("http://10.0.0.6:9000").is_err());
-        std::env::remove_var("XAVIER_ALLOWED_SYNC_PEERS");
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!resp.message.contains("SECRET_INTERNAL_STACK_TRACE"));
+        assert!(resp.message.contains("502"));
     }
 
     #[test]
@@ -938,10 +981,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn push_handler_rejects_ssrf_and_traversal() {
         use axum::response::IntoResponse;
+        let _guard = AllowedPeersGuard::set(None);
 
-        // SSRF attempt
+        // SSRF attempt (metadata)
         let resp = super::sync_push_handler(Json(
             serde_json::from_value(serde_json::json!({
                 "peer_url": "http://169.254.169.254/latest/meta-data"
@@ -952,10 +997,21 @@ mod tests {
         .into_response();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
+        // Loopback attempt without allowlist
+        let resp = super::sync_push_handler(Json(
+            serde_json::from_value(serde_json::json!({
+                "peer_url": "http://127.0.0.1:8080"
+            }))
+            .unwrap(),
+        ))
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
         // Path traversal attempt
         let resp = super::sync_push_handler(Json(
             serde_json::from_value(serde_json::json!({
-                "peer_url": "http://localhost:8080",
+                "peer_url": "http://1.1.1.1:8080",
                 "workspace_id": "../evil"
             }))
             .unwrap(),
