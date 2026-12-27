@@ -214,8 +214,11 @@ pub fn get_xavier_core_tools() -> Vec<MCPTool> {
                     },
                     "limit": {
                         "type": "number",
-                        "description": "Maximum symbols to return (default: 20, max: 100)",
+                        "description": "Maximum symbols to return (default: 20, clamped to 1-100)",
                         "default": 20
+                    },
+                    "repo": {
+                        "description": "Optional repository scope (directory path string or object with 'root' and optional 'project_id')"
                     }
                 },
                 "required": ["query"]
@@ -266,8 +269,11 @@ pub fn get_xavier_core_tools() -> Vec<MCPTool> {
                     },
                     "limit": {
                         "type": "number",
-                        "description": "Maximum symbols to return (default: 10, max: 100)",
+                        "description": "Maximum symbols to return (default: 10, clamped to 1-100)",
                         "default": 10
+                    },
+                    "repo": {
+                        "description": "Optional repository scope (directory path string or object with 'root' and optional 'project_id')"
                     }
                 },
                 "required": ["query"]
@@ -733,6 +739,93 @@ fn mark_empty_codegraph(mut result: Value) -> Value {
     result
 }
 
+/// Parse optional MCP `repo` argument (either a string path or `{ root, project_id }`).
+fn parse_mcp_repo_arg(
+    arguments: &Value,
+) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
+    match arguments.get("repo") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(root)) => Ok(Some((None, Some(root.clone())))),
+        Some(Value::Object(map)) => {
+            let project_id = match map.get("project_id") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or_else(|| anyhow::anyhow!("'repo.project_id' must be a string"))?
+                        .to_string(),
+                ),
+            };
+            let root = match map.get("root") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or_else(|| anyhow::anyhow!("'repo.root' must be a string"))?
+                        .to_string(),
+                ),
+            };
+            Ok(Some((project_id, root)))
+        }
+        Some(_) => anyhow::bail!("'repo' must be a string path or an object with 'root'"),
+    }
+}
+
+/// Validate an MCP code-search query through the security service.
+async fn secure_mcp_code_query(
+    state: &AppState,
+    label: &str,
+    query: &str,
+) -> anyhow::Result<std::result::Result<String, Value>> {
+    use crate::ports::inbound::InputSecurityPort;
+    let res = state.security_service.process_input(query).await?;
+    if !res.allowed {
+        let blocked = json!({
+            "status": "blocked",
+            "blocked": true,
+            "reason": "security_policy_violation",
+            "message": format!("{label} blocked by security policy"),
+            "detection": {
+                "is_injection": res.is_injection,
+                "confidence": res.detection_confidence,
+                "attack_type": res.attack_type,
+            }
+        });
+        return Ok(Err(serde_json::to_value(MCPToolResult::structured(
+            blocked, true,
+        ))?));
+    }
+    Ok(Ok(res.sanitized_input.unwrap_or(res.original_input)))
+}
+
+/// Resolve `QueryEngine` for MCP `codegraph_explore` / `codegraph_route`:
+/// uses per-repo graph when `repo` is given, or returns `Err((reason, warning))` if missing/empty.
+fn resolve_mcp_code_query(
+    state: &AppState,
+    repo_arg: Option<(Option<String>, Option<String>)>,
+) -> anyhow::Result<
+    std::result::Result<std::sync::Arc<code_graph::query::QueryEngine>, (&'static str, String)>,
+> {
+    let Some((pid, root)) = repo_arg else {
+        return Ok(Ok(state.code_query.clone()));
+    };
+    match crate::codebase::code_search::open_scoped_repo_query(pid.as_deref(), root.as_deref()) {
+        crate::codebase::code_search::RepoQueryResolution::Ready { query, .. } => Ok(Ok(query)),
+        crate::codebase::code_search::RepoQueryResolution::Missing { root, .. } => Ok(Err((
+            "missing",
+            format!("No CodeGraph index for '{root}'. Run `xavier code scan .` in that repo."),
+        ))),
+        crate::codebase::code_search::RepoQueryResolution::Empty { resolved } => Ok(Err((
+            "empty",
+            format!(
+                "CodeGraph is empty for '{}'. Run `xavier code scan .` in that repo.",
+                resolved.root.display()
+            ),
+        ))),
+        crate::codebase::code_search::RepoQueryResolution::Error { message, .. } => {
+            anyhow::bail!("{message}")
+        }
+    }
+}
+
 /// Handle core tool.
 pub async fn handle_core_tool(
     state: AppState,
@@ -744,13 +837,16 @@ pub async fn handle_core_tool(
     if !LIVE_CODEGRAPH_TOOLS.contains(&name) {
         return handle_core_tool_inner(state, workspace, claims, name, arguments).await;
     }
+    let has_explicit_repo = arguments.get("repo").is_some_and(|v| !v.is_null());
     let probe = state.clone();
     let result = handle_core_tool_inner(state, workspace, claims, name, arguments).await?;
-    Ok(if live_codegraph_symbols(&probe).await == Some(0) {
-        mark_empty_codegraph(result)
-    } else {
-        result
-    })
+    Ok(
+        if !has_explicit_repo && live_codegraph_symbols(&probe).await == Some(0) {
+            mark_empty_codegraph(result)
+        } else {
+            result
+        },
+    )
 }
 
 async fn handle_core_tool_inner(
@@ -1552,34 +1648,46 @@ async fn handle_core_tool_inner(
                     .ok_or_else(|| anyhow::anyhow!("'query' must be a string"))?,
                 None => anyhow::bail!("Missing 'query'"),
             };
-            let limit = match arguments.get("limit") {
-                Some(v) => {
-                    let n = v
-                        .as_u64()
-                        .ok_or_else(|| anyhow::anyhow!("'limit' must be a non-negative integer"))?;
-                    n.min(100) as usize
-                }
+            let raw_limit = match arguments.get("limit") {
+                Some(v) => v
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("'limit' must be a non-negative integer"))?
+                    as usize,
                 None => 20,
             };
+            let repo_arg = parse_mcp_repo_arg(&arguments)?;
 
-            if limit == 0 {
-                let val = json!({
-                    "returned": 0,
-                    "symbols": [],
-                });
-                return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
-            }
-            if query.trim().is_empty() {
+            let sanitized =
+                match secure_mcp_code_query(&state, "codegraph_explore query", query).await? {
+                    Ok(q) => q,
+                    Err(blocked) => return Ok(blocked),
+                };
+            let guarded = crate::codebase::code_search::guard_code_search(&sanitized, raw_limit);
+            let limit = guarded.limit;
+            let Some(trimmed_query) = guarded.query else {
                 let val = json!({
                     "returned": 0,
                     "symbols": [],
                     "hint": "Provide a non-empty 'query' (symbol name or keyword).",
                 });
                 return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
-            }
+            };
 
-            let code_query = state.code_query.clone();
-            let query_owned = query.to_string();
+            let code_query = match resolve_mcp_code_query(&state, repo_arg)? {
+                Ok(q) => q,
+                Err((reason, warning)) => {
+                    let val = json!({
+                        "returned": 0,
+                        "symbols": [],
+                        "degraded": true,
+                        "degraded_reason": reason,
+                        "warning": warning,
+                    });
+                    return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
+                }
+            };
+
+            let query_owned = trimmed_query.to_string();
             let result = match tokio::time::timeout(
                 std::time::Duration::from_secs(20),
                 tokio::task::spawn_blocking(move || code_query.search(&query_owned, limit)),
@@ -1769,29 +1877,22 @@ async fn handle_core_tool_inner(
                     .ok_or_else(|| anyhow::anyhow!("'query' must be a string"))?,
                 None => anyhow::bail!("Missing 'query'"),
             };
-            let limit = match arguments.get("limit") {
-                Some(v) => {
-                    let n = v
-                        .as_u64()
-                        .ok_or_else(|| anyhow::anyhow!("'limit' must be a non-negative integer"))?;
-                    n.min(100) as usize
-                }
+            let raw_limit = match arguments.get("limit") {
+                Some(v) => v
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("'limit' must be a non-negative integer"))?
+                    as usize,
                 None => 10,
             };
+            let repo_arg = parse_mcp_repo_arg(&arguments)?;
 
-            if limit == 0 {
-                let val = json!({
-                    "mode": "ExactName",
-                    "margin": 0.0,
-                    "confident": false,
-                    "refusal": true,
-                    "est_tokens": 0,
-                    "total": 0,
-                    "shown": 0,
-                    "hits": [],
-                });
-                return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
-            }
+            let sanitized =
+                match secure_mcp_code_query(&state, "codegraph_route query", query).await? {
+                    Ok(q) => q,
+                    Err(blocked) => return Ok(blocked),
+                };
+            let guarded = crate::codebase::code_search::guard_code_search(&sanitized, raw_limit);
+            let limit = guarded.limit;
 
             let route_refusal = |reason: &str| {
                 json!({
@@ -1806,13 +1907,22 @@ async fn handle_core_tool_inner(
                     "reason": reason,
                 })
             };
-            if query.trim().is_empty() {
+            let Some(trimmed_query) = guarded.query else {
                 let val = route_refusal("Empty query: provide a symbol name or keyword.");
                 return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
-            }
+            };
 
-            let code_query = state.code_query.clone();
-            let query_owned = query.to_string();
+            let code_query = match resolve_mcp_code_query(&state, repo_arg)? {
+                Ok(q) => q,
+                Err((reason, warning)) => {
+                    let mut val = route_refusal(&warning);
+                    val["degraded"] = json!(true);
+                    val["degraded_reason"] = json!(reason);
+                    return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
+                }
+            };
+
+            let query_owned = trimmed_query.to_string();
             let routed = match tokio::time::timeout(
                 std::time::Duration::from_secs(20),
                 tokio::task::spawn_blocking(move || code_query.route_query(&query_owned, limit)),
@@ -1828,7 +1938,7 @@ async fn handle_core_tool_inner(
                     code_graph::GraphError::UnknownSymbol { .. } | code_graph::GraphError::Query(_),
                 ) => {
                     let val = route_refusal(&format!(
-                        "No indexed symbol matches '{query}'. Try an exact symbol name."
+                        "No indexed symbol matches '{trimmed_query}'. Try an exact symbol name."
                     ));
                     return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
                 }
