@@ -29,6 +29,9 @@ impl PublicRoutePolicy {
         match (method, path_only) {
             // The handler checks the signed grant, peer proof and replay ID.
             ("POST", "/v1/mesh/workspaces/query")
+            // A joining node cannot hold this node's token (#4260). The handler
+            // requires a valid signature plus a pairing secret or a known peer.
+            | ("POST", "/v1/mesh/handshake")
             | ("GET" | "HEAD", "/health" | "/headless/health")
             | (
                 "GET",

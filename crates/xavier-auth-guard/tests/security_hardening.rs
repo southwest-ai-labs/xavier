@@ -72,6 +72,7 @@ fn public_allowlist_is_minimal_exact_and_blocks_traversal_smuggling() {
     for (method, path) in [
         ("GET", "/headless/health"),
         ("POST", "/v1/mesh/workspaces/query"),
+        ("POST", "/v1/mesh/handshake"),
         ("GET", "/mesh/public/nodes"),
         ("GET", "/node/founder/status"),
     ] {
@@ -87,7 +88,7 @@ fn public_allowlist_is_minimal_exact_and_blocks_traversal_smuggling() {
         ("GET", "/health/"),
         ("get", "/health"),
         ("POST", "/auth/login"),
-        ("POST", "/v1/mesh/handshake"),
+        ("GET", "/v1/mesh/handshake"),
     ] {
         assert_eq!(
             default_policy.evaluate(method, path),

@@ -12,6 +12,9 @@ use std::time::Duration;
 /// Global HTTP client shared across all CLI commands
 pub static CLI_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        // Never route through HTTP_PROXY/HTTPS_PROXY: the client carries the
+        // node's X-Xavier-Token and talks loopback to the local daemon (#4260).
+        .no_proxy()
         .timeout(Duration::from_secs(30))
         .user_agent(concat!("xavier-cli/", env!("CARGO_PKG_VERSION")))
         .build()

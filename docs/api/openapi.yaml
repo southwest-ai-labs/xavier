@@ -923,9 +923,8 @@ paths:
   /v1/mesh/handshake:
     post:
       summary: Mesh peer handshake
-      description: Validates incoming peer handshake requests, verifying cryptographically signed signatures and pairing credentials.
-      security:
-        - XavierToken: []
+      description: Verifies the signature of a joining node. The node token is not required, because a node on another machine cannot hold it; an unknown node must present a pairing secret.
+      security: []
       requestBody:
         required: true
         content:

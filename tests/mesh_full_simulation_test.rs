@@ -119,6 +119,7 @@ async fn create_test_node(
             "/v1/mesh/chunks/push",
             post(xavier::server::v1_api::v1_mesh_chunks_push),
         )
+        .layer(Extension(xavier::server::v1_api::NodeTokenHolder))
         .layer(Extension(workspace_ctx));
 
     let addr = format!("127.0.0.1:{}", port);
