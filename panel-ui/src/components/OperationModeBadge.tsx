@@ -1,111 +1,160 @@
 import { motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { authorizedFetch } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
+import {
+  type HealthTelemetryData,
+  useHeaderTelemetryStore,
+  useHeaderTelemetrySubscription,
+} from "../stores/headerTelemetryStore";
+
+interface ProviderStatusData {
+  mode?: string;
+  active?: string;
+  local_reachable?: boolean;
+}
+
+function deriveOperationMode(
+  healthData: HealthTelemetryData | null,
+  providerData: ProviderStatusData | null,
+): {
+  mode: "local" | "cloud" | "degraded" | "offline";
+  activeProvider: string;
+  modelName: string;
+} {
+  // If both failed to return anything or network is down
+  if (!healthData && !providerData) {
+    return { mode: "offline", activeProvider: "unknown", modelName: "" };
+  }
+
+  // Extract mode
+  const rawMode = healthData?.mode || providerData?.mode || "cloud";
+  const active =
+    healthData?.llm?.provider || providerData?.active || "unknown";
+  const model = healthData?.llm?.model || "";
+
+  // Normalize mode
+  let normalizedMode: "local" | "cloud" | "degraded" = "cloud";
+  if (rawMode === "local" || rawMode === "local-healthy") {
+    normalizedMode = "local";
+  } else if (rawMode === "degraded" || rawMode === "local-degraded") {
+    normalizedMode = "degraded";
+  } else if (rawMode === "cloud" || rawMode === "cloud-fallback") {
+    normalizedMode = "cloud";
+  } else {
+    normalizedMode = "cloud"; // Default fallback as per instruction
+  }
+
+  // Check reachability overrides
+  const reachable =
+    healthData?.llm?.reachable !== false &&
+    providerData?.local_reachable !== false;
+  if (!reachable && normalizedMode === "local") {
+    normalizedMode = "degraded";
+  }
+
+  return {
+    mode: normalizedMode,
+    activeProvider: active,
+    modelName: model,
+  };
+}
 
 export default function OperationModeBadge() {
+  useHeaderTelemetrySubscription();
+
   const token = useAuthStore((state) => state.token);
+  const { healthData, healthRevision } = useHeaderTelemetryStore(
+    useShallow((state) => ({
+      healthData: state.healthData,
+      healthRevision: state.healthRevision,
+    })),
+  );
   const [mode, setMode] = useState<"local" | "cloud" | "degraded" | "offline">(
     "cloud",
   );
   const [activeProvider, setActiveProvider] = useState<string>("unknown");
   const [modelName, setModelName] = useState<string>("");
+  const fallbackInFlightRef = useRef(false);
 
   useEffect(() => {
-    let isMounted = true;
+    if (healthRevision === 0) {
+      return;
+    }
 
-    const fetchStatus = async () => {
+    if (healthData?.mode) {
+      const derived = deriveOperationMode(healthData, null);
+      setMode(derived.mode);
+      setActiveProvider(derived.activeProvider);
+      setModelName(derived.modelName);
+      return;
+    }
+
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+
+    if (fallbackInFlightRef.current) {
+      return;
+    }
+
+    let isMounted = true;
+    fallbackInFlightRef.current = true;
+
+    const fetchProviderStatus = async () => {
       try {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
 
-        // Fetch from /health first as it has most details
-        const healthRes = await authorizedFetch("/health", {
+        // Query `/provider/status` or `/v1/providers/status` only when healthData.mode is missing
+        let providerData: ProviderStatusData | null = null;
+        const providerRes = await authorizedFetch("/provider/status", {
           headers,
           token: token ?? "",
           auth: "both",
         }).catch(() => null);
-        let healthData: any = null;
-        if (healthRes && healthRes.ok) {
-          healthData = await healthRes.json().catch(() => null);
-        }
-
-        // Also try `/provider/status` or `/v1/providers/status` if healthData doesn't have mode
-        let providerData: any = null;
-        if (!healthData || !healthData.mode) {
-          const providerRes = await authorizedFetch("/provider/status", {
+        if (providerRes && providerRes.ok) {
+          providerData = (await providerRes.json().catch(() => null)) as ProviderStatusData | null;
+        } else {
+          const v1Res = await authorizedFetch("/v1/providers/status", {
             headers,
             token: token ?? "",
             auth: "both",
           }).catch(() => null);
-          if (providerRes && providerRes.ok) {
-            providerData = await providerRes.json().catch(() => null);
-          } else {
-            const v1Res = await authorizedFetch("/v1/providers/status", {
-              headers,
-              token: token ?? "",
-              auth: "both",
-            }).catch(() => null);
-            if (v1Res && v1Res.ok) {
-              providerData = await v1Res.json().catch(() => null);
-            }
+          if (v1Res && v1Res.ok) {
+            providerData = (await v1Res.json().catch(() => null)) as ProviderStatusData | null;
           }
         }
 
         if (!isMounted) return;
 
-        // If both failed to return anything or network is down
-        if (!healthData && !providerData) {
-          setMode("offline");
-          return;
+        const derived = deriveOperationMode(healthData, providerData);
+        setMode(derived.mode);
+        if (derived.mode !== "offline") {
+          setActiveProvider(derived.activeProvider);
+          setModelName(derived.modelName);
         }
-
-        // Extract mode
-        const rawMode = healthData?.mode || providerData?.mode || "cloud";
-        const active =
-          healthData?.llm?.provider || providerData?.active || "unknown";
-        const model = healthData?.llm?.model || "";
-
-        // Normalize mode
-        let normalizedMode: "local" | "cloud" | "degraded" = "cloud";
-        if (rawMode === "local" || rawMode === "local-healthy") {
-          normalizedMode = "local";
-        } else if (rawMode === "degraded" || rawMode === "local-degraded") {
-          normalizedMode = "degraded";
-        } else if (rawMode === "cloud" || rawMode === "cloud-fallback") {
-          normalizedMode = "cloud";
-        } else {
-          normalizedMode = "cloud"; // Default fallback as per instruction
-        }
-
-        // Check reachability overrides
-        const reachable =
-          healthData?.llm?.reachable !== false &&
-          providerData?.local_reachable !== false;
-        if (!reachable && normalizedMode === "local") {
-          normalizedMode = "degraded";
-        }
-
-        setMode(normalizedMode);
-        setActiveProvider(active);
-        setModelName(model);
       } catch (error) {
         console.error("Error checking operation status:", error);
         if (isMounted) {
           setMode("offline");
         }
+      } finally {
+        fallbackInFlightRef.current = false;
       }
     };
 
-    void fetchStatus();
-    const interval = setInterval(fetchStatus, 10000); // Poll every ~10s
+    void fetchProviderStatus();
 
     return () => {
       isMounted = false;
-      clearInterval(interval);
     };
-  }, [token]);
+  }, [healthData, healthRevision, token]);
 
   // Render configuration mapping based on mode
   let dotColor = "bg-neutral-500";
