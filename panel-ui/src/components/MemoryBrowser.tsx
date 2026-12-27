@@ -8,11 +8,12 @@ import {
   X,
 } from "lucide-react";
 import type React from "react";
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useDebounce } from "../hooks/useDebounce";
 import type { MemoryEntry } from "../types";
 import MemoryDetailModal from "./MemoryDetailModal";
+import { IconButton } from "./ui/IconButton";
 
 const PAGE_SIZE = 20;
 
@@ -31,7 +32,7 @@ interface MemoryBrowserProps {
 }
 
 export default function MemoryBrowser({ token }: MemoryBrowserProps) {
-  const api = new ApiClient(token);
+  const api = useMemo(() => new ApiClient(token), [token]);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
@@ -61,7 +62,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
         .catch((e: Error) => setError(e.message))
         .finally(() => setLoading(false));
     },
-    [token],
+    [api],
   );
 
   useEffect(() => {
@@ -165,8 +166,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
         >
           <div className="flex items-center justify-between">
             <h3 className="font-semibold text-slate-900 dark:text-white/90">Add New Memory</h3>
-            <button
-              type="button"
+            <IconButton
               onClick={() => setShowAdd(false)}
               aria-label="Close add memory form"
             >
@@ -175,7 +175,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
                 className="text-slate-400 dark:text-white/40 hover:text-slate-900 dark:hover:text-white"
                 aria-hidden="true"
               />
-            </button>
+            </IconButton>
           </div>
           <textarea
             value={newContent}
@@ -354,8 +354,17 @@ const MemoryCard = memo(function MemoryCard({
   };
 
   return (
+    // biome-ignore lint/a11y/useSemanticElements: card contains a nested "Show more" button
     <div
+      role="button"
+      tabIndex={0}
       onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect?.();
+        }
+      }}
       className="bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border border-slate-200 dark:border-white/10 p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm cursor-pointer group"
     >
       <div className="flex items-start justify-between gap-3">

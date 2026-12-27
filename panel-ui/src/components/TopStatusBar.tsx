@@ -23,6 +23,7 @@ import {
 import { MobileMenuTrigger } from "./AppSidebar";
 import type { MainTab } from "./ConfigModal";
 import FounderNodeStatusCard from "./FounderNodeStatusCard";
+import { IconButton } from "./ui/IconButton";
 import NodeConnectionModal from "./modals/NodeConnectionModal";
 import NotificationsDropdown from "./NotificationsDropdown";
 import LoadingSpinner from "./ui/LoadingSpinner";
@@ -322,14 +323,13 @@ export default React.memo(function TopStatusBar({
 											<span className="text-[10px] font-mono text-[var(--foreground-muted)]">
 												Xavier {versionLabel}
 											</span>
-											<button
-												type="button"
+											<IconButton
 												onClick={() => setShowHealthPopover(false)}
 												aria-label="Close system health"
-												className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+												className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] cursor-pointer"
 											>
 												<X className="w-3.5 h-3.5" aria-hidden="true" />
-											</button>
+											</IconButton>
 										</div>
 									</div>
 

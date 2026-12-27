@@ -1,6 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import React, { useEffect, useState } from "react";
+import { IconButton } from "./IconButton";
 
 export interface StructuredToastItem {
   id?: string;
@@ -267,14 +268,13 @@ export function ErrorToast({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
+              <IconButton
                 onClick={() => dismissItem(item.id)}
-                className="text-amber-400/50 hover:text-amber-200 transition-colors p-1 rounded-md shrink-0"
+                className="text-amber-400/50 hover:text-amber-200 shrink-0"
                 aria-label="Dismiss error"
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </IconButton>
             </motion.div>
           );
         })}

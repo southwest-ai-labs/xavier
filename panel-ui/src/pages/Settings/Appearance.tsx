@@ -6,6 +6,7 @@ import {
   Sun,
 } from "lucide-react";
 import React, { useRef, useState } from "react";
+import { Switch } from "../../components/ui/Switch";
 import { useChatPreferences, type ConversationWidth } from "../../hooks/useChatPreferences";
 import { THEME_TOKENS, type ThemeColors } from "../../lib/theme/tokens";
 import { useTheme } from "../../lib/theme/theme-provider";
@@ -86,22 +87,14 @@ export default function AppearancePage({ onClose }: AppearancePageProps) {
                 Display and preserve intermediate thinking steps.
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={preferences.verboseChat}
+            <Switch
+              checked={preferences.verboseChat}
+              onCheckedChange={(checked) => updatePreferences({ verboseChat: checked })}
               aria-label="Verbose Agent Chat"
-              onClick={() => updatePreferences({ verboseChat: !preferences.verboseChat })}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none ${
+              trackClassName={
                 preferences.verboseChat ? "bg-blue-600" : "bg-[var(--foreground)]/15 dark:bg-white/15"
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-3.5 w-3.5 transform rounded-full bg-[var(--background)] shadow-md transition duration-200 ease-in-out mt-[3px] ${
-                  preferences.verboseChat ? "translate-x-4 ml-[3px]" : "translate-x-1"
-                }`}
-              />
-            </button>
+              }
+            />
           </div>
 
           {/* Conversation Width */}

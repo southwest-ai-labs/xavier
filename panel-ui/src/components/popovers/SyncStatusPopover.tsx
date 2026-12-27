@@ -1,5 +1,6 @@
 import { RefreshCw, Wifi, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { IconButton } from "../ui/IconButton";
 
 export interface SyncStatusPopoverProps {
   isOpen: boolean;
@@ -34,14 +35,13 @@ export function SyncStatusPopover({
                 Memory Sync
               </span>
             </div>
-            <button
-              type="button"
+            <IconButton
               onClick={onClose}
-              className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+              className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] cursor-pointer"
               aria-label="Close popover"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </IconButton>
           </div>
 
           <div className="space-y-1.5 text-[10px] text-[var(--foreground-muted)]">
