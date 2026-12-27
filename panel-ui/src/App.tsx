@@ -16,8 +16,8 @@ import ConfigModal, { type MainTab } from "./components/ConfigModal";
 import DraggableWidget from "./components/DraggableWidget";
 import InputArea from "./components/InputArea";
 import { MeshHubView } from "./components/Mesh/MeshHubView";
-import { FirstLoginSecurityOnboarding } from "./components/Onboarding/FirstLoginSecurityOnboarding";
 import { OnboardingFlow } from "./components/Onboarding/OnboardingFlow";
+import { SecurityReminderBanner } from "./components/Onboarding/SecurityReminderBanner";
 import ParticleBackground from "./components/ParticleBackground";
 import { PureRagView } from "./components/PureRag/PureRagView";
 import SystemAlertBanner from "./components/SystemAlertBanner";
@@ -170,14 +170,14 @@ function AppContent() {
 		if (isCloud) return false;
 		return !localStorage.getItem("xavier_onboarding_completed");
 	});
-	const [showSecurityOnboarding, setShowSecurityOnboarding] = useState(() => {
-		if (typeof window === "undefined") return false;
-		if (window.location.hash.startsWith("#/session")) return false;
-		if (localStorage.getItem("xavier_security_onboarding_completed"))
-			return false;
-		if (localStorage.getItem("xavier_onboarding_completed")) return false;
-		return true;
-	});
+	const [isSecurityBannerDismissed, setIsSecurityBannerDismissed] = useState(
+		() => {
+			if (typeof window === "undefined") return true;
+			return (
+				localStorage.getItem("xavier_security_onboarding_completed") === "true"
+			);
+		},
+	);
 
 	const api = useCallback(
 		async <T,>(path: string, options?: RequestInit): Promise<T> => {
@@ -521,6 +521,25 @@ function AppContent() {
 		setShowOnboarding(false);
 	}, []);
 
+	const handleDismissSecurityBanner = useCallback(() => {
+		try {
+			localStorage.setItem("xavier_security_onboarding_completed", "true");
+		} catch {
+			// storage unavailable
+		}
+		setIsSecurityBannerDismissed(true);
+	}, []);
+
+	const handleSetup2FAFromBanner = useCallback(() => {
+		try {
+			localStorage.setItem("xavier_security_onboarding_completed", "true");
+		} catch {
+			// storage unavailable
+		}
+		setIsSecurityBannerDismissed(true);
+		window.location.hash = "#/2fa/setup";
+	}, []);
+
 	const handleCloseConfig = useCallback(() => {
 		setIsConfigOpen(false);
 	}, []);
@@ -654,36 +673,6 @@ function AppContent() {
 		return <LoginPage />;
 	}
 
-	const onboardingCompleted =
-		typeof window !== "undefined" &&
-		localStorage.getItem("xavier_onboarding_completed") === "true";
-	if (showOnboarding && !onboardingCompleted) {
-		const isCloud =
-			typeof window !== "undefined" &&
-			(isXavierCloudHostname(window.location.hostname) ||
-				window.location.hash.startsWith("#/session"));
-		if (!isCloud) {
-			return <OnboardingFlow onComplete={handleCompleteOnboarding} />;
-		}
-	}
-
-	const securityOnboardingCompleted =
-		typeof window !== "undefined" &&
-		localStorage.getItem("xavier_security_onboarding_completed") === "true";
-	if (
-		showSecurityOnboarding &&
-		!securityOnboardingCompleted &&
-		hash !== "#/2fa/setup" &&
-		hash !== "#/2fa/backup" &&
-		hash !== "#/master-key"
-	) {
-		return (
-			<FirstLoginSecurityOnboarding
-				onComplete={() => setShowSecurityOnboarding(false)}
-			/>
-		);
-	}
-
 	// Auth-only routes
 	if (hash === "#/2fa/setup") return <TwoFactorSetup />;
 	if (hash === "#/2fa/backup") return <BackupCodesPage />;
@@ -765,6 +754,23 @@ function AppContent() {
 	const visibleTopTab =
 		activeTopTab === "studio" && !hasTraining ? "chat" : activeTopTab;
 
+	const isCloudSession =
+		typeof window !== "undefined" &&
+		(isXavierCloudHostname(window.location.hostname) ||
+			hash.startsWith("#/session"));
+	const onboardingCompleted =
+		typeof window !== "undefined" &&
+		localStorage.getItem("xavier_onboarding_completed") === "true";
+	const securityOnboardingCompleted =
+		typeof window !== "undefined" &&
+		localStorage.getItem("xavier_security_onboarding_completed") === "true";
+	const shouldShowOnboarding =
+		showOnboarding && !onboardingCompleted && !isCloudSession;
+	const shouldShowSecurityBanner =
+		!isSecurityBannerDismissed &&
+		!securityOnboardingCompleted &&
+		!isCloudSession;
+
 	return (
 		<div className="relative w-full h-screen font-sans bg-[var(--background)] flex flex-col overflow-hidden text-[var(--foreground)] transition-colors duration-200">
 			<ParticleBackground />
@@ -834,6 +840,14 @@ function AppContent() {
 					</button>
 				</div>
 			</div>
+
+			{shouldShowSecurityBanner && (
+				<SecurityReminderBanner
+					health={health}
+					onSetup2FA={handleSetup2FAFromBanner}
+					onDismiss={handleDismissSecurityBanner}
+				/>
+			)}
 
 			<SystemAlertBanner
 				alerts={systemAlerts}
@@ -971,6 +985,9 @@ function AppContent() {
 						</AnimatePresence>
 					</div>
 				</div>
+			)}
+			{shouldShowOnboarding && (
+				<OnboardingFlow onComplete={handleCompleteOnboarding} />
 			)}
 		</div>
 	);

@@ -26,30 +26,6 @@ vi.mock("../src/components/Telecom/TelecomHubView", () => ({
 vi.mock("../src/features/training-studio/TrainingStudioView", () => ({
 	TrainingStudioView: () => <div data-testid="studio-view" />,
 }));
-vi.mock("../src/components/Onboarding/WelcomeStep", () => ({
-	WelcomeStep: ({ onNext }: { onNext: () => void }) => (
-		<button type="button" onClick={onNext}>
-			welcome
-		</button>
-	),
-}));
-vi.mock("../src/components/Onboarding/SystemScanStep", () => ({
-	SystemScanStep: ({ onNext }: { onNext: (info: object) => void }) => (
-		<button type="button" onClick={() => onNext({ has_gpu: false })}>
-			scan
-		</button>
-	),
-}));
-vi.mock("../src/components/Onboarding/HardwareStep", () => ({
-	HardwareStep: ({ onNext }: { onNext: () => void }) => (
-		<button type="button" onClick={onNext}>
-			hardware
-		</button>
-	),
-}));
-vi.mock("../src/components/Onboarding/AuthStep", () => ({
-	AuthStep: () => <div>auth-step</div>,
-}));
 vi.mock("../src/auth/AuthProvider", () => {
 	const state = {
 		token: "mock-token",
@@ -187,9 +163,7 @@ describe("gated views, features present", () => {
 
 	it("keeps the Telegram onboarding step", async () => {
 		await renderLoaded(<OnboardingFlow onComplete={() => {}} />);
-		for (const step of ["welcome", "scan", "hardware"]) {
-			fireEvent.click(screen.getByText(step));
-		}
+		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
 		expect(screen.getByLabelText(/Telegram Bot Token/)).toBeInTheDocument();
 	});
 });
@@ -236,10 +210,12 @@ describe.each(ABSENT)("gated views when %s", (_name, build) => {
 	});
 
 	it("skips the Telegram onboarding step", async () => {
-		await renderLoaded(<OnboardingFlow onComplete={() => {}} />);
-		for (const step of ["welcome", "scan", "hardware"]) {
-			fireEvent.click(screen.getByText(step));
-		}
-		expect(screen.getByText("auth-step")).toBeInTheDocument();
+		const onComplete = vi.fn();
+		await renderLoaded(<OnboardingFlow onComplete={onComplete} />);
+		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
+		expect(
+			screen.queryByLabelText(/Telegram Bot Token/),
+		).not.toBeInTheDocument();
+		expect(onComplete).toHaveBeenCalledTimes(1);
 	});
 });

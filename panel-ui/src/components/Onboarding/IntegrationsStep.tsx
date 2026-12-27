@@ -1,66 +1,42 @@
-import { Loader2, Send } from "lucide-react";
+import { Send } from "lucide-react";
+import { useTranslation } from "../../i18n";
+
+export interface IntegrationsStepProps {
+	token: string;
+	onChangeToken: (val: string) => void;
+}
 
 export function IntegrationsStep({
 	token,
 	onChangeToken,
-	onComplete,
-	isSaving,
-}: {
-	token: string;
-	onChangeToken: (val: string) => void;
-	onComplete: () => void;
-	isSaving: boolean;
-}) {
+}: IntegrationsStepProps) {
+	const { t } = useTranslation();
+
 	return (
-		<div className="space-y-6 animate-in fade-in duration-500">
-			<div className="text-center space-y-2">
-				<h2 className="text-2xl font-bold text-white">EXTERNAL_UPLINK</h2>
-				<p className="text-emerald-500/70 text-sm">
-					Configure Telegram Bot Integration
-				</p>
-			</div>
-
-			<div className="space-y-4">
-				<div className="bg-neutral-950 p-4 border border-emerald-900/30 rounded">
-					<label
-						htmlFor="telegram-token"
-						className="block text-sm font-semibold text-emerald-400 mb-2 flex items-center gap-2"
-					>
-						<Send className="w-4 h-4" /> Telegram Bot Token
-					</label>
-					<input
-						id="telegram-token"
-						type="password"
-						value={token}
-						onChange={(e) => onChangeToken(e.target.value)}
-						placeholder="123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
-						className="w-full bg-black border border-emerald-900 rounded p-2 text-emerald-300 focus:outline-none focus:border-emerald-500 transition-colors font-mono placeholder:text-neutral-700"
-					/>
-					<p className="text-xs text-neutral-500 mt-2">
-						Optional. Leave blank to skip. Required to receive notifications and
-						interact via Telegram.
-					</p>
-				</div>
-			</div>
-
-			<div className="flex justify-between items-center pt-4">
-				<span className="text-xs text-neutral-500 uppercase tracking-widest">
-					Initialization Ready
-				</span>
-				<button
-					type="button"
-					onClick={onComplete}
-					disabled={isSaving}
-					className="px-6 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-black font-bold rounded transition-colors flex items-center gap-2"
+		<div className="space-y-4">
+			<div className="bg-[var(--surface-card)] p-5 border border-[var(--border-subtle)] rounded-xl space-y-3">
+				<label
+					htmlFor="telegram-token"
+					className="text-sm font-medium text-[var(--foreground)] flex items-center gap-2"
 				>
-					{isSaving ? (
-						<>
-							<Loader2 className="w-4 h-4 animate-spin" /> WRITING_CONFIG...
-						</>
-					) : (
-						"INITIALIZE_SYSTEM"
-					)}
-				</button>
+					<Send
+						className="w-4 h-4 text-emerald-500 dark:text-emerald-400"
+						aria-hidden="true"
+					/>
+					{t("onboarding.telegram.label")}
+				</label>
+				<input
+					id="telegram-token"
+					data-testid="onboarding-telegram-token-input"
+					type="password"
+					value={token}
+					onChange={(e) => onChangeToken(e.target.value)}
+					placeholder={t("onboarding.telegram.placeholder")}
+					className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-3 py-2.5 text-sm text-[var(--foreground)] font-mono placeholder:text-[var(--foreground-muted)]/60 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+				/>
+				<p className="text-xs text-[var(--foreground-muted)] leading-relaxed">
+					{t("onboarding.telegram.helper")}
+				</p>
 			</div>
 		</div>
 	);
