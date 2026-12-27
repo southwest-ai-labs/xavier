@@ -25,5 +25,8 @@ not a gate, so the scan is not optional.
 `Android APK`, `CodeGraph & Brain 2 Knowledge CI`, `Panel UI Coverage` and
 `Server Packages` are not required checks. They run nightly on `main`, on demand,
 and on pull requests that change the files defining them; the release workflow
-builds the server packages itself. Run `scripts/ci-fast.sh --push` before pushing:
+builds the server packages itself. `PR Body Check (Report Only)` (`pr-body-check.yml`)
+and `PR Gate (Report Only)` (`pr-gate.yml`) run on pull requests in non-blocking
+report-only mode to verify SWAL PR template sections, raw validation output blocks,
+and task evidence bundles. Run `scripts/ci-fast.sh --push` before pushing:
 it is the local equivalent of the required Rust and panel checks.
