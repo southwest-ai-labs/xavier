@@ -1601,6 +1601,10 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route("/v1/version", get(version_handler))
         .route("/build", get(build_handler))
+        .route(
+            "/api/mcp/setup",
+            get(|| async { axum::Json(crate::cli::mcp_installer::build_mcp_setup_payload()) }),
+        )
         .route("/ready", get(readiness_handler))
         .route("/readiness", get(readiness_handler))
         .route("/v1/health/ready", get(readiness_handler));

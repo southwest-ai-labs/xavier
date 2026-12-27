@@ -97,24 +97,24 @@ fn token() -> AccessResult<String> {
     }
 }
 
-fn snippet(client: OnboardClient, url: Option<&str>) -> String {
-    let Some(url) = url else { return String::new() };
+fn onboard_client_id(client: OnboardClient) -> crate::cli::mcp_installer::McpClientId {
+    use crate::cli::mcp_installer::McpClientId;
     match client {
-        OnboardClient::Codex => format!(
-            "[mcp_servers.xavier]\nurl = {}\nbearer_token_env_var = \"XAVIER_TOKEN\"\n",
-            json!(url)
-        ),
-        OnboardClient::Opencode => json!({"mcp": {"xavier": {
-            "type": "remote", "url": url, "enabled": true, "oauth": false,
-            "headers": {"Authorization": "Bearer {env:XAVIER_TOKEN}"}
-        }}})
-        .to_string(),
-        OnboardClient::Claude | OnboardClient::Generic => json!({"mcpServers": {"xavier": {
-            "type": "http", "url": url,
-            "headers": {"Authorization": "Bearer ${XAVIER_TOKEN}"}
-        }}})
-        .to_string(),
+        OnboardClient::Claude => McpClientId::Claude,
+        OnboardClient::ClaudeDesktop => McpClientId::ClaudeDesktop,
+        OnboardClient::Cursor => McpClientId::Cursor,
+        OnboardClient::Windsurf => McpClientId::Windsurf,
+        OnboardClient::Cline => McpClientId::Cline,
+        OnboardClient::Codex => McpClientId::Codex,
+        OnboardClient::Opencode => McpClientId::Opencode,
+        OnboardClient::Vscode => McpClientId::Vscode,
+        OnboardClient::Generic => McpClientId::Generic,
     }
+}
+
+fn snippet(client: OnboardClient, url: Option<&str>) -> String {
+    let profile = crate::cli::mcp_installer::ClientProfile::for_client(onboard_client_id(client));
+    profile.render_snippet(crate::cli::mcp_installer::McpTransport::Http, url)
 }
 
 pub async fn onboard(
@@ -166,32 +166,47 @@ async fn onboard_inner(
             "Configure XAVIER_TOKEN before exporting a credential",
         ));
     }
-    let health_response = response(
-        client()?
-            .get(format!("{base}/health"))
-            .bearer_auth(&configured_token),
-    )
-    .await?;
-    let http_status = health_response.status().as_u16();
-    let health: Value = health_response
-        .json()
+    let (status, http_status) = match client()?
+        .get(format!("{base}/health"))
+        .bearer_auth(&configured_token)
+        .send()
         .await
-        .map_err(|_| failure(1, "Invalid Xavier health response"))?;
-    let status = health["status"]
-        .as_str()
-        .filter(|value| {
-            matches!(
-                *value,
-                "ok" | "healthy" | "degraded" | "unhealthy" | "starting"
-            )
-        })
-        .unwrap_or("unknown");
-    let client_name = match client_kind {
-        OnboardClient::Claude => "claude",
-        OnboardClient::Codex => "codex",
-        OnboardClient::Opencode => "opencode",
-        OnboardClient::Generic => "generic",
+    {
+        Ok(resp) => match resp.status().as_u16() {
+            code @ 200..=299 => {
+                let health: Value = resp
+                    .json()
+                    .await
+                    .map_err(|_| failure(1, "Invalid Xavier health response"))?;
+                let parsed_status = health["status"]
+                    .as_str()
+                    .filter(|value| {
+                        matches!(
+                            *value,
+                            "ok" | "healthy" | "degraded" | "unhealthy" | "starting"
+                        )
+                    })
+                    .unwrap_or("unknown")
+                    .to_string();
+                (parsed_status, Some(code))
+            }
+            401 | 403 => {
+                return Err(failure(
+                    3,
+                    "Xavier authentication failed; supply an authorized XAVIER_TOKEN",
+                ));
+            }
+            _ => {
+                return Err(failure(
+                    1,
+                    "Xavier request failed; check server health and permissions",
+                ));
+            }
+        },
+        Err(_) => ("offline".to_string(), None),
     };
+    let client_id = onboard_client_id(client_kind);
+    let client_name = client_id.slug();
     let config = snippet(client_kind, mcp_url.as_deref());
     let mut report = json!({
         "schema_version": 1, "base_url": base, "mcp_url": mcp_url,
@@ -209,6 +224,9 @@ async fn onboard_inner(
             mcp_url.as_deref().unwrap_or("disabled"),
             token_source["reference"].as_str().unwrap_or("unset")
         );
+        if status == "offline" {
+            println!("\nNotice: Xavier daemon is offline. Start it with: xavier http");
+        }
         if reveal {
             println!("{configured_token}");
         }

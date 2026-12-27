@@ -74,7 +74,7 @@ test.describe("Onboarding Flow", () => {
 		await expect(page.getByTestId("quickstart-modal")).toBeVisible();
 		await expect(page.getByText("Local Quickstart")).toBeVisible();
 		await expect(page.getByTestId("quickstart-step-subtitle")).toContainText(
-			"Step 1 of 2",
+			"Step 1 of 3",
 		);
 		await expect(page.getByText("GPU Acceleration")).toBeVisible();
 		await expect(page.getByText("CPU Fallback")).toBeVisible();
@@ -85,17 +85,25 @@ test.describe("Onboarding Flow", () => {
 		await expect(page.getByText("INITIALIZING XAVIER_")).toBeHidden();
 		await expect(page.getByText("Bienvenido a Xavier OS")).toBeHidden();
 
-		// Click 1: Continue to Step 2 (Telegram)
+		// Click 1: Continue to Step 2 (Connect MCP Clients)
 		await page.getByTestId("quickstart-primary-btn").click();
 		await expect(page.getByTestId("quickstart-step-subtitle")).toContainText(
-			"Step 2 of 2",
+			"Step 2 of 3",
+		);
+		await expect(page.getByTestId("onboarding-mcp-step")).toBeVisible();
+		await expect(page.getByTestId("quickstart-back-btn")).toBeVisible();
+
+		// Click 2: Continue to Step 3 (Telegram)
+		await page.getByTestId("quickstart-primary-btn").click();
+		await expect(page.getByTestId("quickstart-step-subtitle")).toContainText(
+			"Step 3 of 3",
 		);
 		await expect(
 			page.getByTestId("onboarding-telegram-token-input"),
 		).toBeVisible();
 		await expect(page.getByTestId("quickstart-back-btn")).toBeVisible();
 
-		// Click 2: Finish
+		// Click 3: Finish
 		await page.getByTestId("quickstart-primary-btn").click();
 
 		// Modal closes immediately; never shows AuthStep or FirstLoginSecurityOnboarding

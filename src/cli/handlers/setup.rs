@@ -138,6 +138,64 @@ pub async fn handle_setup(local: bool, model: Option<String>) -> Result<()> {
 
     println!("\n✅ Xavier setup complete! Configuration saved to ~/.xavier/provider-config.yaml");
 
+    // 6. Optional MCP Client Auto-Configuration
+    let detected_editors: Vec<&str> = scan
+        .cli_agents
+        .iter()
+        .filter(|a| a.installed && a.name != "copilot")
+        .map(|a| a.name.as_str())
+        .collect();
+
+    if Confirm::new()
+        .with_prompt("Configure MCP integration for coding editors now?")
+        .default(!detected_editors.is_empty())
+        .interact()?
+    {
+        let all_clients = [
+            "claude",
+            "claude-desktop",
+            "cursor",
+            "windsurf",
+            "cline",
+            "codex",
+            "opencode",
+            "vscode",
+        ];
+        let defaults: Vec<bool> = all_clients
+            .iter()
+            .map(|c| detected_editors.contains(c))
+            .collect();
+        let chosen = MultiSelect::new()
+            .with_prompt("Select MCP clients to configure (Space to toggle, Enter to confirm)")
+            .items(all_clients)
+            .defaults(&defaults)
+            .interact()?;
+
+        if !chosen.is_empty() {
+            let with_skill = Confirm::new()
+                .with_prompt("Also install the canonical xavier-cognitive-memory skill?")
+                .default(true)
+                .interact()?;
+
+            let clients: Vec<String> = chosen
+                .into_iter()
+                .map(|i| all_clients[i].to_string())
+                .collect();
+
+            crate::cli::mcp_installer::run_mcp_install(
+                crate::cli::mcp_installer::McpInstallOptions {
+                    clients,
+                    transport: crate::cli::mcp_installer::McpTransport::Http,
+                    dry_run: false,
+                    verify: false,
+                    with_skill,
+                    as_json: false,
+                },
+            )
+            .await?;
+        }
+    }
+
     Ok(())
 }
 

@@ -310,16 +310,97 @@ pub async fn detect_ollama() -> OllamaStatus {
     }
 }
 
-/// Detect cli agents.
+/// Detect cli agents and MCP-capable coding editors.
 pub fn detect_cli_agents() -> Vec<AgentInfo> {
-    let agents = ["opencode", "codex", "claude", "copilot"];
-    agents
-        .iter()
-        .map(|name| AgentInfo {
-            name: name.to_string(),
-            installed: check_command_exists(name),
-        })
-        .collect()
+    let paths = crate::cli::mcp_installer::HostPaths::from_env().ok();
+    let os = crate::cli::mcp_installer::TargetOs::current();
+
+    let mut detected = vec![
+        AgentInfo {
+            name: "opencode".to_string(),
+            installed: check_command_exists("opencode")
+                || editor_dir_exists(
+                    crate::cli::mcp_installer::McpClientId::Opencode,
+                    os,
+                    paths.as_ref(),
+                ),
+        },
+        AgentInfo {
+            name: "codex".to_string(),
+            installed: check_command_exists("codex")
+                || editor_dir_exists(
+                    crate::cli::mcp_installer::McpClientId::Codex,
+                    os,
+                    paths.as_ref(),
+                ),
+        },
+        AgentInfo {
+            name: "claude".to_string(),
+            installed: check_command_exists("claude")
+                || editor_dir_exists(
+                    crate::cli::mcp_installer::McpClientId::Claude,
+                    os,
+                    paths.as_ref(),
+                ),
+        },
+        AgentInfo {
+            name: "copilot".to_string(),
+            installed: check_command_exists("copilot"),
+        },
+        AgentInfo {
+            name: "cursor".to_string(),
+            installed: check_command_exists("cursor")
+                || editor_dir_exists(
+                    crate::cli::mcp_installer::McpClientId::Cursor,
+                    os,
+                    paths.as_ref(),
+                ),
+        },
+        AgentInfo {
+            name: "windsurf".to_string(),
+            installed: check_command_exists("windsurf")
+                || editor_dir_exists(
+                    crate::cli::mcp_installer::McpClientId::Windsurf,
+                    os,
+                    paths.as_ref(),
+                ),
+        },
+        AgentInfo {
+            name: "cline".to_string(),
+            installed: check_command_exists("cline")
+                || editor_dir_exists(
+                    crate::cli::mcp_installer::McpClientId::Cline,
+                    os,
+                    paths.as_ref(),
+                ),
+        },
+        AgentInfo {
+            name: "vscode".to_string(),
+            installed: check_command_exists("code")
+                || editor_dir_exists(
+                    crate::cli::mcp_installer::McpClientId::Vscode,
+                    os,
+                    paths.as_ref(),
+                ),
+        },
+    ];
+    detected.shrink_to_fit();
+    detected
+}
+
+fn editor_dir_exists(
+    id: crate::cli::mcp_installer::McpClientId,
+    os: crate::cli::mcp_installer::TargetOs,
+    paths: Option<&crate::cli::mcp_installer::HostPaths>,
+) -> bool {
+    let Some(paths) = paths else {
+        return false;
+    };
+    let Some(cfg) = crate::cli::mcp_installer::ClientProfile::for_client(id).config_path(os, paths)
+    else {
+        return false;
+    };
+    cfg.exists() || cfg.parent().is_some_and(|p| p != paths.home && p.exists())
 }
 
 fn check_command_exists(cmd: &str) -> bool {

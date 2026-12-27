@@ -125,7 +125,33 @@ impl Cli {
                 Ok(())
             }
             Command::Init(ref args) => installer::run_installer(args.clone()),
-            Command::Mcp => start_mcp_stdio().await,
+            Command::Mcp { cmd } => match cmd {
+                None => start_mcp_stdio().await,
+                Some(enums::McpCommand::Install {
+                    client,
+                    transport,
+                    dry_run,
+                    verify,
+                    with_skill,
+                    json,
+                }) => {
+                    let transport = match transport {
+                        enums::McpTransportArg::Http => crate::cli::mcp_installer::McpTransport::Http,
+                        enums::McpTransportArg::Stdio => crate::cli::mcp_installer::McpTransport::Stdio,
+                    };
+                    crate::cli::mcp_installer::run_mcp_install(
+                        crate::cli::mcp_installer::McpInstallOptions {
+                            clients: client.clone(),
+                            transport,
+                            dry_run: *dry_run,
+                            verify: *verify,
+                            with_skill: *with_skill,
+                            as_json: *json,
+                        },
+                    )
+                    .await
+                }
+            },
 
             Command::Index { cmd, json } => {
                 let base_url = resolve_base_url();
@@ -929,6 +955,18 @@ async fn handle_skills_command(cmd: enums::SkillsCommand) -> Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&render_rollback_report(&report))?
             );
+            Ok(())
+        }
+        enums::SkillsCommand::Install {
+            skill,
+            client,
+            dry_run,
+        } => {
+            tokio::task::spawn_blocking(move || {
+                crate::cli::mcp_installer::run_skills_install(&skill, &client, dry_run)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("skills install task failed: {e}"))??;
             Ok(())
         }
         enums::SkillsCommand::Gc {

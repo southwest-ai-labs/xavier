@@ -87,8 +87,11 @@ pub enum Command {
         #[arg(long)]
         host: Option<String>,
     },
-    /// Start Xavier MCP-stdio server
-    Mcp,
+    /// Start Xavier MCP-stdio server (bare `xavier mcp`) or manage MCP client installations
+    Mcp {
+        #[command(subcommand)]
+        cmd: Option<McpCommand>,
+    },
     /// Lifecycle hooks for agent CLIs (JSON on stdin, JSON on stdout)
     Hook {
         #[command(subcommand)]
@@ -1047,6 +1050,18 @@ pub enum SkillsCommand {
         #[arg(long)]
         apply: bool,
     },
+    /// Install canonical Xavier agent skills into target client skill directories
+    Install {
+        /// Canonical skill name to install (default: xavier-cognitive-memory)
+        #[arg(long, default_value = "xavier-cognitive-memory")]
+        skill: String,
+        /// Target clients (comma-separated, e.g. cursor,claude,hermes,gemini,all)
+        #[arg(long, value_delimiter = ',', default_value = "all")]
+        client: Vec<String>,
+        /// Show planned target paths without writing files
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// Subcommands for the auto-improvement loop.
@@ -1613,11 +1628,48 @@ pub enum HookClient {
     Codex,
 }
 
+#[derive(Subcommand, Debug, Clone)]
+pub enum McpCommand {
+    /// Automatically configure Xavier MCP settings for one or more coding editors
+    Install {
+        /// Target client(s): claude, claude-desktop, cursor, windsurf, cline, codex, opencode, vscode, generic, or all
+        #[arg(long, value_delimiter = ',', required = true)]
+        client: Vec<String>,
+        /// MCP transport mode (http or stdio)
+        #[arg(long, value_enum, default_value = "http")]
+        transport: McpTransportArg,
+        /// Print target path and merged diff without modifying disk
+        #[arg(long)]
+        dry_run: bool,
+        /// Require a live MCP handshake against the running daemon
+        #[arg(long)]
+        verify: bool,
+        /// Also install the canonical xavier-cognitive-memory SKILL.md for each client
+        #[arg(long)]
+        with_skill: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy)]
+pub enum McpTransportArg {
+    Http,
+    Stdio,
+}
+
 #[derive(ValueEnum, Debug, Clone, Copy)]
 pub enum OnboardClient {
     Claude,
+    #[value(name = "claude-desktop")]
+    ClaudeDesktop,
+    Cursor,
+    Windsurf,
+    Cline,
     Codex,
     Opencode,
+    Vscode,
     Generic,
 }
 
