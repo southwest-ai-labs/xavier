@@ -1,8 +1,12 @@
 # ADR-051: Release signing and update trust
 
-- **Status:** Accepted
-- **Date:** 2026-11-30
-- **Refs:** #4112 (v1.0 audit H-05)
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-051 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-11-30 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | #4112 (v1.0 audit H-05) |
 
 ## Context
 

@@ -1,8 +1,12 @@
 # ADR-017: Redes privadas de primera clase + GRANT cruzado granular
 
-*Status: ACCEPTED | Date: 2026-08-26 | Deciders: Xavier Mesh Team*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-017 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-08-26 |
+| **Autores** | Xavier Mesh Team |
+| **Relacionados** | — |
 
 ## Contexto
 

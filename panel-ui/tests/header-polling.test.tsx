@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import OperationModeBadge from "../src/components/OperationModeBadge";
 import TopStatusBar from "../src/components/TopStatusBar";
 
 class MockEventSource {
@@ -143,7 +144,12 @@ describe("Centralized header polling and shared notification stream", () => {
 
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    const { unmount } = render(<TopStatusBar />);
+    const { unmount } = render(
+      <>
+        <TopStatusBar />
+        <OperationModeBadge />
+      </>,
+    );
 
     // Flush initial mount fetches
     await act(async () => {

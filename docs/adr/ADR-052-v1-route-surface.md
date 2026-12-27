@@ -1,8 +1,12 @@
 # ADR-052: V1 HTTP route surface
 
-- **Status:** Accepted
-- **Date:** 2026-11-30
-- **Refs:** #4112 (v1.0 audit M-15)
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-052 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-11-30 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | #4112 (v1.0 audit M-15) |
 
 ## Context
 

@@ -1,6 +1,12 @@
-# ADR-033: IDs multi-proyecto + incremental por hash de contenido (O4)
+# ADR-033A — IDs multi-proyecto + incremental por hash de contenido (O4)
 
-**Status:** accepted | **Date:** 2026-09-18 | **Relates:** REQ-056, `feat-cg-incremental-ids`
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-033A |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-09-18 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | REQ-056, `feat-cg-incremental-ids`; legacy ID `ADR-033` (disambiguated from `ADR-033B` / `ADR-033-hexagonal-crates-and-fallback.md`) |
 
 ## Context
 

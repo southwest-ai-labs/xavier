@@ -103,7 +103,7 @@ test.describe("FeedbackModal Light Theme Compatibility", () => {
     await provideFeedbackBtn.click();
 
     // 3. Verify FeedbackModal is visible and uses light theme colors
-    const dialog = page.locator('div[role="dialog"]').or(page.locator('div:has-text("Provide Feedback")').filter({ hasText: "Help us improve the Antigravity experience" }).first());
+    const dialog = page.getByRole("dialog", { name: "Provide Feedback" });
     await expect(dialog).toBeVisible();
 
     const title = page.locator('h3:has-text("Provide Feedback")');

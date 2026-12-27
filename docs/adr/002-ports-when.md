@@ -1,8 +1,12 @@
 # ADR-002: Cuándo crear un port
 
-*Status: ACCEPTED | Date: 2026-04-25*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-002 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-04-25 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Contexto
 

@@ -1,8 +1,12 @@
 # ADR-009: Codegraph to Maturity and Documentation Bridge
 
-*Status: ACCEPTED | Date: 2026-07-29*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-009 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-07-29 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Context
 

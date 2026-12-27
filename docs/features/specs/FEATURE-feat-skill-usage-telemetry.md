@@ -1,6 +1,6 @@
 # FEATURE: Local Skill Usage Telemetry
 
-**Status:** `planned`
+**Status:** `stable`
 **Ledger feature ID:** `feat-skill-usage-telemetry`
 
 ## Overview

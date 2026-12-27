@@ -1,12 +1,12 @@
 # ADR-039 — Per-repo memory stores, on-demand and interconnected
 
-| Field | Value |
-|-------|-------|
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-039 |
-| **Status** | Accepted |
-| **Date** | 2026-10-15 |
-| **Authors** | Xavier architecture contributors |
-| **Related** | `docs/design/xav-repo-multidb-design.md`, `docs/features/repo-memory-instance.md`, ADR-038 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-10-15 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | `docs/design/xav-repo-multidb-design.md`, `docs/features/repo-memory-instance.md`, ADR-038 |
 
 ## Context
 

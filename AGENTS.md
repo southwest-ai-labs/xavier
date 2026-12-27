@@ -45,6 +45,7 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 - Code formatting: `scripts/cargo-agent.sh fmt` (or `fmt-diff` for targeted fixes)
 - Compiler & type checks: `scripts/cargo-agent.sh check` (`cargo check --package xavier --all-targets --features ci-safe`)
 - Linter verification: `scripts/cargo-agent.sh clippy` (`cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`)
+- Workflow security lint: `uvx zizmor==1.33.1 --offline .github/workflows/` (or `pipx run zizmor==1.33.1 --offline .github/workflows/`)
 - Test validation: `scripts/cargo-agent.sh test [filter]` (`cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, requiring `N passed > 0` and raw last 20 lines pasted)
 
 ### panel-ui / UI tasks (owner rule, 2026-11-06)

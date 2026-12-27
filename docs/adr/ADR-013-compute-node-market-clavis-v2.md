@@ -1,6 +1,12 @@
 # ADR-013: Rediseño de la Arquitectura de Cómputo Distribuido — Enfoque Sidecar + Fallback HTTP
 
-*Status: PARTIALLY ACCEPTED / REWRITTEN | Date: 2026-07-18*
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-013 |
+| **Estado** | Aceptado parcialmente (REWRITTEN) |
+| **Fecha** | 2026-07-18 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Notes
 - the in-tree HTTP sidecar stub was removed on 2026-10-29; the `xavier-gpud` binary remains future work.

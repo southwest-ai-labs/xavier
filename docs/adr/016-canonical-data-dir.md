@@ -1,8 +1,12 @@
 # ADR-016: Canonical Data Directory
 
-**Status:** Accepted  
-**Date:** 2026-08-17  
-**Deciders:** SWAL Engineering  
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-016 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-08-17 |
+| **Autores** | SWAL Engineering |
+| **Relacionados** | — |
 
 ## Context
 

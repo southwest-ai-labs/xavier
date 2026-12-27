@@ -1,5 +1,7 @@
 # FEATURE: Universal LLM Provider + CLI Agent Dashboard + Onboarding v2
 
+**Status:** `unlinked` | **Ledger:** `unlinked`
+
 ## Context
 Xavier debe detectar, monitorear y permitir cambiar entre todos los proveedores de LLM disponibles: locales + CLI agents + cloud. El sistema debe escanear el entorno al inicio, verificar login/credenciales, medir calidad de uso, y mostrar un dashboard en la UI (React/Tauri).
 

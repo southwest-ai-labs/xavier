@@ -1,6 +1,6 @@
 # FEATURE: Deterministic Ephemeral Skill Composer
 
-**Status:** `planned`
+**Status:** `stable`
 **Ledger feature ID:** `feat-skill-ephemeral`
 
 ## Overview

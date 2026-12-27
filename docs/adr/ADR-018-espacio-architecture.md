@@ -1,6 +1,14 @@
 # ADR-018: Espacio Architecture — Namespaces vs Mesh Isolation Model
 
-> **Status:** ACCEPTED (2026-10-16; proposed 2026-09-02) · **Deciders:** BELA · **Wave:** WAVE-8.05
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-018 |
+| **Estado** | Aceptado (2026-10-16; proposed 2026-09-02) |
+| **Fecha** | 2026-10-16 |
+| **Autores** | BELA |
+| **Relacionados** | — |
+| **Wave** | WAVE-8.05 |
+
 > Runtime is partly wired: the pending items are listed in the guide, `docs/ARCHITECTURE/espacio-guide.md`, and in ledger entry `feat-espacio-runtime` (planned).
 
 ## Context

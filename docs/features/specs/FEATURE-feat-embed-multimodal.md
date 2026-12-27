@@ -1,6 +1,6 @@
 # FEATURE: Multimodal In-Process Embeddings Pipeline (SigLIP 768d & CLAP 512d)
 
-**Status:** `planned` | **Category:** `core`
+**Status:** `stable` | **Category:** `core`
 
 ## Overview
 Comprehensive in-process multimodal embedding subsystem implementing SigLIP/CLIP vision encoding (768d) and CLAP audio encoding (512d) with uniform temporal frame sampling for video (768d), integrated into Xavier's isolated SQLite virtual vector storage.

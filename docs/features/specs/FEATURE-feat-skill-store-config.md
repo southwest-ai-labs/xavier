@@ -1,6 +1,6 @@
 # FEATURE: Configurable Skill Store and Scan Paths
 
-**Status:** `planned`
+**Status:** `stable`
 **Ledger feature ID:** `feat-skill-store-config`
 
 ## Overview

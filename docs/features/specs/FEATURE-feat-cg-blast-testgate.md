@@ -1,6 +1,6 @@
 # FEATURE: Code-Graph Blast Radius + Test Gate (O3)
 
-**Status:** `planned` (implemented 2026-09-18, pending verify-pipeline) | **Score:** 80% | **Wave:** O3
+**Status:** `stable` | **Score:** 80% | **Wave:** O3
 
 > Implementa honestamente: roles 1:1 desde `EdgeType` (sin read/write inventados — el grafo no ve data-flow); obligación del gate sobre seeds descubiertos (gating de radio completo llega con baselines CLI situ).
 

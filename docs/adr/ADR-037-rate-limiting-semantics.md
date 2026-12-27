@@ -1,9 +1,13 @@
 # ADR-037: Rate limiting — fixed window, keyed by provider, not by IP
 
-- **Estado:** aceptada (T5 de la mitigación de seguridad)
-- **Fecha:** 2026-10-01
-- **Contexto:** había cinco implementaciones de limitador de tasa en el crate, ninguna de ellas
-  alineada con su nombre, y dos montadas en caminos distintos del mismo servidor.
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-037 |
+| **Estado** | Aceptado (T5 de la mitigación de seguridad) |
+| **Fecha** | 2026-10-01 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
+| **Contexto** | había cinco implementaciones de limitador de tasa en el crate, ninguna de ellas alineada con su nombre, y dos montadas en caminos distintos del mismo servidor. |
 
 ## Contexto
 

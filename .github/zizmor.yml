@@ -1,0 +1,18 @@
+# Zizmor workflow security audit configuration.
+# Enforces template-injection and other enabled audits while deferring
+# pre-existing out-of-scope categories to dedicated hardening PRs.
+rules:
+  artipacked:
+    disable: true
+  cache-poisoning:
+    disable: true
+  dangerous-triggers:
+    disable: true
+  excessive-permissions:
+    disable: true
+  self-repository:
+    disable: true
+  superfluous-actions:
+    disable: true
+  unpinned-uses:
+    disable: true

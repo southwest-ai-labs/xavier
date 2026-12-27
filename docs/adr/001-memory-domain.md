@@ -1,8 +1,12 @@
 # ADR-001: QmdMemory como dominio central
 
-*Status: ACCEPTED | Date: 2026-04-25*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-001 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-04-25 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Contexto
 

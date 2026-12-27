@@ -1,6 +1,6 @@
 # FEATURE: Skill Drift Audit and Secret Scanner
 
-**Status:** `planned`
+**Status:** `stable`
 **Ledger feature ID:** `feat-skill-drift-audit`
 
 ## Overview

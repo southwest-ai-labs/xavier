@@ -1,6 +1,6 @@
 # FEATURE: Self-Managed Embedding Model Downloader
 
-**Status:** `planned` | **Category:** `core`
+**Status:** `stable` | **Category:** `core`
 
 ## Overview
 Autonomous model downloader with atomic extraction, SHA-256 verification, and disk capacity guardrails, exposed via CLI (`xavier models fetch`) and HTTP endpoints.

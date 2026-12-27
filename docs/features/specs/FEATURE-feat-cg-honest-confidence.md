@@ -1,6 +1,6 @@
 # FEATURE: Code-Graph Honest Confidence (O1)
 
-**Status:** `planned` (implemented 2026-09-18, pending verify-pipeline) | **Score:** 80% | **Wave:** O1 (fundación)
+**Status:** `stable` | **Score:** 80% | **Wave:** O1 (fundación)
 
 ## Overview
 

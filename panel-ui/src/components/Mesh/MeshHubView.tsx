@@ -36,6 +36,7 @@ interface MeshHubViewProps {
   token?: string;
   onClose?: () => void;
   initialTab?: MeshTab;
+  embedded?: boolean;
 }
 
 /**
@@ -120,6 +121,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
   token = "",
   onClose,
   initialTab = "networks",
+  embedded = false,
 }) => {
   const [activeTab, setActiveTab] = useState<MeshTab>(initialTab);
   const [chatMessage, setChatMessage] = useState("");
@@ -247,14 +249,20 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
   };
 
   return (
-    <div className="relative w-full h-screen font-sans bg-slate-950 text-white flex flex-col overflow-hidden">
+    <div
+      className={`relative w-full ${embedded ? "h-full" : "h-screen"} font-sans bg-slate-950 text-white flex flex-col overflow-hidden`}
+    >
       {/* Top Status Bar Integration */}
-      <div className="relative z-50">
-        <TopStatusBar isModalOpen={false} />
-      </div>
+      {!embedded && (
+        <div className="relative z-50">
+          <TopStatusBar isModalOpen={false} />
+        </div>
+      )}
 
       {/* Navigation Header */}
-      <header className="relative z-40 border-b border-white/10 bg-slate-900/80 backdrop-blur-md px-4 py-3 flex items-center justify-between mt-14 sm:mt-16">
+      <header
+        className={`relative z-40 border-b border-white/10 bg-slate-900/80 backdrop-blur-md px-4 py-3 flex items-center justify-between ${embedded ? "" : "mt-14 sm:mt-16"}`}
+      >
         <div className="flex items-center gap-3">
           {onClose && (
             <button
