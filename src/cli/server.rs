@@ -61,7 +61,7 @@ use xavier::server::panel::{
     get_graph, list_bookmarks, list_widgets, save_bookmark, save_graph, save_widget,
 };
 #[cfg(feature = "panel-ui")]
-use xavier::server::panel::{panel_asset, panel_index};
+use xavier::server::panel::{panel_asset, panel_index, panel_ui_root};
 use xavier::tasks::session_sync_task::SessionSyncTask;
 use xavier::tasks::store::{InMemoryTaskStore, TaskService};
 use xavier::time::TimeMetricsStore;
@@ -2870,41 +2870,6 @@ async fn start_http_server_inner(
         xavier::server::alerts::OperationalMode::CloudFallback => "CLOUD",
         xavier::server::alerts::OperationalMode::Disabled => "DISABLED",
     };
-    println!("{} Xavier iniciado — modo: {}", mode_icon, mode_str);
-    println!(
-        "   LLM:        {}/{} @ {} [{}]",
-        final_status.llm.provider,
-        final_status.llm.model,
-        final_status.llm.endpoint,
-        if !final_status.llm.configured {
-            "not configured"
-        } else if final_status.llm.reachable {
-            "reachable"
-        } else {
-            "unreachable"
-        }
-    );
-    println!(
-        "   Embeddings: {}/{} @ {} [{}]",
-        final_status.embedding.provider,
-        final_status.embedding.model,
-        if final_status.embedding.provider.to_lowercase() == "openai" {
-            "api.openai.com"
-        } else {
-            "localhost:11434"
-        },
-        if final_status.embedding.status == xavier::observability::health::HealthLevel::Healthy {
-            "reachable"
-        } else {
-            "unreachable"
-        }
-    );
-    println!(
-        "   Vector DB:  {} ({})",
-        final_status.vector_db.backend, final_status.vector_db.path
-    );
-
-    // Compact single-line summary log for terminal outputs:
     let llm_reach_str = if !final_status.llm.configured {
         "not configured"
     } else if final_status.llm.reachable {
@@ -2918,17 +2883,39 @@ async fn start_http_server_inner(
         } else {
             "unreachable"
         };
+
+    println!("{} Xavier started — mode: {}", mode_icon, mode_str);
     println!(
-        "{} Xavier iniciado — modo: {} | LLM: {}/{} [{}] | Embeddings: {}/{} [{}]",
-        mode_icon,
-        mode_str,
-        final_status.llm.provider,
-        final_status.llm.model,
-        llm_reach_str,
+        "   LLM:        {}/{} @ {} [{}]",
+        final_status.llm.provider, final_status.llm.model, final_status.llm.endpoint, llm_reach_str
+    );
+    println!(
+        "   Embeddings: {}/{} @ {} [{}]",
         final_status.embedding.provider,
         final_status.embedding.model,
+        if final_status.embedding.provider.to_lowercase() == "openai" {
+            "api.openai.com"
+        } else {
+            "localhost:11434"
+        },
         emb_reach_str
     );
+    println!(
+        "   Vector DB:  {} ({})",
+        final_status.vector_db.backend, final_status.vector_db.path
+    );
+    #[cfg(feature = "panel-ui")]
+    if !no_ui {
+        let panel_status = if panel_ui_root().is_some() {
+            "ready"
+        } else {
+            "assets missing — run: cd panel-ui && pnpm install && pnpm run build"
+        };
+        println!(
+            "   Panel UI:   http://{}/panel [{}]",
+            bound_addr, panel_status
+        );
+    }
 
     println!("Press Ctrl+C to stop");
 
