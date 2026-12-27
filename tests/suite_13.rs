@@ -59,6 +59,8 @@ mod xtsp;
 #[path = "ready_gate_startup.rs"]
 mod ready_gate_startup;
 
+#[path = "add_memory_parity_test.rs"]
+mod add_memory_parity_test;
 #[path = "billing_cloud_usage_e2e.rs"]
 mod billing_cloud_usage_e2e;
 #[path = "billing_status_test.rs"]

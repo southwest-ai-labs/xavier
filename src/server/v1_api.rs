@@ -372,212 +372,115 @@ fn is_primary_memory(metadata: &serde_json::Value) -> bool {
     metadata.get("source_path").is_none()
 }
 
-/// V1 memories add.
+/// V1 memories add (thin adapter delegating to [`crate::app::add_memory_service::AddMemoryService`]).
 pub async fn v1_memories_add(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
+    caller: Option<
+        Extension<crate::adapters::inbound::http::middleware::rate_limit::MemoryWriteCallerKey>,
+    >,
     Query(params): Query<V1AddParams>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
+    use crate::app::add_memory_service::{
+        AddMemoryBackend, AddMemoryContext, AddMemoryError, AddMemoryMessage, AddMemoryRequest,
+        AddMemoryService, NamespaceInput,
+    };
+
     info!(
         user_id = payload.user_id.as_deref().unwrap_or("default"),
         "v1_memories_add"
     );
 
-    let content = if let Some(t) = payload.text {
-        t
-    } else if let Some(m) = payload.messages {
-        m.into_iter()
-            .map(|msg| format!("{}: {}", msg.role, msg.content))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        String::new()
+    let caller_key = caller
+        .map(|Extension(k)| k.0)
+        .unwrap_or_else(|| "v1:default".to_string());
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
+
+    let mut ctx =
+        AddMemoryContext::new(workspace.workspace_id.clone(), caller_key, caller_clearance);
+    ctx.enable_ssp_dedup = true;
+    ctx.query_mode = params.mode;
+
+    let req = AddMemoryRequest {
+        content: None,
+        text: payload.text,
+        messages: payload.messages.map(|msgs| {
+            msgs.into_iter()
+                .map(|m| AddMemoryMessage {
+                    role: m.role,
+                    content: m.content,
+                })
+                .collect()
+        }),
+        path: payload.path,
+        metadata: payload.metadata,
+        kind: payload.kind,
+        evidence_kind: payload.evidence_kind,
+        namespace: payload.namespace.map(NamespaceInput::Structured),
+        provenance: payload.provenance,
+        user_id: payload.user_id,
+        mode: payload.mode,
+        ..Default::default()
     };
 
-    // Ingest screening: never persist caller-supplied credentials in clear
-    // text. Mirrors the gate already applied by `POST /memory/add`; the
-    // detector work is CPU-bound, so it runs off the async runtime.
-    let screened = {
-        let raw = content.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::security::get_security_service().process_input(&raw)
-        })
-        .await
-    };
-    let content = match screened {
-        Ok(result) if result.allowed => result.sanitized_input.unwrap_or(content),
-        Ok(result) => {
+    let service = AddMemoryService::new(Arc::new(
+        crate::app::security_service::SecurityService::new(),
+    ));
+    let backend = AddMemoryBackend::Workspace(workspace);
+
+    match service.execute(&backend, &ctx, req).await {
+        Ok(resp) => Json(serde_json::json!({
+            "status": resp.status,
+            "message": "Memory added successfully",
+            "id": resp.id,
+            "path": resp.path,
+            "action": resp.action,
+        }))
+        .into_response(),
+        Err(AddMemoryError::SecurityBlocked(det)) => {
             info!("v1_memories_add blocked: secret material detected");
-            return Json(serde_json::json!({
+            Json(serde_json::json!({
                 "status": "blocked",
                 "reason": "security_policy_violation",
                 "detection": {
-                    "is_injection": result.detection.is_injection,
-                    "confidence": result.detection.confidence,
-                    "attack_type": result.detection.attack_type.as_str(),
+                    "is_injection": det.is_injection,
+                    "confidence": det.confidence,
+                    "attack_type": det.attack_type,
                 }
-            }))
-            .into_response();
-        }
-        Err(error) => {
-            tracing::warn!(%error, "v1_memories_add security screening failed; rejecting input");
-            return Json(serde_json::json!({
-                "status": "blocked",
-                "reason": "security_screening_unavailable",
-            }))
-            .into_response();
-        }
-    };
-    let content_for_graph = content.clone();
-
-    let mut path = payload
-        .path
-        .clone()
-        .or(payload.user_id.clone())
-        .unwrap_or_else(|| "default".to_string());
-    // Prevent path traversal (..) while preserving canonical slash-delimited
-    // paths like "features/shelf/feat-p2p-sync" or "sessions/2026-08-08/...".
-    let segments: Vec<String> = path
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-        .map(|s| {
-            s.chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect::<String>()
-        })
-        .collect();
-    path = segments.join("/");
-    if path.is_empty() {
-        path = "default".to_string();
-    }
-    let mut meta = payload.metadata.unwrap_or(serde_json::json!({}));
-
-    let payload_kind_str = payload.kind.as_deref().unwrap_or("");
-    let is_ssp = path.starts_with("stability/")
-        || path.starts_with("features/")
-        || payload_kind_str == "stability_report"
-        || payload_kind_str == "feature_snippet";
-
-    let is_dedup = params.mode.as_deref() == Some("dedup")
-        || payload.mode.as_deref() == Some("dedup")
-        || is_ssp;
-    if is_dedup {
-        if let Some(obj) = meta.as_object_mut() {
-            obj.insert("dedup".to_string(), serde_json::json!(true));
-        } else {
-            meta = serde_json::json!({ "dedup": true });
-        }
-    }
-
-    if !payload_kind_str.is_empty() {
-        if let Some(obj) = meta.as_object_mut() {
-            if obj.get("kind").is_none() {
-                obj.insert("kind".to_string(), serde_json::json!(payload_kind_str));
-            }
-        }
-    }
-    let mut namespace = payload.namespace;
-    if let Some(uid) = payload.user_id {
-        meta["user_id"] = serde_json::json!(uid);
-        if namespace
-            .as_ref()
-            .and_then(|value| value.user_id.as_ref())
-            .is_none()
-        {
-            let mut value = namespace.unwrap_or_default();
-            value.user_id = meta
-                .get("user_id")
-                .and_then(|id| id.as_str())
-                .map(|id| id.to_string());
-            namespace = Some(value);
-        }
-    }
-    let meta_for_graph = meta.clone();
-
-    if let Err(error) = workspace
-        .workspace
-        .ensure_within_storage_limit(&path, &content, &meta)
-        .await
-    {
-        return crate::error::ApiError::validation(error.to_string()).into_ok_response();
-    }
-
-    let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
-    match workspace
-        .workspace
-        .memory
-        .add_document_typed(
-            path,
-            content,
-            meta,
-            Some(TypedMemoryPayload {
-                kind: resolved_kind,
-                evidence_kind: payload.evidence_kind,
-                namespace,
-                provenance: payload.provenance,
-                ..Default::default()
-            }),
-        )
-        .await
-    {
-        Ok(id) => {
-            if let Err(error) = workspace
-                .workspace
-                .index_memory_entities(&id, &content_for_graph, &meta_for_graph)
-                .await
-            {
-                tracing::warn!(%error, memory_id = %id, "failed to index entity graph from v1 add");
-            }
-            // Vector backfill (MCP parity): the sync write may land without an
-            // embedding when the provider hiccups; retry once in background so
-            // hybrid search can rank this doc instead of leaving it
-            // lexical-only until the next manual reindex.
-            let backfill_memory = workspace.workspace.memory.clone();
-            let backfill_id = id.clone();
-            let docs_after_write = backfill_memory.doc_count().await;
-            tracing::debug!(
-                instance = ?std::sync::Arc::as_ptr(&backfill_memory),
-                workspace_id = %workspace.workspace_id,
-                docs_after_write = docs_after_write,
-                memory_id = %backfill_id,
-                "v1 add committed"
-            );
-            tokio::spawn(async move {
-                let Ok(Some(mut doc)) = backfill_memory.get(&backfill_id).await else {
-                    return;
-                };
-                let has_vector = !doc.embedding.is_empty()
-                    || doc.content_vector.as_ref().is_some_and(|v| !v.is_empty());
-                if has_vector {
-                    return;
-                }
-                let Ok(vector) =
-                    crate::memory::qmd_memory::reader::generate_embedding(&doc.content).await
-                else {
-                    return;
-                };
-                if vector.is_empty() {
-                    return;
-                }
-                doc.embedding = vector;
-                if let Err(error) = backfill_memory.update(doc).await {
-                    tracing::warn!(error = %error, memory_id = %backfill_id, "vector backfill failed");
-                }
-            });
-            Json(serde_json::json!({
-                "status": "ok",
-                "message": "Memory added successfully",
-                "id": id,
             }))
             .into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(AddMemoryError::RateLimited { retry_after }) => {
+            let mut resp = crate::error::ApiError::validation(format!(
+                "Memory write rate limit exceeded; retry after {} seconds",
+                retry_after.as_secs().max(1)
+            ))
+            .into_ok_response();
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                retry_after
+                    .as_secs()
+                    .max(1)
+                    .to_string()
+                    .parse()
+                    .expect("numeric retry interval"),
+            );
+            resp
+        }
+        Err(AddMemoryError::Validation(msg))
+        | Err(AddMemoryError::StorageLimitExceeded(msg))
+        | Err(AddMemoryError::ClearanceDenied(msg)) => {
+            crate::error::ApiError::validation(msg).into_ok_response()
+        }
+        Err(AddMemoryError::RepoStore(err)) => {
+            crate::error::ApiError::validation(err.to_string()).into_ok_response()
+        }
+        Err(AddMemoryError::Internal(msg)) => {
+            crate::error::ApiError::internal(msg).into_ok_response()
+        }
     }
 }
 

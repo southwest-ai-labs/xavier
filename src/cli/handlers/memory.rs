@@ -17,7 +17,7 @@ use crate::cli::state::CliState;
 use crate::cli::types::*;
 use xavier::espacio::tokens::SpaceContext;
 use xavier::memory::qmd_memory::MemoryDocument;
-use xavier::memory::sync::index::{embed_if_missing, index_applied_changes};
+use xavier::memory::sync::index::index_applied_changes;
 use xavier::ports::inbound::MemoryQueryPort;
 use xavier::workspace::WorkspaceContext;
 
@@ -751,7 +751,7 @@ pub struct RepoAddRequest {
     pub repo: Option<RepoRef>,
 }
 
-/// Add handler.
+/// Add handler (unified HTTP adapter for POST /v1/memories, POST /memory/add, POST /v1/memory/add).
 #[allow(clippy::too_many_arguments)]
 pub async fn add_handler(
     State(state): State<CliState>,
@@ -764,10 +764,13 @@ pub async fn add_handler(
     client: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     space: Option<Extension<SpaceContext>>,
     workspace: Option<Extension<WorkspaceContext>>,
-    axum::Json(request): axum::Json<RepoAddRequest>,
+    Query(params): Query<xavier::server::v1_api::V1AddParams>,
+    axum::Json(request): axum::Json<xavier::app::add_memory_service::AddMemoryRequest>,
 ) -> impl axum::response::IntoResponse {
-    let payload = request.payload;
-    let repo_opt = request.repo;
+    use xavier::app::add_memory_service::{
+        AddMemoryBackend, AddMemoryContext, AddMemoryError, AddMemoryService,
+    };
+
     let scoped = match scoped_memory(
         &state,
         space.as_ref().map(|e| &e.0),
@@ -789,291 +792,92 @@ pub async fn add_handler(
             client.map(|extension| extension.0 .0),
         )
     });
-    // The per-caller budget is consumed before clearance is evaluated.
-    // A write that later fails clearance still counts. That order is accepted.
-    if let Err(retry) =
-        xavier::adapters::inbound::http::middleware::rate_limit::check_memory_write_rate(
-            &caller_key,
-        )
-    {
-        let mut response = json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            serde_json::json!({"status": "error", "message": "Memory write rate limit exceeded"}),
-        );
-        response.headers_mut().insert(
-            axum::http::header::RETRY_AFTER,
-            retry
-                .as_secs()
-                .max(1)
-                .to_string()
-                .parse()
-                .expect("numeric retry interval"),
-        );
-        return response;
-    }
-    let sec_result = state
-        .security
-        .process_input(&payload.content)
-        .await
-        .unwrap_or_else(|_| SecureInputResult {
-            allowed: false,
-            sanitized_input: None,
-            original_input: payload.content.clone(),
-            detection_confidence: 1.0,
-            is_injection: true,
-            attack_type: "unknown".to_string(),
-        });
-
-    if !sec_result.allowed {
-        info!(
-            "Add blocked by security: injection detected (confidence={})",
-            sec_result.detection_confidence
-        );
-        return axum::Json(serde_json::json!({
-            "status": "blocked",
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            }
-        }))
-        .into_response();
-    }
-
-    let effective_content = sec_result
-        .sanitized_input
-        .as_deref()
-        .unwrap_or(&sec_result.original_input);
-
-    let mut path = payload
-        .path
-        .unwrap_or_else(|| format!("memory/{}", ulid::Ulid::new()));
-    // Normalizar separadores y bloquear traversal SIN destruir la jerarquía.
-    // El path es el identificador canónico (hermes/2026-08-17/...): los slashes
-    // se PRESERVAN. Solo se rechazan segmentos "..", NUL y control chars.
-    path = path.replace('\\', "/");
-    if path.split('/').any(|seg| seg == "..") || path.contains('\0') {
-        path = format!("memory/{}", ulid::Ulid::new());
-    } else {
-        path = path.chars().filter(|c| !c.is_control()).collect::<String>();
-        path = path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("/");
-    }
-    if path.is_empty() {
-        path = format!("memory/{}", ulid::Ulid::new());
-    }
-
-    let mut metadata = payload.metadata.unwrap_or(serde_json::json!({}));
-
-    let cluster_id = payload.cluster_id.clone();
-    let level = payload
-        .level
-        .map(|l| xavier::memory::schema::MemoryLevel::parse(&l))
-        .unwrap_or(MemoryLevel::Raw);
-    let relation = payload
-        .relation
-        .clone()
-        .map(|r| xavier::memory::schema::RelationKind {
-            name: r,
-            inverse: None,
-        });
-
-    if let Some(title) = payload.title {
-        if let Some(obj) = metadata.as_object_mut() {
-            obj.insert("title".to_string(), serde_json::json!(title));
-        }
-    }
-
-    // Extract typed memory fields (kind/evidence_kind/namespace/provenance) from
-    // the payload metadata and normalize, so that /memory/search filters by project/agent_id/
-    // session_id actually isolate memories (multi-tenancy for subagents). Previously this was
-    // hardcoded to {"kind":"Context","namespace":"Global"}, which broke all namespace filters.
-    let typed = xavier::memory::schema::TypedMemoryPayload {
-        kind: metadata
-            .get("kind")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::MemoryKind>)
-            .transpose()
-            .ok()
-            .flatten(),
-        evidence_kind: metadata
-            .get("evidence_kind")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::EvidenceKind>)
-            .transpose()
-            .ok()
-            .flatten(),
-        namespace: metadata
-            .get("namespace")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::MemoryNamespace>)
-            .transpose()
-            .ok()
-            .flatten(),
-        provenance: metadata
-            .get("provenance")
-            .cloned()
-            .map(serde_json::from_value::<xavier::memory::schema::MemoryProvenance>)
-            .transpose()
-            .ok()
-            .flatten(),
-        ..Default::default()
-    };
-    let normalized_metadata = xavier::memory::schema::normalize_metadata(
-        &path,
-        metadata,
-        &scoped.workspace_id,
-        if typed.kind.is_some()
-            || typed.namespace.is_some()
-            || typed.provenance.is_some()
-            || typed.evidence_kind.is_some()
-        {
-            Some(&typed)
-        } else {
-            None
-        },
-    );
-    let normalized_metadata = normalized_metadata
-        .unwrap_or_else(|_| serde_json::json!({"kind": "Context", "namespace": "Global"}));
-    let effective_clearance =
-        xavier::security::clearance::level_from_metadata(&normalized_metadata);
+    // Missing caller clearance fails closed to the lowest ceiling.
     let ceiling = requester
         .map(|level| level.0)
-        // Missing caller clearance fails closed to the lowest ceiling. The
-        // configurable default is for material that declares no level, not for
-        // a request whose identity could not be established.
         .unwrap_or(xavier::security::clearance::ClearanceLevel::Unclassified);
-    if let Err(message) =
-        xavier::security::clearance::check_write_clearance(effective_clearance, ceiling)
-    {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            serde_json::json!({"status": "error", "message": message}),
-        );
-    }
 
-    info!(
-        "Add memory request: path={}, content_len={}",
-        path,
-        effective_content.len()
-    );
+    let mut ctx = AddMemoryContext::new(scoped.workspace_id.clone(), caller_key, ceiling);
+    ctx.query_mode = params.mode;
 
-    let record = MemoryRecord {
-        id: String::new(),
-        workspace_id: scoped.workspace_id.clone(),
-        path: path.clone(),
-        content: effective_content.to_string(),
-        metadata: normalized_metadata.clone(),
-        embedding: vec![],
-        created_at: jiff::Timestamp::now(),
-        updated_at: jiff::Timestamp::now(),
-        revision: 1,
-        primary: true,
-        score: 0.0,
-        deleted_at: None,
-        parent_id: None,
-        cluster_id,
-        level,
-        relation,
-        clearance: Default::default(),
-        revisions: vec![],
-        encrypted_dek: None,
-        content_iv: None,
-        metadata_iv: None,
-        ..Default::default()
+    let backend = AddMemoryBackend::Port {
+        memory: scoped.memory,
+        workspace: scoped
+            .space
+            .clone()
+            .or_else(|| workspace.map(|Extension(ws)| ws)),
+        is_space: scoped.space.is_some(),
     };
-    if let Some(repo) = repo_opt {
-        let registry = repo_stores();
-        match add_to_repo_store(registry, std::path::Path::new(&repo.root), record).await {
-            Ok(id) => {
-                info!("Memory added to repo store successfully: {}", path);
-                axum::Json(serde_json::json!({
-                    "status": "ok",
-                    "message": "Memory added",
-                    "path": path,
-                    "id": id,
-                    "security": {
-                        "scanned": true,
-                        "sanitized": sec_result.sanitized_input.is_some(),
-                        "attack_type": sec_result.attack_type,
-                    }
-                }))
-                .into_response()
-            }
-            Err(err) => {
-                let status = repo_store_error_to_status(&err);
-                info!("Add memory to repo store error: {}", err);
-                (
-                    status,
-                    axum::Json(serde_json::json!({
-                        "status": "error",
-                        "message": err.to_string(),
-                    })),
-                )
-                    .into_response()
-            }
+
+    let service = AddMemoryService::new(state.security.clone());
+    match service.execute(&backend, &ctx, request).await {
+        Ok(response) => {
+            info!(
+                "Memory write succeeded: path={}, id={}, action={}",
+                response.path,
+                response.id,
+                response.action.as_str()
+            );
+            axum::Json(response).into_response()
         }
-    } else {
-        match scoped.memory.add(record).await {
-            Ok(id) => {
-                info!("Memory added successfully: {}", path);
-                // Bridge: the v1/MCP search reads the workspace vector memory
-                // (QmdMemory docs), not the record store above. Mirror the doc
-                // there (same id+path) so fresh writes are searchable immediately
-                // instead of only after a reboot's init-from-store. Background:
-                // never delays the write response. Skipped when the caller did
-                // not layer a workspace (direct unit-test routers): the record
-                // store write above already succeeded.
-                if let (None, Some(Extension(workspace))) = (&scoped.space, workspace) {
-                    let mirror = workspace.workspace.memory.clone();
-                    let (mirror_id, mirror_path, mirror_content, mirror_meta) = (
-                        id.clone(),
-                        path.clone(),
-                        effective_content.to_string(),
-                        normalized_metadata.clone(),
-                    );
-                    tokio::spawn(async move {
-                        let mut doc = MemoryDocument {
-                            id: Some(mirror_id.clone()),
-                            path: mirror_path,
-                            content: mirror_content,
-                            metadata: mirror_meta,
-                            ..Default::default()
-                        };
-                        embed_if_missing(&mut doc).await;
-                        if let Err(error) = mirror.add(doc).await {
-                            tracing::warn!(error = %error, memory_id = %mirror_id, "qmd mirror failed");
-                        }
-                    });
+        Err(AddMemoryError::RateLimited { retry_after }) => {
+            let mut response = json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                serde_json::json!({"status": "error", "message": "Memory write rate limit exceeded"}),
+            );
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                retry_after
+                    .as_secs()
+                    .max(1)
+                    .to_string()
+                    .parse()
+                    .expect("numeric retry interval"),
+            );
+            response
+        }
+        Err(AddMemoryError::SecurityBlocked(det)) => {
+            info!(
+                "Add blocked by security: injection detected (confidence={})",
+                det.confidence
+            );
+            axum::Json(serde_json::json!({
+                "status": "blocked",
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": det.is_injection,
+                    "confidence": det.confidence,
+                    "attack_type": det.attack_type,
                 }
-                axum::Json(serde_json::json!({
-                    "status": "ok",
-                    "message": "Memory added",
-                    "path": path,
-                    "id": id,
-                    "security": {
-                        "scanned": true,
-                        "sanitized": sec_result.sanitized_input.is_some(),
-                        "attack_type": sec_result.attack_type,
-                    }
-                }))
-                .into_response()
-            }
-            Err(e) => {
-                info!("Add memory error: {}", e);
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    axum::Json(serde_json::json!({
-                        "status": "error",
-                        "message": e.to_string(),
-                    })),
-                )
-                    .into_response()
-            }
+            }))
+            .into_response()
+        }
+        Err(AddMemoryError::Validation(msg)) => json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"status": "error", "message": msg}),
+        ),
+        Err(AddMemoryError::ClearanceDenied(msg)) => json_response(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({"status": "error", "message": msg}),
+        ),
+        Err(AddMemoryError::StorageLimitExceeded(msg)) => json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({"status": "error", "message": msg}),
+        ),
+        Err(AddMemoryError::RepoStore(err)) => {
+            let status = repo_store_error_to_status(&err);
+            info!("Add memory to repo store error: {}", err);
+            json_response(
+                status,
+                serde_json::json!({"status": "error", "message": err.to_string()}),
+            )
+        }
+        Err(AddMemoryError::Internal(msg)) => {
+            info!("Add memory error: {}", msg);
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"status": "error", "message": msg}),
+            )
         }
     }
 }
@@ -2393,7 +2197,173 @@ pub async fn search_memories_filtered(
     }
 }
 
+/// Build a canonical [`xavier::app::add_memory_service::AddMemoryRequest`] from CLI `xavier add` arguments.
+#[allow(clippy::too_many_arguments)]
+pub fn build_cli_add_request(
+    content: &str,
+    title: Option<&str>,
+    kind: Option<&str>,
+    cluster_id: Option<&str>,
+    level: Option<&str>,
+    relation: Option<&str>,
+    path: Option<&str>,
+    metadata_json: Option<&str>,
+    namespace: Option<&str>,
+    repo: Option<&str>,
+) -> anyhow::Result<xavier::app::add_memory_service::AddMemoryRequest> {
+    use xavier::app::add_memory_service::{AddMemoryRequest, NamespaceInput, RepoTarget};
+
+    let metadata = match metadata_json {
+        Some(raw) => {
+            let parsed: serde_json::Value = serde_json::from_str(raw)
+                .map_err(|e| anyhow::anyhow!("Invalid argument '--metadata': {e}"))?;
+            if !parsed.is_object() {
+                anyhow::bail!("Invalid argument '--metadata': must be a JSON object");
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let parsed_namespace = match namespace {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.starts_with('{') {
+                let ns: xavier::memory::schema::MemoryNamespace = serde_json::from_str(trimmed)
+                    .map_err(|e| anyhow::anyhow!("Invalid argument '--namespace': {e}"))?;
+                Some(NamespaceInput::Structured(ns))
+            } else {
+                Some(NamespaceInput::Project(raw.to_string()))
+            }
+        }
+        None => None,
+    };
+
+    Ok(AddMemoryRequest {
+        content: Some(content.to_string()),
+        path: path.map(str::to_string),
+        title: title.map(str::to_string),
+        kind: kind.map(str::to_string),
+        metadata,
+        namespace: parsed_namespace,
+        cluster_id: cluster_id.map(str::to_string),
+        level: level.map(str::to_string),
+        relation: relation.map(str::to_string),
+        repo: repo.map(|r| RepoTarget::Object {
+            root: r.to_string(),
+        }),
+        ..Default::default()
+    })
+}
+
+/// Send a CLI `xavier add` request to a specific base URL and return the canonical response.
+///
+/// Server-side validation (path syntax/length, content/title bounds, security
+/// screening, clearance, storage limits, and rate limits) is delegated directly
+/// to the unified `POST /v1/memories` endpoint.
+#[allow(clippy::too_many_arguments)]
+pub async fn add_memory_hierarchical_to_url(
+    base_url: &str,
+    token: &str,
+    workspace_id: &str,
+    request: &xavier::app::add_memory_service::AddMemoryRequest,
+    json_output: bool,
+    allow_offline_fallback: bool,
+) -> anyhow::Result<xavier::app::add_memory_service::AddMemoryResponse> {
+    let url = format!("{}/v1/memories", base_url.trim_end_matches('/'));
+    let client = crate::cli::commands::CLI_HTTP_CLIENT.clone();
+
+    let response = client
+        .post(&url)
+        .header("X-Xavier-Token", token)
+        .header("X-Workspace-Id", workspace_id)
+        .json(request)
+        .send()
+        .await;
+
+    match response {
+        Ok(resp) if resp.status().is_success() => {
+            let body_text = resp.text().await.unwrap_or_default();
+            let value: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
+                anyhow::anyhow!("Failed to parse server response JSON: {e} (body: {body_text})")
+            })?;
+            if value.get("status").and_then(|v| v.as_str()) == Some("blocked") {
+                if json_output {
+                    println!("{}", serde_json::to_string(&value)?);
+                }
+                let reason = value
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("security_policy_violation");
+                anyhow::bail!("Memory write blocked by security policy: {reason}");
+            }
+            let parsed: xavier::app::add_memory_service::AddMemoryResponse =
+                serde_json::from_value(value).map_err(|e| {
+                    anyhow::anyhow!("Unexpected server response shape: {e} (body: {body_text})")
+                })?;
+            if json_output {
+                println!("{}", serde_json::to_string(&parsed)?);
+            } else {
+                println!(
+                    "Memory {} successfully via HTTP API! (id: {}, path: {})",
+                    parsed.action.as_str(),
+                    parsed.id,
+                    parsed.path
+                );
+            }
+            Ok(parsed)
+        }
+        Ok(resp) => {
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            if crate::cli::config::is_auth_failure(status) {
+                if !json_output {
+                    eprintln!(
+                        "{}",
+                        crate::cli::config::auth_failed_message(status.as_u16())
+                    );
+                }
+                return Err(crate::cli::config::auth_failed_error(status.as_u16()));
+            }
+            // Client/policy errors (400, 403, 413, 429, etc.) must be surfaced directly
+            // and never bypassed via offline fallback.
+            if status.is_client_error() || !allow_offline_fallback {
+                let message = serde_json::from_str::<serde_json::Value>(&body_text)
+                    .ok()
+                    .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(String::from))
+                    .unwrap_or(body_text);
+                anyhow::bail!(
+                    "Server rejected memory write (HTTP {}): {}",
+                    status.as_u16(),
+                    message
+                );
+            }
+            if !json_output {
+                println!(
+                    "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
+                    status.as_u16(),
+                    body_text
+                );
+            }
+            offline_add_memory(request, json_output).await
+        }
+        Err(e) => {
+            if !allow_offline_fallback {
+                anyhow::bail!("Failed to reach Xavier server: {e}");
+            }
+            if !json_output {
+                println!(
+                    "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
+                    e
+                );
+            }
+            offline_add_memory(request, json_output).await
+        }
+    }
+}
+
 /// Add memory hierarchical.
+#[allow(clippy::too_many_arguments)]
 pub async fn add_memory_hierarchical(
     content: &str,
     title: Option<&str>,
@@ -2402,162 +2372,83 @@ pub async fn add_memory_hierarchical(
     level: Option<&str>,
     relation: Option<&str>,
     path: Option<&str>,
+    json_output: bool,
+    metadata_json: Option<&str>,
+    namespace: Option<&str>,
+    repo: Option<&str>,
 ) -> anyhow::Result<()> {
-    if let Some(p) = path {
-        if p.trim().is_empty() {
-            anyhow::bail!("Invalid argument 'path': path cannot be empty");
-        }
-        if p.starts_with('/') {
-            anyhow::bail!("Invalid argument 'path': path cannot be absolute");
-        }
-        if p.split(['/', '\\']).any(|seg| seg == "..") {
-            anyhow::bail!("Invalid argument 'path': path cannot contain '..' traversal segments");
-        }
-    }
-    let content = secure_cli_input("memory content", content, 1_000_000)?;
-    let title = title
-        .map(|title| secure_cli_input("memory title", title, 512))
-        .transpose()?;
+    let request = build_cli_add_request(
+        content,
+        title,
+        kind,
+        cluster_id,
+        level,
+        relation,
+        path,
+        metadata_json,
+        namespace,
+        repo,
+    )?;
     let token = xavier_token();
     let base_url = resolve_base_url();
-    let url = format!("{}/memory/add", base_url);
-
-    let mut body = serde_json::json!({
-        "content": content,
-        "metadata": {}
-    });
-
-    if let Some(p) = path {
-        body["path"] = serde_json::json!(p);
-    }
-    if let Some(t) = title.as_deref() {
-        body["metadata"]["title"] = serde_json::json!(t);
-    }
-    if let Some(k) = kind {
-        body["metadata"]["kind"] = serde_json::json!(k);
-    }
-    if let Some(c) = cluster_id {
-        body["cluster_id"] = serde_json::json!(c);
-    }
-    if let Some(l) = level {
-        body["level"] = serde_json::json!(l);
-    }
-    if let Some(r) = relation {
-        body["relation"] = serde_json::json!(r);
-    }
-
-    let client = crate::cli::commands::CLI_HTTP_CLIENT.clone();
-
-    let response = client
-        .post(&url)
-        .header("X-Xavier-Token", &token)
-        .header(
-            "X-Workspace-Id",
-            crate::cli::utils::resolve_active_workspace(),
-        )
-        .json(&body)
-        .send()
-        .await;
-
-    match response {
-        Ok(resp) if resp.status().is_success() => {
-            println!("Memory added successfully via HTTP API!");
-            Ok(())
-        }
-        Ok(resp) => {
-            let status = resp.status();
-            let body_text = resp.text().await.unwrap_or_default();
-            if crate::cli::config::is_auth_failure(status) {
-                eprintln!(
-                    "{}",
-                    crate::cli::config::auth_failed_message(status.as_u16())
-                );
-                return Err(crate::cli::config::auth_failed_error(status.as_u16()));
-            }
-            println!(
-                "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
-                status.as_u16(),
-                body_text
-            );
-            offline_add_memory(
-                &content,
-                title.as_deref(),
-                kind,
-                cluster_id,
-                level,
-                relation,
-                path,
-            )
-            .await
-        }
-        Err(e) => {
-            println!(
-                "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
-                e
-            );
-            offline_add_memory(
-                &content,
-                title.as_deref(),
-                kind,
-                cluster_id,
-                level,
-                relation,
-                path,
-            )
-            .await
-        }
-    }
+    let workspace_id = crate::cli::utils::resolve_active_workspace();
+    add_memory_hierarchical_to_url(
+        &base_url,
+        &token,
+        &workspace_id,
+        &request,
+        json_output,
+        true,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn offline_add_memory(
-    content: &str,
-    title: Option<&str>,
-    kind: Option<&str>,
-    cluster_id: Option<&str>,
-    level: Option<&str>,
-    relation: Option<&str>,
-    path: Option<&str>,
-) -> anyhow::Result<()> {
+    request: &xavier::app::add_memory_service::AddMemoryRequest,
+    json_output: bool,
+) -> anyhow::Result<xavier::app::add_memory_service::AddMemoryResponse> {
+    use xavier::app::add_memory_service::{AddMemoryBackend, AddMemoryContext, AddMemoryService};
+
     match load_spawn_memory().await {
         Ok(memory) => {
-            let path = path
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("cli/add/{}", jiff::Timestamp::now().as_second()));
-            let mut metadata = serde_json::json!({});
-            if let Some(t) = title {
-                metadata["title"] = serde_json::json!(t);
-            }
-            if let Some(k) = kind {
-                metadata["kind"] = serde_json::json!(k);
-            }
-
-            let typed_payload = xavier::memory::schema::TypedMemoryPayload {
-                cluster_id: cluster_id.map(|s| s.to_string()),
-                level: level.map(xavier::memory::schema::MemoryLevel::parse),
-                relation: relation.map(xavier::memory::schema::RelationKind::new),
-                ..Default::default()
+            let port: Arc<dyn MemoryQueryPort> = Arc::new(
+                xavier::app::qmd_memory_adapter::QmdMemoryAdapter::new(memory),
+            );
+            let workspace_id = crate::cli::utils::resolve_active_workspace();
+            let mut ctx = AddMemoryContext::new(
+                workspace_id,
+                "cli:offline",
+                xavier::security::clearance::ClearanceLevel::TopSecret,
+            );
+            ctx.default_path_prefix = "cli/add".to_string();
+            let backend = AddMemoryBackend::Port {
+                memory: port,
+                workspace: None,
+                is_space: false,
             };
-
-            match memory
-                .add_document_typed(path, content.to_string(), metadata, Some(typed_payload))
+            let service = AddMemoryService::new(Arc::new(
+                xavier::app::security_service::SecurityService::new(),
+            ));
+            let response = service
+                .execute(&backend, &ctx, request.clone())
                 .await
-            {
-                Ok(id) => {
-                    println!("✅ Memory added successfully offline to local SQLite-Vec database!");
-                    println!("Document ID: {id}");
-                    Ok(())
-                }
-                Err(err) => {
-                    println!("❌ Local write failed: {}", err);
-                    Err(anyhow::anyhow!("local offline write failed: {err}"))
-                }
+                .map_err(|err| anyhow::anyhow!("local offline write failed: {err}"))?;
+            if json_output {
+                println!("{}", serde_json::to_string(&response)?);
+            } else {
+                println!("✅ Memory added successfully offline to local SQLite-Vec database!");
+                println!("Document ID: {}", response.id);
             }
+            Ok(response)
         }
         Err(e) => {
-            println!(
-                "❌ Failed to initialize local offline database store: {}",
-                e
-            );
+            if !json_output {
+                println!(
+                    "❌ Failed to initialize local offline database store: {}",
+                    e
+                );
+            }
             Err(anyhow::anyhow!("offline store init failed: {e}"))
         }
     }

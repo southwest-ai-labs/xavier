@@ -139,7 +139,7 @@ async fn test_path_stored_verbatim() {
     assert_eq!(doc.unwrap().path, canonical_path);
 }
 
-/// Requirement 2: Path traversal blocked (../../etc/passwd replaced with fallback memory/{ulid})
+/// Requirement 2: Path traversal rejected explicitly (400 Bad Request)
 #[tokio::test]
 async fn test_path_traversal_blocked() {
     let temp = tempfile::tempdir().unwrap();
@@ -171,29 +171,25 @@ async fn test_path_traversal_blocked() {
             .unwrap();
 
         let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
 
         let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
         let res_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
 
-        assert_eq!(res_json["status"], "ok");
-        let assigned_path = res_json["path"].as_str().unwrap();
-
+        assert_eq!(res_json["status"], "error");
         assert!(
-            assigned_path.starts_with("memory/"),
-            "Traversal path should fall back to memory/ULID, got: {}",
-            assigned_path
-        );
-        assert!(
-            !assigned_path.contains(".."),
-            "Assigned path must not contain traversal parent markers '..'"
+            res_json["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(".."),
+            "Expected explicit traversal rejection message, got: {res_json}"
         );
     }
 }
 
-/// Requirement 3: NUL byte injection blocked
+/// Requirement 3: NUL byte injection rejected explicitly (400 Bad Request)
 #[tokio::test]
 async fn test_nul_byte_injection_blocked() {
     let temp = tempfile::tempdir().unwrap();
@@ -218,24 +214,20 @@ async fn test_nul_byte_injection_blocked() {
         .unwrap();
 
     let resp = app.oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
 
     let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
     let res_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
 
-    assert_eq!(res_json["status"], "ok");
-    let assigned_path = res_json["path"].as_str().unwrap();
-
+    assert_eq!(res_json["status"], "error");
     assert!(
-        assigned_path.starts_with("memory/"),
-        "NUL byte injection path should fall back to safe memory/ULID path, got: {}",
-        assigned_path
-    );
-    assert!(
-        !assigned_path.contains('\0'),
-        "Path must not contain NUL bytes"
+        res_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("NUL"),
+        "Expected explicit NUL byte rejection message, got: {res_json}"
     );
 }
 

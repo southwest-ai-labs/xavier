@@ -245,16 +245,26 @@ Run `xavier code scan .` in the repository root."
                 level,
                 relation,
                 path,
+                json,
+                metadata,
+                namespace,
+                repo,
             } => {
-                println!("Adding memory...");
+                if !*json {
+                    println!("Adding memory...");
+                }
                 add_memory_hierarchical(
                     content,
-                    title.as_ref().map(|s| s.as_str()),
+                    title.as_deref(),
                     kind.as_deref(),
                     cluster.as_deref(),
                     level.as_deref(),
                     relation.as_deref(),
                     path.as_deref(),
+                    *json,
+                    metadata.as_deref(),
+                    namespace.as_deref(),
+                    repo.as_deref(),
                 )
                 .await
             }

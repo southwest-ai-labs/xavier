@@ -55,14 +55,20 @@ async fn test_v1_memories_add_path_traversal() {
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // Read the response to verify it didn't use ../../../etc/passwd
+    // Read the response to verify traversal path is explicitly rejected
     let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
     let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
 
-    // It should have sanitized the path/id to just "etcpasswd" or similar without the slashes and dots
-    assert!(body_json["status"].as_str().unwrap() == "ok");
+    assert_eq!(body_json["status"].as_str(), Some("error"));
+    assert!(
+        body_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(".."),
+        "Expected explicit traversal rejection message, got: {body_json}"
+    );
 }
 
 // Sandbox HOME/XDG/XAVIER_* dirs before main: tests must never touch the real ~/.xavier.
