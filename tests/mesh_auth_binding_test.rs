@@ -75,6 +75,7 @@ async fn start_test_server() -> (String, String) {
             "/v1/mesh/handshake",
             post(xavier::server::v1_api::v1_mesh_handshake),
         )
+        .layer(Extension(xavier::server::v1_api::NodeTokenHolder))
         .layer(Extension(workspace_ctx));
 
     let addr = format!("127.0.0.1:{}", port);

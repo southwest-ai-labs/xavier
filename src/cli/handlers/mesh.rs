@@ -242,9 +242,28 @@ pub async fn list_peers_handler() -> impl IntoResponse {
 }
 
 /// Generate pairing code handler.
+///
+/// Gated exactly like `pair` (`require_permission(can_edit_config)` in the
+/// production router): only an Admin caller may mint a pairing secret.
+/// Fail-closed (#4260) — a caller whose Claims do not hold `can_edit_config`,
+/// or who presents no credential at all, is rejected with 403 before any
+/// license, identity, or registry work happens.
 pub async fn generate_pairing_code_handler(
+    claims: Option<axum::Extension<xavier::security::auth::Claims>>,
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
+    use xavier::security::auth::Permission;
+    if !claims.is_some_and(|axum::Extension(claims)| claims.role.can_edit_config()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Forbidden: Insufficient permissions"
+            })),
+        )
+            .into_response();
+    }
+
     // License check
     let settings = xavier::settings::XavierSettings::current();
     if let Err(e) = xavier::security::license::require_mesh_license(&settings) {
@@ -1750,9 +1769,18 @@ mod tests {
         // Root ignores the mode; only assert where the permission bits bind.
         let enforced = std::fs::create_dir_all(locked.join("data/mesh")).is_err();
 
-        let response = generate_pairing_code_handler(Json(serde_json::json!({})))
-            .await
-            .into_response();
+        let admin = xavier::security::auth::Claims::new(
+            "root".to_string(),
+            "root@example.invalid".to_string(),
+            xavier::security::auth::UserRole::Admin,
+            jiff::Span::new().hours(1),
+        );
+        let response = generate_pairing_code_handler(
+            Some(axum::Extension(admin)),
+            Json(serde_json::json!({})),
+        )
+        .await
+        .into_response();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         if enforced {
@@ -1770,5 +1798,52 @@ mod tests {
                 "the response must not leak the registry path: {text}"
             );
         }
+    }
+
+    /// #4260: minting a pairing code requires `can_edit_config`, the same
+    /// Admin-only gate `pair` carries. A caller with User or Readonly claims
+    /// is rejected fail-closed, before the license check, and so is a caller
+    /// with no claims.
+    #[tokio::test]
+    async fn generate_pairing_code_rejects_caller_without_can_edit_config() {
+        for role in [
+            xavier::security::auth::UserRole::User,
+            xavier::security::auth::UserRole::Readonly,
+        ] {
+            let claims = xavier::security::auth::Claims::new(
+                "caller".to_string(),
+                "caller@example.invalid".to_string(),
+                role,
+                jiff::Span::new().hours(1),
+            );
+            let response = generate_pairing_code_handler(
+                Some(axum::Extension(claims)),
+                Json(serde_json::json!({})),
+            )
+            .await
+            .into_response();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{role:?} must not mint a pairing code"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&body);
+            assert!(
+                text.contains("Forbidden: Insufficient permissions"),
+                "the refusal must name the permission gate: {text}"
+            );
+        }
+
+        let response = generate_pairing_code_handler(None, Json(serde_json::json!({})))
+            .await
+            .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "no claims must fail closed"
+        );
     }
 }

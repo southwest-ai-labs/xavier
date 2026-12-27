@@ -905,10 +905,18 @@ mod tests {
         std::env::set_var("XAVIER_CONFIG_PATH", &config_path);
 
         use axum::routing::post;
-        let app = axum::Router::new().route(
-            "/v1/mesh/peers/generate-code",
-            post(crate::cli::handlers::mesh::generate_pairing_code_handler),
-        );
+        let app = axum::Router::new()
+            .route(
+                "/v1/mesh/peers/generate-code",
+                post(crate::cli::handlers::mesh::generate_pairing_code_handler),
+            )
+            // `auth_middleware` adds these claims when the node token is presented.
+            .layer(axum::Extension(xavier::security::auth::Claims::new(
+                "root".to_string(),
+                "root@example.invalid".to_string(),
+                xavier::security::auth::UserRole::Admin,
+                jiff::Span::new().hours(1),
+            )));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind handler");
