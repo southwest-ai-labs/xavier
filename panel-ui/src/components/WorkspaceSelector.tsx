@@ -208,9 +208,11 @@ export default function WorkspaceSelector({
                 <form onSubmit={handleCreateWorkspace} className="flex gap-1">
                   <input
                     type="text"
+                    aria-label="New workspace name"
                     value={newWorkspaceName}
                     onChange={(e) => setNewWorkspaceName(e.target.value)}
                     placeholder="workspace-name"
+                    // biome-ignore lint/a11y/noAutofocus: focus input immediately after clicking New Workspace
                     autoFocus
                     className="flex-1 bg-[var(--background)]/60 dark:bg-black/60 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[var(--foreground)] dark:text-white font-mono placeholder:text-[var(--foreground)]/30 dark:placeholder:text-white/30 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
                   />

@@ -24,6 +24,7 @@ import ForceGraph2D, {
 } from "react-force-graph-2d";
 import type { GraphData, GraphLink, GraphNode } from "../types";
 import { useTheme } from "../lib/theme/theme-provider";
+import { FormField } from "./ui/FormField";
 
 interface GraphViewProps {
   data: GraphData;
@@ -300,7 +301,7 @@ export default React.memo(function GraphView({
         ctx.fillText(label, node.x, node.y + (isExp ? 0 : radius + 4));
       }
     },
-    [hoveredNode, expandedNodes, linkCounts, maxLinks],
+    [hoveredNode, expandedNodes, linkCounts, maxLinks, isLight],
   );
 
   const paintLink = useCallback(
@@ -320,7 +321,7 @@ export default React.memo(function GraphView({
       ctx.lineTo(t.x, t.y);
       ctx.stroke();
     },
-    [hoveredNode],
+    [hoveredNode, isLight],
   );
 
   return (
@@ -576,28 +577,30 @@ export default React.memo(function GraphView({
                 Edit Node Metadata
               </h3>
               <div className="space-y-4">
-                <div>
-                  <label className="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block">
-                    Label
-                  </label>
+                <FormField
+                  id="edit-node-label"
+                  label="Label"
+                  labelClassName="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block"
+                >
                   <input
                     type="text"
                     defaultValue={editNode.label}
                     id="edit-node-label"
                     className="w-full bg-[var(--surface-card)] border border-[var(--border-subtle)] focus:border-[#39ff14] text-[var(--foreground)]/90 text-sm px-4 py-3 rounded-xl outline-none transition-all"
                   />
-                </div>
-                <div>
-                  <label className="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block">
-                    Description
-                  </label>
+                </FormField>
+                <FormField
+                  id="edit-node-desc"
+                  label="Description"
+                  labelClassName="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block"
+                >
                   <input
                     type="text"
                     defaultValue={editNode.description}
                     id="edit-node-desc"
                     className="w-full bg-[var(--surface-card)] border border-[var(--border-subtle)] focus:border-[#39ff14] text-[var(--foreground)]/90 text-sm px-4 py-3 rounded-xl outline-none transition-all"
                   />
-                </div>
+                </FormField>
               </div>
               <div className="flex gap-3 mt-6">
                 <button
@@ -722,9 +725,9 @@ export default React.memo(function GraphView({
                     </h4>
                     <ul className="space-y-2">
                       {selectedNode.relatedFiles.map(
-                        (file: string, i: number) => (
+                        (file: string) => (
                           <li
-                            key={i}
+                            key={file}
                             className="text-xs text-[var(--foreground)]/80 flex items-center gap-2 before:content-[''] before:w-1 before:h-1 before:bg-[#39ff14] before:rounded-full bg-[var(--foreground)]/5 p-2 rounded-lg"
                           >
                             {file}
@@ -741,9 +744,9 @@ export default React.memo(function GraphView({
                     <CheckSquare className="w-3 h-3" /> Key Decisions
                   </h4>
                   <ul className="space-y-2">
-                    {selectedNode.decisions.map((dec: string, i: number) => (
+                    {selectedNode.decisions.map((dec: string) => (
                       <li
-                        key={i}
+                        key={dec}
                         className="text-xs text-[var(--foreground)]/80 p-2 border-l-2 border-[#39ff14]/50 bg-gradient-to-r from-[#39ff14]/10 to-transparent"
                       >
                         {dec}
@@ -759,9 +762,9 @@ export default React.memo(function GraphView({
                     <GitCommit className="w-3 h-3" /> Associated Commits
                   </h4>
                   <div className="space-y-2 relative before:absolute before:inset-y-2 before:left-2.5 before:w-px before:bg-[var(--foreground)]/10">
-                    {selectedNode.commits.map((commit: string, i: number) => (
+                    {selectedNode.commits.map((commit: string) => (
                       <div
-                        key={i}
+                        key={commit}
                         className="relative flex items-center gap-3 pl-8 text-xs text-[var(--foreground)]/70"
                       >
                         <div className="absolute left-1.5 w-2 h-2 rounded-full border border-white/30 bg-[var(--surface-card)]" />
@@ -785,9 +788,9 @@ export default React.memo(function GraphView({
                     </h4>
                     <div className="flex flex-wrap gap-2">
                       {selectedNode.iterations.map(
-                        (iter: string, i: number) => (
+                        (iter: string) => (
                           <span
-                            key={i}
+                            key={iter}
                             className="text-[11px] text-[#39ff14]/80 bg-[#39ff14]/10 border border-[#39ff14]/20 px-2 py-1 rounded-md"
                           >
                             {iter}

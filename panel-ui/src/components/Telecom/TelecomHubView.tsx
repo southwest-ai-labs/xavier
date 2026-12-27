@@ -71,7 +71,7 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
     <button
       type="button"
       onClick={handleClick}
-      aria-selected={isSelected}
+      aria-pressed={isSelected}
       className={`w-full text-left p-3 rounded-xl transition-all flex items-start gap-3 border ${
         isSelected
           ? "bg-[#39ff14]/10 border-[#39ff14]/40 text-[var(--foreground)] shadow-[0_0_12px_rgba(57,255,20,0.1)]"
@@ -441,6 +441,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
             />
             <input
               type="text"
+              aria-label={`Search ${activeTab}`}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={`Search ${activeTab}...`}
@@ -586,6 +587,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
               >
                 <input
                   type="text"
+                  aria-label={`Send encrypted message to ${selectedRoom.name}`}
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
                   placeholder={`Send encrypted message to ${selectedRoom.name}...`}

@@ -241,6 +241,7 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   }, [messages]);
 
   // Auto-scroll message stream to bottom when active messages change
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever messageList or activeChannelId changes
   useEffect(() => {
     if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === "function") {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
@@ -328,7 +329,9 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
     >
       {/* Sidebar Overlay for Mobile Layout */}
       {isSidebarOpenMobile && (
-        <div
+        <button
+          type="button"
+          aria-label="Close channels menu"
           className="fixed inset-0 bg-black/60 z-30 md:hidden"
           onClick={() => setIsSidebarOpenMobile(false)}
         />
@@ -372,6 +375,7 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
             <input
               type="text"
+              aria-label="Search channels and peers"
               placeholder="Search channels & peers..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -543,6 +547,9 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
             {/* Message Text Input */}
             <input
               type="text"
+              aria-label={`Message ${
+                activeChannel.type === "room" ? `#${activeChannel.name}` : activeChannel.name
+              }`}
               placeholder={`Message ${
                 activeChannel.type === "room" ? `#${activeChannel.name}` : activeChannel.name
               }...`}

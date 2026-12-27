@@ -514,8 +514,8 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             </div>
 
             <div className="flex-1 p-4 space-y-3 overflow-y-auto min-h-[320px]">
-              {chatLog.map((msg, index) => (
-                <ChatMessageItem key={`${msg.sender}-${index}`} msg={msg} />
+              {chatLog.map((msg) => (
+                <ChatMessageItem key={`${msg.sender}-${msg.time}-${msg.text}`} msg={msg} />
               ))}
             </div>
 
@@ -525,6 +525,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             >
               <input
                 type="text"
+                aria-label="Type a peer-to-peer message"
                 value={chatMessage}
                 onChange={(e) => setChatMessage(e.target.value)}
                 placeholder="Type a peer-to-peer message..."
