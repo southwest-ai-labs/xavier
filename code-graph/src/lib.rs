@@ -19,7 +19,6 @@ pub mod language;
 pub mod mcp;
 pub mod parser;
 pub mod plugin;
-pub mod plugin_host;
 pub mod query;
 pub mod rank;
 
