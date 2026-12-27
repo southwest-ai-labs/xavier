@@ -3,7 +3,7 @@ title: "Xavier Agent CLI Commands"
 description: "CLI commands: xavier agent scan/index/push/pull/status/sync for managing OpenClaw agent memory"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-06-25
+**Status:** `stable` | **Last Tested:** 2026-06-25
 
 ## Overview
 A comprehensive suite of command-line tools under the `xavier agent` namespace to scan, index, synchronize, and monitor OpenClaw agent memories. These commands allow server scripts and external automation pipelines to manage local memories directly.

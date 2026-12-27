@@ -4,9 +4,8 @@ import datetime
 import importlib.util
 import json
 import os
-import re
 import sys
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Tuple
 
 spec = importlib.util.spec_from_file_location("tbd_metrics", os.path.join(os.path.dirname(__file__), "tbd-metrics.py"))
 tbd_metrics = importlib.util.module_from_spec(spec)
@@ -19,7 +18,7 @@ def get_revert_prs(date_filter: str, mock_file: str = None) -> List[Dict]:
     try:
         prs = tbd_metrics.run_gh_cmd(["gh", "pr", "list", "--state", "all", "--search", f"created:>={date_filter} revert in:title", "--limit", "1000", "--json", "number,createdAt,mergedAt,title,state"])
         return prs if prs else []
-    except Exception as e:
+    except Exception:
         return []
 
 def get_missed_failures(fast_gate_runs: List[Dict], incidents: List[Dict], window_start: datetime.datetime, window_end: datetime.datetime, prs: List[Dict] = None) -> int:

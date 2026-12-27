@@ -3,9 +3,8 @@ import argparse
 import json
 import subprocess
 import sys
-import os
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 
 def default_gh_runner(cmd, as_text=False):
     """Executes a gh command and parses JSON output if applicable."""

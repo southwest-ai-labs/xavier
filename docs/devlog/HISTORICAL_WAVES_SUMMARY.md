@@ -67,3 +67,37 @@
   - **RUSTSEC-2026-0543 (`chrono` → `jiff`)**: Tracked workspace-wide migration away from unmaintained `chrono` across `xavier`, `xavier-core-logic`, `xavier-crypto`, `xavier-wasm`, and `code-graph`.
   - **Legacy Agents → Skills Migration**: Deprecated legacy VS Code `.github/agents/` and `.github/prompts/` in favor of framework-agnostic modular skills (`skills/` and `~/.hermes/skills/`).
   - **Retired `cortex` Draft**: Removed `.github/issues/TASK_refine-cortex-rag-system-and-documentation.md`, an early placeholder that retained the retired `cortex` project name in its filename while referring to Xavier in its body.
+
+---
+
+## 7. Wave 12 — Stabilization Architecture
+
+- **Outcomes (Issues 12.01–12.09)**:
+  - **Dynamic Embedding Probing & Fallbacks**: Replaced hardcoded `embeddinggemma` assumptions with runtime model resolution (`XAVIER_EMBEDDING_MODEL`) and startup/dispatch probing (`configured model → probed Ollama model → degraded state`), eliminating 100% CPU retry loops when a model is absent.
+  - **Session Sync Backoff**: Added exponential backoff and circuit breaking to `SessionSyncTask` (`src/tasks/session_sync_task.rs`) to stop tight self-invocation error loops.
+  - **Alert Deduplication**: Added fingerprint-based alert suppression (`src/alerts.rs`) with a **60-second suppression window** to prevent event-bus and UI alert floods.
+  - **Indexing, Diagnostics & Build Target Hygiene**: Validated embedding dimensions dynamically (768d / 1024d) in `src/memory/`, expanded `xavier doctor` and health probes to report idle CPU, alert queue length, and fallback state, and standardized persistent disk-backed Cargo target caches to avoid `tmpfs` OOM/disk exhaustion.
+- **Health Baseline**: Idle CPU `<2%`, idle alert queue `0`, embedding provider `healthy`.
+
+---
+
+## 8. Wave 20 — Local Host Deploy Runbook (`scripts/deploy-local-xavier.sh`)
+
+- **Purpose**: Rebuilds and redeploys the local systemd user service (`xavier.service`) with local embedding support (`cargo build --release --features local-gllm,v1-deferred-routes`; avoid `ci-safe` for host deploys and do not wipe the warm persistent target cache).
+- **Automated Deploy**:
+  ```bash
+  [XAVIER_REPO=/path/to/repo] bash scripts/deploy-local-xavier.sh [--skip-build]
+  ```
+  - Serializes build+install via flock, backs up `~/.local/bin/xavier` and `~/.config/systemd/user/xavier.service.d/zzz-embeddings-ollama.conf` (if present), retains the previous binary for `scripts/guardian/local-watchdog.sh`, installs the new binary, restarts `systemctl --user restart xavier.service`, runs the `GET http://127.0.0.1:8006/health` gate, and rolls back automatically on failure. Logs write to `/tmp/xavier-deploy-<stamp>.log`.
+- **Manual Rollback**:
+  Use atomic `mv` (not direct `cp` over a running binary, which fails with `ETXTBSY` when `xavier mcp` holds it open):
+  ```bash
+  cp ~/.local/bin/xavier.bak-<stamp> ~/.local/bin/xavier.new-rollback
+  mv -f ~/.local/bin/xavier.new-rollback ~/.local/bin/xavier
+  # Restore drop-in backup if present:
+  cp ~/.config/systemd/user/xavier.service.d/zzz-embeddings-ollama.conf.bak-<stamp> \
+     ~/.config/systemd/user/xavier.service.d/zzz-embeddings-ollama.conf
+  systemctl --user restart xavier.service
+  ```
+- **Verification**: Check `curl -s -o /dev/null -w "%{http_code} %{time_total}\n" http://127.0.0.1:8006/health`, `curl -s http://127.0.0.1:8006/memory/stats`, and note that `XAVIER_TOKEN` is enforced by the deployed binary.
+
