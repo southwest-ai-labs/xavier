@@ -71,7 +71,7 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
     <button
       type="button"
       onClick={handleClick}
-      aria-selected={isSelected}
+      aria-current={isSelected ? "true" : undefined}
       className={`w-full text-left p-3 rounded-xl transition-all flex items-start gap-3 border ${
         isSelected
           ? "bg-[#39ff14]/10 border-[#39ff14]/40 text-[var(--foreground)] shadow-[0_0_12px_rgba(57,255,20,0.1)]"

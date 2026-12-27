@@ -217,14 +217,16 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
   );
 
   const [chatLog, setChatLog] = useState<
-    Array<{ sender: string; text: string; time: string }>
+    Array<{ id: string; sender: string; text: string; time: string }>
   >([
     {
+      id: "gateway-init-1",
       sender: "Primary Gateway",
       text: "Peer connection established. P2P channel active.",
       time: "10:14",
     },
     {
+      id: "relay-init-2",
       sender: "Storage Relay",
       text: "Vector index snapshot synchronized successfully.",
       time: "10:15",
@@ -237,6 +239,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
     setChatLog((prev) => [
       ...prev,
       {
+        id: `local-${Date.now()}-${prev.length}`,
         sender: "Local Node (You)",
         text: chatMessage.trim(),
         time: new Date().toLocaleTimeString([], {
@@ -514,8 +517,8 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             </div>
 
             <div className="flex-1 p-4 space-y-3 overflow-y-auto min-h-[320px]">
-              {chatLog.map((msg, index) => (
-                <ChatMessageItem key={`${msg.sender}-${index}`} msg={msg} />
+              {chatLog.map((msg) => (
+                <ChatMessageItem key={msg.id} msg={msg} />
               ))}
             </div>
 

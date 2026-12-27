@@ -906,15 +906,17 @@ function AppContent() {
 						<main
 							id="main-content"
 							tabIndex={-1}
-							className="flex-1 w-full relative overflow-y-auto bg-slate-950 p-4 sm:p-6 outline-none"
+							className="flex-1 w-full relative overflow-y-auto outline-none"
 						>
-							<TelecomAuditTrailView
-								token={token || undefined}
-								initialEvents={[]}
-								onClose={() => {
-									window.location.hash = "#/telecom";
-								}}
-							/>
+							<div className="min-h-full w-full bg-slate-950 p-4 sm:p-6">
+								<TelecomAuditTrailView
+									token={token || undefined}
+									initialEvents={[]}
+									onClose={() => {
+										window.location.hash = "#/telecom";
+									}}
+								/>
+							</div>
 						</main>
 					) : isTelecomDirectRoute ? (
 						<main
