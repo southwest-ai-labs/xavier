@@ -58,10 +58,8 @@ permissions:
 # A shared group (e.g. ci-refs/heads/main) would make GitHub drop the queued
 # main run whenever a newer main push arrives, so every push gets its own group.
 concurrency:
-  # PRs: one run per PR. Pushes to main: one run per branch, so a newer merge
-  # supersedes an older queued/in-progress run instead of stacking full suites.
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref)) || format('ci-{0}', github.sha) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}', github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
