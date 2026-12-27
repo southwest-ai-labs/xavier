@@ -53,6 +53,10 @@ pub enum SyncError {
         body: String,
     },
 
+    /// Peer URL failed SSRF / egress validation.
+    #[error("invalid peer URL: {0}")]
+    InvalidPeerUrl(String),
+
     /// A reqwest transport / connection error (timeout, DNS, TLS, etc.).
     #[error("transport error: {0}")]
     Transport(#[from] reqwest::Error),
@@ -148,6 +152,7 @@ pub type Manifest = Vec<ManifestEntry>;
 /// Main API for synchronising memory stores between Xavier peers.
 pub struct PeerMemorySync {
     store: Arc<dyn MemoryStore>,
+    #[allow(dead_code)]
     http_client: reqwest::Client,
     /// How often the background sync loop runs (default 300s).
     pub sync_interval: Duration,
@@ -526,8 +531,17 @@ impl PeerMemorySync {
 
     /// Ping a peer to check if it's alive.
     pub async fn ping(&self, peer_url: &str) -> bool {
-        let url = format!("{}/health", peer_url.trim_end_matches('/'));
-        let mut req = self.http_client.get(&url).timeout(Duration::from_secs(5));
+        let Ok((base, client)) =
+            crate::adapters::inbound::http::handlers::sync::build_pinned_peer_client(
+                peer_url,
+                Some(Duration::from_secs(5)),
+            )
+            .await
+        else {
+            return false;
+        };
+        let url = format!("{}/health", base.as_str().trim_end_matches('/'));
+        let mut req = client.get(&url).timeout(Duration::from_secs(5));
         if let Some(token) = &self.peer_token {
             req = req.header("X-Xavier-Token", token);
         }

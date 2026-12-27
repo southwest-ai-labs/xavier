@@ -80,6 +80,7 @@ pub async fn add_peer_handler(Json(payload): Json<AddPeerRequest>) -> impl IntoR
 
     if let Err(msg) =
         xavier::adapters::inbound::http::handlers::sync::validate_peer_url(&payload.endpoint_url)
+            .await
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -684,14 +685,6 @@ const QUERY_TIMESTAMP_HEADER: &str = "x-xavier-mesh-timestamp";
 const QUERY_SIGNATURE_HEADER: &str = "x-xavier-mesh-signature";
 pub(crate) const MAX_QUERY_HOPS: u8 = 2;
 const QUERY_WINDOW_SECONDS: u64 = 300;
-static WORKSPACE_QUERY_CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|error| tracing::warn!(%error, "Unable to initialize mesh query client"))
-        .ok()
-});
 static SEEN_WORKSPACE_QUERIES: LazyLock<Mutex<VecDeque<(Uuid, Instant)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 
@@ -752,12 +745,17 @@ fn registered_query_key(node: &NodeId) -> Option<Vec<u8>> {
         .or_else(|| key_matches(&MeshAcl::load().ok()?.get_entry(node)?.public_key_hex))
 }
 
-pub(crate) fn signed_workspace_query(
+pub(crate) async fn signed_workspace_query(
     peer: &PeerInfo,
     identity: &NodeIdentity,
     request: &QueryWorkspaceRequest,
 ) -> Option<reqwest::RequestBuilder> {
-    xavier::adapters::inbound::http::handlers::sync::validate_peer_url(&peer.endpoint_url).ok()?;
+    let (base, client) = xavier::adapters::inbound::http::handlers::sync::build_pinned_peer_client(
+        &peer.endpoint_url,
+        Some(Duration::from_secs(5)),
+    )
+    .await
+    .ok()?;
     let token: serde_json::Value =
         serde_json::from_slice(&xavier::crypto::base64_decode(&request.token)?).ok()?;
     let claims = token.get("payload")?.as_str()?;
@@ -775,10 +773,12 @@ pub(crate) fn signed_workspace_query(
     let body = serde_json::to_vec(request).ok()?;
     let timestamp = jiff::Timestamp::now().as_second();
     let signature = identity.sign(&workspace_query_proof(token_id, &body, timestamp));
-    let url = format!("{}/v1/mesh/workspaces/query", peer.endpoint_url);
+    let url = format!(
+        "{}/v1/mesh/workspaces/query",
+        base.as_str().trim_end_matches('/')
+    );
     Some(
-        WORKSPACE_QUERY_CLIENT
-            .as_ref()?
+        client
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(QUERY_TIMESTAMP_HEADER, timestamp.to_string())
@@ -1002,7 +1002,8 @@ pub async fn join_workspace_handler(
             )
         }
     };
-    if let Err(msg) = xavier::adapters::inbound::http::handlers::sync::validate_peer_url(&endpoint)
+    if let Err(msg) =
+        xavier::adapters::inbound::http::handlers::sync::validate_peer_url(&endpoint).await
     {
         return json_response(StatusCode::BAD_REQUEST, serde_json::json!({ "error": msg }));
     }
@@ -1536,7 +1537,7 @@ pub async fn query_workspace_handler(
                             federated: Some(next_federated.clone()),
                         };
                         let Some(request) =
-                            signed_workspace_query(peer, &local_identity, &outbound)
+                            signed_workspace_query(peer, &local_identity, &outbound).await
                         else {
                             continue;
                         };

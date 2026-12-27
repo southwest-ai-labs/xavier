@@ -96,11 +96,20 @@ impl SyncEndpointAdapter {
     /// Detect which protocol variant a peer supports by probing the
     /// control-plane status endpoint.
     pub async fn detect(peer_url: &str, client: &reqwest::Client) -> Self {
+        let Ok((base, pinned)) =
+            crate::adapters::inbound::http::handlers::sync::build_pinned_peer_client(
+                peer_url,
+                Some(Duration::from_secs(5)),
+            )
+            .await
+        else {
+            return Self::Legacy(LegacyAdapter::new(client.clone(), None));
+        };
         let url = format!(
             "{}/api/v1/memory/sync/status",
-            peer_url.trim_end_matches('/')
+            base.as_str().trim_end_matches('/')
         );
-        match client
+        match pinned
             .get(&url)
             .timeout(Duration::from_secs(5))
             .send()
@@ -114,6 +123,18 @@ impl SyncEndpointAdapter {
     }
 }
 
+async fn pinned_peer_client(
+    peer_url: &str,
+    timeout: Duration,
+) -> SyncResult<(url::Url, reqwest::Client)> {
+    crate::adapters::inbound::http::handlers::sync::build_pinned_peer_client(
+        peer_url,
+        Some(timeout),
+    )
+    .await
+    .map_err(SyncError::InvalidPeerUrl)
+}
+
 // ---------------------------------------------------------------------------
 // Legacy adapter  (old `/v1/memory/*` data-plane)
 // ---------------------------------------------------------------------------
@@ -123,6 +144,7 @@ impl SyncEndpointAdapter {
 /// This is the protocol `PeerMemorySync` has always used internally.
 #[derive(Debug, Clone)]
 pub struct LegacyAdapter {
+    #[allow(dead_code)]
     client: reqwest::Client,
     peer_token: Option<String>,
 }
@@ -141,8 +163,9 @@ impl LegacyAdapter {
     }
 
     async fn pull_manifest(&self, peer_url: &str) -> SyncResult<Manifest> {
-        let url = format!("{}/v1/memory/manifest", peer_url.trim_end_matches('/'));
-        let mut req = self.client.get(&url).timeout(Duration::from_secs(30));
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(30)).await?;
+        let url = format!("{}/v1/memory/manifest", base.as_str().trim_end_matches('/'));
+        let mut req = client.get(&url).timeout(Duration::from_secs(30));
         req = self.apply_token(req);
         let resp = req.send().await?;
         if !resp.status().is_success() {
@@ -158,9 +181,9 @@ impl LegacyAdapter {
         if diffs.is_empty() {
             return Ok(0);
         }
-        let url = format!("{}/v1/memory/push", peer_url.trim_end_matches('/'));
-        let mut req = self
-            .client
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(60)).await?;
+        let url = format!("{}/v1/memory/push", base.as_str().trim_end_matches('/'));
+        let mut req = client
             .post(&url)
             .json(diffs)
             .timeout(Duration::from_secs(60));
@@ -182,9 +205,9 @@ impl LegacyAdapter {
         if want.is_empty() {
             return Ok(Vec::new());
         }
-        let url = format!("{}/v1/memory/pull", peer_url.trim_end_matches('/'));
-        let mut req = self
-            .client
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(60)).await?;
+        let url = format!("{}/v1/memory/pull", base.as_str().trim_end_matches('/'));
+        let mut req = client
             .post(&url)
             .json(want)
             .timeout(Duration::from_secs(60));
@@ -205,13 +228,14 @@ impl LegacyAdapter {
         workspace_id: &str,
         since_epoch_secs: u64,
     ) -> SyncResult<Vec<ChunkDiff>> {
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(60)).await?;
         let url = format!(
             "{}/v1/memory/pull-since/{}/{}",
-            peer_url.trim_end_matches('/'),
+            base.as_str().trim_end_matches('/'),
             workspace_id,
             since_epoch_secs
         );
-        let mut req = self.client.get(&url).timeout(Duration::from_secs(60));
+        let mut req = client.get(&url).timeout(Duration::from_secs(60));
         req = self.apply_token(req);
         let resp = req.send().await?;
         if !resp.status().is_success() {
@@ -235,6 +259,7 @@ impl LegacyAdapter {
 /// orchestration (push_to/pull_from) rather than raw data exchange.
 #[derive(Debug, Clone)]
 pub struct ControlAdapter {
+    #[allow(dead_code)]
     client: reqwest::Client,
     peer_token: Option<String>,
 }
@@ -254,8 +279,9 @@ impl ControlAdapter {
 
     /// Manifest is always fetched via legacy path (no control-plane equivalent).
     async fn pull_manifest(&self, peer_url: &str) -> SyncResult<Manifest> {
-        let url = format!("{}/v1/memory/manifest", peer_url.trim_end_matches('/'));
-        let mut req = self.client.get(&url).timeout(Duration::from_secs(30));
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(30)).await?;
+        let url = format!("{}/v1/memory/manifest", base.as_str().trim_end_matches('/'));
+        let mut req = client.get(&url).timeout(Duration::from_secs(30));
         req = self.apply_token(req);
         let resp = req.send().await?;
         if !resp.status().is_success() {
@@ -272,9 +298,12 @@ impl ControlAdapter {
         if diffs.is_empty() {
             return Ok(0);
         }
-        let url = format!("{}/api/v1/memory/sync/push", peer_url.trim_end_matches('/'));
-        let mut req = self
-            .client
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(60)).await?;
+        let url = format!(
+            "{}/api/v1/memory/sync/push",
+            base.as_str().trim_end_matches('/')
+        );
+        let mut req = client
             .post(&url)
             .json(diffs)
             .timeout(Duration::from_secs(60));
@@ -305,9 +334,12 @@ impl ControlAdapter {
         if want.is_empty() {
             return Ok(Vec::new());
         }
-        let url = format!("{}/api/v1/memory/sync/pull", peer_url.trim_end_matches('/'));
-        let mut req = self
-            .client
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(60)).await?;
+        let url = format!(
+            "{}/api/v1/memory/sync/pull",
+            base.as_str().trim_end_matches('/')
+        );
+        let mut req = client
             .post(&url)
             .json(want)
             .timeout(Duration::from_secs(60));
@@ -329,13 +361,14 @@ impl ControlAdapter {
         workspace_id: &str,
         since_epoch_secs: u64,
     ) -> SyncResult<Vec<ChunkDiff>> {
+        let (base, client) = pinned_peer_client(peer_url, Duration::from_secs(60)).await?;
         let url = format!(
             "{}/v1/memory/pull-since/{}/{}",
-            peer_url.trim_end_matches('/'),
+            base.as_str().trim_end_matches('/'),
             workspace_id,
             since_epoch_secs
         );
-        let mut req = self.client.get(&url).timeout(Duration::from_secs(60));
+        let mut req = client.get(&url).timeout(Duration::from_secs(60));
         req = self.apply_token(req);
         let resp = req.send().await?;
         if !resp.status().is_success() {
