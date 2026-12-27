@@ -1,6 +1,6 @@
 # FEATURE: Code-Graph Budget Query (O5)
 
-**Status:** `planned` (implemented 2026-09-18, pending verify-pipeline) | **Score:** 80% | **Wave:** O5
+**Status:** `stable` | **Score:** 80% | **Wave:** O5
 
 ## Overview
 

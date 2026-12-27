@@ -1,6 +1,6 @@
 # FEATURE: In-Process Native Gemma 2 ONNX Embeddings
 
-**Status:** `planned` | **Category:** `core`
+**Status:** `stable` | **Category:** `core`
 
 ## Overview
 Autonomous, in-process vector embedding generation using Google Gemma 2 (768 dimensions) executed directly via ONNX Runtime without requiring external Ollama, Python runtime, or cloud API endpoints.

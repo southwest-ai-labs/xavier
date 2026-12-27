@@ -1,12 +1,12 @@
 # ADR-049 — Multimodal In-Process Embeddings (SigLIP Vision 768d & CLAP Audio 512d)
 
-| Field | Value |
-|---|---|
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-049 |
-| **Status** | Accepted (2026-11-03) |
-| **Date** | 2026-11-03 |
-| **Authors** | ARCHITECT (🏛️) |
-| **Related** | ADR-016 (canonical data dir), ADR-019 (plugin-first), ADR-033 (hexagonal fallback), ADR-042 (native EmbeddingGemma 2 in-process) |
+| **Estado** | Aceptado (2026-11-03) |
+| **Fecha** | 2026-11-03 |
+| **Autores** | ARCHITECT (🏛️) |
+| **Relacionados** | ADR-016 (canonical data dir), ADR-019 (plugin-first), ADR-033 (hexagonal fallback), ADR-042 (native EmbeddingGemma 2 in-process) |
 | **Durable path** | `docs/adr/ADR-049-multimodal-embeddings.md` |
 
 ## Context

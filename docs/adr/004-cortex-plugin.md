@@ -1,8 +1,12 @@
 # ADR-004: Cortex Enterprise Cloud Plugin
 
-*Status: PROPOSED | Date: 2026-04-25*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-004 |
+| **Estado** | Propuesto |
+| **Fecha** | 2026-04-25 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Context
 

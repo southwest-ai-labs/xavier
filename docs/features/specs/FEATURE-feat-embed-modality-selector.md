@@ -1,6 +1,6 @@
 # FEATURE: On-Demand Modality Embedding Selector & Dimensional Fallback
 
-**Status:** `planned` | **Category:** `core`
+**Status:** `stable` | **Category:** `core`
 
 ## Overview
 Dynamic embedding selector directing unstructured Text to Gemma 2 (768d) and Source Code to Qwen (1024d), with automated circuit breaker fallback and transparent dimension-safe routing.

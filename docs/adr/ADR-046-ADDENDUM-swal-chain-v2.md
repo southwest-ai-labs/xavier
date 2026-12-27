@@ -1,9 +1,13 @@
-# ADR-046 Addendum — Desbloqueo de `xavier-market` v2 sobre `swal-chain v0.5.0` (ADR-009)
+# ADR-046-ADDENDUM — Desbloqueo de `xavier-market` v2 sobre `swal-chain v0.5.0` (ADR-009)
 
-- **Estado** ? Propuesta en validación offline. Sin despliegue ni cobros habilitados.
-- **Fecha:** 2026-12-14
-- **Complementa:** `ADR-046-marketplace-currency-settlement-licensing.md` y `ADR-009`
-- **Alcance** ? Contrato del adaptador para el P0. Falta validar contra devnet y conectar el adaptador al arranque. El servidor conserva su verificador actual y la vinculación de la clave de cifrado al comprador.
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-046-ADDENDUM |
+| **Estado** | Propuesto (en validación offline. Sin despliegue ni cobros habilitados.) |
+| **Fecha** | 2026-12-14 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | `ADR-046-marketplace-currency-settlement-licensing.md` y `ADR-009` |
+| **Alcance** | Contrato del adaptador para el P0. Falta validar contra devnet y conectar el adaptador al arranque. El servidor conserva su verificador actual y la vinculación de la clave de cifrado al comprador. |
 
 ## 1. Corrección del Contrato P0 (`Ed25519` vs `X25519`)
 En `market-v2`, se prohíbe pasar `buyer_x25519_pubkey_hex` como parámetro `{buyer}` hacia `swal-node`.

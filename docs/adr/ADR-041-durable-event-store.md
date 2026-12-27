@@ -1,16 +1,15 @@
 # ADR-041 — Durable event store in the core database (`crates/xavier-events`, `/v1/events`)
 
-| Field | Value |
-|-------|-------|
+| Campo | Valor |
+|-------|--------|
 | **ID** | ADR-041 |
-| **Title** | Durable event store in the core database (`crates/xavier-events`, `/v1/events`) |
-| **Status** | Accepted with conditions (2026-10-07) |
-| **Date** | 2026-10-07 |
+| **Estado** | Aceptado con condiciones (2026-10-07) |
+| **Fecha** | 2026-10-07 |
+| **Autores** | Architecture sub-agent (draft); owner review pending |
+| **Relacionados** | ADR-019 (plugin boundary), ADR-033 (hexagonal crates + fallback), ADR-035 (trunk), ADR-036 (in-tree plugin precedent), ADR-017 (mesh ACL), ADR-043 (task tree — depends on this ADR) |
 | **Revision** | 3 (repair round 2 — split; supersedes rev 2 for this scope only) |
-| **Authors** | Architecture sub-agent (draft); owner review pending |
 | **Reviewed inputs** | `ADR-041-REVIEW-muse.md`, `ADR-041-REVIEW-codex.md`, `ADR-041-REVIEW-muse-r2.md` (ACCEPT), `ADR-041-REVIEW-codex-r2.md` (REJECT, R1–R8) |
 | **Verified against** | `origin/main` = `e41ac96c7ac0eaef803d4fa85189869ec39913e5` (`git rev-parse` confirmed) |
-| **Related** | ADR-019 (plugin boundary), ADR-033 (hexagonal crates + fallback), ADR-035 (trunk), ADR-036 (in-tree plugin precedent), ADR-017 (mesh ACL), ADR-043 (task tree — depends on this ADR) |
 
 ## Context
 

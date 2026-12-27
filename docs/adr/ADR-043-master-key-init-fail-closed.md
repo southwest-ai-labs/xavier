@@ -5,6 +5,7 @@
 | **ID** | ADR-043 |
 | **Estado** | Propuesto |
 | **Fecha** | 2026-10-08 |
+| **Autores** | Xavier architecture contributors |
 | **Relacionados** | ADR-038 |
 
 ## Contexto

@@ -1,6 +1,6 @@
 # FEATURE: feat-ivn-karma — Karma Rewards & Sanctions
 
-**Status:** `planned` | **Score:** 0% | **Issue:** xavier#1381
+**Status:** `deferred` | **Score:** 0% | **Issue:** xavier#1381
 **Design:** `docs/SWAL/IDENTITY_VERIFICATION_NETWORK.md` §2.2/§2.3 (IVN-4) + ivn_sim.py (valores simulados validados)
 
 ## Overview
