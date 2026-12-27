@@ -73,6 +73,10 @@ jobs:
           fi
           bash scripts/check-secrets.sh --log-opts="$range --diff-merges=first-parent"
 
+      # Removing a test that the ledger cites passed here and only failed on main.
+      - name: Ledger evidence audit (blocking)
+        run: python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0
+
       - name: Classify change (report-only)
         continue-on-error: true
         env:
