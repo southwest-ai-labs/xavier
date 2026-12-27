@@ -3,7 +3,7 @@ title: "Notification Persistence and Delivery"
 description: "Persistent notification system with event bus, SQLite storage, REST API, and Tauri real-time updates"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 A centralized notification system and event bus to track, persist, and dispatch critical events across Xavier. Notifications are organized into distinct category islands to facilitate filtering and streaming to frontend clients (Tauri) and external chat interfaces (Telegram).

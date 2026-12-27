@@ -3,7 +3,7 @@ title: "Dual License (MIT + Mesh License)"
 description: "MIT for standalone use; Mesh License activates governance opt-in, data commons, and network participation rights"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 Xavier operates under a dual-licensing scheme. Standalone and purely local operations are governed under the permissive MIT license. Activating network capabilities, peer-to-peer workspace sharing, the governance DAO, and the Data Commons reward system requires accepting the Mesh License terms.

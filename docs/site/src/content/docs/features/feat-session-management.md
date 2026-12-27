@@ -3,7 +3,7 @@ title: "Session Management"
 description: "Session persistence, authentication, and context management for AI agent interactions"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-14
+**Status:** `stable` | **Last Tested:** 2026-07-14
 
 ## Overview
 Robust session persistence, client-side authentication, and contextual memory management for AI agent interactions. This allows agents to maintain cohesive state across distinct execution boundaries, share sessions via standardized bundles, and restore structured histories instantly.

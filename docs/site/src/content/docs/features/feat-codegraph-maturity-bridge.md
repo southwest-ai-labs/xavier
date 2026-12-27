@@ -3,7 +3,7 @@ title: "Codegraph to Maturity and Docs Bridge"
 description: "Auto-dump .xavier/codegraph.json after index; maturity Layer1 prefers SQLite then dump then grep; align chronicle auto-docs/harvest with code_graph_db_path()"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-29
+**Status:** `stable` | **Last Tested:** 2026-07-29
 
 ## Overview
 The Codegraph to Maturity and Documentation Bridge links AST-backed codebase intelligence directly with Xavier's downstream automated assessment pipelines (Maturity Scanning) and documentation engines (Chronicle Auto-Docs). By automating file exports and aligning paths, the bridge provides consistent access to codebase structure and prevents fallback degradation.

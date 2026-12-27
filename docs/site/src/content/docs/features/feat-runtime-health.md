@@ -3,7 +3,7 @@ title: "Runtime Health & Self-Monitoring"
 description: "Native runtime loop that monitors system health, database integrity, embedding providers, mesh peers, and runs auto-benchmarks"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 A continuous self-monitoring framework that runs on a native background loop. It monitors system metrics, SQLite database fragmentation, active embedding providers, local model reachability, and network peer connections, exposing a comprehensive `/health` payload.
