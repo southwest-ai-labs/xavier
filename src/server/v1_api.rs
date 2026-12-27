@@ -428,7 +428,6 @@ pub async fn v1_memories_add(
             .into_response();
         }
     };
-    let content_for_graph = content.clone();
 
     let mut path = payload
         .path
@@ -498,8 +497,6 @@ pub async fn v1_memories_add(
             namespace = Some(value);
         }
     }
-    let meta_for_graph = meta.clone();
-
     if let Err(error) = workspace
         .workspace
         .ensure_within_storage_limit(&path, &content, &meta)
@@ -511,8 +508,7 @@ pub async fn v1_memories_add(
     let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
     match workspace
         .workspace
-        .memory
-        .add_document_typed(
+        .ingest_typed(
             path,
             content,
             meta,
@@ -523,53 +519,20 @@ pub async fn v1_memories_add(
                 provenance: payload.provenance,
                 ..Default::default()
             }),
+            None,
+            false,
         )
         .await
     {
         Ok(id) => {
-            if let Err(error) = workspace
-                .workspace
-                .index_memory_entities(&id, &content_for_graph, &meta_for_graph)
-                .await
-            {
-                tracing::warn!(%error, memory_id = %id, "failed to index entity graph from v1 add");
-            }
-            // Vector backfill (MCP parity): the sync write may land without an
-            // embedding when the provider hiccups; retry once in background so
-            // hybrid search can rank this doc instead of leaving it
-            // lexical-only until the next manual reindex.
-            let backfill_memory = workspace.workspace.memory.clone();
-            let backfill_id = id.clone();
-            let docs_after_write = backfill_memory.doc_count().await;
+            let docs_after_write = workspace.workspace.memory.doc_count().await;
             tracing::debug!(
-                instance = ?std::sync::Arc::as_ptr(&backfill_memory),
+                instance = ?std::sync::Arc::as_ptr(&workspace.workspace.memory),
                 workspace_id = %workspace.workspace_id,
                 docs_after_write = docs_after_write,
-                memory_id = %backfill_id,
+                memory_id = %id,
                 "v1 add committed"
             );
-            tokio::spawn(async move {
-                let Ok(Some(mut doc)) = backfill_memory.get(&backfill_id).await else {
-                    return;
-                };
-                let has_vector = !doc.embedding.is_empty()
-                    || doc.content_vector.as_ref().is_some_and(|v| !v.is_empty());
-                if has_vector {
-                    return;
-                }
-                let Ok(vector) =
-                    crate::memory::qmd_memory::reader::generate_embedding(&doc.content).await
-                else {
-                    return;
-                };
-                if vector.is_empty() {
-                    return;
-                }
-                doc.embedding = vector;
-                if let Err(error) = backfill_memory.update(doc).await {
-                    tracing::warn!(error = %error, memory_id = %backfill_id, "vector backfill failed");
-                }
-            });
             Json(serde_json::json!({
                 "status": "ok",
                 "message": "Memory added successfully",
