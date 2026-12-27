@@ -1,10 +1,4 @@
 //! Indexer - scans and indexes codebases.
-//!
-//! The Indexer holds the deprecated `PluginHost` for backwards compatibility;
-//! it delegates to the underlying `PluginManager` when calling `parse_source`.
-//! Silencing the deprecation here keeps the build log readable while we migrate
-//! callers incrementally.
-#![allow(deprecated)]
 
 pub mod watcher;
 pub use watcher::CodeGraphWatcher;
@@ -12,8 +6,10 @@ pub use watcher::CodeGraphWatcher;
 use crate::db::CodeGraphDB;
 use crate::error::{GraphError, Result};
 use crate::parser::parse_source_with_root;
-use crate::plugin_host::PluginHost;
-use crate::types::{CodeEdge, EdgeType, IndexStats, Language, Symbol, SymbolEmbedder, SymbolKind};
+use crate::plugin::PluginManager;
+use crate::types::{
+    CodeEdge, EdgeType, IndexStats, Language, LanguageDiscovery, Symbol, SymbolEmbedder, SymbolKind,
+};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
@@ -194,7 +190,7 @@ fn is_binary_content(path: &Path) -> bool {
 pub struct Indexer {
     db: Arc<CodeGraphDB>,
     max_concurrent: usize,
-    plugin_host: Arc<PluginHost>,
+    plugin_manager: Arc<PluginManager>,
     embedder: Option<Arc<dyn SymbolEmbedder>>,
     /// O4 (ADR-033): project namespace segment of stable IDs.
     /// `"default"` preserves legacy byte-identical IDs.
@@ -203,10 +199,15 @@ pub struct Indexer {
 
 impl Indexer {
     pub fn new(db: Arc<CodeGraphDB>) -> Self {
+        let manager = PluginManager::new();
+        // Load legacy plugins.json so existing operator configs still apply.
+        if let Err(e) = manager.load_config() {
+            debug!("Failed to load legacy plugin config: {}", e);
+        }
         Self {
             db,
             max_concurrent: 8,
-            plugin_host: Arc::new(PluginHost::new()),
+            plugin_manager: Arc::new(manager),
             embedder: None,
             project_id: "default".to_string(),
         }
@@ -227,13 +228,9 @@ impl Indexer {
     }
 
     pub fn with_embedder(db: Arc<CodeGraphDB>, embedder: Arc<dyn SymbolEmbedder>) -> Self {
-        Self {
-            db,
-            max_concurrent: 8,
-            plugin_host: Arc::new(PluginHost::new()),
-            embedder: Some(embedder),
-            project_id: "default".to_string(),
-        }
+        let mut this = Self::new(db);
+        this.embedder = Some(embedder);
+        this
     }
 
     pub fn set_embedder(&mut self, embedder: Arc<dyn SymbolEmbedder>) {
@@ -522,7 +519,7 @@ impl Indexer {
             // per-file plugin discovery probe only runs for unknown extensions.
             let builtin_lang = Language::from_extension(ext);
             if builtin_lang == Language::Unknown
-                && self.plugin_host.discovery().language_for_extension(ext) == Language::Unknown
+                && self.plugin_manager.language_for_extension(ext) == Language::Unknown
             {
                 continue;
             }
@@ -722,10 +719,10 @@ impl Indexer {
             let sem = semaphore.clone();
             let root = root.to_path_buf();
             let rel = relative_path(&root, &file_path);
-            let plugin_host = self.plugin_host.clone();
+            let plugin_manager = self.plugin_manager.clone();
             let handle = tokio::spawn(async move {
                 let _permit = sem.acquire().await.expect("semaphore should be open");
-                parse_file(&root, &file_path, Some(&*plugin_host)).await
+                parse_file(&root, &file_path, Some(&*plugin_manager)).await
             });
             handles.push((rel, handle));
         }
@@ -1065,7 +1062,7 @@ impl Indexer {
             }
             let lang = Language::from_extension(&ext);
             if lang == Language::Unknown
-                && self.plugin_host.discovery().language_for_extension(&ext) == Language::Unknown
+                && self.plugin_manager.language_for_extension(&ext) == Language::Unknown
             {
                 continue;
             }
@@ -1124,20 +1121,17 @@ struct ParsedFile {
 async fn parse_file(
     root: &Path,
     file_path: &Path,
-    plugin_host: Option<&PluginHost>,
+    plugin_manager: Option<&PluginManager>,
 ) -> Result<ParsedFile> {
     let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let builtin_lang = Language::from_extension(ext);
     let lang = if builtin_lang != Language::Unknown {
         builtin_lang
-    } else if let Some(host) = plugin_host {
-        host.discovery().language_for_extension(ext)
+    } else if let Some(manager) = plugin_manager {
+        manager.language_for_extension(ext)
     } else {
         Language::Unknown
     };
-
-    // We try to parse even if lang is Unknown because a plugin might handle it by extension
-    // But for now, we follow the discovery logic in PluginHost::parser_for which might return NoOp
 
     // Walk-independent guards: explicit path deltas (apply_paths / sync --git)
     // bypass collect_files, so the same policy is enforced here. A skip is a
@@ -1161,13 +1155,15 @@ async fn parse_file(
     }
     let source = std::fs::read_to_string(file_path).map_err(GraphError::Io)?;
     let relative_path = relative_path(root, file_path);
-    // The deprecated PluginHost wraps a PluginManager; unwrap it so parse_source
-    // receives the fallback-chain-aware manager. When no host is supplied we
-    // fall back to the built-in native parsers.
-    let manager = plugin_host.map(|host| host.manager());
     let root_str = root.to_string_lossy();
-    let symbols =
-        parse_source_with_root(&source, &lang, &relative_path, manager, Some(&root_str)).await?;
+    let symbols = parse_source_with_root(
+        &source,
+        &lang,
+        &relative_path,
+        plugin_manager,
+        Some(&root_str),
+    )
+    .await?;
     if !symbols.is_empty() {
         debug!("Extracted {} symbols from {}", symbols.len(), relative_path);
     }
@@ -1347,63 +1343,6 @@ fn symbol_source_slice(source: &str, symbol: &Symbol) -> String {
         .take(end.saturating_sub(start).max(1))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// Heuristic check for whether `source` (a symbol body) contains a call to a
-/// callable named `name`.
-///
-/// Uses identifier word-boundary checks instead of a raw substring test so that
-/// a callee named `init` no longer matches `initialize(`, and a callee `run`
-/// no longer matches `// we run(x)` inside a comment block as aggressively. The
-/// call still needs to be followed by `(` (direct call) or be a method call
-/// (`.name(`).
-///
-/// This is a heuristic improvement over the previous `source.contains("name(")`
-/// approach; a fully correct call graph requires tree-sitter call-expression
-/// extraction (see `build_edges` doc).
-///
-/// ⚠️ DEPRECATED: Use `CallResolver` with 6-strategy cascade instead.
-#[allow(dead_code)]
-#[deprecated(note = "Use CallResolver with 6-strategy cascade instead")]
-fn contains_call(source: &str, name: &str) -> bool {
-    if name.is_empty() || source.is_empty() {
-        return false;
-    }
-    // Find every occurrence of `name(` and check the character immediately
-    // before is a word boundary (non-identifier char or start of line).
-    let call_needle = format!("{}(", name);
-    let method_needle = format!(".{}(", name);
-    if source.contains(&method_needle) {
-        return true;
-    }
-    let bytes = source.as_bytes();
-    let needle_bytes = call_needle.as_bytes();
-    let _name_first = name.as_bytes()[0];
-    let mut from = 0;
-    while let Some(idx) = source[from..].find(&call_needle) {
-        let abs = from + idx;
-        let prev_ok = if abs == 0 {
-            true
-        } else {
-            let prev = bytes[abs - 1];
-            // Word boundary: previous char must not be an identifier continuation
-            // (letter, digit, underscore) so `xinit(` won't match callee `init`.
-            !(prev.is_ascii_alphanumeric() || prev == b'_')
-        };
-        // Also ensure the char before `name` isn't `.` (that's the method-call
-        // branch handled separately) — avoid double counting.
-        if prev_ok {
-            let is_method = abs > 0 && bytes[abs - 1] == b'.';
-            if !is_method {
-                return true;
-            }
-        }
-        // Avoid matching `init` as a prefix of `initialize(`: ensure the match
-        // we found is the full `name(` (it is, because the needle includes `(`),
-        // so no extra suffix check is needed here.
-        from = abs + needle_bytes.len();
-    }
-    false
 }
 
 /// O4 (G3): content hash of file bytes (sha256 hex). mtime is a hint;
@@ -1644,8 +1583,7 @@ mod tests {
         // Register a mock plugin for Ruby
         let ruby_lang = Language::Other("ruby".to_string());
         indexer
-            .plugin_host
-            .manager()
+            .plugin_manager
             .register(crate::plugin::types::PluginDescriptor {
                 name: "parser-ruby".to_string(),
                 version: "1.0.0".to_string(),
@@ -1657,7 +1595,7 @@ mod tests {
 
         // Use a mock engine to avoid executing a real subprocess
         // PluginManager::new uses ProcessEngine by default.
-        // We can't easily swap the engine in an existing Indexer/PluginHost,
+        // We can't easily swap the engine in an existing Indexer/PluginManager,
         // but for collect_files test we don't even need the engine.
 
         let (files, _) = indexer.collect_files(dir.path()).expect("collect");
@@ -1866,13 +1804,16 @@ mod tests {
         // it to 2970/18102 (+12 / +95, re-measured); round 4 (symlink
         // stat-error recording + symlink walk test) takes it to
         // 2976/18153 (+6 / +51, re-measured); batched FTS deletes and the
-        // fuzzy cache take it to 2993/18314 (+17 / +161, re-measured).
+        // fuzzy cache take it to 2993/18314 (+17 / +161, re-measured);
+        // migrating Indexer to PluginManager and removing plugin_host.rs +
+        // dead contains_call takes it to 36 files / 2951 symbols / 17972 edges
+        // (-1 file, -42 symbols, -342 edges, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
-        assert_eq!(stats.total_files, 37, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2993, "symbol count mismatch");
-        assert_eq!(edges_count, 18314, "edge count mismatch");
+        assert_eq!(stats.total_files, 36, "file count mismatch");
+        assert_eq!(stats.total_symbols, 2951, "symbol count mismatch");
+        assert_eq!(edges_count, 17972, "edge count mismatch");
     }
 
     #[tokio::test]
