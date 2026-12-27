@@ -1,4 +1,4 @@
-﻿# scripts/monitor-codegraph.ps1
+# scripts/monitor-codegraph.ps1
 # Monitor continuo del proceso de indexación de CodeGraph, compilación a VRAM y suspensión
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -9,7 +9,8 @@ Write-Host "Iniciando monitor de indexación para Xavier Brain 2..."
 # 1. Notificación inicial de inicio de monitoreo
 & powershell.exe -ExecutionPolicy Bypass -File $notifyScript -Title "Xavier Brain 2" -Message "Monitor activo: CodeGraph indexando AST. Panel UI disponible en http://127.0.0.1:5173"
 
-$walPath = "E:\proyectosSWAL\xavier\.xavier\code_graph.db-wal"
+$repoRoot = Split-Path -Parent $scriptDir
+$walPath = Join-Path $repoRoot ".xavier\code_graph.db-wal"
 
 while ($true) {
     # Verificar si el proceso code-graph sigue en ejecución en WSL
@@ -33,7 +34,12 @@ while ($true) {
 
 # 3. Ejecutar compilación de Living Wiki a SQLite y Markdown
 Write-Host "Ejecutando wiki compile..."
-wsl -- bash -c "cd /mnt/e/proyectosSWAL/xavier && ./target/debug/xavier wiki compile ."
+Push-Location $repoRoot
+try {
+    wsl -- ./target/debug/xavier wiki compile .
+} finally {
+    Pop-Location
+}
 
 # 4. Notificación de Living Wiki en VRAM
 & powershell.exe -ExecutionPolicy Bypass -File $notifyScript -Title "Xavier Brain 2 (VRAM Engine)" -Message "Living Wiki 100% operativa en VRAM. Latencia <0.15ms lista para consultas."

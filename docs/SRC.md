@@ -1637,7 +1637,7 @@ cargo test --workspace
 cargo clippy --all-targets -- -D warnings
 
 # Verify local audit
-python3 /home/jules/self_created_tools/swal_docs_audit_local.py
+python3 <path-to-tools>/swal_docs_audit_local.py
 ```
 
 ## 5. Environment

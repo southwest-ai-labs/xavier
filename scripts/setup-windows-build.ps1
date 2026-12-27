@@ -1,4 +1,4 @@
-﻿# scripts/setup-windows-build.ps1
+# scripts/setup-windows-build.ps1
 # Script de preparación del entorno nativo de compilación en Windows 11
 
 $ErrorActionPreference = "Continue"
@@ -29,5 +29,5 @@ Write-Host "`n--- Herramientas de Rust en Windows ---" -ForegroundColor Cyan
 
 # 3. Diagnóstico de Tauri CLI
 Write-Host "`n--- Diagnóstico de Tauri CLI en panel-ui ---" -ForegroundColor Cyan
-Set-Location "E:\proyectosSWAL\xavier\panel-ui"
+Set-Location (Join-Path (Split-Path -Parent $PSScriptRoot) "panel-ui")
 pnpm tauri info

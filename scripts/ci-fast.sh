@@ -57,6 +57,7 @@ run version-sync bash scripts/check-version-sync.sh & PIDS+=($!)
 run suite-grouping bash scripts/check-test-suites.sh & PIDS+=($!)
 run sandbox-audit sandbox_audit & PIDS+=($!)
 run strategy-leak bash scripts/check-strategy-leak.sh & PIDS+=($!)
+run strategy-leak-test bash scripts/tests/check-strategy-leak-test.sh & PIDS+=($!)
 run affected-harness bash scripts/tests/affected-tests-batch-test.sh & PIDS+=($!)
 run ledger-tests python3 -m unittest discover -s scripts/tests -p 'test_ledger_*.py' & PIDS+=($!)
 # CI formats in its own job.

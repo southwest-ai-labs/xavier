@@ -118,8 +118,8 @@ disk_preflight() {
     local bin=""
     if [[ -n "${SWAL_RUST_CACHE_BIN:-}" ]]; then
         bin="$SWAL_RUST_CACHE_BIN"
-    elif [[ -x /home/belal/.local/bin/rust-cache ]]; then
-        bin="/home/belal/.local/bin/rust-cache"
+    elif [[ -x "${HOME}/.local/bin/rust-cache" ]]; then
+        bin="${HOME}/.local/bin/rust-cache"
     elif command -v rust-cache >/dev/null 2>&1; then
         bin="$(command -v rust-cache)"
     fi
@@ -132,7 +132,7 @@ disk_preflight() {
         fi
         free_gib=$(( DISK_FREE_KB / 1024 / 1024 ))
     fi
-    echo "FAIL: disk preflight: only ${DISK_FREE_KB} KiB free (${free_gib} GiB, ${DISK_FREE_PCT}%) at ${DISK_CHECK_PATH}; need >= ${MIN_FREE_GB} GiB and >= ${MIN_FREE_PCT}%. Free space first (e.g. /home/belal/.local/bin/rust-cache gc --need ${need_gb}) or lower SWAL_MIN_FREE_GB/SWAL_MIN_FREE_PCT deliberately." >&2
+    echo "FAIL: disk preflight: only ${DISK_FREE_KB} KiB free (${free_gib} GiB, ${DISK_FREE_PCT}%) at ${DISK_CHECK_PATH}; need >= ${MIN_FREE_GB} GiB and >= ${MIN_FREE_PCT}%. Free space first (e.g. ~/.local/bin/rust-cache gc --need ${need_gb}) or lower SWAL_MIN_FREE_GB/SWAL_MIN_FREE_PCT deliberately." >&2
     exit 28
 }
 

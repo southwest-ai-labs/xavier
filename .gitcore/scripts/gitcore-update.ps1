@@ -55,7 +55,7 @@ if (Test-Path $lib) { . $lib } else {
 $root = if ($ProjectRoot) { (Resolve-Path $ProjectRoot).Path } else { Get-ProjectRoot }
 $gcSource = Get-GitCoreSource -Override $Source
 if (-not $gcSource) {
-    Write-GcLog "GitCore source not found. Set GITCORE_HOME to E:\proyectosSWAL\GitCore" "ERR"
+    Write-GcLog "GitCore source not found. Set GITCORE_HOME to your local GitCore checkout path" "ERR"
     exit 2
 }
 

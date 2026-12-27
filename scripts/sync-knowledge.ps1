@@ -1,4 +1,4 @@
-﻿# scripts/sync-knowledge.ps1
+# scripts/sync-knowledge.ps1
 # Sincronización rápida de la Base de Conocimiento de Xavier (Cloud Capsule o Git Delta)
 
 param(
@@ -28,7 +28,12 @@ if ($FromCloud) {
 } elseif ($FromGit) {
     Write-Host "Ejecutando sincronización incremental basada en Git Delta..." -ForegroundColor Yellow
     # Solo procesa los archivos cambiados en el working tree o en el último commit
-    wsl -- bash -c "cd /mnt/e/proyectosSWAL/xavier && ./target/debug/xavier code sync --git"
+    Push-Location (Split-Path -Parent $xavierDir)
+    try {
+        wsl -- ./target/debug/xavier code sync --git
+    } finally {
+        Pop-Location
+    }
     Write-Host "[OK] Sincronización incremental completada en milisegundos." -ForegroundColor Green
 } else {
     Write-Host "Uso:"

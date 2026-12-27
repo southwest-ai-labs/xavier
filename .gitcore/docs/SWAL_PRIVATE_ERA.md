@@ -7,7 +7,7 @@
 
 - Default: **private** GitHub repositories.
 - Public only with explicit ADR + license review (e.g. future intentional OSS).
-- Local monorepo path `E:\proyectosSWAL` may hold many checkouts; remotes should be private.
+- Local monorepo root (`$SWAL_ROOT`) may hold many checkouts; remotes should be private.
 
 ## 2. GitHub Actions
 
@@ -57,8 +57,8 @@ While agents connect Xavier MCP:
 ## 7. Scripts
 
 ```powershell
-pwsh GitCore/scripts/swal-disable-workflows.ps1 -Root E:\proyectosSWAL
-pwsh GitCore/scripts/swal-sync-gitcore.ps1 -Root E:\proyectosSWAL -PriorityOnly
-pwsh GitCore/scripts/swal-ensure-srs-src.ps1 -Root E:\proyectosSWAL -PriorityOnly
+pwsh GitCore/scripts/swal-disable-workflows.ps1 -Root $env:SWAL_ROOT
+pwsh GitCore/scripts/swal-sync-gitcore.ps1 -Root $env:SWAL_ROOT -PriorityOnly
+pwsh GitCore/scripts/swal-ensure-srs-src.ps1 -Root $env:SWAL_ROOT -PriorityOnly
 pwsh GitCore/scripts/swal-set-repos-private.ps1  # requires gh
 ```

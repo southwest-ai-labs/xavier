@@ -16,7 +16,7 @@ This repository follows **Git-Core Protocol v3.6** with Xavier (port 8006) as th
 
 ## 📌 REPO HYGIENE — MANDATORY (GitCore Protocol)
 
-Canonical reference: `E:\scripts-python\GitCore\.gitcore\STRUCTURE.md`
+Canonical reference: `$GITCORE_HOME/.gitcore/STRUCTURE.md`
 
 ### ✅ Root — These BELONG at root (industry standard)
 - `AGENTS.md`, `SOUL.md`, `USER.md` — agent configs that AI agents expect at root
