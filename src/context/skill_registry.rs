@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 use tracing::{debug, info, warn};
@@ -100,10 +101,20 @@ pub struct SkillRegistry {
 
 /// Resolve the user home dir from the environment at runtime (12-factor).
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty())
+    resolve_home(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
 }
+
+/// `HOME` first; Windows sets only `USERPROFILE` outside a POSIX shell.
+fn resolve_home(home: Option<OsString>, user_profile: Option<OsString>) -> Option<PathBuf> {
+    [home, user_profile]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Shown by the skill listings when no discovery root holds a usable skill.
+pub const NO_SKILLS_HINT: &str = "No skills available. Set XAVIER_SKILL_STORE to a directory of <name>/SKILL.md files; the default store is ~/.hermes/skills.";
 
 /// Canonical Hermes skill store: `$HOME/.hermes/skills`.
 fn hermes_store_path(home: &Path) -> PathBuf {
@@ -1787,6 +1798,25 @@ mod eval_tests_302 {
             recall_at_3 >= 0.8,
             "Recall@3 {recall_at_3:.3} below 0.8 threshold"
         );
+    }
+
+    #[test]
+    fn home_falls_back_to_user_profile() {
+        let home = || Some(std::ffi::OsString::from("/home/agent"));
+        let profile = || Some(std::ffi::OsString::from("C:/Users/agent"));
+        let empty = || Some(std::ffi::OsString::new());
+
+        assert_eq!(
+            super::resolve_home(home(), profile()),
+            Some(PathBuf::from("/home/agent"))
+        );
+        for unset in [None, empty()] {
+            assert_eq!(
+                super::resolve_home(unset, profile()),
+                Some(PathBuf::from("C:/Users/agent"))
+            );
+        }
+        assert_eq!(super::resolve_home(None, empty()), None);
     }
 
     #[test]
