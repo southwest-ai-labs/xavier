@@ -37,9 +37,7 @@ const STATUS_META: Record<
 
 export function QuotaTable({ quotas }: QuotaTableProps) {
 	return (
-		<div
-			tabIndex={0}
-			role="region"
+		<section
 			aria-label="Provider quotas"
 			className="w-full overflow-x-auto border border-[var(--border-subtle)] rounded-2xl bg-[var(--surface-card)]/60 focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
 		>
@@ -90,7 +88,7 @@ export function QuotaTable({ quotas }: QuotaTableProps) {
 					))}
 				</tbody>
 			</table>
-		</div>
+		</section>
 	);
 }
 

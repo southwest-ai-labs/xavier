@@ -366,9 +366,9 @@ export default function ConfigModal({
 function AccountSettingsPanel({ onClose }: { onClose: () => void }) {
 	const { user } = useAuthStore();
 	const email =
-		(user as unknown as { email?: string } | null)?.email ||
-		"Local Operator";
-	const role = (user as unknown as { role?: string } | null)?.role || "operator";
+		(user as unknown as { email?: string } | null)?.email || "Local Operator";
+	const role =
+		(user as unknown as { role?: string } | null)?.role || "operator";
 	const nodeId =
 		(user as unknown as { node_id?: string; id?: string } | null)?.node_id ||
 		(user as unknown as { id?: string } | null)?.id ||

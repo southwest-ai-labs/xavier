@@ -184,7 +184,9 @@ export const ClearanceBadge: React.FC<ClearanceBadgeProps> = React.memo(
 								{config.label}
 							</span>
 						</div>
-						<p className="text-[var(--foreground)]/80 leading-snug">{tooltipText}</p>
+						<p className="text-[var(--foreground)]/80 leading-snug">
+							{tooltipText}
+						</p>
 					</div>
 				)}
 			</div>

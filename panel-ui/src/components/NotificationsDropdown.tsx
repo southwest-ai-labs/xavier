@@ -86,19 +86,22 @@ function renderBodyWithLinks(body: string) {
 	const urlRegex = /(https?:\/\/[^\s]+)/g;
 	const parts = body.split(urlRegex);
 
-	return parts.map((part, index) => {
+	let offset = 0;
+	return parts.map((part) => {
+		const partKey = `link-${offset}-${part.length}`;
+		offset += part.length;
 		if (urlRegex.test(part)) {
 			const label = part.includes("/commit/")
 				? "Ver detalles del commit →"
 				: part.includes("/releases/")
-				? "Ver release notes →"
-				: part.length > 45
-				? `${part.slice(0, 42)}...`
-				: part;
+					? "Ver release notes →"
+					: part.length > 45
+						? `${part.slice(0, 42)}...`
+						: part;
 
 			return (
 				<a
-					key={`link-${index}`}
+					key={partKey}
 					href={part}
 					target="_blank"
 					rel="noopener noreferrer"

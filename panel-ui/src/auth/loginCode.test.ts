@@ -74,7 +74,9 @@ describe("auth store with login codes", () => {
 		vi.stubGlobal("fetch", f);
 		await useAuthStore.getState().refreshSession();
 		expect(JSON.parse(f.mock.calls[0][1].body).refresh_token).toBe("old");
-		expect(JSON.parse(sessionStorage.getItem(RT_KEY) ?? "{}").token).toBe("new");
+		expect(JSON.parse(sessionStorage.getItem(RT_KEY) ?? "{}").token).toBe(
+			"new",
+		);
 		await useAuthStore.getState().refreshSession();
 		expect(sessionStorage.getItem(RT_KEY)).toBeNull();
 		expect(useAuthStore.getState().isAuthenticated).toBe(false);

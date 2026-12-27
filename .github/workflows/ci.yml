@@ -1052,6 +1052,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Lint & typecheck Frontend (panel-ui)
+        run: pnpm run lint
+
       - name: Build Frontend (panel-ui)
         run: pnpm --filter xavier-panel-ui run build
 

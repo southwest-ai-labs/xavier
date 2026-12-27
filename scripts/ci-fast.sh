@@ -93,8 +93,10 @@ fi
 if changed '^panel-ui/|^pnpm-(lock|workspace)\.yaml$|^package\.json$'; then
     need node && need pnpm || exit 1
     run panel-install pnpm install --frozen-lockfile || exit 1
+    run panel-biome pnpm --filter xavier-panel-ui run biome:check & L=$!
     run panel-build pnpm --filter xavier-panel-ui run build & B=$!
     run panel-types pnpm --filter xavier-panel-ui run typecheck & T=$!
+    wait "$L" || FAILED=1
     wait "$B" || FAILED=1
     wait "$T" || FAILED=1
     run panel-tests pnpm --filter xavier-panel-ui run test || FAILED=1

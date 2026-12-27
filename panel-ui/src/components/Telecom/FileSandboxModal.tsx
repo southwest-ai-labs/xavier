@@ -18,7 +18,8 @@ import {
 	Sparkles,
 	X,
 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import type React from "react";
+import { useEffect, useState } from "react";
 import type { ChatAttachment, ClearanceLevel } from "./DirectChatView";
 
 export interface FileSandboxModalProps {
@@ -246,7 +247,8 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 								<div className="flex items-center gap-3">
 									<span className="text-white/60">SHA-256 Hash:</span>
 									<span className="text-emerald-400 font-mono">
-										{payload.hash || "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+										{payload.hash ||
+											"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 									</span>
 								</div>
 								<div className="flex items-center gap-2">
@@ -279,6 +281,7 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 								{safeUrl && (
 									<source src={safeUrl} type={attachment.type || "video/mp4"} />
 								)}
+								<track kind="captions" />
 								Tu navegador no soporta reproducción de video en sandbox.
 							</video>
 						</div>
@@ -309,8 +312,8 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 									<span>Aislamiento de Sandbox Activo</span>
 								</div>
 								<span>
-									Este documento no se ejecuta en el sistema anfitrión para proteger
-									la memoria local y la integridad del nodo.
+									Este documento no se ejecuta en el sistema anfitrión para
+									proteger la memoria local y la integridad del nodo.
 								</span>
 							</div>
 							{safeUrl && (

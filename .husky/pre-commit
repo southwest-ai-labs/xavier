@@ -181,6 +181,28 @@ else
     skip "sin archivos .rs en staging — cargo fmt y cargo test omitidos"
 fi
 
+# ── 3. Lint frontend (panel-ui) en archivos .ts/.tsx staged ──────────────────
+STAGED_PANEL_UI="$(printf '%s\n' "$STAGED" | grep -E '^panel-ui/src/.*\.tsx?$' || true)"
+
+if [ -n "$STAGED_PANEL_UI" ]; then
+    if ! command -v pnpm >/dev/null 2>&1; then
+        fail "pnpm no disponible en PATH: no se puede verificar el código frontend staged"
+    else
+        PANEL_UI_FILES=()
+        while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            PANEL_UI_FILES+=("${f#panel-ui/}")
+        done <<< "$STAGED_PANEL_UI"
+
+        note "🎨  [Xavier] biome check en ${#PANEL_UI_FILES[@]} archivo(s) staged de panel-ui/src/"
+        if ! pnpm --filter xavier-panel-ui exec biome check "${PANEL_UI_FILES[@]}"; then
+            fail "biome check falló en panel-ui (ejecuta: pnpm --filter xavier-panel-ui run biome:write)"
+        fi
+    fi
+else
+    skip "sin archivos .ts/.tsx en panel-ui/src/ en staging — biome check omitido"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     note ""
     note "❌ [Xavier] pre-commit FALLÓ. Nada se ha commiteado."

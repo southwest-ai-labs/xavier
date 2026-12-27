@@ -497,7 +497,9 @@ export const AgentResponderSelect = React.memo(function AgentResponderSelect({
 								</div>
 							</div>
 						) : (
-							<span className="text-sm text-[var(--foreground)]/40">Select an agent...</span>
+							<span className="text-sm text-[var(--foreground)]/40">
+								Select an agent...
+							</span>
 						)}
 
 						<ChevronDown

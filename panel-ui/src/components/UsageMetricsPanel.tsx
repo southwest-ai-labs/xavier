@@ -115,7 +115,9 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 					<td className="px-6 py-4">
 						<span
 							className={`text-sm font-medium capitalize ${
-								isLocal ? "text-[#39ff14] font-semibold" : "text-[var(--foreground)] dark:text-white"
+								isLocal
+									? "text-[#39ff14] font-semibold"
+									: "text-[var(--foreground)] dark:text-white"
 							}`}
 						>
 							{providerName}
@@ -129,7 +131,9 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 					</td>
 					<td
 						className={`px-6 py-4 font-mono text-xs ${
-							usage.errors > 0 ? "text-red-400 font-bold" : "text-[var(--foreground)]/90 dark:text-white/80"
+							usage.errors > 0
+								? "text-red-400 font-bold"
+								: "text-[var(--foreground)]/90 dark:text-white/80"
 						}`}
 					>
 						{usage.errors}
@@ -315,7 +319,9 @@ function MetricCard({
 				<span className="text-[9px] uppercase tracking-wider text-[var(--foreground)]/60 dark:text-white/40 font-bold whitespace-nowrap">
 					{title}
 				</span>
-				<div className="p-1.5 bg-[var(--border-subtle)] dark:bg-white/5 rounded-lg shrink-0">{icon}</div>
+				<div className="p-1.5 bg-[var(--border-subtle)] dark:bg-white/5 rounded-lg shrink-0">
+					{icon}
+				</div>
 			</div>
 			<span className="text-xl font-semibold font-mono tracking-tight truncate text-[var(--foreground)] dark:text-white">
 				{value}

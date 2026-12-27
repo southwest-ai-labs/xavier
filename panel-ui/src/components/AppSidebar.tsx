@@ -177,7 +177,10 @@ export default function AppSidebar({
 		onCloseMobile();
 	};
 
-	const renderSidebarContent = (isCompact: boolean, isMobileDrawer: boolean) => (
+	const renderSidebarContent = (
+		isCompact: boolean,
+		isMobileDrawer: boolean,
+	) => (
 		<div className="flex flex-col justify-between h-full w-full px-3 py-4 select-none">
 			<div className="flex flex-col gap-5 overflow-y-auto no-scrollbar min-h-0">
 				{/* Brand row */}
@@ -307,7 +310,10 @@ export default function AppSidebar({
 						isCompact ? "justify-center px-2" : "gap-2.5 px-2.5"
 					} py-1.5 rounded-lg text-[13px] font-medium text-[var(--foreground-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors duration-150 cursor-pointer`}
 				>
-					<Settings className="w-4 h-4 shrink-0 opacity-80" aria-hidden="true" />
+					<Settings
+						className="w-4 h-4 shrink-0 opacity-80"
+						aria-hidden="true"
+					/>
 					{!isCompact && <span className="truncate">Settings</span>}
 				</button>
 			</div>
