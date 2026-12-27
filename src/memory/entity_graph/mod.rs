@@ -91,18 +91,37 @@ impl EntityGraph {
         self.inner.read().await.entities.values().cloned().collect()
     }
 
-    /// All relations.
+    /// All relations (returns active relations by default; use `all_relations_with_options` for history).
     pub async fn all_relations(&self) -> Vec<EntityRelationRecord> {
+        let now = Timestamp::now();
         self.inner
             .read()
             .await
             .relations
             .values()
+            .filter(|r| !r.is_invalidated_at(now))
             .cloned()
             .collect()
     }
 
-    /// Relations for entity.
+    /// All relations with explicit bi-temporal filtering options.
+    pub async fn all_relations_with_options(
+        &self,
+        as_of: Option<Timestamp>,
+        include_invalidated: bool,
+    ) -> Vec<EntityRelationRecord> {
+        let now = Timestamp::now();
+        self.inner
+            .read()
+            .await
+            .relations
+            .values()
+            .filter(|r| Self::relation_matches_temporal(r, as_of, include_invalidated, now))
+            .cloned()
+            .collect()
+    }
+
+    /// Relations for entity (active relations only by default).
     pub async fn relations_for_entity(
         &self,
         entity_id_or_name: &str,
@@ -110,13 +129,51 @@ impl EntityGraph {
         relation_types: Option<&[String]>,
         direction: GraphDirection,
     ) -> Result<GraphRelationsView> {
+        self.relations_for_entity_with_options(
+            entity_id_or_name,
+            max_depth,
+            relation_types,
+            direction,
+            None,
+            false,
+        )
+        .await
+    }
+
+    /// Relations for entity with explicit bi-temporal filtering options.
+    pub async fn relations_for_entity_with_options(
+        &self,
+        entity_id_or_name: &str,
+        max_depth: usize,
+        relation_types: Option<&[String]>,
+        direction: GraphDirection,
+        as_of: Option<Timestamp>,
+        include_invalidated: bool,
+    ) -> Result<GraphRelationsView> {
+        let now = Timestamp::now();
         let data = self.inner.read().await;
         let entity_id = data
             .resolve_entity_id(entity_id_or_name)
             .ok_or_else(|| anyhow!("entity not found: {entity_id_or_name}"))?;
-        let traversal =
-            Self::traverse_locked(&data, &entity_id, max_depth, relation_types, direction);
-        let relations = Self::relations_from_locked(&data, &entity_id, relation_types, direction);
+        let traversal = Self::traverse_locked(
+            &data,
+            &entity_id,
+            max_depth,
+            relation_types,
+            direction,
+            as_of,
+            include_invalidated,
+            now,
+        );
+        let relations = Self::relations_from_locked(
+            &data,
+            &entity_id,
+            relation_types,
+            direction,
+            as_of,
+            include_invalidated,
+            now,
+        );
 
         Ok(GraphRelationsView {
             entity_id: Some(entity_id),
@@ -128,7 +185,7 @@ impl EntityGraph {
         })
     }
 
-    /// Entity neighbors.
+    /// Entity neighbors (active relations only by default).
     pub async fn entity_neighbors(
         &self,
         entity_id_or_name: &str,
@@ -136,6 +193,7 @@ impl EntityGraph {
         relation_types: Option<&[String]>,
         direction: GraphDirection,
     ) -> Result<EntityNeighbors> {
+        let now = Timestamp::now();
         let data = self.inner.read().await;
         let entity_id = data
             .resolve_entity_id(entity_id_or_name)
@@ -145,10 +203,34 @@ impl EntityGraph {
             .get(&entity_id)
             .cloned()
             .ok_or_else(|| anyhow!("entity not found: {entity_id}"))?;
-        let traversal =
-            Self::traverse_locked(&data, &entity_id, max_depth, relation_types, direction);
-        let incoming = Self::relations_from_ids_locked(&data, &entity_id, relation_types, true);
-        let outgoing = Self::relations_from_ids_locked(&data, &entity_id, relation_types, false);
+        let traversal = Self::traverse_locked(
+            &data,
+            &entity_id,
+            max_depth,
+            relation_types,
+            direction,
+            None,
+            false,
+            now,
+        );
+        let incoming = Self::relations_from_ids_locked(
+            &data,
+            &entity_id,
+            relation_types,
+            true,
+            None,
+            false,
+            now,
+        );
+        let outgoing = Self::relations_from_ids_locked(
+            &data,
+            &entity_id,
+            relation_types,
+            false,
+            None,
+            false,
+            now,
+        );
 
         Ok(EntityNeighbors {
             entity,
@@ -327,6 +409,18 @@ impl EntityGraph {
             }
         }
 
+        let meta_valid_at = metadata
+            .and_then(|m| {
+                m.get("valid_at")
+                    .or_else(|| m.get("reference_time"))
+                    .and_then(|v| v.as_str())
+            })
+            .and_then(|s| s.parse::<Timestamp>().ok())
+            .or(Some(now));
+        let meta_invalid_at = metadata
+            .and_then(|m| m.get("invalid_at").and_then(|v| v.as_str()))
+            .and_then(|s| s.parse::<Timestamp>().ok());
+
         let mut created_relations = Vec::new();
         let co_occurrence_score = extraction::co_occurrence_score(entity_ids.len());
         for i in 0..entity_ids.len() {
@@ -341,6 +435,8 @@ impl EntityGraph {
                     co_occurrence_score,
                     memory_id: Some(memory_id),
                     now,
+                    valid_at: meta_valid_at,
+                    invalid_at: meta_invalid_at,
                 });
                 created_relations.push(relation.clone());
                 created_relations.push(data.upsert_relation(RelationUpsert {
@@ -351,6 +447,8 @@ impl EntityGraph {
                     co_occurrence_score,
                     memory_id: Some(memory_id),
                     now,
+                    valid_at: meta_valid_at,
+                    invalid_at: meta_invalid_at,
                 }));
             }
         }
@@ -370,6 +468,8 @@ impl EntityGraph {
                 co_occurrence_score: 0.0,
                 memory_id: Some(memory_id),
                 now,
+                valid_at: meta_valid_at,
+                invalid_at: meta_invalid_at,
             });
             created_relations.push(relation);
         }
@@ -407,12 +507,31 @@ impl EntityGraph {
         })
     }
 
+    fn relation_matches_temporal(
+        relation: &EntityRelationRecord,
+        as_of: Option<Timestamp>,
+        include_invalidated: bool,
+        now: Timestamp,
+    ) -> bool {
+        if let Some(at) = as_of {
+            relation.is_valid_at(at)
+        } else if include_invalidated {
+            true
+        } else {
+            !relation.is_invalidated_at(now)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn traverse_locked(
         data: &GraphData,
         start_entity: &str,
         max_depth: usize,
         relation_types: Option<&[String]>,
         direction: GraphDirection,
+        as_of: Option<Timestamp>,
+        include_invalidated: bool,
+        now: Timestamp,
     ) -> Vec<TraversalStep> {
         let mut visited = HashSet::new();
         let mut queue = VecDeque::from([(
@@ -427,8 +546,15 @@ impl EntityGraph {
                 continue;
             }
 
-            for relation in Self::relations_from_locked(data, &entity_id, relation_types, direction)
-            {
+            for relation in Self::relations_from_locked(
+                data,
+                &entity_id,
+                relation_types,
+                direction,
+                as_of,
+                include_invalidated,
+                now,
+            ) {
                 let next = if relation.source == entity_id {
                     relation.target.clone()
                 } else {
@@ -456,22 +582,47 @@ impl EntityGraph {
         entity_id: &str,
         relation_types: Option<&[String]>,
         direction: GraphDirection,
+        as_of: Option<Timestamp>,
+        include_invalidated: bool,
+        now: Timestamp,
     ) -> Vec<EntityRelationRecord> {
         match direction {
-            GraphDirection::Outgoing => {
-                Self::relations_from_ids_locked(data, entity_id, relation_types, false)
-            }
-            GraphDirection::Incoming => {
-                Self::relations_from_ids_locked(data, entity_id, relation_types, true)
-            }
+            GraphDirection::Outgoing => Self::relations_from_ids_locked(
+                data,
+                entity_id,
+                relation_types,
+                false,
+                as_of,
+                include_invalidated,
+                now,
+            ),
+            GraphDirection::Incoming => Self::relations_from_ids_locked(
+                data,
+                entity_id,
+                relation_types,
+                true,
+                as_of,
+                include_invalidated,
+                now,
+            ),
             GraphDirection::Both => {
-                let mut relations =
-                    Self::relations_from_ids_locked(data, entity_id, relation_types, false);
+                let mut relations = Self::relations_from_ids_locked(
+                    data,
+                    entity_id,
+                    relation_types,
+                    false,
+                    as_of,
+                    include_invalidated,
+                    now,
+                );
                 relations.extend(Self::relations_from_ids_locked(
                     data,
                     entity_id,
                     relation_types,
                     true,
+                    as_of,
+                    include_invalidated,
+                    now,
                 ));
                 relations
             }
@@ -483,6 +634,9 @@ impl EntityGraph {
         entity_id: &str,
         relation_types: Option<&[String]>,
         incoming: bool,
+        as_of: Option<Timestamp>,
+        include_invalidated: bool,
+        now: Timestamp,
     ) -> Vec<EntityRelationRecord> {
         let keys = if incoming {
             data.incoming.get(entity_id)
@@ -496,11 +650,18 @@ impl EntityGraph {
         keys.iter()
             .filter_map(|other_id| {
                 data.relations.values().find(|relation| {
-                    if incoming {
+                    let endpoints_match = if incoming {
                         relation.source == *other_id && relation.target == entity_id
                     } else {
                         relation.source == entity_id && relation.target == *other_id
-                    }
+                    };
+                    endpoints_match
+                        && Self::relation_matches_temporal(
+                            relation,
+                            as_of,
+                            include_invalidated,
+                            now,
+                        )
                 })
             })
             .filter(|relation| {

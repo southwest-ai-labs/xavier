@@ -32,9 +32,18 @@ pub struct ScoredEdge {
 }
 
 impl<'a> Pathfinder<'a> {
-    /// Creates a new Pathfinder instance.
+    /// Creates a new Pathfinder instance over currently active belief edges.
     pub fn new(graph: &'a BeliefGraph) -> Self {
-        let relations = graph.get_relations();
+        Self::new_with_options(graph, None, false)
+    }
+
+    /// Creates a new Pathfinder instance with explicit bi-temporal filtering options.
+    pub fn new_with_options(
+        graph: &'a BeliefGraph,
+        as_of: Option<jiff::Timestamp>,
+        include_invalidated: bool,
+    ) -> Self {
+        let relations = graph.get_edges_with_options(as_of, include_invalidated);
         let mut adjacency_map: HashMap<String, Vec<BeliefEdge>> = HashMap::new();
         let mut degrees: HashMap<String, usize> = HashMap::new();
 

@@ -1469,6 +1469,14 @@ pub(crate) fn record_matches_filters(
     workspace_id: &str,
     filters: Option<&MemoryQueryFilters>,
 ) -> bool {
+    if !crate::memory::schema::matches_bitemporal_filters(
+        &record.metadata,
+        Some(record.created_at),
+        filters,
+    ) {
+        return false;
+    }
+
     filters.is_none_or(|filters| {
         let matches_hierarchical = filters.cluster_ids.as_ref().is_none_or(|ids| {
             record
@@ -1564,6 +1572,12 @@ pub(crate) fn filters_require_post_decrypt_match(filters: &MemoryQueryFilters) -
         || filters.observed_before.is_some()
         || filters.recorded_after.is_some()
         || filters.recorded_before.is_some()
+        || filters.as_of.is_some()
+        || filters.valid_at_after.is_some()
+        || filters.valid_at_before.is_some()
+        || filters.invalid_at_after.is_some()
+        || filters.invalid_at_before.is_some()
+        || filters.include_invalidated.is_some()
         || filters.zones.is_some()
         || filters.clearances.is_some()
 }

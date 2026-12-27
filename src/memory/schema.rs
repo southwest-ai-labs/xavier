@@ -396,6 +396,10 @@ pub fn matches_filters(
         return false;
     }
 
+    if !matches_bitemporal_filters(metadata, None, filters) {
+        return false;
+    }
+
     let Some(filters) = filters else {
         return true;
     };
@@ -791,6 +795,90 @@ fn parse_time(value: &str) -> Result<Timestamp> {
         }
     }
     Err(anyhow!("invalid timestamp value: {value}"))
+}
+
+/// Evaluates bi-temporal validity-window filters (`as_of`, `valid_at_after`,
+/// `valid_at_before`, `invalid_at_after`, `invalid_at_before`, `include_invalidated`)
+/// against a memory record's metadata (with optional `fallback_created_at`).
+///
+/// By default (when `include_invalidated` is not `true`, `as_of` is `None`, and
+/// neither `invalid_at_after` nor `invalid_at_before` is set), invalidated records
+/// (`expired_at IS NOT NULL` or `invalid_at <= now`) are excluded.
+pub fn matches_bitemporal_filters(
+    metadata: &Value,
+    fallback_created_at: Option<Timestamp>,
+    filters: Option<&MemoryQueryFilters>,
+) -> bool {
+    let now = Timestamp::now();
+    let include_invalidated = filters.and_then(|f| f.include_invalidated).unwrap_or(false);
+    let as_of = filters.and_then(|f| f.as_of.as_deref());
+    let valid_at_after = filters.and_then(|f| f.valid_at_after.as_deref());
+    let valid_at_before = filters.and_then(|f| f.valid_at_before.as_deref());
+    let invalid_at_after = filters.and_then(|f| f.invalid_at_after.as_deref());
+    let invalid_at_before = filters.and_then(|f| f.invalid_at_before.as_deref());
+    let has_invalid_range = invalid_at_after.is_some() || invalid_at_before.is_some();
+
+    let meta_valid_at = string_value(metadata, "valid_at")
+        .or_else(|| string_value(metadata, "reference_time"))
+        .or_else(|| string_value(metadata, "created_at"))
+        .or_else(|| {
+            metadata
+                .get("provenance")
+                .and_then(|p| string_value(p, "observed_at"))
+        })
+        .or_else(|| {
+            metadata
+                .get("provenance")
+                .and_then(|p| string_value(p, "recorded_at"))
+        })
+        .or_else(|| fallback_created_at.map(|ts| ts.to_string()));
+    let meta_invalid_at = string_value(metadata, "invalid_at");
+    let meta_expired_at = string_value(metadata, "expired_at");
+
+    if let Some(as_of_str) = as_of {
+        let Ok(as_of_ts) = parse_time(as_of_str) else {
+            return false;
+        };
+        if let Some(valid_str) = meta_valid_at.as_deref() {
+            let Ok(valid_ts) = parse_time(valid_str) else {
+                return false;
+            };
+            if valid_ts > as_of_ts {
+                return false;
+            }
+        }
+        if let Some(invalid_str) = meta_invalid_at.as_deref() {
+            if let Ok(invalid_ts) = parse_time(invalid_str) {
+                if invalid_ts <= as_of_ts {
+                    return false;
+                }
+            }
+        }
+    } else if !include_invalidated && !has_invalid_range {
+        if meta_expired_at.is_some() {
+            return false;
+        }
+        if let Some(invalid_str) = meta_invalid_at.as_deref() {
+            if let Ok(invalid_ts) = parse_time(invalid_str) {
+                if invalid_ts <= now {
+                    return false;
+                }
+            }
+        }
+    }
+
+    if !matches_time_window(meta_valid_at.as_deref(), valid_at_after, valid_at_before) {
+        return false;
+    }
+    if !matches_time_window(
+        meta_invalid_at.as_deref(),
+        invalid_at_after,
+        invalid_at_before,
+    ) {
+        return false;
+    }
+
+    true
 }
 
 fn matches_time_window(value: Option<&str>, after: Option<&str>, before: Option<&str>) -> bool {

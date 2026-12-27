@@ -47,19 +47,54 @@ impl BeliefEvaluator {
         (base_confidence + content_factor).clamp(0.0, 1.0)
     }
 
-    /// Identifies if a new belief contradicts existing edges in the graph.
+    /// Returns `true` when a relation type is single-valued / mutually exclusive
+    /// for a given source entity (e.g., an architectural choice such as auth
+    /// mechanism or primary database), so a new target supersedes the active edge.
+    /// Multi-valued relations (e.g. `depends_on`, `related_to`, `calls`, `imports`)
+    /// return `false` so sibling edges remain active.
+    pub fn is_mutually_exclusive_relation(relation_type: &str) -> bool {
+        matches!(
+            relation_type.trim().to_ascii_lowercase().as_str(),
+            "uses_auth"
+                | "auth_mechanism"
+                | "primary_db"
+                | "uses_database"
+                | "default_branch"
+                | "status"
+                | "has_status"
+                | "current_version"
+                | "owned_by"
+                | "owner"
+                | "active_strategy"
+                | "deployment_target"
+        )
+    }
+
+    /// Identifies if a new belief contradicts an active existing edge in the graph.
     pub fn find_contradiction(
         &self,
         new_edge: &BeliefEdge,
         existing_edges: &[BeliefEdge],
     ) -> Option<String> {
+        let eval_time = new_edge.effective_valid_at();
         for existing in existing_edges {
+            if existing.is_invalidated_at(eval_time) {
+                continue;
+            }
             if existing.source == new_edge.source
                 && existing.target == new_edge.target
                 && existing.relation_type == new_edge.relation_type
                 && existing.provenance_id != new_edge.provenance_id
             {
-                // This is a competing belief for the same triple but from a different source
+                // Competing belief for the same triple from a different source
+                return Some(existing.id.clone());
+            }
+            if existing.source == new_edge.source
+                && existing.relation_type == new_edge.relation_type
+                && existing.target != new_edge.target
+                && Self::is_mutually_exclusive_relation(&new_edge.relation_type)
+            {
+                // Mutually exclusive relation with a different target supersedes the prior choice
                 return Some(existing.id.clone());
             }
         }

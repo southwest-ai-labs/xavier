@@ -817,7 +817,7 @@ impl MemoryStore for VecSqliteMemoryStore {
 
         self.conn_provider.with_conn(&self.project_id, move |conn| {
             // Load beliefs
-            let mut stmt = conn.prepare("SELECT id, source_id, target_id, relation_type, weight, confidence_score, provenance_id, contradicts_edge_id, is_inferred, source_language, target_language, created_at, updated_at FROM relations WHERE workspace_id = ?")?;
+            let mut stmt = conn.prepare("SELECT id, source_id, target_id, relation_type, weight, confidence_score, provenance_id, contradicts_edge_id, is_inferred, source_language, target_language, created_at, updated_at, valid_at, invalid_at, expired_at FROM relations WHERE workspace_id = ?")?;
             let mut rows = stmt.query(params![workspace_id_c])?;
 
             let mut beliefs = Vec::new();
@@ -830,6 +830,24 @@ impl MemoryStore for VecSqliteMemoryStore {
                 let mut target_language: Option<String> = row.get(10)?;
                 let is_inferred: i32 = row.get(8)?;
                 let belief_id: String = row.get(0)?;
+                let created_at = row
+                    .get::<_, String>(11)?
+                    .parse::<jiff::Timestamp>()
+                    .unwrap_or_else(|_| jiff::Timestamp::now());
+                let updated_at = row
+                    .get::<_, String>(12)?
+                    .parse::<jiff::Timestamp>()
+                    .unwrap_or_else(|_| jiff::Timestamp::now());
+                let mut valid_at = row
+                    .get::<_, Option<String>>(13)?
+                    .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                    .or(Some(created_at));
+                let mut invalid_at = row
+                    .get::<_, Option<String>>(14)?
+                    .and_then(|s| s.parse::<jiff::Timestamp>().ok());
+                let mut expired_at = row
+                    .get::<_, Option<String>>(15)?
+                    .and_then(|s| s.parse::<jiff::Timestamp>().ok());
                 let (source, target, relation_type) = match &crypto {
                     Some(c) => {
                         let plain = c.open_text(KIND_BELIEF, &belief_id, &provenance_id)?;
@@ -840,6 +858,24 @@ impl MemoryStore for VecSqliteMemoryStore {
                             v["contradicts_edge_id"].as_str().map(str::to_string);
                         source_language = v["source_language"].as_str().map(str::to_string);
                         target_language = v["target_language"].as_str().map(str::to_string);
+                        if let Some(ts) = v["valid_at"]
+                            .as_str()
+                            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                        {
+                            valid_at = Some(ts);
+                        }
+                        if let Some(ts) = v["invalid_at"]
+                            .as_str()
+                            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                        {
+                            invalid_at = Some(ts);
+                        }
+                        if let Some(ts) = v["expired_at"]
+                            .as_str()
+                            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                        {
+                            expired_at = Some(ts);
+                        }
                         (f("source"), f("target"), f("relation_type"))
                     }
                     None => (row.get(1)?, row.get(2)?, row.get(3)?),
@@ -856,14 +892,11 @@ impl MemoryStore for VecSqliteMemoryStore {
                     is_inferred: is_inferred != 0,
                     source_language,
                     target_language,
-                    created_at: row
-                        .get::<_, String>(11)?
-                        .parse::<jiff::Timestamp>()
-                        .unwrap_or_else(|_| jiff::Timestamp::now()),
-                    updated_at: row
-                        .get::<_, String>(12)?
-                        .parse::<jiff::Timestamp>()
-                        .unwrap_or_else(|_| jiff::Timestamp::now()),
+                    created_at,
+                    updated_at,
+                    valid_at,
+                    invalid_at,
+                    expired_at,
                 });
             }
 
@@ -956,6 +989,9 @@ impl MemoryStore for VecSqliteMemoryStore {
                             "contradicts_edge_id": belief.contradicts_edge_id,
                             "source_language": belief.source_language,
                             "target_language": belief.target_language,
+                            "valid_at": belief.effective_valid_at().to_string(),
+                            "invalid_at": belief.invalid_at.map(|ts| ts.to_string()),
+                            "expired_at": belief.expired_at.map(|ts| ts.to_string()),
                         })
                         .to_string(),
                     )?;
@@ -978,9 +1014,12 @@ impl MemoryStore for VecSqliteMemoryStore {
             }
             {
                 let mut stmt = conn.prepare_cached(
-                    "INSERT OR REPLACE INTO relations (id, source_id, target_id, relation_type, weight, confidence_score, provenance_id, contradicts_edge_id, is_inferred, source_language, target_language, created_at, updated_at, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO relations (id, source_id, target_id, relation_type, weight, confidence_score, provenance_id, contradicts_edge_id, is_inferred, source_language, target_language, created_at, updated_at, valid_at, invalid_at, expired_at, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )?;
                 for belief in beliefs {
+                    let valid_at = belief.effective_valid_at().to_string();
+                    let invalid_at = belief.invalid_at.map(|ts| ts.to_string());
+                    let expired_at = belief.expired_at.map(|ts| ts.to_string());
                     stmt.execute(params![
                         belief.id,
                         belief.source,
@@ -995,6 +1034,9 @@ impl MemoryStore for VecSqliteMemoryStore {
                         belief.target_language,
                         belief.created_at.to_string(),
                         belief.updated_at.to_string(),
+                        valid_at,
+                        invalid_at,
+                        expired_at,
                         workspace_id,
                     ])?;
                 }

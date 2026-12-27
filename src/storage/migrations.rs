@@ -243,12 +243,18 @@ CREATE TABLE IF NOT EXISTS relations (
     workspace_id TEXT,
     created_at DATETIME DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
     updated_at DATETIME DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    valid_at TEXT,
+    invalid_at TEXT,
+    expired_at TEXT,
     FOREIGN KEY(source_id) REFERENCES entities(id),
     FOREIGN KEY(target_id) REFERENCES entities(id)
 );
 CREATE INDEX IF NOT EXISTS idx_relations_workspace ON relations (workspace_id);
 CREATE INDEX IF NOT EXISTS idx_relations_source ON relations (source_id);
 CREATE INDEX IF NOT EXISTS idx_relations_target ON relations (target_id);
+CREATE INDEX IF NOT EXISTS idx_relations_valid_at ON relations (valid_at);
+CREATE INDEX IF NOT EXISTS idx_relations_invalid_at ON relations (invalid_at);
+CREATE INDEX IF NOT EXISTS idx_relations_expired_at ON relations (expired_at);
 
 CREATE TABLE IF NOT EXISTS memory_entities (
     id TEXT PRIMARY KEY,
@@ -476,6 +482,9 @@ fn repair_entity_graph_columns(conn: &Connection) -> Result<()> {
                 "updated_at",
                 "DATETIME DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))",
             ),
+            ("valid_at", "TEXT"),
+            ("invalid_at", "TEXT"),
+            ("expired_at", "TEXT"),
         ];
         for (col, def) in relation_columns {
             if !table_has_column(conn, "relations", col)? {
@@ -485,6 +494,15 @@ fn repair_entity_graph_columns(conn: &Connection) -> Result<()> {
                 )?;
             }
         }
+        conn.execute(
+            "UPDATE relations SET valid_at = created_at WHERE valid_at IS NULL",
+            [],
+        )?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_relations_valid_at ON relations (valid_at);
+             CREATE INDEX IF NOT EXISTS idx_relations_invalid_at ON relations (invalid_at);
+             CREATE INDEX IF NOT EXISTS idx_relations_expired_at ON relations (expired_at);",
+        )?;
     }
     Ok(())
 }

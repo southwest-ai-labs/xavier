@@ -33,6 +33,8 @@ pub(super) struct RelationUpsert<'a> {
     pub co_occurrence_score: f32,
     pub memory_id: Option<&'a str>,
     pub now: Timestamp,
+    pub valid_at: Option<Timestamp>,
+    pub invalid_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -146,7 +148,19 @@ impl GraphData {
                 contradicts_edge_id: None,
                 created_at: relation.now,
                 updated_at: relation.now,
+                valid_at: relation.valid_at.or(Some(relation.now)),
+                invalid_at: relation.invalid_at,
+                expired_at: None,
             });
+
+        if let Some(valid_at) = relation.valid_at {
+            if entry.valid_at.is_none() {
+                entry.valid_at = Some(valid_at);
+            }
+        }
+        if let Some(invalid_at) = relation.invalid_at {
+            entry.invalid_at = Some(invalid_at);
+        }
 
         entry.weight = (entry.weight + relation.weight).min(10.0);
         entry.confidence_score = (entry.confidence_score + relation.weight).min(1.0);
