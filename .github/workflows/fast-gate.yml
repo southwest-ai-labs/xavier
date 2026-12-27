@@ -17,6 +17,7 @@ name: Fast Gate (Shadow)
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
   merge_group:
     types: [checks_requested]
 
@@ -76,6 +77,19 @@ jobs:
       # Removing a test that the ledger cites passed here and only failed on main.
       - name: Ledger evidence audit (blocking)
         run: python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0
+
+      - name: Sensitive change label check (blocking)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 scripts/check-sensitive-change.py \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --enforce-label
 
       - name: Classify change (report-only)
         continue-on-error: true
