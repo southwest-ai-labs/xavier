@@ -191,58 +191,65 @@ pub async fn affected_handler(
 
 /// Visualize handler.
 pub async fn visualize_handler(Extension(ctx): Extension<WorkspaceContext>) -> impl IntoResponse {
-    let graph_guard = ctx.workspace.belief_graph.read().await;
-    let edges = graph_guard.get_edges();
+    // Run async telemetry reads before acquiring the memory read lock.
+    let telemetry = ctx.workspace.hormer.telemetry();
+    let hotspots = telemetry.get_hotspots(10).await;
+    let summary = telemetry.get_summary().await;
 
-    let all_docs = ctx.workspace.memory.all_documents().await;
+    let edges = {
+        let graph_guard = ctx.workspace.belief_graph.read().await;
+        graph_guard.get_edges()
+    };
 
     let policy = ctx.workspace.hormer.policy().read().await;
     let weights = &policy.layer_weights;
     let traversal_weights = &policy.traversal_weights;
+    let layer_avg = (weights.working + weights.episodic + weights.semantic) / 3.0;
 
-    let telemetry = ctx.workspace.hormer.telemetry();
-    let hotspots = telemetry.get_hotspots(10).await;
+    let mut visited_nodes = std::collections::HashMap::with_capacity(hotspots.len());
+    for (node, info) in &hotspots {
+        visited_nodes.insert(node.as_str(), info.count as f64);
+    }
 
-    // Compute a per-document HORMER score based on policy weights and telemetry.
-    let hormer_scores: std::collections::HashMap<String, f64> = {
-        let mut visited_nodes = std::collections::HashMap::new();
-        for (node, info) in &hotspots {
-            visited_nodes.insert(node.clone(), info.count as f64);
-        }
-        all_docs
-            .iter()
-            .map(|doc| {
-                let visit_factor = visited_nodes.get(&doc.path).copied().unwrap_or(0.0);
-                let layer_avg = (weights.working + weights.episodic + weights.semantic) / 3.0;
-                let score = visit_factor * layer_avg as f64;
-                (doc.path.clone(), score)
+    let payload = ctx
+        .workspace
+        .memory
+        .with_documents(|docs| {
+            // Compute a per-document HORMER score based on policy weights and telemetry.
+            let hormer_scores: std::collections::HashMap<String, f64> = docs
+                .iter()
+                .map(|doc| {
+                    let visit_factor = visited_nodes.get(doc.path.as_str()).copied().unwrap_or(0.0);
+                    let score = visit_factor * layer_avg as f64;
+                    (doc.path.clone(), score)
+                })
+                .collect();
+
+            json!({
+                "status": "ok",
+                "workspace_id": ctx.workspace_id,
+                "documents": docs,
+                "edges": edges,
+                "weights": {
+                    "working": weights.working,
+                    "episodic": weights.episodic,
+                    "semantic": weights.semantic,
+                },
+                "traversal_weights": traversal_weights,
+                "hotspots": hotspots,
+                "hormer_scores": hormer_scores,
+                "metrics": {
+                    "total_visits": summary.total_visits,
+                    "unique_nodes": summary.unique_nodes,
+                    "avg_path_length": summary.avg_path_length,
+                    "total_paths": summary.total_paths,
+                    "nav_score_histogram": summary.nav_score_histogram,
+                }
             })
-            .collect()
-    };
+        })
+        .await;
 
-    let summary = telemetry.get_summary().await;
-
-    Json(json!({
-        "status": "ok",
-        "workspace_id": ctx.workspace_id,
-        "documents": all_docs,
-        "edges": edges,
-        "weights": {
-            "working": weights.working,
-            "episodic": weights.episodic,
-            "semantic": weights.semantic,
-        },
-        "traversal_weights": traversal_weights,
-        "hotspots": hotspots,
-        "hormer_scores": hormer_scores,
-        "metrics": {
-            "total_visits": summary.total_visits,
-            "unique_nodes": summary.unique_nodes,
-            "avg_path_length": summary.avg_path_length,
-            "total_paths": summary.total_paths,
-            "nav_score_histogram": summary.nav_score_histogram,
-        }
-    }))
+    Json(payload)
 }
 
 /// Telemetry handler.

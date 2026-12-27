@@ -629,6 +629,22 @@ impl QmdMemory {
         self.docs.read().await.clone()
     }
 
+    /// Borrow the in-memory document slice under a read lock without cloning.
+    ///
+    /// Ensures lazy-loaded workspaces are initialized before acquiring the read
+    /// guard, runs `f` synchronously against `&[MemoryDocument]`, and drops the
+    /// guard before returning `R`.
+    pub async fn with_documents<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&[MemoryDocument]) -> R,
+    {
+        let _ = self.ensure_loaded().await;
+        let guard = self.docs.read().await;
+        let result = f(&guard);
+        drop(guard);
+        result
+    }
+
     /// Live document count without cloning (diagnostics only).
     pub async fn doc_count(&self) -> usize {
         self.docs.read().await.len()
@@ -644,7 +660,6 @@ impl QmdMemory {
                 .await;
         }
 
-        let docs = self.all_documents().await;
         let prefix = if path_prefix.is_empty() || path_prefix == "/" {
             "".to_string()
         } else {
@@ -658,52 +673,58 @@ impl QmdMemory {
             p
         };
 
-        let mut entries: HashMap<String, NavEntry> = HashMap::new();
+        let result = self
+            .with_documents(|docs| {
+                let mut entries: HashMap<String, NavEntry> = HashMap::new();
 
-        for doc in docs {
-            let doc_path = if doc.path.starts_with('/') {
-                &doc.path[1..]
-            } else {
-                &doc.path
-            };
+                for doc in docs {
+                    let doc_path = if doc.path.starts_with('/') {
+                        &doc.path[1..]
+                    } else {
+                        &doc.path
+                    };
 
-            if doc_path.starts_with(&prefix) {
-                let remainder = &doc_path[prefix.len()..];
-                if remainder.is_empty() {
-                    continue;
+                    if doc_path.starts_with(&prefix) {
+                        let remainder = &doc_path[prefix.len()..];
+                        if remainder.is_empty() {
+                            continue;
+                        }
+
+                        let parts: Vec<&str> = remainder.split('/').collect();
+                        let name = parts[0];
+                        let is_dir = parts.len() > 1;
+                        let is_doc = parts.len() == 1;
+
+                        let entry_path = if prefix.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{}{}", prefix, name)
+                        };
+
+                        let entry = entries.entry(name.to_string()).or_insert_with(|| NavEntry {
+                            name: name.to_string(),
+                            path: entry_path,
+                            is_dir: false,
+                            is_doc: false,
+                            id: None,
+                        });
+
+                        if is_dir {
+                            entry.is_dir = true;
+                        }
+                        if is_doc {
+                            entry.is_doc = true;
+                            entry.id = doc.id.clone();
+                        }
+                    }
                 }
 
-                let parts: Vec<&str> = remainder.split('/').collect();
-                let name = parts[0];
-                let is_dir = parts.len() > 1;
-                let is_doc = parts.len() == 1;
+                let mut result: Vec<NavEntry> = entries.into_values().collect();
+                result.sort_by(|a, b| a.name.cmp(&b.name));
+                result
+            })
+            .await;
 
-                let entry_path = if prefix.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{}{}", prefix, name)
-                };
-
-                let entry = entries.entry(name.to_string()).or_insert_with(|| NavEntry {
-                    name: name.to_string(),
-                    path: entry_path,
-                    is_dir: false,
-                    is_doc: false,
-                    id: None,
-                });
-
-                if is_dir {
-                    entry.is_dir = true;
-                }
-                if is_doc {
-                    entry.is_doc = true;
-                    entry.id = doc.id.clone();
-                }
-            }
-        }
-
-        let mut result: Vec<NavEntry> = entries.into_values().collect();
-        result.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(result)
     }
 
@@ -740,18 +761,20 @@ impl QmdMemory {
             store.ls(&self.workspace_id, path).await
         } else {
             // Fallback for in-memory only QmdMemory (no persistent store)
-            let docs = self.all_documents().await;
-            let records: Vec<crate::memory::store::MemoryRecord> = docs
-                .into_iter()
-                .map(|doc| {
-                    crate::memory::store::MemoryRecord::from_document(
-                        &self.workspace_id,
-                        &doc,
-                        true,
-                        None,
-                    )
+            let records: Vec<crate::memory::store::MemoryRecord> = self
+                .with_documents(|docs| {
+                    docs.iter()
+                        .map(|doc| {
+                            crate::memory::store::MemoryRecord::from_document(
+                                &self.workspace_id,
+                                doc,
+                                true,
+                                None,
+                            )
+                        })
+                        .collect()
                 })
-                .collect();
+                .await;
             Ok(crate::memory::hierarchy::MemoryTree::build_ls(
                 records, path,
             ))
@@ -1486,5 +1509,83 @@ mod tests {
         assert!(api[0].is_doc);
         assert_eq!(api[1].name, "v2");
         assert!(api[1].is_doc);
+    }
+
+    #[tokio::test]
+    async fn with_documents_and_ls_match_on_lazy_and_populated_workspaces() {
+        use crate::memory::store::{InMemoryMemoryStore, MemoryRecord, MemoryStore};
+
+        const WORKSPACE: &str = "lazy-projection-test";
+        let store = Arc::new(InMemoryMemoryStore::new());
+        let records = vec![
+            MemoryRecord {
+                id: "doc-1".into(),
+                workspace_id: WORKSPACE.into(),
+                path: "docs/api/v1".into(),
+                content: "v1 spec".into(),
+                embedding: vec![0.1; 16],
+                ..Default::default()
+            },
+            MemoryRecord {
+                id: "doc-2".into(),
+                workspace_id: WORKSPACE.into(),
+                path: "docs/readme.md".into(),
+                content: "readme".into(),
+                embedding: vec![0.2; 16],
+                ..Default::default()
+            },
+            MemoryRecord {
+                id: "doc-3".into(),
+                workspace_id: WORKSPACE.into(),
+                path: "notes/todo".into(),
+                content: "todo".into(),
+                embedding: vec![0.3; 16],
+                ..Default::default()
+            },
+        ];
+        for rec in &records {
+            store.put(rec.clone()).await.unwrap();
+        }
+
+        // Populated (in-memory) workspace without persistent store
+        let populated = QmdMemory::new_with_workspace(
+            Arc::new(AsyncRwLock::new(
+                records.iter().map(MemoryRecord::to_document).collect(),
+            )),
+            WORKSPACE,
+        );
+
+        // Unloaded lazy workspace backed by store
+        let lazy_for_with_docs = QmdMemory::new_lazy(WORKSPACE);
+        lazy_for_with_docs.set_store(store.clone()).await;
+        assert!(lazy_for_with_docs.is_lazy());
+        assert!(!lazy_for_with_docs.is_loaded());
+
+        let populated_paths: Vec<String> = populated
+            .with_documents(|docs| docs.iter().map(|d| d.path.clone()).collect())
+            .await;
+        let lazy_paths: Vec<String> = lazy_for_with_docs
+            .with_documents(|docs| docs.iter().map(|d| d.path.clone()).collect())
+            .await;
+        assert!(lazy_for_with_docs.is_loaded());
+        assert_eq!(lazy_paths, populated_paths);
+
+        // Fresh lazy workspace for ls
+        let lazy_for_ls = QmdMemory::new_lazy(WORKSPACE);
+        lazy_for_ls.set_store(store.clone()).await;
+        assert!(!lazy_for_ls.is_loaded());
+        assert_eq!(
+            serde_json::to_value(lazy_for_ls.ls("").await.unwrap()).unwrap(),
+            serde_json::to_value(populated.ls("").await.unwrap()).unwrap()
+        );
+        assert!(lazy_for_ls.is_loaded());
+        assert_eq!(
+            serde_json::to_value(lazy_for_ls.ls("docs").await.unwrap()).unwrap(),
+            serde_json::to_value(populated.ls("docs").await.unwrap()).unwrap()
+        );
+
+        // In-memory list_directory fallback (no persistent store)
+        let dir_nodes = populated.list_directory("docs").await.unwrap();
+        assert_eq!(dir_nodes.len(), 2);
     }
 }
