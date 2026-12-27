@@ -318,7 +318,7 @@ where
     handle_offline_or_fail_inner(outcome, offline_ok, op, false, offline_fn).await
 }
 
-async fn handle_offline_or_fail_inner<F, Fut>(
+pub(crate) async fn handle_offline_or_fail_inner<F, Fut>(
     outcome: CliHttpOutcome,
     offline_ok: bool,
     op: &str,

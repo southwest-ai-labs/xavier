@@ -437,6 +437,108 @@ pub enum Command {
         limit: Option<usize>,
     },
 
+    /// Import memories from a Xavier or Mem0 JSON file
+    Import {
+        /// Path to the JSON file to import
+        file: PathBuf,
+        /// Input JSON format: auto, xavier, or mem0
+        #[arg(long, default_value = "auto")]
+        format: String,
+        /// Validate and preview import counts without modifying the store
+        #[arg(long)]
+        dry_run: bool,
+        /// Output import summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List memories with pagination and optional workspace or path filters
+    List {
+        /// Maximum number of memories to return
+        #[arg(short = 'l', long, default_value_t = 50)]
+        limit: usize,
+        /// Number of memories to skip
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Filter by workspace ID
+        #[arg(short = 'w', long)]
+        workspace: Option<String>,
+        /// Filter by path prefix
+        #[arg(short = 'p', long)]
+        path: Option<String>,
+        /// Output results as JSON
+        #[arg(long)]
+        json: bool,
+        /// Allow offline local SQLite fallback even when the server returns 401/403
+        #[arg(long)]
+        offline_ok: bool,
+    },
+
+    /// Get a single memory by ID
+    Get {
+        /// Memory ID
+        id: String,
+        /// Comma-separated 1-based markdown section indices to extract
+        #[arg(long)]
+        sections: Option<String>,
+        /// Character range slice (e.g. 0-500)
+        #[arg(long)]
+        range: Option<String>,
+        /// Output memory as JSON
+        #[arg(long)]
+        json: bool,
+        /// Allow offline local SQLite fallback even when the server returns 401/403
+        #[arg(long)]
+        offline_ok: bool,
+    },
+
+    /// Update an existing memory's content, path, kind, or metadata
+    Update {
+        /// Memory ID to update
+        id: String,
+        /// New memory content (optional if updating only metadata/path/kind)
+        content: Option<String>,
+        /// New memory content (alternative to positional content)
+        #[arg(short = 'c', long = "content", conflicts_with = "content")]
+        content_flag: Option<String>,
+        /// Updated memory path
+        #[arg(long)]
+        path: Option<String>,
+        /// Updated memory kind (episodic, semantic, procedural, fact, decision, etc.)
+        #[arg(short, long)]
+        kind: Option<String>,
+        /// JSON object of metadata fields to merge into existing metadata
+        #[arg(short, long)]
+        metadata: Option<String>,
+        /// Output result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Delete a memory by ID
+    Delete {
+        /// Memory ID to delete
+        id: String,
+        /// Skip interactive confirmation prompt
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Output result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show chronological edit revision history for a memory
+    History {
+        /// Memory ID
+        id: String,
+        /// Output revision history as JSON
+        #[arg(long)]
+        json: bool,
+        /// Allow offline local SQLite fallback even when the server returns 401/403
+        #[arg(long)]
+        offline_ok: bool,
+    },
+
     /// List memories at current or specified path (navigation)
     Ls {
         /// Optional path to list

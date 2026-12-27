@@ -333,6 +333,7 @@ fn main() {
         let params = V1PaginationParams {
             limit: Some(20),
             offset: Some(0),
+            ..Default::default()
         };
         let res = runtime.block_on(v1_memories_list(
             Extension(ctx.clone()),

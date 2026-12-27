@@ -85,6 +85,7 @@ fn bench_v1_api(c: &mut Criterion) {
                 let params = V1PaginationParams {
                     limit: Some(100),
                     offset: Some(0),
+                    ..Default::default()
                 };
                 v1_memories_list(Extension(context.clone()), None, Query(params)).await
             })

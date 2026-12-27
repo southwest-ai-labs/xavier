@@ -21,3 +21,4 @@ pub mod panel;
 #[cfg(feature = "experimental-training")]
 pub mod training_routes;
 pub mod v1_api;
+pub mod v1_import;

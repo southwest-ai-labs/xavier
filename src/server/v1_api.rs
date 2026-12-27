@@ -111,10 +111,14 @@ fn embedding_status_of(doc: &crate::memory::qmd_memory::MemoryDocument) -> &'sta
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct V1PaginationParams {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -2393,6 +2397,17 @@ pub async fn v1_memories_list(
         .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let limit = params.limit.unwrap_or(100);
     let offset = params.offset.unwrap_or(0);
+    let path_filter = params
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let workspace_filter = params
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let current_workspace_id = workspace.workspace_id.as_str();
 
     let (total, memories) = workspace
         .workspace
@@ -2409,6 +2424,27 @@ pub async fn v1_memories_list(
                     crate::security::clearance::level_from_metadata(&doc.metadata),
                 ) {
                     continue;
+                }
+                if let Some(prefix) = path_filter {
+                    if !doc.path.starts_with(prefix) {
+                        continue;
+                    }
+                }
+                if let Some(ws_filter) = workspace_filter {
+                    let doc_ws = doc
+                        .metadata
+                        .get("workspace_id")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| {
+                            doc.metadata
+                                .get("namespace")
+                                .and_then(|n| n.get("workspace_id"))
+                                .and_then(|v| v.as_str())
+                        })
+                        .unwrap_or(current_workspace_id);
+                    if doc_ws != ws_filter {
+                        continue;
+                    }
                 }
                 if total >= offset && memories.len() < limit {
                     memories.push(V1MemoryResponse {
@@ -2515,6 +2551,42 @@ fn split_markdown_by_sections_with_levels(content: &str) -> Vec<(String, String,
     sections
 }
 
+/// Apply optional markdown `--sections` and character `--range` slicing to memory content.
+pub fn slice_memory_content(content: &str, sections: Option<&str>, range: Option<&str>) -> String {
+    let mut final_content = content.to_string();
+    if let Some(s) = sections {
+        let sections_list = split_markdown_by_sections(&final_content);
+        let mut joined_content = String::new();
+        for idx_str in s.split(',') {
+            if let Ok(idx) = idx_str.trim().parse::<usize>() {
+                if idx > 0 && idx <= sections_list.len() {
+                    joined_content.push_str(&sections_list[idx - 1].1);
+                }
+            }
+        }
+        final_content = joined_content;
+    }
+
+    if let Some(r) = range {
+        let content_chars: Vec<char> = final_content.chars().collect();
+        let total_chars = content_chars.len();
+        let mut parts = r.split('-');
+        let start = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let end = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(total_chars);
+        let start = start.min(total_chars);
+        let end = end.min(total_chars).max(start);
+        final_content = content_chars[start..end].iter().collect();
+    }
+
+    final_content
+}
+
 /// V1 memories get.
 pub async fn v1_memories_get(
     Extension(workspace): Extension<WorkspaceContext>,
@@ -2544,36 +2616,11 @@ pub async fn v1_memories_get(
                 )
                 .into_ok_response();
             }
-            let mut final_content = doc.content.clone();
-            if let Some(ref s) = params.sections {
-                let sections_list = split_markdown_by_sections(&final_content);
-                let mut joined_content = String::new();
-                for idx_str in s.split(',') {
-                    if let Ok(idx) = idx_str.trim().parse::<usize>() {
-                        if idx > 0 && idx <= sections_list.len() {
-                            joined_content.push_str(&sections_list[idx - 1].1);
-                        }
-                    }
-                }
-                final_content = joined_content;
-            }
-
-            if let Some(ref r) = params.range {
-                let content_chars: Vec<char> = final_content.chars().collect();
-                let total_chars = content_chars.len();
-                let mut parts = r.split('-');
-                let start = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let end = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(total_chars);
-                let start = start.min(total_chars);
-                let end = end.min(total_chars).max(start);
-                final_content = content_chars[start..end].iter().collect();
-            }
+            let final_content = slice_memory_content(
+                &doc.content,
+                params.sections.as_deref(),
+                params.range.as_deref(),
+            );
 
             Json(serde_json::json!({
                 "status": "ok",
@@ -2588,6 +2635,108 @@ pub async fn v1_memories_get(
             .into_response()
         }
         _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct V1MemoryHistoryResponse {
+    pub status: String,
+    pub id: String,
+    pub path: String,
+    pub revision: u64,
+    pub revisions: Vec<crate::memory::store::MemoryRevision>,
+}
+
+/// `GET /v1/memories/{id}/history`
+///
+/// Returns the ordered list of `MemoryRevision` snapshots for a memory record.
+/// Enforces classification clearance (returning HTTP 403 with no revision
+/// content when clearance is insufficient) and fails closed if an encrypted
+/// record's sealed revisions cannot be decrypted.
+pub async fn v1_memories_history(
+    Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
+    }
+
+    // Fail closed to the lowest clearance when caller clearance is absent.
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
+
+    match workspace.workspace.get_memory_record(&id).await {
+        Ok(Some(record)) => {
+            if record.metadata.get("locked").and_then(|v| v.as_bool()) == Some(true) {
+                return crate::error::ApiError::internal(
+                    "Encrypted memory revisions cannot be decrypted: key unavailable",
+                )
+                .into_response();
+            }
+
+            if !is_primary_memory(&record.metadata) {
+                return crate::error::ApiError::not_found("Memory not found").into_response();
+            }
+
+            let mut required_clearance =
+                record
+                    .clearance
+                    .max(crate::security::clearance::level_from_metadata(
+                        &record.metadata,
+                    ));
+            for rev in &record.revisions {
+                if rev
+                    .metadata
+                    .get("sealed_revisions")
+                    .and_then(|v| v.as_bool())
+                    == Some(true)
+                {
+                    return crate::error::ApiError::internal(
+                        "Encrypted memory revisions are still sealed: key unavailable",
+                    )
+                    .into_response();
+                }
+                required_clearance = required_clearance.max(
+                    crate::security::clearance::level_from_metadata(&rev.metadata),
+                );
+            }
+
+            if !crate::security::clearance::can_access(caller_clearance, required_clearance) {
+                return crate::error::ApiError::forbidden(
+                    "Access denied by classification clearance",
+                )
+                .into_response();
+            }
+
+            let mut revisions = record.revisions;
+            revisions.sort_by(|a, b| {
+                a.revision
+                    .cmp(&b.revision)
+                    .then_with(|| a.recorded_at.cmp(&b.recorded_at))
+            });
+
+            Json(V1MemoryHistoryResponse {
+                status: "ok".to_string(),
+                id: record.id,
+                path: record.path,
+                revision: record.revision,
+                revisions,
+            })
+            .into_response()
+        }
+        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, memory_id = %id, "Failed to load memory history (failing closed)");
+            crate::error::ApiError::internal(
+                "Failed to load memory history: record may be encrypted and key unavailable",
+            )
+            .into_response()
+        }
     }
 }
 
@@ -3834,6 +3983,11 @@ mod tests {
     ) -> Router {
         let mut router = Router::new()
             .route("/v1/memories", post(v1_memories_add).get(v1_memories_list))
+            .route("/v1/memories/list", get(v1_memories_list))
+            .route(
+                "/v1/memories/import",
+                post(crate::server::v1_import::v1_memories_import),
+            )
             .route(
                 "/v1/memories/{id}",
                 get(v1_memories_get)
@@ -3841,6 +3995,7 @@ mod tests {
                     .delete(v1_memories_delete),
             )
             .route("/v1/memories/{id}/outline", get(v1_memories_outline))
+            .route("/v1/memories/{id}/history", get(v1_memories_history))
             .route("/v1/memories/search", post(v1_memories_search))
             .route("/v1/memories/prune", post(v1_memories_prune))
             .route("/v1/memories/consolidate", post(v1_memories_consolidate))
@@ -6766,5 +6921,466 @@ mod tests {
         assert_eq!(lazy_live_json, pop_live_json);
         assert_eq!(lazy_live_json["matched"], 2);
         assert_eq!(lazy_live_json["deleted"], 2);
+    }
+
+    #[tokio::test]
+    async fn test_v1_memories_history_chronological_clearance_and_fail_closed() {
+        let (state, workspace) = test_state().await;
+        let admin_app = test_router_with_clearance(
+            state.clone(),
+            workspace.clone(),
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+        let low_app = test_router_with_clearance(
+            state.clone(),
+            workspace.clone(),
+            crate::security::clearance::ClearanceLevel::Unclassified,
+        );
+        let anon_app = test_router_with_optional_clearance(state.clone(), workspace.clone(), None);
+
+        // Create a memory and update it twice.
+        let add_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "text": "initial revision content",
+                            "path": "notes/history-test",
+                            "metadata": { "clearance": "unclassified" }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add_resp.status(), StatusCode::OK);
+        let add_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(add_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let mem_id = add_json["id"].as_str().expect("memory id").to_string();
+
+        for updated_text in ["second revision content", "third revision content"] {
+            let put_resp = admin_app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(format!("/v1/memories/{mem_id}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "text": updated_text }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(put_resp.status(), StatusCode::OK);
+        }
+
+        let hist_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/memories/{mem_id}/history"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hist_resp.status(), StatusCode::OK);
+        let hist: V1MemoryHistoryResponse =
+            serde_json::from_slice(&to_bytes(hist_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(hist.id, mem_id);
+        assert_eq!(hist.revisions.len(), 3);
+        assert_eq!(hist.revisions[0].revision, 1);
+        assert_eq!(hist.revisions[0].content, "initial revision content");
+        assert_eq!(hist.revisions[1].revision, 2);
+        assert_eq!(hist.revisions[1].content, "second revision content");
+        assert_eq!(hist.revisions[2].revision, 3);
+        assert_eq!(hist.revisions[2].content, "third revision content");
+
+        // Secret memory: low-clearance and unauthenticated callers MUST get HTTP 403 and no content.
+        let secret_add = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "text": "TOP_SECRET_REVISION_PAYLOAD",
+                            "path": "notes/secret-history",
+                            "metadata": { "clearance": "secret" }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let secret_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(secret_add.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let secret_id = secret_json["id"].as_str().expect("secret id").to_string();
+
+        for denied_app in [&low_app, &anon_app] {
+            let denied = denied_app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/v1/memories/{secret_id}/history"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+            let denied_body = String::from_utf8(
+                to_bytes(denied.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(
+                !denied_body.contains("TOP_SECRET_REVISION_PAYLOAD"),
+                "403 response must not expose revision content"
+            );
+        }
+
+        // Fail closed when revisions are still sealed (e.g. encryption key unavailable).
+        let sealed_record = crate::memory::store::MemoryRecord {
+            id: "sealed-rev-id".to_string(),
+            workspace_id: workspace.workspace_id.clone(),
+            path: "notes/sealed".to_string(),
+            content: "ciphertext".to_string(),
+            metadata: serde_json::json!({ "clearance": "unclassified" }),
+            primary: true,
+            revisions: vec![crate::memory::store::MemoryRevision {
+                revision: 0,
+                recorded_at: jiff::Timestamp::now(),
+                path: String::new(),
+                content: "xrk1:deadbeef".to_string(),
+                metadata: serde_json::json!({ "sealed_revisions": true }),
+            }],
+            ..Default::default()
+        };
+        workspace
+            .workspace
+            .put_store_record_for_tests(sealed_record)
+            .await
+            .unwrap();
+
+        let sealed_resp = admin_app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/memories/sealed-rev-id/history")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sealed_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let sealed_body = String::from_utf8(
+            to_bytes(sealed_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!sealed_body.contains("xrk1:deadbeef"));
+    }
+
+    #[tokio::test]
+    async fn test_v1_memories_list_filters_path_and_workspace() {
+        let (state, workspace) = test_state().await;
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+
+        for (path, ws, text) in [
+            ("docs/a", "ws-alpha", "alpha doc"),
+            ("docs/b", "ws-beta", "beta doc"),
+            ("notes/c", "ws-alpha", "alpha note"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/memories")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({
+                                "text": text,
+                                "path": path,
+                                "metadata": { "workspace_id": ws }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/memories/list?path=docs/&workspace=ws-alpha&limit=10&offset=0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let list: V1MemoryListResponse =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(list.pagination.total, 1);
+        assert_eq!(list.memories.len(), 1);
+        assert_eq!(list.memories[0].user_id.as_deref(), Some("docs/a"));
+        assert_eq!(list.memories[0].memory, "alpha doc");
+    }
+
+    #[tokio::test]
+    async fn test_v1_memories_import_xavier_roundtrip_mem0_and_guards() {
+        let (state, workspace) = test_state().await;
+        let admin_app = test_router_with_clearance(
+            state.clone(),
+            workspace.clone(),
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+        let low_app = test_router_with_clearance(
+            state,
+            workspace.clone(),
+            crate::security::clearance::ClearanceLevel::Unclassified,
+        );
+
+        // 1. Xavier MemoryDocument export round-trip with dry-run, preserve workspace/path/metadata, and dedup.
+        let exported_docs = [
+            crate::memory::qmd_memory::MemoryDocument {
+                id: Some("xav-001".to_string()),
+                path: "projects/alpha/adr-01".to_string(),
+                content: "Use SQLite-vec for local vector search".to_string(),
+                metadata: serde_json::json!({
+                    "workspace_id": "ws-original",
+                    "kind": "decision",
+                    "owner": "platform"
+                }),
+                ..Default::default()
+            },
+            crate::memory::qmd_memory::MemoryDocument {
+                id: Some("xav-002".to_string()),
+                path: "projects/alpha/adr-02".to_string(),
+                content: "Expose GET /v1/memories/{id}/history".to_string(),
+                metadata: serde_json::json!({
+                    "workspace_id": "ws-original",
+                    "kind": "fact"
+                }),
+                ..Default::default()
+            },
+        ];
+        let xavier_records: Vec<serde_json::Value> = exported_docs
+            .iter()
+            .map(|d| serde_json::to_value(d).unwrap())
+            .collect();
+
+        // Dry run should preview 2 created without mutating store.
+        let dry_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "format": "auto",
+                            "dry_run": true,
+                            "records": xavier_records
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dry_resp.status(), StatusCode::OK);
+        let dry_summary: crate::server::v1_import::V1ImportResponse =
+            serde_json::from_slice(&to_bytes(dry_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(dry_summary.format, "xavier");
+        assert!(dry_summary.dry_run);
+        assert_eq!(dry_summary.created, 2);
+        assert!(workspace
+            .workspace
+            .memory
+            .get("xav-001")
+            .await
+            .unwrap()
+            .is_none());
+
+        // Live import preserves ID, path, workspace_id, and metadata.
+        let live_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "format": "auto",
+                            "dry_run": false,
+                            "records": xavier_records
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(live_resp.status(), StatusCode::OK);
+        let live_summary: crate::server::v1_import::V1ImportResponse =
+            serde_json::from_slice(&to_bytes(live_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(live_summary.created, 2);
+        assert_eq!(live_summary.updated, 0);
+        assert_eq!(live_summary.skipped, 0);
+
+        let restored = workspace
+            .workspace
+            .memory
+            .get("xav-001")
+            .await
+            .unwrap()
+            .expect("xav-001 should be restored");
+        assert_eq!(restored.path, "projects/alpha/adr-01");
+        assert_eq!(restored.metadata["workspace_id"], "ws-original");
+        assert_eq!(restored.metadata["owner"], "platform");
+
+        // Re-importing identical export deduplicates by ID (2 skipped).
+        let dedup_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "format": "xavier",
+                            "records": xavier_records
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let dedup_summary: crate::server::v1_import::V1ImportResponse =
+            serde_json::from_slice(&to_bytes(dedup_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(dedup_summary.created, 0);
+        assert_eq!(dedup_summary.updated, 0);
+        assert_eq!(dedup_summary.skipped, 2);
+
+        // 2. Mem0 JSON import with auto-detection + content-hash dedup.
+        let mem0_records = serde_json::json!([
+            {
+                "id": "mem0-1",
+                "memory": "User prefers concise Rust error messages",
+                "user_id": "alice",
+                "metadata": { "category": "preferences" },
+                "created_at": "2026-01-01T00:00:00Z"
+            },
+            {
+                "id": "mem0-dup-content",
+                "memory": "Use SQLite-vec for local vector search",
+                "user_id": "alice"
+            }
+        ]);
+        let mem0_resp = admin_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "format": "auto",
+                            "records": mem0_records
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mem0_resp.status(), StatusCode::OK);
+        let mem0_summary: crate::server::v1_import::V1ImportResponse =
+            serde_json::from_slice(&to_bytes(mem0_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(mem0_summary.format, "mem0");
+        assert_eq!(mem0_summary.created, 1);
+        assert_eq!(mem0_summary.skipped, 1);
+
+        let imported_mem0 = workspace
+            .workspace
+            .memory
+            .get("mem0-1")
+            .await
+            .unwrap()
+            .expect("mem0-1 should exist");
+        assert_eq!(imported_mem0.path, "mem0/alice/mem0-1");
+        assert_eq!(imported_mem0.metadata["imported_from"], "mem0");
+        assert_eq!(imported_mem0.metadata["category"], "preferences");
+
+        // 3. Low-clearance caller cannot import high-clearance records (HTTP 403).
+        let forbidden_resp = low_app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "format": "xavier",
+                            "records": [{
+                                "id": "xav-secret",
+                                "path": "vault/secret",
+                                "content": "classified payload",
+                                "metadata": { "clearance": "secret" }
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forbidden_resp.status(), StatusCode::FORBIDDEN);
+        assert!(workspace
+            .workspace
+            .memory
+            .get("xav-secret")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

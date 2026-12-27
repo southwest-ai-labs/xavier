@@ -2535,6 +2535,151 @@ name = "demo"
         );
     }
 
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn v1_memories_list_history_and_import_production_router() {
+        xavier::isolate_test_process!();
+        let _secret = EnvRestore::set("XAVIER_JWT_SECRET", "v1-crud-production-router-secret");
+        let _token = EnvRestore::set("XAVIER_TOKEN", "v1-crud-production-root-token");
+        let (state, _tmp) = test_state().await;
+        let workspace_state = Arc::new(
+            xavier::workspace::WorkspaceState::new(
+                xavier::workspace::WorkspaceConfig {
+                    id: state.workspace_id.clone(),
+                    memory_backend: xavier::memory::store::MemoryBackend::Memory,
+                    ..xavier::workspace::WorkspaceConfig::from_env()
+                },
+                xavier::agents::RuntimeConfig::default(),
+                state.workspace_dir.clone(),
+            )
+            .await
+            .expect("workspace state"),
+        );
+        let workspace_ctx = xavier::workspace::WorkspaceContext {
+            workspace_id: state.workspace_id.clone(),
+            workspace: workspace_state,
+        };
+        let protected = crate::cli::server::memory_routes()
+            .merge(crate::cli::server::memory_large_body_routes())
+            .layer(axum::Extension(workspace_ctx))
+            .layer(axum::middleware::from_fn(
+                xavier::adapters::inbound::http::middleware::clearance::clearance_session_middleware,
+            ))
+            .layer(from_fn_with_state(state.clone(), auth_middleware));
+        let app = Router::new().merge(protected).with_state(state);
+
+        // 1. Existing GET /v1/memories stays bound to stats_handler (backwards compatible).
+        let stats_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/memories")
+                    .header("X-Xavier-Token", "v1-crud-production-root-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats_resp.status(), StatusCode::OK);
+        let stats_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(stats_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            stats_json.get("status").is_some(),
+            "GET /v1/memories must preserve stats_handler response shape"
+        );
+
+        // 2. GET /v1/memories/list returns paginated list response.
+        let list_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/memories/list?limit=10&offset=0")
+                    .header("X-Xavier-Token", "v1-crud-production-root-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(list_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(list_json.get("memories").is_some());
+        assert!(list_json.get("pagination").is_some());
+
+        // 3. POST /v1/memories/import enforces can_add_memory() permission middleware.
+        let viewer = xavier::security::auth::User::new(
+            "viewer@example.invalid".to_string(),
+            "Viewer".to_string(),
+            xavier::security::auth::UserRole::Readonly,
+        );
+        let viewer_jwt =
+            xavier::security::auth::generate_jwt(&viewer, b"v1-crud-production-router-secret")
+                .expect("viewer jwt");
+        let import_body = serde_json::json!({
+            "format": "mem0",
+            "records": [{ "id": "m-prod-1", "memory": "imported via prod router" }]
+        })
+        .to_string();
+
+        let viewer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/import")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {viewer_jwt}"))
+                    .body(Body::from(import_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            viewer_resp.status(),
+            StatusCode::FORBIDDEN,
+            "Viewer role must be blocked from POST /v1/memories/import by can_add_memory()"
+        );
+
+        let root_import = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/import")
+                    .header("content-type", "application/json")
+                    .header("X-Xavier-Token", "v1-crud-production-root-token")
+                    .body(Body::from(import_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(root_import.status(), StatusCode::OK);
+
+        // 4. GET /v1/memories/{id}/history returns 200 for root token.
+        let history_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/memories/m-prod-1/history")
+                    .header("X-Xavier-Token", "v1-crud-production-root-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(history_resp.status(), StatusCode::OK);
+    }
+
     async fn production_memory_write(
         app: &Router,
         endpoint: &str,
