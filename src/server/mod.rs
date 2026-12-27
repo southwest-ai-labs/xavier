@@ -9,6 +9,7 @@ pub mod http;
 pub mod maloca;
 pub mod mcp;
 pub mod mcp_stdio;
+pub mod memory_service;
 #[cfg(feature = "experimental-telecom")]
 pub mod mesh_chat_routes;
 pub mod mesh_governance_routes;

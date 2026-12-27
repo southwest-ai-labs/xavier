@@ -42,7 +42,9 @@ pub async fn test_state() -> (AppState, WorkspaceContext) {
     test_state_with_temp(None).await
 }
 
-async fn test_state_with_temp(temp: Option<&tempfile::TempDir>) -> (AppState, WorkspaceContext) {
+pub(crate) async fn test_state_with_temp(
+    temp: Option<&tempfile::TempDir>,
+) -> (AppState, WorkspaceContext) {
     let db_path = temp
         .map(|dir| dir.path().join("code_graph.db"))
         .unwrap_or_else(|| unique_test_path("xavier-code-mcp", "code_graph.db"));
@@ -670,11 +672,28 @@ async fn fragment_tools_integration() {
     )
     .await;
     let body = get_json_body(response).await;
+    assert_eq!(body["result"]["isError"], false, "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["deleted"], true,
+        "{body}"
+    );
+
+    // Confirm fragment is deleted
+    let response = post_json(
+        router.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "memoryfragment_get",
+                "arguments": { "id": id }
+            }
+        }),
+    )
+    .await;
+    let body = get_json_body(response).await;
     assert_eq!(body["result"]["isError"], true, "{body}");
-    assert!(body["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("DELETE /v1/memories/{id}"));
 }
 
 #[tokio::test]
@@ -2541,8 +2560,13 @@ async fn espacio_channel_mcp_tools_schema_and_dispatch() {
         !names.iter().any(|n| n.starts_with("espacio_")),
         "{names:?}"
     );
-    assert!(!names.contains(&"memoryfragment_delete"));
+    assert!(names.contains(&"memoryfragment_delete"));
+    assert!(names.contains(&"delete_memory"));
+    assert!(names.contains(&"update_memory"));
     assert!(names.contains(&"memory_prune"));
+    assert!(names.contains(&"graph_search_entities"));
+    assert!(names.contains(&"graph_get_provenance"));
+    assert!(names.contains(&"graph_delete_edge"));
 
     // 2. The tools used to answer from a throwaway in-memory manager. They now
     // need the root identity and the node's shared manager, so an anonymous
@@ -3728,7 +3752,7 @@ async fn stdio_tool_result(
 
 #[tokio::test]
 #[serial_test::serial]
-async fn memory_prune_stdio_always_previews() {
+async fn memory_prune_stdio_previews_and_executes_deletion() {
     let temp = tempfile::tempdir().unwrap();
     let (state, workspace) = test_state_with_temp(Some(&temp)).await;
     let memory = &workspace.workspace.memory;
@@ -3744,6 +3768,18 @@ async fn memory_prune_stdio_always_previews() {
             .unwrap();
     }
 
+    let preview = stdio_tool_result(&state, &workspace, "memory_prune", json!({"kind": "x"})).await;
+    assert_eq!(memory.docs.read().await.len(), 5);
+    assert_eq!(
+        preview["structuredContent"],
+        json!({
+            "status": "ok",
+            "matched": 5,
+            "deleted": 0,
+            "dry_run": true
+        })
+    );
+
     let result = stdio_tool_result(
         &state,
         &workspace,
@@ -3751,21 +3787,21 @@ async fn memory_prune_stdio_always_previews() {
         json!({"kind": "x", "dry_run": false}),
     )
     .await;
-    assert_eq!(memory.docs.read().await.len(), 5);
+    assert_eq!(memory.docs.read().await.len(), 0);
     assert_eq!(
         result["structuredContent"],
         json!({
+            "status": "ok",
             "matched": 5,
-            "deleted": 0,
-            "dry_run": true,
-            "hint": "use the HTTP admin endpoint POST /v1/memories/prune"
+            "deleted": 5,
+            "dry_run": false
         })
     );
 }
 
 #[tokio::test]
 #[serial_test::serial]
-async fn memoryfragment_delete_stdio_refuses_imported_session() {
+async fn memoryfragment_delete_stdio_deletes_record() {
     let temp = tempfile::tempdir().unwrap();
     let (state, workspace) = test_state_with_temp(Some(&temp)).await;
     let id = workspace
@@ -3788,18 +3824,14 @@ async fn memoryfragment_delete_stdio_refuses_imported_session() {
         json!({"id": id}),
     )
     .await;
-    assert_eq!(result["isError"], true, "{result}");
-    assert_eq!(result["structuredContent"]["error"]["kind"], "validation");
-    assert!(result["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("DELETE /v1/memories/{id}"));
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["structuredContent"]["deleted"], true, "{result}");
     assert!(workspace
         .workspace
         .get_memory_record(&id)
         .await
         .unwrap()
-        .is_some());
+        .is_none());
 }
 
 #[tokio::test]
@@ -4421,5 +4453,38 @@ fn classify_prefers_typed_error() {
             assert_eq!(error.message, "thing not found");
         }
         _ => panic!("typed validation must not fall back to the substring match"),
+    }
+}
+
+#[tokio::test]
+async fn rbac_rejects_readonly_role_for_memory_crud_and_graph_delete() {
+    let (state, workspace) = test_state().await;
+    let readonly = crate::security::auth::Claims::new(
+        "readonly-user".to_string(),
+        "readonly@swal.dev".to_string(),
+        crate::security::auth::UserRole::Readonly,
+        jiff::Span::new().hours(1),
+    );
+
+    for (tool, args) in [
+        ("update_memory", json!({"id": "m1", "content": "updated"})),
+        ("delete_memory", json!({"id": "m1"})),
+        ("memoryfragment_delete", json!({"id": "m1"})),
+        ("memory_prune", json!({"kind": "x", "dry_run": false})),
+        ("graph_delete_edge", json!({"edge_id": "e1"})),
+    ] {
+        let err = super::server::handle_tool_call(
+            state.clone(),
+            workspace.clone(),
+            Some(&readonly),
+            tool,
+            args,
+        )
+        .await
+        .expect_err(&format!("Readonly role must be rejected for {tool}"));
+        assert!(
+            err.to_string().contains("Forbidden"),
+            "{tool}: unexpected error: {err}"
+        );
     }
 }

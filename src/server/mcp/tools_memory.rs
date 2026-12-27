@@ -118,6 +118,36 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
             }),
         },
         MCPTool {
+            name: "update_memory".to_string(),
+            description: "Update an existing memory document's content and metadata with an incremented revision".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Memory ID to update" },
+                    "content": { "type": "string", "description": "Updated content of the memory" },
+                    "path": { "type": "string", "description": "Optional updated path/identifier for the memory" },
+                    "metadata": { "type": "object", "description": "Optional metadata fields to merge" },
+                    "kind": { "type": "string", "description": "Optional canonical memory kind" },
+                    "evidence_kind": { "type": "string", "description": "Optional retrieval evidence kind" },
+                    "namespace": { "type": "object", "description": "Optional namespace fields" },
+                    "provenance": { "type": "object", "description": "Optional source and provenance fields" },
+                    "clearance": { "type": "string", "description": "Optional clearance level" }
+                },
+                "required": ["id"]
+            }),
+        },
+        MCPTool {
+            name: "delete_memory".to_string(),
+            description: "Delete a memory document by ID and clean its entity graph references".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Memory ID to delete" }
+                },
+                "required": ["id"]
+            }),
+        },
+        MCPTool {
             name: "mem_search".to_string(),
             description: "Fat index search (progressive disclosure step 1). Returns structured candidates {id,path,score,snippet,kind} WITHOUT full body by default. Set include_content=true only when necessary. Use memory_context with ids to page-in full text.".to_string(),
             input_schema: json!({
@@ -278,7 +308,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         },
         MCPTool {
             name: "memoryfragment_delete".to_string(),
-            description: "Delete a memory fragment via the HTTP endpoint DELETE /v1/memories/{id}".to_string(),
+            description: "Alias for delete_memory. Delete a memory fragment by ID and clean its entity graph references".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -372,15 +402,54 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         },
         MCPTool {
             name: "memory_prune".to_string(),
-            description: "Preview pruning by kind, age, or path prefix. To execute pruning, use the HTTP admin endpoint POST /v1/memories/prune".to_string(),
+            description: "Prune stale memories by kind, age, or path prefix (defaults to dry_run: true preview; set dry_run: false to delete)".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "kind": { "type": "string", "description": "Match memories of a specific kind" },
                     "older_than_days": { "type": "integer", "description": "Match memories not accessed in N days (0 to disable)", "default": 0 },
                     "path_prefix": { "type": "string", "description": "Match memories with path starting with prefix" },
-                    "dry_run": { "type": "boolean", "description": "Accepted for compatibility. Pruning over MCP always previews", "default": true }
+                    "dry_run": { "type": "boolean", "description": "Preview matching count without deleting when true; execute deletions when false", "default": true }
                 }
+            }),
+        },
+        MCPTool {
+            name: "graph_search_entities".to_string(),
+            description: "Search entity graph nodes by query or entity type and return matching entities with neighbor relations".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional case-insensitive substring query matching entity name, aliases, or description" },
+                    "entity_type": {
+                        "type": "string",
+                        "enum": ["person", "organization", "location", "product", "concept", "unknown"],
+                        "description": "Optional entity type filter"
+                    },
+                    "limit": { "type": "integer", "description": "Maximum entities to return (default: 20, max: 100)", "default": 20 },
+                    "include_relations": { "type": "boolean", "description": "Include incoming and outgoing neighbor relations for each entity (default: true)", "default": true }
+                }
+            }),
+        },
+        MCPTool {
+            name: "graph_get_provenance".to_string(),
+            description: "Return entities, relations, and source memory provenance for a given memory_id or entity_id".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "memory_id": { "type": "string", "description": "Memory ID to trace linked entities and relations" },
+                    "entity_id": { "type": "string", "description": "Entity ID or name to trace supporting memories and relations" }
+                }
+            }),
+        },
+        MCPTool {
+            name: "graph_delete_edge".to_string(),
+            description: "Delete a single entity graph relation by edge ID and persist the updated graph snapshot".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "edge_id": { "type": "string", "description": "Relation/edge ID to delete" }
+                },
+                "required": ["edge_id"]
             }),
         },
     ]
@@ -406,11 +475,14 @@ pub async fn handle_memory_tool(
         "create_memory" | "save_fragment" | "memoryfragment_save" | "memory_save" => {
             handle_memory_create(&state, &workspace, name, &arguments).await
         }
-        "get_memory" | "memoryfragment_get" | "stats" => {
+        "update_memory" | "get_memory" | "memoryfragment_get" | "stats" => {
             handle_memory_update(&state, &workspace, name, &arguments).await
         }
-        "memoryfragment_delete" | "memory_prune" => {
+        "delete_memory" | "memoryfragment_delete" | "memory_prune" => {
             handle_memory_delete(&state, &workspace, name, &arguments).await
+        }
+        "graph_search_entities" | "graph_get_provenance" | "graph_delete_edge" => {
+            handle_entity_graph_tool(&state, &workspace, name, &arguments).await
         }
         "memory_context" | "mem_context" => {
             handle_memory_context(&state, &workspace, name, &arguments).await
@@ -1775,6 +1847,7 @@ pub async fn handle_memory_update(
     arguments: &Value,
 ) -> anyhow::Result<Value> {
     match name {
+        "update_memory" => handle_update_memory(state, workspace, arguments).await,
         "get_memory" => {
             let id = require_str_arg(arguments, "id")?;
             let (record_id, path, revision, primary, content, mut metadata) =
@@ -1915,11 +1988,26 @@ pub async fn handle_memory_delete(
     arguments: &Value,
 ) -> anyhow::Result<Value> {
     match name {
-        "memoryfragment_delete" => {
-            require_str_arg(arguments, "id")?;
-            Err(anyhow::Error::new(McpToolError::validation(
-                "Use the HTTP endpoint DELETE /v1/memories/{id}",
-            )))
+        "delete_memory" | "memoryfragment_delete" => {
+            let id = require_str_arg(arguments, "id")?;
+            let deleted = crate::server::memory_service::delete_memory(
+                workspace,
+                Some(caller_clearance()),
+                id,
+            )
+            .await
+            .map_err(map_memory_service_error)?;
+
+            let payload = json!({
+                "status": "ok",
+                "id": deleted.id,
+                "path": deleted.path,
+                "deleted": true,
+                "message": "Memory deleted successfully",
+            });
+            Ok(serde_json::to_value(MCPToolResult::structured(
+                payload, false,
+            ))?)
         }
         "memory_prune" => {
             let kind = arguments
@@ -1941,49 +2029,546 @@ pub async fn handle_memory_delete(
                     "'dry_run' must be a boolean",
                 )));
             }
+            let dry_run = arguments
+                .get("dry_run")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
 
-            if kind.is_none() && path_prefix.is_none() && older_than_days <= 0 {
+            let result = crate::server::memory_service::prune_memories(
+                workspace,
+                Some(caller_clearance()),
+                crate::server::memory_service::MemoryPruneRequest {
+                    kind,
+                    path_prefix,
+                    older_than_days,
+                    dry_run,
+                },
+            )
+            .await
+            .map_err(map_memory_service_error)?;
+
+            let payload = json!({
+                "status": "ok",
+                "matched": result.matched,
+                "deleted": result.deleted,
+                "dry_run": result.dry_run,
+            });
+
+            Ok(serde_json::to_value(MCPToolResult::structured(
+                payload, false,
+            ))?)
+        }
+        _ => Err(anyhow::anyhow!("Tool not implemented: {}", name)),
+    }
+}
+
+fn map_memory_service_error(
+    err: crate::server::memory_service::MemoryServiceError,
+) -> anyhow::Error {
+    use crate::server::memory_service::MemoryServiceError;
+    match err {
+        MemoryServiceError::Validation(msg) => anyhow::Error::new(McpToolError::validation(msg)),
+        MemoryServiceError::NotFound(msg) => anyhow::Error::new(McpToolError::not_found(msg)),
+        MemoryServiceError::Forbidden(msg) => anyhow::Error::new(McpToolError::forbidden(msg)),
+        MemoryServiceError::Internal(msg) => anyhow::Error::new(McpToolError::internal(msg)),
+    }
+}
+
+async fn handle_update_memory(
+    state: &AppState,
+    workspace: &WorkspaceContext,
+    arguments: &Value,
+) -> anyhow::Result<Value> {
+    let id = require_str_arg(arguments, "id")?;
+    let path = match arguments.get("path") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let p = v.as_str().ok_or_else(|| {
+                anyhow::Error::new(McpToolError::validation("'path' must be a string"))
+            })?;
+            validate_create_path(p)?;
+            Some(p.to_string())
+        }
+    };
+    let content = match arguments.get("content") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let text = v.as_str().ok_or_else(|| {
+                anyhow::Error::new(McpToolError::validation("'content' must be a string"))
+            })?;
+            if text.is_empty() {
                 return Err(anyhow::Error::new(McpToolError::validation(
-                    "At least one filter required",
+                    "content cannot be empty",
+                )));
+            }
+            match secure_mcp_external_input(state, "memory content", text).await? {
+                Ok(sanitized) => Some(sanitized),
+                Err(blocked) => return Ok(blocked),
+            }
+        }
+    };
+    let metadata = match arguments.get("metadata") {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => {
+            return Err(anyhow::Error::new(McpToolError::validation(
+                "'metadata' must be an object",
+            )));
+        }
+    };
+    let kind = arguments
+        .get("kind")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .map(serde_json::from_value::<MemoryKind>)
+        .transpose()
+        .map_err(|e| anyhow::Error::new(McpToolError::validation(e.to_string())))?;
+    let evidence_kind = arguments
+        .get("evidence_kind")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .map(serde_json::from_value::<EvidenceKind>)
+        .transpose()
+        .map_err(|e| anyhow::Error::new(McpToolError::validation(e.to_string())))?;
+    let namespace = arguments
+        .get("namespace")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .map(serde_json::from_value::<MemoryNamespace>)
+        .transpose()
+        .map_err(|e| anyhow::Error::new(McpToolError::validation(e.to_string())))?;
+    let provenance = arguments
+        .get("provenance")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .map(serde_json::from_value::<MemoryProvenance>)
+        .transpose()
+        .map_err(|e| anyhow::Error::new(McpToolError::validation(e.to_string())))?;
+    let clearance = typed_write_clearance(arguments)
+        .map_err(|e| anyhow::Error::new(McpToolError::validation(e.to_string())))?;
+
+    if let (Some(p), Some(m)) = (&path, &metadata) {
+        let preview_typed = TypedMemoryPayload {
+            kind,
+            clearance,
+            evidence_kind,
+            namespace: namespace.clone(),
+            provenance: provenance.clone(),
+            ..Default::default()
+        };
+        validate_memory_write_clearance(workspace, p, m, Some(&preview_typed))?;
+    }
+
+    let updated = crate::server::memory_service::update_memory(
+        workspace,
+        Some(caller_clearance()),
+        crate::server::memory_service::MemoryUpdateRequest {
+            id: id.to_string(),
+            content,
+            path,
+            metadata,
+            user_id: None,
+            kind,
+            evidence_kind,
+            namespace,
+            provenance,
+            clearance,
+        },
+    )
+    .await
+    .map_err(map_memory_service_error)?;
+
+    let payload = json!({
+        "status": "ok",
+        "id": updated.id,
+        "path": updated.path,
+        "revision": updated.revision,
+        "message": "Memory updated successfully",
+    });
+    Ok(serde_json::to_value(MCPToolResult::structured(
+        payload, false,
+    ))?)
+}
+
+/// Build a lookup map of `memory_id -> ClearanceLevel` for all currently loaded documents.
+async fn memory_clearance_map(
+    workspace: &WorkspaceContext,
+) -> std::collections::HashMap<String, crate::security::clearance::ClearanceLevel> {
+    let _ = workspace.workspace.memory.ensure_loaded().await;
+    workspace
+        .workspace
+        .memory
+        .with_documents(|docs| {
+            let mut map = std::collections::HashMap::with_capacity(docs.len());
+            for doc in docs {
+                let level = crate::security::clearance::level_from_metadata(&doc.metadata);
+                if let Some(ref id) = doc.id {
+                    map.insert(id.clone(), level);
+                }
+                map.insert(doc.path.clone(), level);
+            }
+            map
+        })
+        .await
+}
+
+fn memory_id_accessible(
+    clearance_map: &std::collections::HashMap<String, crate::security::clearance::ClearanceLevel>,
+    memory_id: &str,
+    ceiling: crate::security::clearance::ClearanceLevel,
+) -> bool {
+    let level = clearance_map
+        .get(memory_id)
+        .copied()
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    level <= ceiling
+}
+
+fn filter_relation_for_clearance(
+    mut rel: crate::memory::entity_graph::EntityRelationRecord,
+    clearance_map: &std::collections::HashMap<String, crate::security::clearance::ClearanceLevel>,
+    ceiling: crate::security::clearance::ClearanceLevel,
+) -> Option<crate::memory::entity_graph::EntityRelationRecord> {
+    if rel.provenance.is_empty() {
+        return Some(rel);
+    }
+    rel.provenance
+        .retain(|mem_id| memory_id_accessible(clearance_map, mem_id, ceiling));
+    if rel.provenance.is_empty() {
+        None
+    } else {
+        Some(rel)
+    }
+}
+
+/// Handles entity graph query, provenance tracing, and edge deletion tools.
+pub async fn handle_entity_graph_tool(
+    _state: &AppState,
+    workspace: &WorkspaceContext,
+    name: &str,
+    arguments: &Value,
+) -> anyhow::Result<Value> {
+    let ceiling = caller_clearance();
+    match name {
+        "graph_search_entities" => {
+            let query = match arguments.get("query") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v.as_str().ok_or_else(|| {
+                        anyhow::Error::new(McpToolError::validation("'query' must be a string"))
+                    })?;
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_ascii_lowercase())
+                    }
+                }
+            };
+            let entity_type = match arguments.get("entity_type") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let parsed: crate::memory::entity_graph::EntityType =
+                        serde_json::from_value(v.clone()).map_err(|e| {
+                            anyhow::Error::new(McpToolError::validation(format!(
+                                "invalid 'entity_type': {e}"
+                            )))
+                        })?;
+                    Some(parsed)
+                }
+            };
+            let limit = positive_int_arg(arguments, "limit", 20)?.min(MEMORYFRAGMENT_MAX_LIMIT);
+            if arguments
+                .get("include_relations")
+                .is_some_and(|v| !v.is_boolean())
+            {
+                return Err(anyhow::Error::new(McpToolError::validation(
+                    "'include_relations' must be a boolean",
+                )));
+            }
+            let include_relations = arguments
+                .get("include_relations")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+
+            let clearance_map = memory_clearance_map(workspace).await;
+            let graph = &workspace.workspace.entity_graph;
+            let mut candidates = graph.all_entities().await;
+            candidates.retain(|entity| {
+                if let Some(et) = entity_type {
+                    if entity.entity_type != et {
+                        return false;
+                    }
+                }
+                if let Some(ref q) = query {
+                    let matches_name = entity.name.to_ascii_lowercase().contains(q)
+                        || entity.normalized_name.to_ascii_lowercase().contains(q);
+                    let matches_alias = entity
+                        .aliases
+                        .iter()
+                        .any(|a| a.to_ascii_lowercase().contains(q));
+                    let matches_desc = entity
+                        .description
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains(q));
+                    if !matches_name && !matches_alias && !matches_desc {
+                        return false;
+                    }
+                }
+                true
+            });
+            candidates.sort_by(|a, b| {
+                b.occurrence_count
+                    .cmp(&a.occurrence_count)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+
+            let mut results = Vec::new();
+            for entity in candidates {
+                if results.len() >= limit {
+                    break;
+                }
+                let supporting_memories = graph.memories_for_entity(&entity.id).await;
+                let accessible_memories: Vec<String> = supporting_memories
+                    .iter()
+                    .filter(|mem_id| memory_id_accessible(&clearance_map, mem_id, ceiling))
+                    .cloned()
+                    .collect();
+                if !supporting_memories.is_empty() && accessible_memories.is_empty() {
+                    continue;
+                }
+
+                let relations = if include_relations {
+                    graph
+                        .relations_touching_entity(&entity.id)
+                        .await
+                        .into_iter()
+                        .filter_map(|rel| {
+                            filter_relation_for_clearance(rel, &clearance_map, ceiling)
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+
+                results.push(json!({
+                    "id": entity.id,
+                    "name": entity.name,
+                    "normalized_name": entity.normalized_name,
+                    "entity_type": entity.entity_type,
+                    "aliases": entity.aliases,
+                    "description": entity.description,
+                    "occurrence_count": entity.occurrence_count,
+                    "memory_count": accessible_memories.len(),
+                    "trust_score": entity.trust_score,
+                    "source_memory_ids": accessible_memories,
+                    "relations": relations,
+                }));
+            }
+
+            let payload = json!({
+                "count": results.len(),
+                "entities": results,
+            });
+            Ok(serde_json::to_value(MCPToolResult::structured(
+                payload, false,
+            ))?)
+        }
+        "graph_get_provenance" => {
+            let memory_id = match arguments.get("memory_id") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v.as_str().ok_or_else(|| {
+                        anyhow::Error::new(McpToolError::validation("'memory_id' must be a string"))
+                    })?;
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+            };
+            let entity_id = match arguments.get("entity_id") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v.as_str().ok_or_else(|| {
+                        anyhow::Error::new(McpToolError::validation("'entity_id' must be a string"))
+                    })?;
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+            };
+
+            if memory_id.is_none() && entity_id.is_none() {
+                return Err(anyhow::Error::new(McpToolError::validation(
+                    "At least one of 'memory_id' or 'entity_id' is required",
                 )));
             }
 
-            // Run the CPU-bound scan off the Tokio workers.
-            let memory = &workspace.workspace.memory;
-            memory.ensure_loaded().await?;
-            let docs = std::sync::Arc::clone(&memory.docs).read_owned().await;
-            let matched = tokio::task::spawn_blocking(move || {
-                let threshold = jiff::Timestamp::now()
-                    .checked_sub(jiff::Span::new().hours(older_than_days.max(0) * 24))
-                    .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-                docs.iter()
-                    .filter(|doc| {
-                        kind.as_ref().is_none_or(|k| {
-                            doc.metadata
-                                .get("kind")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .eq_ignore_ascii_case(k)
+            let clearance_map = memory_clearance_map(workspace).await;
+            let graph = &workspace.workspace.entity_graph;
+
+            if let Some(ref mem_id) = memory_id {
+                if !memory_id_accessible(&clearance_map, mem_id, ceiling) {
+                    return Err(anyhow::Error::new(McpToolError::forbidden(
+                        "Memory clearance exceeds caller clearance",
+                    )));
+                }
+            }
+
+            let mut entities = Vec::new();
+            let relations: Vec<crate::memory::entity_graph::EntityRelationRecord>;
+            let mut source_memory_set = std::collections::BTreeSet::new();
+
+            match (&memory_id, &entity_id) {
+                (Some(mem_id), None) => {
+                    entities = graph.entities_for_memory(mem_id).await;
+                    relations = graph
+                        .relations_for_memory(mem_id)
+                        .await
+                        .into_iter()
+                        .filter_map(|rel| {
+                            filter_relation_for_clearance(rel, &clearance_map, ceiling)
                         })
-                    })
-                    .filter(|doc| {
-                        path_prefix
-                            .as_ref()
-                            .is_none_or(|prefix| doc.path.starts_with(prefix))
-                    })
-                    .filter(|doc| older_than_days <= 0 || get_doc_last_accessed(doc) < threshold)
-                    .count()
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("memory_prune scan task failed: {e}"))?;
+                        .collect();
+                    if !entities.is_empty() || !relations.is_empty() {
+                        source_memory_set.insert(mem_id.clone());
+                    }
+                    for rel in &relations {
+                        for prov in &rel.provenance {
+                            source_memory_set.insert(prov.clone());
+                        }
+                    }
+                }
+                (None, Some(ent_query)) => {
+                    let Some(entity) = graph.entity(ent_query).await else {
+                        return Err(anyhow::Error::new(McpToolError::not_found(format!(
+                            "Entity not found: {ent_query}"
+                        ))));
+                    };
+                    let supporting = graph.memories_for_entity(&entity.id).await;
+                    let accessible: Vec<String> = supporting
+                        .iter()
+                        .filter(|mem_id| memory_id_accessible(&clearance_map, mem_id, ceiling))
+                        .cloned()
+                        .collect();
+                    if !supporting.is_empty() && accessible.is_empty() {
+                        return Err(anyhow::Error::new(McpToolError::forbidden(
+                            "Memory clearance exceeds caller clearance",
+                        )));
+                    }
+                    for mem_id in accessible {
+                        source_memory_set.insert(mem_id);
+                    }
+                    relations = graph
+                        .relations_touching_entity(&entity.id)
+                        .await
+                        .into_iter()
+                        .filter_map(|rel| {
+                            filter_relation_for_clearance(rel, &clearance_map, ceiling)
+                        })
+                        .collect();
+                    for rel in &relations {
+                        for prov in &rel.provenance {
+                            source_memory_set.insert(prov.clone());
+                        }
+                    }
+                    entities.push(entity);
+                }
+                (Some(mem_id), Some(ent_query)) => {
+                    let Some(entity) = graph.entity(ent_query).await else {
+                        return Err(anyhow::Error::new(McpToolError::not_found(format!(
+                            "Entity not found: {ent_query}"
+                        ))));
+                    };
+                    let mem_entities = graph.entities_for_memory(mem_id).await;
+                    if mem_entities.iter().any(|e| e.id == entity.id) {
+                        entities.push(entity.clone());
+                        source_memory_set.insert(mem_id.clone());
+                    }
+                    relations = graph
+                        .relations_for_memory(mem_id)
+                        .await
+                        .into_iter()
+                        .filter(|rel| rel.source == entity.id || rel.target == entity.id)
+                        .filter_map(|rel| {
+                            filter_relation_for_clearance(rel, &clearance_map, ceiling)
+                        })
+                        .collect();
+                    for rel in &relations {
+                        for prov in &rel.provenance {
+                            source_memory_set.insert(prov.clone());
+                        }
+                    }
+                }
+                (None, None) => unreachable!(),
+            }
+
+            let source_memory_ids: Vec<String> = source_memory_set.into_iter().collect();
+            let payload = json!({
+                "memory_id": memory_id,
+                "entity_id": entity_id,
+                "entities": entities,
+                "relations": relations,
+                "source_memory_ids": source_memory_ids,
+            });
+            Ok(serde_json::to_value(MCPToolResult::structured(
+                payload, false,
+            ))?)
+        }
+        "graph_delete_edge" => {
+            let edge_id = arguments
+                .get("edge_id")
+                .or_else(|| arguments.get("relation_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::Error::new(McpToolError::validation(
+                        "Missing required string parameter 'edge_id'",
+                    ))
+                })?;
+
+            let Some(existing) = workspace.workspace.entity_graph.relation(edge_id).await else {
+                return Err(anyhow::Error::new(McpToolError::not_found(format!(
+                    "Relation not found: {edge_id}"
+                ))));
+            };
+
+            let clearance_map = memory_clearance_map(workspace).await;
+            for mem_id in &existing.provenance {
+                if !memory_id_accessible(&clearance_map, mem_id, ceiling) {
+                    return Err(anyhow::Error::new(McpToolError::forbidden(
+                        "Memory clearance exceeds caller clearance",
+                    )));
+                }
+            }
+
+            let Some(removed) = workspace
+                .workspace
+                .delete_entity_relation(edge_id)
+                .await
+                .map_err(|e| anyhow::Error::new(McpToolError::internal(e.to_string())))?
+            else {
+                return Err(anyhow::Error::new(McpToolError::not_found(format!(
+                    "Relation not found: {edge_id}"
+                ))));
+            };
 
             let payload = json!({
-                "matched": matched,
-                "deleted": 0,
-                "dry_run": true,
-                "hint": "use the HTTP admin endpoint POST /v1/memories/prune",
+                "status": "ok",
+                "deleted": true,
+                "edge_id": removed.id,
+                "source": removed.source,
+                "target": removed.target,
+                "relation_type": removed.relation_type,
             });
-
             Ok(serde_json::to_value(MCPToolResult::structured(
                 payload, false,
             ))?)
@@ -2371,30 +2956,6 @@ async fn secure_mcp_external_input(
     Ok(Ok(result.sanitized_input.unwrap_or(result.original_input)))
 }
 
-/// Helper to extract the last accessed time for a `MemoryDocument`.
-fn get_doc_last_accessed(doc: &crate::memory::qmd_memory::MemoryDocument) -> jiff::Timestamp {
-    if let Some(last_accessed_val) = doc
-        .metadata
-        .get("last_accessed_at")
-        .and_then(|v| v.as_str())
-    {
-        if let Ok(parsed) = last_accessed_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(updated_at_val) = doc.metadata.get("updated_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = updated_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(created_at_val) = doc.metadata.get("created_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = created_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    jiff::Timestamp::now()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2451,15 +3012,473 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("frag body"));
-        let err = handle_memory_delete(
-            &state,
-            &workspace,
-            "memoryfragment_delete",
-            &json!({"id": id}),
+        let deleted = with_mcp_caller(
+            McpCaller {
+                space: None,
+                clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+            },
+            handle_memory_delete(
+                &state,
+                &workspace,
+                "memoryfragment_delete",
+                &json!({"id": id}),
+            ),
         )
         .await
-        .expect_err("fragment deletion requires HTTP");
-        assert!(err.to_string().contains("DELETE /v1/memories/{id}"));
+        .expect("fragment deletion should succeed in-process");
+        assert_eq!(deleted["structuredContent"]["deleted"], true);
+        let missing =
+            handle_memory_update(&state, &workspace, "memoryfragment_get", &json!({"id": id}))
+                .await;
+        assert!(missing.is_err(), "deleted fragment must no longer be found");
+    }
+
+    #[tokio::test]
+    async fn update_memory_updates_content_metadata_and_increments_revision() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let (state, workspace) = crate::server::mcp::tests::test_state().await;
+
+        let admin_caller = McpCaller {
+            space: None,
+            clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+        };
+        let id = workspace
+            .workspace
+            .ingest_typed(
+                "notes/arch".to_string(),
+                "Alice works at Acme".to_string(),
+                json!({"owner": "v1", "clearance": "Internal"}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let res = with_mcp_caller(
+            admin_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "update_memory",
+                json!({
+                    "id": id,
+                    "content": "Alice works at SWAL in Bogota",
+                    "metadata": { "owner": "v2", "reviewed": true }
+                }),
+            ),
+        )
+        .await
+        .expect("update_memory should succeed");
+
+        let sc = &res["structuredContent"];
+        assert_eq!(sc["status"], "ok");
+        assert_eq!(sc["id"], id);
+        assert_eq!(sc["revision"], 2);
+
+        let updated = workspace.workspace.memory.get(&id).await.unwrap().unwrap();
+        assert_eq!(updated.content, "Alice works at SWAL in Bogota");
+        assert_eq!(updated.metadata["owner"], "v2");
+        assert_eq!(updated.metadata["reviewed"], true);
+        assert_eq!(updated.metadata["revision"], 2);
+        // Entity graph was reindexed with the updated content.
+        assert!(workspace
+            .workspace
+            .entity_graph
+            .entity("SWAL")
+            .await
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn delete_memory_and_prune_clean_entity_graph() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let (state, workspace) = crate::server::mcp::tests::test_state().await;
+
+        let admin_caller = McpCaller {
+            space: None,
+            clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+        };
+        let id1 = workspace
+            .workspace
+            .ingest_typed(
+                "notes/e1".to_string(),
+                "Alice works at Acme".to_string(),
+                json!({"kind": "note", "clearance": "Internal"}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+        let id2 = workspace
+            .workspace
+            .ingest_typed(
+                "telemetry/e2".to_string(),
+                "Bob knows Carol in London".to_string(),
+                json!({"kind": "telemetry", "clearance": "Internal"}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+
+        assert!(!workspace
+            .workspace
+            .entity_graph
+            .relations_for_memory(&id1)
+            .await
+            .is_empty());
+        assert!(!workspace
+            .workspace
+            .entity_graph
+            .relations_for_memory(&id2)
+            .await
+            .is_empty());
+
+        let del = with_mcp_caller(
+            admin_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "delete_memory",
+                json!({ "id": id1 }),
+            ),
+        )
+        .await
+        .expect("delete_memory should succeed");
+        assert_eq!(del["structuredContent"]["deleted"], true);
+        assert!(workspace
+            .workspace
+            .memory
+            .get(&id1)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(workspace
+            .workspace
+            .entity_graph
+            .relations_for_memory(&id1)
+            .await
+            .is_empty());
+
+        let preview = with_mcp_caller(
+            admin_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "memory_prune",
+                json!({ "path_prefix": "telemetry/" }),
+            ),
+        )
+        .await
+        .expect("memory_prune default dry_run should succeed");
+        assert_eq!(preview["structuredContent"]["matched"], 1);
+        assert_eq!(preview["structuredContent"]["deleted"], 0);
+        assert_eq!(preview["structuredContent"]["dry_run"], true);
+
+        let pruned = with_mcp_caller(
+            admin_caller,
+            handle_memory_tool(
+                state,
+                workspace.clone(),
+                "memory_prune",
+                json!({ "path_prefix": "telemetry/", "dry_run": false }),
+            ),
+        )
+        .await
+        .expect("memory_prune dry_run=false should succeed");
+        assert_eq!(pruned["structuredContent"]["matched"], 1);
+        assert_eq!(pruned["structuredContent"]["deleted"], 1);
+        assert_eq!(pruned["structuredContent"]["dry_run"], false);
+        assert!(workspace
+            .workspace
+            .memory
+            .get(&id2)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(workspace
+            .workspace
+            .entity_graph
+            .relations_for_memory(&id2)
+            .await
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn entity_graph_tools_search_provenance_and_delete_edge_persist_snapshot() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let temp = tempfile::tempdir().unwrap();
+        let (state, workspace) = crate::server::mcp::tests::test_state_with_temp(Some(&temp)).await;
+
+        let admin_caller = McpCaller {
+            space: None,
+            clearance: crate::security::clearance::ClearanceLevel::TopSecret,
+        };
+        let id = workspace
+            .workspace
+            .ingest_typed(
+                "notes/graph".to_string(),
+                "BELA works at SWAL in Bogota".to_string(),
+                json!({"clearance": "Internal"}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+
+        // 1. Search entities
+        let search = with_mcp_caller(
+            admin_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "graph_search_entities",
+                json!({ "query": "BELA" }),
+            ),
+        )
+        .await
+        .expect("graph_search_entities should succeed");
+        let entities = search["structuredContent"]["entities"].as_array().unwrap();
+        assert!(!entities.is_empty());
+        let bela_id = entities[0]["id"].as_str().unwrap().to_string();
+
+        // 2. Provenance by memory_id
+        let prov_mem = with_mcp_caller(
+            admin_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "graph_get_provenance",
+                json!({ "memory_id": id }),
+            ),
+        )
+        .await
+        .expect("graph_get_provenance by memory_id should succeed");
+        let relations = prov_mem["structuredContent"]["relations"]
+            .as_array()
+            .unwrap();
+        assert!(!relations.is_empty());
+        let edge_id = relations[0]["id"].as_str().unwrap().to_string();
+
+        // 3. Provenance by entity_id
+        let prov_ent = with_mcp_caller(
+            admin_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "graph_get_provenance",
+                json!({ "entity_id": bela_id }),
+            ),
+        )
+        .await
+        .expect("graph_get_provenance by entity_id should succeed");
+        let src_ids = prov_ent["structuredContent"]["source_memory_ids"]
+            .as_array()
+            .unwrap();
+        assert!(src_ids.iter().any(|v| v.as_str() == Some(id.as_str())));
+
+        // 4. Delete edge and verify snapshot persistence
+        let del_edge = with_mcp_caller(
+            admin_caller,
+            handle_memory_tool(
+                state,
+                workspace.clone(),
+                "graph_delete_edge",
+                json!({ "edge_id": edge_id }),
+            ),
+        )
+        .await
+        .expect("graph_delete_edge should succeed");
+        assert_eq!(del_edge["structuredContent"]["deleted"], true);
+        assert!(workspace
+            .workspace
+            .entity_graph
+            .relation(&edge_id)
+            .await
+            .is_none());
+
+        let snapshot = workspace
+            .workspace
+            .durable_store()
+            .load_entity_graph_snapshot(&workspace.workspace_id)
+            .await
+            .unwrap()
+            .expect("snapshot should be persisted after graph_delete_edge");
+        let restored = crate::memory::entity_graph::EntityGraph::new();
+        restored.import_json(&snapshot).await.unwrap();
+        assert!(
+            restored.relation(&edge_id).await.is_none(),
+            "persisted snapshot must not contain deleted edge"
+        );
+    }
+
+    #[tokio::test]
+    async fn clearance_enforced_on_crud_prune_and_entity_graph_tools() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let (state, workspace) = crate::server::mcp::tests::test_state().await;
+
+        let secret_id = workspace
+            .workspace
+            .ingest_typed(
+                "vault/classified".to_string(),
+                "Zephyr works at ClassifiedCorp".to_string(),
+                json!({"kind": "classified", "clearance": "TopSecret"}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+        let public_id = workspace
+            .workspace
+            .ingest_typed(
+                "notes/public".to_string(),
+                "PublicNote mentions OpenSource".to_string(),
+                json!({"kind": "public", "clearance": "Internal"}),
+                None,
+                Some(Vec::new()),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let low_caller = McpCaller {
+            space: None,
+            clearance: crate::security::clearance::ClearanceLevel::Internal,
+        };
+
+        // update_memory on TopSecret record must fail with forbidden
+        let err = with_mcp_caller(
+            low_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "update_memory",
+                json!({ "id": secret_id, "content": "tampered" }),
+            ),
+        )
+        .await
+        .expect_err("low clearance caller must not update TopSecret memory");
+        assert!(err.to_string().contains("clearance"), "{err}");
+
+        // update_memory escalating Internal record to TopSecret must fail
+        let err = with_mcp_caller(
+            low_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "update_memory",
+                json!({ "id": public_id, "clearance": "TopSecret" }),
+            ),
+        )
+        .await
+        .expect_err("low clearance caller must not escalate clearance");
+        assert!(err.to_string().contains("clearance"), "{err}");
+
+        // delete_memory on TopSecret record must fail and preserve record
+        let err = with_mcp_caller(
+            low_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "delete_memory",
+                json!({ "id": secret_id }),
+            ),
+        )
+        .await
+        .expect_err("low clearance caller must not delete TopSecret memory");
+        assert!(err.to_string().contains("clearance"), "{err}");
+        assert!(workspace
+            .workspace
+            .memory
+            .get(&secret_id)
+            .await
+            .unwrap()
+            .is_some());
+
+        // memory_prune matching TopSecret record must fail and preserve record
+        let err = with_mcp_caller(
+            low_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "memory_prune",
+                json!({ "path_prefix": "vault/", "dry_run": false }),
+            ),
+        )
+        .await
+        .expect_err("low clearance caller must not prune TopSecret memory");
+        assert!(err.to_string().contains("clearance"), "{err}");
+        assert!(workspace
+            .workspace
+            .memory
+            .get(&secret_id)
+            .await
+            .unwrap()
+            .is_some());
+
+        // graph_search_entities must hide entities exclusive to TopSecret memory
+        let search = with_mcp_caller(
+            low_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "graph_search_entities",
+                json!({ "query": "Zephyr" }),
+            ),
+        )
+        .await
+        .expect("graph_search_entities should succeed");
+        assert_eq!(search["structuredContent"]["count"], 0);
+
+        // graph_get_provenance on TopSecret memory_id must fail
+        let err = with_mcp_caller(
+            low_caller.clone(),
+            handle_memory_tool(
+                state.clone(),
+                workspace.clone(),
+                "graph_get_provenance",
+                json!({ "memory_id": secret_id }),
+            ),
+        )
+        .await
+        .expect_err("low clearance caller must not inspect TopSecret provenance");
+        assert!(err.to_string().contains("clearance"), "{err}");
+
+        // graph_delete_edge on relation from TopSecret memory must fail and preserve edge
+        let secret_rels = workspace
+            .workspace
+            .entity_graph
+            .relations_for_memory(&secret_id)
+            .await;
+        assert!(!secret_rels.is_empty());
+        let secret_edge_id = secret_rels[0].id.clone();
+        let err = with_mcp_caller(
+            low_caller,
+            handle_memory_tool(
+                state,
+                workspace.clone(),
+                "graph_delete_edge",
+                json!({ "edge_id": secret_edge_id }),
+            ),
+        )
+        .await
+        .expect_err("low clearance caller must not delete TopSecret edge");
+        assert!(err.to_string().contains("clearance"), "{err}");
+        assert!(workspace
+            .workspace
+            .entity_graph
+            .relation(&secret_edge_id)
+            .await
+            .is_some());
     }
 
     #[tokio::test]

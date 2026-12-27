@@ -102,6 +102,79 @@ impl EntityGraph {
             .collect()
     }
 
+    /// Look up a single relation by its ID.
+    pub async fn relation(&self, relation_id: &str) -> Option<EntityRelationRecord> {
+        self.inner.read().await.relations.get(relation_id).cloned()
+    }
+
+    /// Delete a relation by its ID and rebuild graph indexes.
+    pub async fn delete_relation(&self, relation_id: &str) -> Option<EntityRelationRecord> {
+        let mut data = self.inner.write().await;
+        let removed = data.relations.remove(relation_id);
+        if removed.is_some() {
+            data.rebuild_indexes();
+        }
+        removed
+    }
+
+    /// Return all entities linked to a specific memory ID.
+    pub async fn entities_for_memory(&self, memory_id: &str) -> Vec<EntityRecord> {
+        let data = self.inner.read().await;
+        let Some(entity_ids) = data.memory_entities.get(memory_id) else {
+            return Vec::new();
+        };
+        let mut entities: Vec<EntityRecord> = entity_ids
+            .iter()
+            .filter_map(|id| data.entities.get(id).cloned())
+            .collect();
+        entities.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        entities
+    }
+
+    /// Return all memory IDs that mention a specific entity ID.
+    pub async fn memories_for_entity(&self, entity_id: &str) -> Vec<String> {
+        let data = self.inner.read().await;
+        let mut memory_ids: Vec<String> = data
+            .memory_entities
+            .iter()
+            .filter_map(|(mem_id, entities)| {
+                if entities.contains(entity_id) {
+                    Some(mem_id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        memory_ids.sort();
+        memory_ids
+    }
+
+    /// Return all relations whose provenance list includes `memory_id`.
+    pub async fn relations_for_memory(&self, memory_id: &str) -> Vec<EntityRelationRecord> {
+        let data = self.inner.read().await;
+        let mut relations: Vec<EntityRelationRecord> = data
+            .relations
+            .values()
+            .filter(|rel| rel.provenance.iter().any(|m| m == memory_id))
+            .cloned()
+            .collect();
+        relations.sort_by(|a, b| a.id.cmp(&b.id));
+        relations
+    }
+
+    /// Return all relations where `entity_id` is either source or target.
+    pub async fn relations_touching_entity(&self, entity_id: &str) -> Vec<EntityRelationRecord> {
+        let data = self.inner.read().await;
+        let mut relations: Vec<EntityRelationRecord> = data
+            .relations
+            .values()
+            .filter(|rel| rel.source == entity_id || rel.target == entity_id)
+            .cloned()
+            .collect();
+        relations.sort_by(|a, b| a.id.cmp(&b.id));
+        relations
+    }
+
     /// Relations for entity.
     pub async fn relations_for_entity(
         &self,
@@ -1408,5 +1481,31 @@ mod knowledge_tests {
                 .is_some(),
             "a record past its hard age limit must survive offline consolidate"
         );
+    }
+
+    #[tokio::test]
+    async fn delete_relation_removes_edge_and_rebuilds_indexes() {
+        let graph = super::EntityGraph::new();
+        graph
+            .upsert_memory("mem-edge-1", "Alice works at Acme", None)
+            .await
+            .unwrap();
+
+        let relations = graph.relations_for_memory("mem-edge-1").await;
+        assert!(!relations.is_empty());
+        let target_rel = relations[0].clone();
+
+        assert!(graph.relation(&target_rel.id).await.is_some());
+        let removed = graph.delete_relation(&target_rel.id).await;
+        assert!(removed.is_some());
+        assert_eq!(removed.unwrap().id, target_rel.id);
+        assert!(graph.relation(&target_rel.id).await.is_none());
+        assert!(graph
+            .all_relations()
+            .await
+            .iter()
+            .all(|r| r.id != target_rel.id));
+        // Deleting a nonexistent relation returns None cleanly.
+        assert!(graph.delete_relation(&target_rel.id).await.is_none());
     }
 }

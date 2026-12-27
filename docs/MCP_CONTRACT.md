@@ -43,6 +43,7 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `codegraph_gods` | No | Yes | Get god/hub nodes (top structurally central and connected symbols excluding b... |
 | `codegraph_route` | No | Yes | Route a search query through the code graph, combining exact matches and cent... |
 | `create_memory` | No | Yes | Create a new memory document in Xavier |
+| `delete_memory` | No | Yes | Delete a memory document by ID and clean its entity graph references |
 | `drive_connect_status` | No | Yes | Report the Google Drive connection used for encrypted backups: whether an \ e... |
 | `env_status` | No | Yes | Check systemd services, TCP network connectivity, PSI metrics, and swap memor... |
 | `espacio_channel_create` | No | Yes | Post a message to a space's channel. Each call appends a new message (identic... |
@@ -51,6 +52,9 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `get_memory` | No | Yes | Get a specific memory by ID |
 | `get_project_context` | No | Yes | Get full context for a project with configurable limits |
 | `get_recent_fragments` | No | Yes | Get recent memories for an agent |
+| `graph_delete_edge` | No | Yes | Delete a single entity graph relation by edge ID and persist the updated graph snapshot |
+| `graph_get_provenance` | No | Yes | Return entities, relations, and source memory provenance for a given memory_id or entity_id |
+| `graph_search_entities` | No | Yes | Search entity graph nodes by query or entity type and return matching entities with neighbor relations |
 | `health_check` | No | Yes | Report Xavier system health (status, system resources, database, embedding, m... |
 | `list_projects` | No | Yes | List all projects in Xavier |
 | `log_scan` | No | Yes | Scan logs under ~/.xavier/logs or fallback. Supports incremental cursor, rege... |
@@ -60,11 +64,11 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `memory_context` | No | Yes | Page-in full/partial content for specific memory ids (preferred progressive-d... |
 | `memory_delete` | Yes | No | Delete a memory entry by path |
 | `memory_export` | Yes | No | Export all memories as JSON |
-| `memory_prune` | No | Yes | Prune stale or duplicate memories by kind, age, or path prefix |
+| `memory_prune` | No | Yes | Prune stale memories by kind, age, or path prefix (defaults to dry_run: true preview; set dry_run: false to delete) |
 | `memory_save` | No | Yes | Save a memory document (text) with optional metadata and namespace |
 | `memory_search` | Yes | Yes | [DEPRECATED — use mem_search instead] Fat index search (same structured candi... |
 | `memory_stats` | Yes | No | Get memory statistics and counts |
-| `memoryfragment_delete` | No | Yes | Delete a specific memory fragment by ID |
+| `memoryfragment_delete` | No | Yes | Alias for delete_memory. Delete a memory fragment by ID and clean its entity graph references |
 | `memoryfragment_get` | No | Yes | Get a specific memory fragment by ID |
 | `memoryfragment_recent` | No | Yes | Alias for get_recent_fragments |
 | `memoryfragment_save` | No | Yes | Alias for save_fragment |
@@ -90,6 +94,7 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `telecom_send_packet` | No | Yes | Store a text message for a telecom room on this node. Payloads are saved as p... |
 | `ticket_create` | No | Yes | Create GitHub issue or Maloca backlog entry safely with fingerprint-based ded... |
 | `trace_path` | No | Yes | Trace the dependency path or call chain of a given symbol |
+| `update_memory` | No | Yes | Update an existing memory document's content and metadata with an incremented revision |
 | `xavier_context_restore` | No | Yes | Retrieve an optimized context block for a session (wraps regenerate) |
 | `xavier_context_save` | No | Yes | Save current session context as a checkpoint in Xavier |
 | `xavier_context_search` | No | Yes | Search within saved session contexts |
@@ -161,10 +166,21 @@ When the client has completed initialization, send as a notification (no `id` fi
 | Tool | Description | Required Params |
 |------|-------------|-----------------|
 | `create_memory` | Create a new memory document | `path`, `content` |
+| `update_memory` | Update an existing memory's content and metadata with incremented revision | `id` |
+| `delete_memory` | Delete a memory document by ID and clean entity graph references | `id` |
+| `memory_prune` | Preview (`dry_run: true`) or delete (`dry_run: false`) stale memories by filter | `kind`, `path_prefix`, or `older_than_days > 0` |
 | `mem_search` | Fat index search (progressive disclosure step 1) | `query` |
 | `memory_context` | Page-in by ids or query (step 2) | `query` **or** `ids` |
 | `get_memory` | Get a specific memory by ID | `id` |
 | `stats` | Get Xavier memory statistics | _(none)_ |
+
+### Entity Graph & Provenance Tools
+
+| Tool | Description | Required Params |
+|------|-------------|-----------------|
+| `graph_search_entities` | Search entity graph nodes by query or entity type with neighbor relations | _(none)_ |
+| `graph_get_provenance` | Trace entities, relations, and source memory provenance | `memory_id` **or** `entity_id` |
+| `graph_delete_edge` | Delete an entity graph relation by edge ID and persist snapshot | `edge_id` |
 
 ### Deprecated / alias search tools
 
