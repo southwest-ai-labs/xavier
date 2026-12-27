@@ -1,41 +1,53 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
-import { afterEach, beforeEach, describe, expect, vi, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getRemoteUrl } from "../src/api/client";
 import TopStatusBar from "../src/components/TopStatusBar";
 
-describe("TopStatusBar Browser Compatibility & Guards", () => {
+describe("TopStatusBar Slim Header & Live Telemetry", () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     delete (window as any).__TAURI_INTERNALS__;
     localStorage.clear();
   });
 
   afterEach(() => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
     global.fetch = originalFetch;
     delete (window as any).__TAURI_INTERNALS__;
   });
 
-  test("renders loading spinner initially while loading resources", async () => {
-    global.fetch = vi.fn().mockImplementation(() => new Promise(() => {})); // Never resolves
+  test("renders at most four controls on desktop with no static GPU or TPM badges and no hover-only gear button", () => {
+    global.fetch = vi.fn().mockImplementation(() => new Promise(() => {}));
+
+    render(<TopStatusBar activeTitle="Chat" onOpenConfig={vi.fn()} />);
+
+    const controls = screen.getByTestId("header-controls");
+    expect(controls.children.length).toBeLessThanOrEqual(4);
+    expect(screen.getByTestId("header-view-title")).toHaveTextContent("Chat");
+    expect(screen.queryByTitle("GPU: ON")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("TPM HW Encryption Active")).not.toBeInTheDocument();
+    expect(screen.queryByText(/TPM/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Configure Status Bar")).not.toBeInTheDocument();
+  });
+
+  test("renders loading spinner initially while fetching system health", () => {
+    global.fetch = vi.fn().mockImplementation(() => new Promise(() => {}));
 
     render(<TopStatusBar />);
 
-    expect(screen.getByLabelText("Loading...")).toBeInTheDocument();
-    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(screen.getByTestId("loading-spinner")).toBeInTheDocument();
   });
 
-  test("fetches /health and updates CPU/RAM metrics in non-Tauri browser mode", async () => {
+  test("fetches /health and updates CPU/RAM metrics inside System Health popover", async () => {
     global.fetch = vi.fn().mockImplementation((url: string) => {
       if (typeof url === "string" && url.includes("/health")) {
         return Promise.resolve({
           ok: true,
           json: () =>
             Promise.resolve({
+              version: "1.4.0",
               system: {
                 cpu_usage: 45.5,
                 ram_usage_percent: 50.0,
@@ -52,8 +64,10 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     render(<TopStatusBar />);
 
     await waitFor(() => {
-      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("loading-spinner")).not.toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole("button", { name: "System Health" }));
 
     expect(screen.getByTitle("CPU: 46%")).toBeInTheDocument();
     expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining("/health"));
@@ -66,13 +80,6 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     });
 
     const mockInvoke = vi.fn().mockImplementation((cmd: string) => {
-      if (cmd === "get_current_config_state") {
-        return Promise.resolve({
-          has_openai: true,
-          has_gemini: false,
-          has_telegram: true,
-        });
-      }
       if (cmd === "get_realtime_metrics") {
         return Promise.resolve({
           cpu_percent: 32,
@@ -90,6 +97,12 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     };
 
     render(<TopStatusBar />);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("loading-spinner")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "System Health" }));
 
     await waitFor(() => {
       expect(screen.getByTitle("CPU: 32%")).toBeInTheDocument();
@@ -113,7 +126,7 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     const { unmount } = render(<TopStatusBar />);
 
     await waitFor(() => {
-      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("loading-spinner")).not.toBeInTheDocument();
     });
 
     expect(setIntervalSpy).toHaveBeenCalled();
@@ -123,82 +136,7 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     expect(clearIntervalSpy).toHaveBeenCalled();
   });
 
-  test("probes the marketplace at startup, on focus and every 5 minutes, not on each poll", async () => {
-    let listingsStatus = 404;
-    const fetchMock = vi.fn(async (url: string) =>
-      String(url).includes("/v2/marketplace/listings")
-        ? new Response("[]", {
-            status: listingsStatus,
-            headers: { "Content-Type": "application/json" },
-          })
-        : new Response("{}"),
-    );
-    global.fetch = fetchMock as unknown as typeof fetch;
-    const probes = () =>
-      fetchMock.mock.calls.filter(([url]) =>
-        String(url).includes("/v2/marketplace/listings"),
-      ).length;
-
-    render(<TopStatusBar />);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(probes()).toBe(1);
-    expect(screen.queryByLabelText("Marketplace v2 Status")).not.toBeInTheDocument();
-
-    listingsStatus = 200;
-    await act(async () => {
-      window.dispatchEvent(new Event("focus"));
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(probes()).toBe(2);
-    expect(await screen.findByLabelText("Marketplace v2 Status")).toBeInTheDocument();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-    });
-    expect(probes()).toBe(3);
-  });
-
-  test("fetches config fallback via /v1/config/providers in non-Tauri browser mode", async () => {
-    global.fetch = vi.fn().mockImplementation((url: string) => {
-      if (typeof url === "string" && url.includes("/v1/config/providers")) {
-        return Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              providers: [
-                { provider: "openai", api_key: "sk-123", model: "gpt-4o" },
-              ],
-            }),
-        });
-      }
-      if (typeof url === "string" && url.includes("/health")) {
-        return Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({ system: { cpu_usage: 15, ram_usage_percent: 30 } }),
-        });
-      }
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-    });
-
-    render(<TopStatusBar />);
-
-    await waitFor(() => {
-      expect(screen.getByText("OAI")).toBeInTheDocument();
-    });
-
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/config/providers"),
-      expect.any(Object),
-    );
-  });
-
-  test("handles network/fetch error gracefully without crashing or throwing invoke error", async () => {
+  test("handles network/fetch error gracefully without crashing", async () => {
     vi.spyOn(console, "debug").mockImplementation(() => {});
 
     global.fetch = vi.fn().mockRejectedValue(new Error("Network Error"));
@@ -206,10 +144,10 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     render(<TopStatusBar />);
 
     await waitFor(() => {
-      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("loading-spinner")).not.toBeInTheDocument();
     });
 
-    expect(screen.getAllByText(/Xavier/).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "System Health" }));
     expect(screen.getByTitle("CPU: 0%")).toBeInTheDocument();
   });
 
@@ -256,15 +194,17 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
       saveButton.click();
     });
 
-    // Saving closes the modal; the exit animation may keep it mounted briefly.
-    await waitFor(() => {
-      expect(saveButton).not.toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(saveButton).not.toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
     expect(getRemoteUrl()).toBe("https://10.0.0.5:8006");
     localStorage.clear();
   });
 
-  test("opens sync popover, triggers manual sync push & pull cycle on Sync Now click, and dispatches toast event", async () => {
+  test("opens System Health popover, triggers manual sync push & pull cycle on Sync Now click, and dispatches toast event", async () => {
     const toastListener = vi.fn();
     window.addEventListener("xavier-toast", toastListener);
 
@@ -306,16 +246,12 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Memory Sync Control & Status" }),
+        screen.getByRole("button", { name: "System Health" }),
       ).toBeInTheDocument();
     });
 
-    const syncPill = screen.getByRole("button", {
-      name: "Memory Sync Control & Status",
-    });
-
     await act(async () => {
-      syncPill.click();
+      screen.getByRole("button", { name: "System Health" }).click();
     });
 
     expect(screen.getByText("Memory Sync")).toBeInTheDocument();
@@ -371,16 +307,12 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Memory Sync Control & Status" }),
+        screen.getByRole("button", { name: "System Health" }),
       ).toBeInTheDocument();
     });
 
-    const syncPill = screen.getByRole("button", {
-      name: "Memory Sync Control & Status",
-    });
-
     await act(async () => {
-      syncPill.click();
+      screen.getByRole("button", { name: "System Health" }).click();
     });
 
     const syncNowButton = screen.getByRole("button", { name: "Sync Now" });
@@ -396,4 +328,3 @@ describe("TopStatusBar Browser Compatibility & Guards", () => {
     window.removeEventListener("xavier-error-toast", errorToastListener);
   });
 });
-

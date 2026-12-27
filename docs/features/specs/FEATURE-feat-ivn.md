@@ -1,6 +1,6 @@
 # FEATURE: feat-ivn — Identity Verification Core (Verifict + Selection + Sanctions)
 
-**Status:** `planned` | **Score:** 0% (diseño aprobado 2026-08-15) | **Issue:** xavier#1380
+**Status:** `deferred` | **Score:** 0% (diseño aprobado 2026-08-15) | **Issue:** xavier#1380
 **Design:** `docs/SWAL/IDENTITY_VERIFICATION_NETWORK.md` §2 (IVN-1)
 
 ## Overview

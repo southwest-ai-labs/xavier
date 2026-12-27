@@ -1,8 +1,12 @@
 # ADR-053: MCP 2026-07-28 result envelope and CodeGraph freshness
 
-- **Status:** Accepted
-- **Date:** 2026-12-06
-- **Refs:** XAV-01 (per-repo CodeGraph), ADR-052
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-053 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-12-06 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | XAV-01 (per-repo CodeGraph), ADR-052 |
 
 ## Context
 

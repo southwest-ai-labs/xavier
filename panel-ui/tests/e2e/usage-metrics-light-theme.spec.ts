@@ -98,13 +98,8 @@ test.describe("Usage Metrics Light Theme E2E", () => {
     await page.goto("/");
     await page.waitForLoadState("domcontentloaded");
 
-    // 2. Open Config Modal
-    const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
-    await expect(brainButton).toBeVisible();
-    await brainButton.click();
-
-    // 3. Navigate to Usage Metrics tab
-    const usageTabBtn = page.locator('button:has-text("Usage Metrics")').first();
+    // 2. Navigate to Usage Metrics from the left sidebar
+    const usageTabBtn = page.getByTestId("nav-usage");
     await expect(usageTabBtn).toBeVisible();
     await usageTabBtn.click();
 
@@ -168,16 +163,18 @@ test.describe("Usage Metrics Light Theme E2E", () => {
 
     expect(headingLuminance).toBeLessThan(0.5);
 
-    // 6. Switch to Dark Mode and verify
-    // Click Appearance tab
-    const appearanceSidebarBtn = page.locator('button:has-text("Appearance")').first();
+    // 6. Switch to Dark Mode via Settings modal and verify
+    const settingsBtn = page.locator('button[aria-label="Open Control Node"]').first();
+    await settingsBtn.click();
+
+    const appearanceSidebarBtn = page.getByTestId("settings-tab-appearance");
     await appearanceSidebarBtn.click();
 
     const moonBtn = page.locator('button[aria-label="Dark theme"]');
     await moonBtn.click();
 
-    // Go back to usage metrics
-    await usageTabBtn.click();
+    // Close Settings modal to return to Usage Metrics
+    await page.locator('button[aria-label="Cerrar ventana de configuración"]').click();
 
     await expect(htmlElement).toHaveAttribute("data-theme", "studio-dark");
     await expect(heading).toBeVisible();

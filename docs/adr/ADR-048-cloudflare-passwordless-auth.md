@@ -8,8 +8,6 @@
 | **Autores** | Cloudflare Infrastructure & Operational Security Architect (SWAL) |
 | **Relacionados** | ADR-037 (rate limiting), ADR-043 (master key fail-closed), ADR-038 (key recovery), `docs/protocol/DECENTRALIZED_NODE_AUTH_SPEC.md`, `src/auth2/mod.rs`, `panel-ui/src/auth/README-AUTH.md` |
 
----
-
 ## 0. Contexto y problema
 
 Hoy Xavier expone un backend Rust (`src/auth2`) con registro por contraseña + TOTP opcional + códigos de un solo uso (`login_code.rs`, 6 dígitos, 120 s). El `panel-ui` (React, Cloudflare Pages) consume tokens JWT + refresh tokens vía `authClient.ts` y los almacena en el cliente. El backend además soporta OAuth (Google/GitHub) y recuperación por frase semilla BIP-39.

@@ -1805,15 +1805,18 @@ mod tests {
         // stat-error recording + symlink walk test) takes it to
         // 2976/18153 (+6 / +51, re-measured); batched FTS deletes and the
         // fuzzy cache take it to 2993/18314 (+17 / +161, re-measured);
-        // migrating Indexer to PluginManager and removing plugin_host.rs +
-        // dead contains_call takes it to 36 files / 2951 symbols / 17972 edges
-        // (-1 file, -42 symbols, -342 edges, re-measured).
+        // extracting compact_node_signature and cyclomatic_complexity from
+        // code-graph/src/parser/mod.rs into codegraph-parser-common takes it
+        // to 2984/18132 (-9 / -182, re-measured); migrating Indexer to
+        // PluginManager and removing plugin_host.rs + dead contains_call takes
+        // it to 36 files / 2942 symbols / 17800 edges (-1 file, -42 symbols,
+        // -332 edges, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 36, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2951, "symbol count mismatch");
-        assert_eq!(edges_count, 17972, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2942, "symbol count mismatch");
+        assert_eq!(edges_count, 17800, "edge count mismatch");
     }
 
     #[tokio::test]

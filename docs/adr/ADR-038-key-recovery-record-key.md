@@ -1,10 +1,14 @@
 # ADR-038 — Key recovery protects `record.key`, not `master.key`
 
-- **Status**: Accepted
-- **Date**: 2026-10-04
-- **Scope**: `src/recovery/`, `src/drive/`
-- **Supersedes**: nothing. Contradicts the framing of the original request, which
-  asked for multi-path recovery of `master.key`.
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-038 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-10-04 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
+| **Scope** | `src/recovery/`, `src/drive/` |
+| **Supersedes** | nothing. Contradicts the framing of the original request, which asked for multi-path recovery of `master.key`. |
 
 ## Context
 

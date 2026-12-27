@@ -1,6 +1,6 @@
 # FEATURE: Code-Graph Contracts + Architecture Signals (O7)
 
-**Status:** `planned` (implemented 2026-09-18, pending verify-pipeline) | **Score:** 80% | **Wave:** O7 (requiere O1, O3)
+**Status:** `stable` | **Score:** 80% | **Wave:** O7 (requiere O1, O3)
 
 > Implementa honestamente: ciclos a nivel fichero sobre Calls (resolución de imports a módulos, diferida); `edit-check` contra HEAD, diferido al CLI (núcleo puro: fingerprint + compare).
 

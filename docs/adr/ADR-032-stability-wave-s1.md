@@ -1,12 +1,12 @@
-# ADR-032 — Estrategia de corrección de la tormenta de embeddings (Wave S1)
+# ADR-032B — Estrategia de corrección de la tormenta de embeddings (Wave S1)
 
 | Campo | Valor |
 |-------|--------|
-| **ID** | ADR-032 |
+| **ID** | ADR-032B |
 | **Estado** | Aceptado (implementado en v0.2.6, medido en producción) |
 | **Fecha** | 2026-09-23 |
 | **Autores** | Hermes (agente de estabilidad) + Jules Wave S1 (13 issues) |
-| **Relacionados** | #2476 #2477 #2478 #2493-#2498 #2505, issue #2479, `.hermes/prompts/xavier-stability-agent.md` |
+| **Relacionados** | #2476 #2477 #2478 #2493-#2498 #2505, issue #2479, `.hermes/prompts/xavier-stability-agent.md`; legacy ID `ADR-032` (disambiguated from `ADR-032A` / `032-unified-confidence-honesty.md`) |
 
 ## Contexto
 

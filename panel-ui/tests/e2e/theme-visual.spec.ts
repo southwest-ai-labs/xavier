@@ -232,9 +232,8 @@ test.describe("Xavier Studio Dark & Antigravity Appearance E2E Verification", ()
     const modal = page.locator('button[aria-label="Cerrar ventana de configuración"]');
     await expect(modal).toBeVisible();
 
-    // Verify Antigravity Sidebar sections
+    // Verify Antigravity Sidebar sections (Projects workspace switcher is now pinned in AppSidebar)
     await expect(page.locator('text="Settings"').first()).toBeVisible();
-    await expect(page.locator('text="Projects"').first()).toBeVisible();
     await expect(page.locator('text="Shortcuts"').first()).toBeVisible();
     await expect(page.locator('text="Provide Feedback"').first()).toBeVisible();
 

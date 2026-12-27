@@ -191,7 +191,7 @@ jobs:
         run: cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings
 
       - name: Check code-graph parsers
-        run: cargo check -p parser-rust -p parser-ts -p parser-python -p parser-go -p parser-java -p parser-c -p parser-cpp --all-targets
+        run: cargo check -p codegraph-parser-common -p parser-rust -p parser-ts -p parser-python -p parser-go -p parser-java -p parser-c -p parser-cpp --all-targets
 
   # Job MSRV: Minimum Supported Rust Version Check
   rust-msrv:
@@ -412,10 +412,12 @@ jobs:
       - name: Run Affected Tests
         env:
           SWAL_BUILD_SLOTS: "1"
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" == "pull_request" ]; then
-            git fetch origin ${{ github.base_ref }} --depth=200 || true
-            scripts/affected-tests.sh --base origin/${{ github.base_ref }} --no-clippy
+          if [ "$EVENT_NAME" == "pull_request" ]; then
+            git fetch origin "$BASE_REF" --depth=200 || true
+            scripts/affected-tests.sh --base "origin/$BASE_REF" --no-clippy
           else
             # For main/workflow_dispatch, run all integration suites in tests/suite_NN.rs
             # Extract real `mod name;` modules to pass to xavier_cargo_test to avoid "unknown test target".
@@ -679,12 +681,14 @@ jobs:
 
       - name: Run Integration Suite
         shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
           set -o pipefail
           # Tests use env!("CARGO_BIN_EXE_xavier"), a path baked in at build time
           # ($GITHUB_WORKSPACE/target/debug/xavier, CARGO_TARGET_DIR=target). Extract
           # into the workspace so that path exists; a temp dir breaks 50 test files.
-          cargo nextest run --archive-file suites.tar.zst --workspace-remap . --extract-to . --extract-overwrite -E 'binary(=${{ matrix.suite }})' --test-threads=1 2>&1 | tee test-output.log
+          cargo nextest run --archive-file suites.tar.zst --workspace-remap . --extract-to . --extract-overwrite -E "binary(=$SUITE)" --test-threads=1 2>&1 | tee test-output.log
 
       - name: Upload Logs
         if: always()
@@ -1161,6 +1165,26 @@ jobs:
       - name: Run the static checks used by the pre-push hook
         run: bash scripts/ci-fast.sh --static
 
+  workflow-lint:
+    name: Workflow Security Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Lint GitHub Actions workflows with zizmor
+        run: |
+          python3 -m pip install --quiet zizmor==1.33.1
+          zizmor --offline --no-progress .github/workflows/
+
   ci-gate:
     name: CI Gate
     if: always()
@@ -1189,6 +1213,7 @@ jobs:
       - version-gate
       - ledger-verification
       - hooks-self-test
+      - workflow-lint
     runs-on: ubuntu-latest
     steps:
       - name: Evaluate status

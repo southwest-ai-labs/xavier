@@ -265,9 +265,8 @@ test.describe("Antigravity Settings Modal & Live Telemetry E2E Suite", () => {
     const closeModalBtn = page.locator('button[aria-label="Cerrar ventana de configuración"]');
     await expect(closeModalBtn).toBeVisible({ timeout: 15000 });
 
-    // Verify Antigravity Sidebar sections
+    // Verify Antigravity Sidebar sections (Projects workspace switcher is now pinned in AppSidebar)
     await expect(page.locator('text="Settings"').first()).toBeVisible();
-    await expect(page.locator('text="Projects"').first()).toBeVisible();
     await expect(page.locator('text="Shortcuts"').first()).toBeVisible();
     await expect(page.locator('text="Provide Feedback"').first()).toBeVisible();
 

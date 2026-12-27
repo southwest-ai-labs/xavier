@@ -1,8 +1,12 @@
 # ADR-003: Estado compartido — statics vs CliState
 
-*Status: ACCEPTED | Date: 2026-04-25*
-
----
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-003 |
+| **Estado** | Aceptado |
+| **Fecha** | 2026-04-25 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
 
 ## Contexto
 

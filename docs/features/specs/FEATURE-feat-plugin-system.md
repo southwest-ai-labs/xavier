@@ -1,6 +1,6 @@
 # FEATURE: Code-Graph Plugin System & Registry
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `deferred` | **Score:** 100% | **Last Tested:** 2026-07-18
 
 ## Overview
 A extensible plugin system for the `code-graph` analyzer sidecar, enabling dynamic parser registration, custom language analysis, and remote/local parser registry indices.

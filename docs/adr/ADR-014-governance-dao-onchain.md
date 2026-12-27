@@ -1,11 +1,14 @@
 # ADR-014: Arquitectura de Gobernanza DAO On-Chain — Polygon Amoy Testnet Stub
 
+| Campo | Valor |
+|-------|--------|
+| **ID** | ADR-014 |
+| **Estado** | Reemplazado por ADR-009, ADR-012 y TOKENOMICS_V2_SOBERANA.md (Deprecado; originalmente Aceptado) |
+| **Fecha** | 2026-07-28 |
+| **Autores** | Xavier architecture contributors |
+| **Relacionados** | — |
+
 > ⚠️ DEPRECATED — Superseded by ADR-009, ADR-012 & TOKENOMICS_V2_SOBERANA.md
-
-
-*Status: ACCEPTED | Date: 2026-07-28*
-
----
 
 ## Contexto
 
