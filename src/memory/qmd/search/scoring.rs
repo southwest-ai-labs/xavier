@@ -137,19 +137,14 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         return locomo_lexical_score(doc, lq.normalized_query);
     }
 
-    let path = doc.path.to_lowercase();
+    let path = fold_diacritics_lowercase(&doc.path);
 
-    // Cheap reject: test whether we can skip content lowercasing and word count
+    // Cheap reject: test whether we can skip content folding and word count.
+    // Non-ASCII documents must not be rejected before NFD diacritic folding
+    // (this also excludes U+212A KELVIN SIGN and U+0130).
     let mut can_reject_content = false;
     if let Some(ac) = &lq.reject_ac {
-        let content_bytes = doc.content.as_bytes();
-        // Reject is only allowed when content contains no byte sequence for
-        // U+212A KELVIN SIGN (E2 84 AA) and no U+0130 (C4 B0)
-        let has_special_unicode = (content_bytes.contains(&0xE2) || content_bytes.contains(&0xC4))
-            && (content_bytes.windows(3).any(|w| w == b"\xE2\x84\xAA")
-                || content_bytes.windows(2).any(|w| w == b"\xC4\xB0"));
-
-        if !has_special_unicode && ac.find(&doc.content).is_none() {
+        if doc.content.is_ascii() && ac.find(&doc.content).is_none() {
             can_reject_content = true;
         }
     }
@@ -169,7 +164,7 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
             score += path_hits;
         }
     } else {
-        let lowered_content = doc.content.to_lowercase();
+        let lowered_content = fold_diacritics_lowercase(&doc.content);
 
         const BM25_K1: f32 = 1.5;
         const BM25_B: f32 = 0.75;
@@ -307,8 +302,8 @@ pub fn lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32 {
 
 /// Lexical scoring for LOCOMO documents with structured metadata.
 pub fn locomo_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32 {
-    let content = doc.content.to_lowercase();
-    let path = doc.path.to_lowercase();
+    let content = fold_diacritics_lowercase(&doc.content);
+    let path = fold_diacritics_lowercase(&doc.path);
     let terms = locomo_query_terms(normalized_query);
     let phrases = locomo_phrases(&terms);
     let speaker = metadata_text_lower(doc, "speaker");
@@ -545,8 +540,8 @@ pub fn locomo_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32
         || normalized_query.contains("fee")
         || normalized_query.contains("tarifa")
         || normalized_query.contains("cuanto")
-        || normalized_query.contains("cu├íl")
-        || normalized_query.contains("cu├íles");
+        || normalized_query.contains("cual")
+        || normalized_query.contains("cuales");
 
     if pricing_query {
         let has_numeric = content.contains('$')
@@ -589,14 +584,15 @@ pub fn locomo_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32
 
 /// Contextual boost incorporating importance and decay.
 pub fn contextual_boost(query: &str, document: &MemoryDocument, weight: f32) -> f32 {
+    let folded_query = fold_diacritics_lowercase(query);
     let doc_text = format!(
         "{} {} {}",
-        document.path.to_ascii_lowercase(),
-        document.content.to_ascii_lowercase(),
-        document.metadata.to_string().to_ascii_lowercase()
+        fold_diacritics_lowercase(&document.path),
+        fold_diacritics_lowercase(&document.content),
+        fold_diacritics_lowercase(&document.metadata.to_string())
     );
     let mut score = 0.0;
-    for token in query.split_whitespace() {
+    for token in folded_query.split_whitespace() {
         if token.len() >= 3 && doc_text.contains(token) {
             score += 0.12 * weight;
         }
@@ -606,7 +602,8 @@ pub fn contextual_boost(query: &str, document: &MemoryDocument, weight: f32) -> 
         .get("title")
         .and_then(|value| value.as_str())
     {
-        if query.contains(&title.to_ascii_lowercase()) {
+        let folded_title = fold_diacritics_lowercase(title);
+        if !folded_title.is_empty() && folded_query.contains(&folded_title) {
             score += 0.20 * weight;
         }
     }
@@ -749,8 +746,8 @@ pub(crate) fn reference_lexical_score_with(
         return locomo_lexical_score(doc, normalized_query);
     }
 
-    let content = doc.content.to_lowercase();
-    let path = doc.path.to_lowercase();
+    let content = fold_diacritics_lowercase(&doc.content);
+    let path = fold_diacritics_lowercase(&doc.path);
     let query_terms: Vec<&str> = normalized_query
         .split_whitespace()
         .filter(|term| !term.is_empty())
@@ -1303,5 +1300,105 @@ mod tests {
         let double_half_life_mult = temporal_decay_multiplier(Some(&sixty_days_ago), 30.0);
         assert!(double_half_life_mult < half_life_mult);
         assert!(half_life_mult < fresh_mult);
+    }
+
+    #[test]
+    fn unaccented_query_matches_accented_spanish_doc_without_fast_reject() {
+        let doc = MemoryDocument {
+            path: "memory/arquitectura.md".to_string(),
+            content: "Configuración de Decisión: optimización rápida para búsqueda.".to_string(),
+            ..Default::default()
+        };
+        let normalized =
+            crate::memory::qmd_memory::query_builder::normalize_query("configuracion de decision");
+        assert_eq!(normalized, "configuracion decision");
+
+        let evaluated_at = fixed_evaluation_timestamp();
+        let lq = LexicalQuery::with_context(&normalized, 30.0, evaluated_at);
+        // Query terms are pure ASCII, so reject_ac is built; non-ASCII doc must not be skipped.
+        assert!(lq.reject_ac.is_some());
+
+        let score = lexical_score_with_query(&doc, &lq);
+        let ref_score = reference_lexical_score_with(&doc, &normalized, 30.0, evaluated_at);
+        assert_eq!(score.to_bits(), ref_score.to_bits());
+        assert!(
+            score > 4.0,
+            "expected unaccented query to match accented Spanish document, got {score}"
+        );
+    }
+
+    #[test]
+    fn contextual_boost_matches_uppercase_accented_spanish_characters() {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            "title".to_string(),
+            serde_json::Value::String("DECISIÓN DE CONFIGURACIÓN".to_string()),
+        );
+        let doc = MemoryDocument {
+            path: "notas/ÁRBOL_ÑANDÚ.md".to_string(),
+            content: "ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ".to_string(),
+            metadata: serde_json::Value::Object(metadata),
+            ..Default::default()
+        };
+
+        let boost = contextual_boost(
+            "decision de configuracion arbol epico indice optimo util nandu",
+            &doc,
+            1.0,
+        );
+        assert!(
+            boost >= 0.20 + 6.0 * 0.12 - 1e-4,
+            "expected contextual_boost to match uppercase accented title and tokens, got {boost}"
+        );
+    }
+
+    #[test]
+    fn stopword_heavy_spanish_query_ranks_spanish_doc_above_english_substring_noise() {
+        let spanish_doc = MemoryDocument {
+            path: "notes/runtime_es.md".to_string(),
+            content: "Guía para configurar el runtime de memoria en Rust.".to_string(),
+            ..Default::default()
+        };
+        let english_noise = MemoryDocument {
+            path: "notes/code_model.md".to_string(),
+            content: "The code model checks when code runs inside the model.".to_string(),
+            ..Default::default()
+        };
+
+        let empty_doc = MemoryDocument {
+            path: "notes/code_model.md".to_string(),
+            content: String::new(),
+            ..Default::default()
+        };
+
+        let normalized = crate::memory::qmd_memory::query_builder::normalize_query(
+            "como configurar el runtime de memoria en rust",
+        );
+        let evaluated_at = fixed_evaluation_timestamp();
+        let lq = LexicalQuery::with_context(&normalized, 30.0, evaluated_at);
+
+        let spanish_score = lexical_score_with_query(&spanish_doc, &lq);
+        let noise_score = lexical_score_with_query(&english_noise, &lq);
+        let empty_score = lexical_score_with_query(&empty_doc, &lq);
+        assert!(
+            spanish_score > noise_score && (noise_score - empty_score).abs() < f32::EPSILON,
+            "Spanish doc ({spanish_score}) should outrank English noise ({noise_score}), which must have zero lexical contribution (empty={empty_score})"
+        );
+    }
+
+    #[test]
+    fn locomo_pricing_query_matches_normalized_cual_and_cuales() {
+        let doc = MemoryDocument {
+            path: "locomo/pricing.md".to_string(),
+            content: "El plan Pro cuesta $29/mes con soporte prioritario.".to_string(),
+            ..Default::default()
+        };
+        let score_cual = locomo_lexical_score(&doc, "cual plan pro");
+        let score_cuales = locomo_lexical_score(&doc, "cuales plan pro");
+        let score_plain = locomo_lexical_score(&doc, "plan pro");
+        assert!(
+            score_cual > score_plain && score_cuales > score_plain,
+            "expected pricing boost for cual ({score_cual}) and cuales ({score_cuales}) over plain ({score_plain})"
+        );
     }
 }

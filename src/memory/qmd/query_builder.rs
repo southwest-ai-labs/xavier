@@ -4,53 +4,148 @@
 //! responsibilities within the Xavier cognitive memory system.
 use crate::memory::qmd_memory::config::{MAX_EXPANSIONS, SYNONYM_MAP};
 use crate::memory::qmd_memory::types::QueryBundle;
+use crate::memory::qmd_memory::utils::fold_diacritics_lowercase;
 use std::collections::HashMap;
 
-/// Normalize a query by lowercasing, removing stop words, and cleaning tokens.
+/// Returns true if a diacritic-folded lowercase token is a common English or
+/// Spanish stopword that should be excluded from lexical query scoring.
+fn is_query_stopword(token: &str) -> bool {
+    matches!(
+        token,
+        // English stopwords
+        "when"
+            | "what"
+            | "where"
+            | "which"
+            | "who"
+            | "how"
+            | "why"
+            | "did"
+            | "does"
+            | "was"
+            | "were"
+            | "the"
+            | "and"
+            | "for"
+            | "with"
+            | "about"
+            | "into"
+            | "from"
+            | "that"
+            | "this"
+            | "your"
+            | "have"
+            | "had"
+            // Spanish stopwords (diacritic-folded, curated to avoid English
+            // content words and short technical identifiers)
+            | "el"
+            | "la"
+            | "los"
+            | "las"
+            | "un"
+            | "una"
+            | "unos"
+            | "unas"
+            | "del"
+            | "al"
+            | "de"
+            | "en"
+            | "por"
+            | "para"
+            | "con"
+            | "sobre"
+            | "entre"
+            | "desde"
+            | "hasta"
+            | "hacia"
+            | "pero"
+            | "porque"
+            | "sino"
+            | "aunque"
+            | "y"
+            | "que"
+            | "como"
+            | "cual"
+            | "cuales"
+            | "donde"
+            | "cuando"
+            | "quien"
+            | "quienes"
+            | "cuanto"
+            | "cuanta"
+            | "cuantos"
+            | "cuantas"
+            | "es"
+            | "fue"
+            | "fueron"
+            | "esta"
+            | "estan"
+            | "estaba"
+            | "este"
+            | "estos"
+            | "estas"
+            | "ese"
+            | "esa"
+            | "esos"
+            | "esas"
+            | "esto"
+            | "eso"
+            | "tambien"
+            | "muy"
+            | "aqui"
+            | "alli"
+            | "ahora"
+            | "despues"
+            | "antes"
+            | "todo"
+            | "todos"
+            | "todas"
+            | "otro"
+            | "otra"
+            | "otros"
+            | "otras"
+            | "cualquier"
+            | "algun"
+            | "alguna"
+            | "algunos"
+            | "algunas"
+            | "cada"
+            | "mismo"
+            | "misma"
+            | "puedo"
+            | "puede"
+            | "pueden"
+            | "tiene"
+            | "tienen"
+            | "hacer"
+            | "hace"
+            | "se"
+            | "nos"
+            | "les"
+            | "sus"
+            | "lo"
+            | "le"
+            | "cuyo"
+            | "cuya"
+    )
+}
+
+/// Normalize a query by folding case/diacritics, removing stop words, and cleaning tokens.
 pub fn normalize_query(query_text: &str) -> String {
     query_text
         .split_whitespace()
         .map(normalize_token)
-        .filter(|token| {
-            !token.is_empty()
-                && !matches!(
-                    token.as_str(),
-                    "when"
-                        | "what"
-                        | "where"
-                        | "which"
-                        | "who"
-                        | "how"
-                        | "why"
-                        | "did"
-                        | "does"
-                        | "was"
-                        | "were"
-                        | "the"
-                        | "and"
-                        | "for"
-                        | "with"
-                        | "about"
-                        | "into"
-                        | "from"
-                        | "that"
-                        | "this"
-                        | "your"
-                        | "have"
-                        | "had"
-                )
-        })
+        .filter(|token| !token.is_empty() && !is_query_stopword(token))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// Clean a single token to lowercase alphanumeric.
+/// Clean a single token to diacritic-folded lowercase alphanumeric.
 pub fn normalize_token(token: &str) -> String {
-    token
+    fold_diacritics_lowercase(token)
         .chars()
         .filter(|char| char.is_alphanumeric())
-        .collect::<String>()
-        .to_lowercase()
+        .collect()
 }
 
 /// Natural-language question heuristic: stop words were stripped or the query is long.
@@ -118,23 +213,7 @@ pub fn extract_candidate_terms_internal(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(normalize_token)
         .filter(|token| token.len() >= 4)
-        .filter(|token| {
-            !matches!(
-                token.as_str(),
-                "with"
-                    | "that"
-                    | "this"
-                    | "from"
-                    | "have"
-                    | "were"
-                    | "when"
-                    | "what"
-                    | "where"
-                    | "which"
-                    | "would"
-                    | "could"
-            )
-        })
+        .filter(|token| !is_query_stopword(token) && !matches!(token.as_str(), "would" | "could"))
         .collect()
 }
 
@@ -148,7 +227,7 @@ mod latency_regression {
             build_query_bundle_internal("como configurar el runtime de memoria cognitiva en rust");
         assert_eq!(
             bundle.variants,
-            ["como configurar el runtime de memoria cognitiva en rust"]
+            ["configurar runtime memoria cognitiva rust"]
         );
     }
 
@@ -175,5 +254,35 @@ mod latency_regression {
         assert!(bundle
             .variants
             .contains(&"telecommcpregistry handletoolcall handletoolcall".to_string()));
+    }
+
+    #[test]
+    fn spanish_diacritics_and_uppercase_accents_fold_consistently() {
+        assert_eq!(normalize_token("Configuración"), "configuracion");
+        assert_eq!(normalize_token("DECISIÓN"), "decision");
+        assert_eq!(normalize_token("ÁÉÍÓÚÑÜ"), "aeiounu");
+        assert_eq!(
+            normalize_query("¿Cuál es la Configuración de Decisión?"),
+            "configuracion decision"
+        );
+    }
+
+    #[test]
+    fn spanish_stopwords_filtered_without_dropping_english_or_identifiers() {
+        assert_eq!(
+            normalize_query("por para que como cual de la el en rust code when model"),
+            "rust code model"
+        );
+        assert_eq!(
+            normalize_query("sin son era dos ver sol red"),
+            "sin son era dos ver sol red"
+        );
+        let extracted = extract_candidate_terms_internal(
+            "Como configurar para cual donde memoria cognitiva porque desde rust",
+        );
+        assert_eq!(
+            extracted,
+            vec!["configurar", "memoria", "cognitiva", "rust"]
+        );
     }
 }
