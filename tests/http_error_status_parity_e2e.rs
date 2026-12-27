@@ -2,6 +2,8 @@
 //! errors and security blocks, plus CLI and MCP parity, using temporary
 //! directories only.
 
+xavier::isolate_test_process!();
+
 #[path = "router_harness/mod.rs"]
 mod router_harness;
 
