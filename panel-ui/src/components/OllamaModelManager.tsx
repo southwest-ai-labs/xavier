@@ -131,6 +131,7 @@ export function OllamaModelManager({
           </h3>
         </div>
         <button
+          type="button"
           onClick={loadData}
           disabled={loading || pulling}
           aria-label="Refrescar modelos"

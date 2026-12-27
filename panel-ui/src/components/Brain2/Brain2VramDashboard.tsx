@@ -239,6 +239,7 @@ export function Brain2VramDashboard({ token }: Brain2VramDashboardProps) {
 
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() => fetchTelemetry()}
               disabled={isLoadingStats}
               className="px-3.5 py-2 bg-white/[0.04] hover:bg-white/10 border border-white/10 text-slate-300 rounded-xl text-xs font-mono font-medium transition flex items-center gap-2 shadow-sm disabled:opacity-50"
@@ -458,6 +459,7 @@ export function Brain2VramDashboard({ token }: Brain2VramDashboardProps) {
             />
           </div>
           <button
+            type="button"
             onClick={handleRunQuery}
             disabled={isSearching || !queryInput.trim()}
             className="px-5 py-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 rounded-xl text-xs font-mono font-medium transition flex items-center gap-2 shadow-[0_0_12px_rgba(16,185,129,0.2)] disabled:opacity-50"
@@ -488,9 +490,9 @@ export function Brain2VramDashboard({ token }: Brain2VramDashboardProps) {
 
           {queryResults.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs font-mono">
-              {queryResults.map((item, idx) => (
+              {queryResults.map((item) => (
                 <div
-                  key={idx}
+                  key={`${item.name}-${item.type}-${item.hops}`}
                   className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10 flex items-center justify-between hover:border-emerald-500/30 transition"
                 >
                   <div className="truncate pr-2">

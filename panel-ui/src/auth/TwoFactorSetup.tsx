@@ -20,6 +20,7 @@ export const TwoFactorSetup: React.FC = () => {
     (state) => state.setPendingBackupCodes,
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: setup2FA must only run once on mount to avoid rotating the TOTP secret
   useEffect(() => {
     const init2FA = async () => {
       try {

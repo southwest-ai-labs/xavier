@@ -4,46 +4,6 @@ import { Landmark, Vote, Target, CheckCircle2, Clock, XCircle, BarChart3 } from 
 import ColabAuthButton from "../../components/ColabAuthButton";
 import { InlineAlert } from "../../components/ui/InlineAlert";
 
-export function GovernanceTab() {
-  const [proposals, setProposals] = useState<Proposal[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let mounted = true;
-    malocaApi.getProposals()
-      .then((data) => {
-        if (mounted) setProposals(data);
-      })
-      .catch((err) => {
-        if (mounted) setError(err.message);
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-
-    return () => { mounted = false; };
-  }, []);
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-48">
-        <div className="text-cyan-400 font-mono text-sm animate-pulse">Synchronizing Consensus State...</div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <InlineAlert
-        variant="error"
-        className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono"
-      >
-        Consensus Error: {error}
-      </InlineAlert>
-    );
-  }
-
 const getStatusIcon = (status: string) => {
   switch (status.toLowerCase()) {
     case 'open': return <Clock size={16} className="text-amber-400" />;
@@ -100,7 +60,7 @@ const ProposalItem = React.memo(function ProposalItem({ proposal }: { proposal: 
           </span>
         </div>
         {proposal.status === 'open' && (
-          <button className="text-cyan-400 hover:text-cyan-300 font-mono transition-colors">
+          <button type="button" className="text-cyan-400 hover:text-cyan-300 font-mono transition-colors">
             Cast Vote →
           </button>
         )}
@@ -108,6 +68,46 @@ const ProposalItem = React.memo(function ProposalItem({ proposal }: { proposal: 
     </div>
   );
 });
+
+export function GovernanceTab() {
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    malocaApi.getProposals()
+      .then((data) => {
+        if (mounted) setProposals(data);
+      })
+      .catch((err) => {
+        if (mounted) setError(err.message);
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+
+    return () => { mounted = false; };
+  }, []);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-48">
+        <div className="text-cyan-400 font-mono text-sm animate-pulse">Synchronizing Consensus State...</div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <InlineAlert
+        variant="error"
+        className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono"
+      >
+        Consensus Error: {error}
+      </InlineAlert>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -120,6 +120,7 @@ const ProposalItem = React.memo(function ProposalItem({ proposal }: { proposal: 
           <p className="text-xs text-[var(--foreground)] mt-1">Council node consensus & parameter voting</p>
         </div>
         <button
+          type="button"
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 rounded transition-colors"
           onClick={() => alert("Submit proposal functionality coming soon")}
         >

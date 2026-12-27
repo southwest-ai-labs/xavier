@@ -273,7 +273,7 @@ export default React.memo(function GraphCanvas({
         ctx.fillText(node.label || node.id, node.x, node.y + radius + 3);
       }
     },
-    [hoveredNode, selectedNode, linkCounts, maxLinks, isCodeMode],
+    [hoveredNode, selectedNode, linkCounts, maxLinks, isCodeMode, isLight],
   );
 
   const paintLink = useCallback(
@@ -300,7 +300,7 @@ export default React.memo(function GraphCanvas({
       ctx.lineTo(t.x, t.y);
       ctx.stroke();
     },
-    [hoveredNode, selectedNode],
+    [hoveredNode, selectedNode, isLight],
   );
 
   return (

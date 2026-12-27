@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { InlineAlert } from "../../components/ui/InlineAlert";
-import { Map, ChevronDown, ChevronRight } from "lucide-react";
+import { Map as MapIcon, ChevronDown, ChevronRight } from "lucide-react";
 import { malocaApi, RoadmapResponse, RoadmapSummary, RoadmapWave } from "../api";
 
 /** Waves in ascending order. The server already sorts them; the panel does not rely on it. */
@@ -133,7 +133,7 @@ export function RoadmapTab() {
   if (!roadmap || isRoadmapEmpty(roadmap)) {
     return (
       <div className="text-center py-12 border border-dashed border-[var(--border-subtle)] rounded-xl bg-[var(--surface)]">
-        <Map size={32} className="mx-auto text-[var(--foreground)] mb-3" />
+        <MapIcon size={32} className="mx-auto text-[var(--foreground)] mb-3" />
         <p className="text-[var(--foreground)] text-sm">No roadmap features are available yet.</p>
       </div>
     );
@@ -143,7 +143,7 @@ export function RoadmapTab() {
     <div className="space-y-4">
       <div>
         <h3 className="text-lg font-semibold text-[var(--foreground)] flex items-center gap-2">
-          <Map size={18} className="text-emerald-400" />
+          <MapIcon size={18} className="text-emerald-400" />
           Roadmap
         </h3>
         <p className="text-xs text-[var(--foreground)] mt-1">Feature progress grouped by wave</p>

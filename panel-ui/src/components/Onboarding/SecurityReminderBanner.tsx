@@ -48,8 +48,7 @@ export const SecurityReminderBanner = React.memo(
 		const status = getStatusBadge(health, t);
 
 		return (
-			<div
-				role="region"
+			<section
 				aria-label={t("onboarding.securityBanner.message")}
 				data-testid="security-2fa-banner"
 				className="w-full bg-[var(--surface)]/90 border-y border-[var(--border-subtle)] px-4 sm:px-6 py-2 z-30 shrink-0"
@@ -103,7 +102,7 @@ export const SecurityReminderBanner = React.memo(
 						</button>
 					</div>
 				</div>
-			</div>
+			</section>
 		);
 	},
 );

@@ -20,7 +20,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
   const fetchLeases = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await apiClient.getLeases();
+      const data = await new ApiClient(token).getLeases();
       setLeases(data);
       setError(null);
     } catch (err) {
@@ -69,6 +69,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
           </p>
         </div>
         <button
+          type="button"
           onClick={fetchLeases}
           className="p-2 text-white/20 hover:text-[#39ff14] hover:bg-[#39ff14]/10 rounded-lg transition-all"
           title="Refresh Leases"

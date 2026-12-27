@@ -86,7 +86,7 @@ function renderBodyWithLinks(body: string) {
 	const urlRegex = /(https?:\/\/[^\s]+)/g;
 	const parts = body.split(urlRegex);
 
-	return parts.map((part, index) => {
+	return parts.map((part) => {
 		if (urlRegex.test(part)) {
 			const label = part.includes("/commit/")
 				? "Ver detalles del commit →"
@@ -98,7 +98,7 @@ function renderBodyWithLinks(body: string) {
 
 			return (
 				<a
-					key={`link-${index}`}
+					key={`link-${part}`}
 					href={part}
 					target="_blank"
 					rel="noopener noreferrer"

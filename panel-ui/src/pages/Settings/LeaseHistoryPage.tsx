@@ -21,12 +21,10 @@ export default function LeaseHistoryPage({ token }: LeaseHistoryPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const apiClient = new ApiClient(token);
-
   const fetchHistory = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await apiClient.getLeaseHistory();
+      const data = await new ApiClient(token).getLeaseHistory();
       setHistory(data);
       setError(null);
     } catch (err) {
@@ -84,6 +82,7 @@ export default function LeaseHistoryPage({ token }: LeaseHistoryPageProps) {
           </p>
         </div>
         <button
+          type="button"
           onClick={fetchHistory}
           className="p-2 text-white/20 hover:text-[#39ff14] hover:bg-[#39ff14]/10 rounded-lg transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50"
           title="Refresh History"

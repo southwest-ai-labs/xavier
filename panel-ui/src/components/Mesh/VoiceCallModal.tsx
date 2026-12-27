@@ -70,7 +70,9 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
         audio: true,
       });
       // Stop temporary track after verifying permission
-      stream.getTracks().forEach((track) => track.stop());
+      stream.getTracks().forEach((track) => {
+        track.stop();
+      });
     } catch (err) {
       console.warn("Microphone access permission error:", err);
       if (err instanceof DOMException && err.name === "NotAllowedError") {

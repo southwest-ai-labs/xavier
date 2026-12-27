@@ -1,4 +1,5 @@
 import type React from "react";
+import { useEffect, useRef } from "react";
 
 interface TwoFactorInputProps {
   id?: string;
@@ -26,16 +27,24 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
   "aria-describedby": ariaDescribedBy,
   "aria-label": ariaLabel,
 }) => {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.replace(/\D/g, "").slice(0, length);
     onChange(val);
   };
 
+  const slots = Array.from({ length }, (_, pos) => `digit-${pos}`);
+
   return (
     <div className="flex gap-2 justify-center flex-wrap">
-      {Array.from({ length }).map((_, i) => (
+      {slots.map((slotKey, i) => (
         <div
-          key={i}
+          key={slotKey}
           aria-hidden="true"
           className={`w-10 h-12 border ${
             value.length === i ? "border-[var(--border-focus)]" : "border-[var(--border-subtle)]"
@@ -45,12 +54,12 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
         </div>
       ))}
       <input
+        ref={inputRef}
         id={id}
         type="text"
         value={value}
         onChange={handleChange}
         className="absolute opacity-0 w-0 h-0"
-        autoFocus
         maxLength={length}
         aria-invalid={ariaInvalid}
         aria-describedby={ariaDescribedBy}

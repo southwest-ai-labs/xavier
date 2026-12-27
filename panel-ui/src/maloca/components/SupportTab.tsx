@@ -60,6 +60,7 @@ export function SupportTab() {
           Active Support Tickets
         </h3>
         <button
+          type="button"
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] text-[var(--accent)] border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] rounded transition-colors"
           onClick={() => alert("Create ticket functionality coming soon")}
         >

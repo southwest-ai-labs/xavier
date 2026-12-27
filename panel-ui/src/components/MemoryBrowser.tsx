@@ -53,7 +53,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
     (q: string, k: string, p: number) => {
       setLoading(true);
       setError(null);
-      api
+      new ApiClient(token)
         .searchMemories(q, k || undefined, PAGE_SIZE * p)
         .then((results) => {
           const start = (p - 1) * PAGE_SIZE;
@@ -359,37 +359,39 @@ const MemoryCard = memo(function MemoryCard({
   };
 
   return (
-    <div
-      onClick={onSelect}
-      className="bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border border-slate-200 dark:border-white/10 p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm cursor-pointer group"
-    >
+    <div className="bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border border-slate-200 dark:border-white/10 p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm group">
       <div className="flex items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-2 flex-wrap">
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${kindColor[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-white/40 border-slate-200 dark:border-white/10"}`}
-            >
-              {memory.kind}
-            </span>
-            {memory.source && (
-              <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase font-mono">
-                {memory.source}
-              </span>
-            )}
-            <span className="text-[10px] text-slate-400 dark:text-white/30 ml-auto font-mono">
-              {new Date(memory.created_at).toLocaleDateString()}
-            </span>
-          </div>
-          <p
-            className={`text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded && "line-clamp-2"}`}
+          <button
+            type="button"
+            onClick={onSelect}
+            className="w-full text-left cursor-pointer"
           >
-            {memory.content}
-          </p>
+            <div className="flex items-center gap-2 mb-2 flex-wrap">
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${kindColor[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-white/40 border-slate-200 dark:border-white/10"}`}
+              >
+                {memory.kind}
+              </span>
+              {memory.source && (
+                <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase font-mono">
+                  {memory.source}
+                </span>
+              )}
+              <span className="text-[10px] text-slate-400 dark:text-white/30 ml-auto font-mono">
+                {new Date(memory.created_at).toLocaleDateString()}
+              </span>
+            </div>
+            <p
+              className={`text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded && "line-clamp-2"}`}
+            >
+              {memory.content}
+            </p>
+          </button>
           {memory.content.length > 200 && (
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
+              onClick={() => {
                 setExpanded(!expanded);
               }}
               className="text-xs text-emerald-600 dark:text-[#39ff14] mt-2 hover:underline font-medium"

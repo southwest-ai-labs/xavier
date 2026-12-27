@@ -134,8 +134,8 @@ export function OverviewTab() {
           <div className="p-4 max-h-[160px] overflow-y-auto custom-scrollbar">
             {pack.gaps_zero_symbol_modules.length > 0 ? (
                <ul className="space-y-1">
-                 {pack.gaps_zero_symbol_modules.map((mod, i) => (
-                   <li key={i} className="text-xs font-mono text-[var(--foreground)] py-1 flex items-center gap-2">
+                 {pack.gaps_zero_symbol_modules.map((mod) => (
+                   <li key={mod} className="text-xs font-mono text-[var(--foreground)] py-1 flex items-center gap-2">
                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500/50"></span>
                      {mod}
                    </li>
