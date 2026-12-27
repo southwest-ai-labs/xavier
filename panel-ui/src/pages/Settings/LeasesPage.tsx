@@ -1,8 +1,9 @@
 import { Key, RefreshCw, ShieldAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../../api/client";
 import LeaseCard from "../../components/LeaseCard";
+import { IconButton } from "../../components/ui/IconButton";
 import type { SecretLease } from "../../types";
 
 interface LeasesPageProps {
@@ -14,7 +15,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const apiClient = new ApiClient(token);
+  const apiClient = useMemo(() => new ApiClient(token), [token]);
 
   const fetchLeases = useCallback(async () => {
     try {
@@ -28,7 +29,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [apiClient]);
 
   useEffect(() => {
     fetchLeases();
@@ -67,13 +68,14 @@ export default function LeasesPage({ token }: LeasesPageProps) {
             Temporary keys currently lent to agents and external services.
           </p>
         </div>
-        <button
+        <IconButton
+          label="Refresh leases"
+          tooltip="Refresh Leases"
           onClick={fetchLeases}
           className="p-2 text-white/20 hover:text-[#39ff14] hover:bg-[#39ff14]/10 rounded-lg transition-all"
-          title="Refresh Leases"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-        </button>
+        </IconButton>
       </div>
 
       {error && (
