@@ -80,13 +80,16 @@ fn mcp_caller() -> Option<McpCaller> {
     MCP_CALLER.try_with(|c| c.clone()).ok()
 }
 
+/// Optional clearance ceiling of the current MCP call (`None` if no caller identity is set).
+pub(crate) fn caller_clearance_opt() -> Option<crate::security::clearance::ClearanceLevel> {
+    mcp_caller().map(|c| c.clearance)
+}
+
 /// Clearance ceiling of the current MCP call. Without a caller identity the
 /// ceiling is the lowest level: a request whose identity could not be
 /// established must not inherit the configurable default.
 pub fn caller_clearance() -> crate::security::clearance::ClearanceLevel {
-    mcp_caller()
-        .map(|c| c.clearance)
-        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified)
+    caller_clearance_opt().unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified)
 }
 
 const MEMORYFRAGMENT_MAX_LIMIT: usize = 100;

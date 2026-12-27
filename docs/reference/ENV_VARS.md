@@ -149,6 +149,12 @@
 | `XAVIER_ROUTER_QUALITY_MODEL` | `string` | (none) | Model for quality queries (router override) | ❌ |
 | `XAVIER_ROUTER_RETRIEVED_MODEL` | `string` |  | Model for retrieved-augmented queries | ❌ |
 
+## Security
+
+| Variable | Type | Default | Description | Secret |
+|----------|------|---------|-------------|--------|
+| `XAVIER_CONTEXT_MISSING_CLEARANCE_USE_DEFAULT` | `bool` | `false` | When enabled (1/true/yes), missing requester clearance in context handlers falls back to XAVIER_DEFAULT_CLEARANCE instead of fail-closed Unclassified. | ❌ |
+
 ## Security & Encryption
 
 | Variable | Type | Default | Description | Secret |

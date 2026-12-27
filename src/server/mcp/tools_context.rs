@@ -590,17 +590,14 @@ pub async fn handle_context_tool(
                 return invalid_argument(message);
             }
             let depth = match arguments.get("depth") {
-                None | Some(Value::Null) => "medium",
+                None | Some(Value::Null) => crate::context::RestoreDepth::Medium,
                 Some(value) => match value.as_str() {
-                    Some(depth @ ("shallow" | "medium" | "deep")) => depth,
-                    _ => return invalid_argument("depth must be one of shallow, medium, deep"),
+                    Some(raw) => match crate::context::RestoreDepth::parse(raw) {
+                        Ok(depth) => depth,
+                        Err(err) => return invalid_argument(err),
+                    },
+                    None => return invalid_argument("depth must be one of shallow, medium, deep"),
                 },
-            };
-
-            let (level, token_budget) = match depth {
-                "shallow" => (ContextLevel::Minimal, 150),
-                "deep" => (ContextLevel::Maximum, 2400),
-                _ => (ContextLevel::Medium, 800),
             };
 
             // checkpoint_id: null counts as absent. A present id is served from
@@ -622,64 +619,41 @@ pub async fn handle_context_tool(
                 return restore_snapshot(
                     &workspace,
                     session_id,
-                    depth,
-                    token_budget,
+                    depth.as_str(),
+                    depth.token_budget(),
                     checkpoint_id,
                 )
                 .await;
             }
 
-            // Cheap, bounded existence check first: unknown sessions must not
-            // reach the expensive fallback below.
-            match tokio::time::timeout(
-                SESSION_LOOKUP_TIMEOUT,
-                workspace.workspace.session_has_context(session_id),
-            )
-            .await
-            {
-                Ok(Ok(true)) => {}
-                Ok(Ok(false)) => {
-                    return super::server::mcp_text_result(
-                        format!("no saved context for session {}", session_id),
-                        true,
-                    );
-                }
-                Ok(Err(e)) => {
-                    return super::server::mcp_text_result(
-                        format!("Error: context store unavailable for session {session_id}: {e}"),
-                        true,
-                    );
-                }
-                Err(_) => {
-                    return super::server::mcp_text_result(
-                        format!(
-                            "Error: session lookup for {session_id} timed out after {}s",
-                            SESSION_LOOKUP_TIMEOUT.as_secs()
-                        ),
-                        true,
-                    );
-                }
-            }
+            let requester_clearance = crate::security::clearance::resolve_requester_clearance(
+                super::tools_memory::caller_clearance_opt(),
+            );
+            let request =
+                crate::context::ContextRestoreRequest::new(session_id, depth, requester_clearance)
+                    .with_skill_fusion(true);
 
-            // Fetch session history
-            let messages = match workspace
-                .workspace
-                .conversations_db
-                .get_thread_messages(session_id)
-                .await
-            {
-                Ok(messages) => messages,
-                Err(e) => {
-                    return super::server::mcp_text_result(
-                        format!("Error: context store unavailable for session {session_id}: {e}"),
-                        true,
-                    );
-                }
-            };
+            let restored =
+                match crate::context::ContextRestoreService::restore(&workspace, request).await {
+                    Ok(result) => result,
+                    Err(
+                        err @ (crate::context::RestoreError::InvalidSessionId(_)
+                        | crate::context::RestoreError::InvalidDepth(_)),
+                    ) => return invalid_argument(err),
+                    Err(crate::context::RestoreError::SessionNotFound { session_id }) => {
+                        return super::server::mcp_text_result(
+                            format!("no saved context for session {session_id}"),
+                            true,
+                        );
+                    }
+                    Err(err @ crate::context::RestoreError::SessionLookupTimeout { .. }) => {
+                        return super::server::mcp_text_result(format!("Error: {err}"), true);
+                    }
+                    Err(err @ crate::context::RestoreError::StoreUnavailable { .. }) => {
+                        return super::server::mcp_text_result(format!("Error: {err}"), true);
+                    }
+                };
 
-            let own_ids: std::collections::HashSet<String> =
-                messages.iter().map(|m| m.id.clone()).collect();
-            let has_messages = !messages.is_empty();
             let checkpoints = match session_checkpoints(&workspace, session_id).await {
                 Ok(c) => c,
                 Err(e) => {
@@ -690,96 +664,11 @@ pub async fn handle_context_tool(
                 }
             };
 
-            let original_token_count: usize = messages
-                .iter()
-                .map(|m| {
-                    let tokens = m.tokens.unwrap_or(0) as usize;
-                    if tokens > 0 {
-                        tokens
-                    } else {
-                        crate::context::estimate_tokens(&m.content)
-                    }
-                })
-                .sum();
-
-            let context_docs: Vec<ContextDocument> = messages
-                .into_iter()
-                .map(|m| {
-                    let token_count = m.tokens.unwrap_or(0) as usize;
-                    let token_count = if token_count > 0 {
-                        token_count
-                    } else {
-                        crate::context::estimate_tokens(&m.content)
-                    };
-                    ContextDocument::new(m.id, session_id, m.role, m.content)
-                        .with_token_count(token_count)
-                        .with_created_at(m.created_at)
-                })
-                .collect();
-
-            // Use Orchestrator
-            let mut budget_config = ContextBudgetConfig::default();
-            match level {
-                ContextLevel::Minimal => {
-                    budget_config.session_start_min_tokens = token_budget;
-                    budget_config.session_start_min_docs = 2;
-                }
-                ContextLevel::Medium => {
-                    budget_config.session_start_med_tokens = token_budget;
-                    budget_config.session_start_med_docs = 5;
-                }
-                ContextLevel::Maximum => {
-                    budget_config.session_start_max_tokens = token_budget;
-                    budget_config.session_start_max_docs = 10;
-                }
-            }
-
-            let orchestrator = Orchestrator::with_budgets(budget_config).with_memory(
-                Arc::clone(&workspace.workspace.memory),
-                Some(Arc::clone(&workspace.workspace.belief_graph)),
-            );
-
-            let plan = orchestrator
-                .session_start(session_id, "restore context", &context_docs)
-                .await;
-            let mut selected_docs = orchestrator.execute(&plan, &context_docs, session_id).await;
-            // Only the session's own messages count as its history.
-            selected_docs.retain(|d| own_ids.contains(&d.id));
-
-            // Build optimized context
-            let builder_config = ContextBuilderConfig::default();
-            let builder = ContextBuilder::new(builder_config);
-            let mut context_string = builder.build(level, &selected_docs, &[], &[]);
-            if !has_messages {
-                context_string
-                    .push_str("# Recent Messages\n(no messages recorded for this session)\n");
-            }
-
-            // Use unified honest estimator
-            let optimized_token_count = crate::context::estimate_tokens(&context_string);
-
-            let savings_percentage = if original_token_count > 0 {
-                (original_token_count as f32 - optimized_token_count as f32)
-                    / original_token_count as f32
-                    * 100.0
-            } else {
-                0.0
-            };
-
-            TRACKER
-                .track(
-                    session_id.to_string(),
-                    original_token_count,
-                    optimized_token_count,
-                    0.01,
-                )
-                .await;
-
             let result = json!({
                 "status": "ok",
-                "session_id": session_id,
-                "depth": depth,
-                "context": context_string,
+                "session_id": restored.session_id,
+                "depth": restored.depth.as_str(),
+                "context": restored.context,
                 "checkpoints": checkpoints
                     .iter()
                     .take(20)
@@ -790,9 +679,9 @@ pub async fn handle_context_tool(
                     }))
                     .collect::<Vec<_>>(),
                 "token_usage": {
-                    "original": original_token_count,
-                    "optimized": optimized_token_count,
-                    "savings_percentage": format!("{:.1}%", savings_percentage)
+                    "original": restored.original_tokens,
+                    "optimized": restored.optimized_tokens,
+                    "savings_percentage": format!("{:.1}%", restored.savings_percentage)
                 }
             });
 

@@ -90,7 +90,7 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `telecom_send_packet` | No | Yes | Store a text message for a telecom room on this node. Payloads are saved as p... |
 | `ticket_create` | No | Yes | Create GitHub issue or Maloca backlog entry safely with fingerprint-based ded... |
 | `trace_path` | No | Yes | Trace the dependency path or call chain of a given symbol |
-| `xavier_context_restore` | No | Yes | Retrieve an optimized context block for a session (wraps regenerate) |
+| `xavier_context_restore` | No | Yes | Retrieve an optimized context block for a session via shared `ContextRestoreService` (parity with `POST /v1/context/regenerate`; budgets: `shallow=150`, `medium=800`, `deep=2400`) |
 | `xavier_context_save` | No | Yes | Save current session context as a checkpoint in Xavier |
 | `xavier_context_search` | No | Yes | Search within saved session contexts |
 | `xavier_dispatch_skill` | No | Yes | Dispatch a task to the best skill |
@@ -507,6 +507,23 @@ Clients that treat only a top-level JSON-RPC `error` as a failure will read not-
 | `-32002` | `XAVIER_ERROR_NOT_FOUND` | Requested resource (memory, project) not found |
 | `-32601` | `Method not found` | Standard JSON-RPC error for unknown methods |
 | `-32603` | `Internal error` | Unhandled internal exception |
+
+## Context Restoration Contract (`xavier_context_restore` & `POST /v1/context/regenerate`)
+
+Both MCP `xavier_context_restore` and HTTP `POST /v1/context/regenerate` delegate to the shared `ContextRestoreService` (`src/context/restore_service.rs`) so both surfaces enforce identical budgets, token accounting, validation, deep-mode skill fusion, and requester clearance propagation.
+
+### Canonical Depth-to-Budget Table
+
+| `depth` | `ContextLevel` | Token Budget | Max Docs | Skill Fusion |
+|---------|----------------|--------------|----------|--------------|
+| `shallow` | `Minimal` | `150` | `2` | Disabled |
+| `medium` (MCP default) | `Medium` | `800` | `5` | Disabled |
+| `deep` | `Maximum` | `2400` | `10` | Enabled (`SkillDispatcher`, confidence >= `0.50`, non-trivial prompts) |
+
+- **Token counting**: Both surfaces measure restored output with `crate::context::estimate_tokens`.
+- **Validation**: Unknown `depth` values are rejected (`400 Bad Request` over HTTP, `invalid argument` tool error over MCP). Unknown `session_id` values fail fast via a bounded `session_has_context` check (`SESSION_LOOKUP_TIMEOUT = 5s`) with `404 Not Found` over HTTP and `no saved context for session <id>` over MCP.
+- **Snapshots**: When `checkpoint_id` is supplied to `xavier_context_restore` with `XAVIER_CONTEXT_SNAPSHOTS=1`, the sealed snapshot is restored and clipped to the same canonical depth token budget (`4` chars/token).
+- **Clearance**: Missing requester clearance fails closed to `ClearanceLevel::Unclassified` across `v1_context_regenerate`, `v1_context_assemble`, `v1_context_package`, and `xavier_context_restore` unless `XAVIER_CONTEXT_MISSING_CLEARANCE_USE_DEFAULT` is explicitly enabled (`1`/`true`/`yes`).
 
 ## Migration Guide: Deprecated `/mcp/tools` REST Endpoint -> JSON-RPC MCP (:8100)
 

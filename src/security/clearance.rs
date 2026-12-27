@@ -73,6 +73,30 @@ pub fn default_clearance() -> ClearanceLevel {
         .unwrap_or(ClearanceLevel::Internal)
 }
 
+/// Environment variable that explicitly opts missing requester clearance in
+/// context handlers into [`default_clearance()`] instead of fail-closed
+/// [`ClearanceLevel::Unclassified`].
+pub const MISSING_REQUESTER_USE_DEFAULT_ENV: &str = "XAVIER_CONTEXT_MISSING_CLEARANCE_USE_DEFAULT";
+
+/// Resolve the effective requester clearance when a handler receives an optional
+/// `ClearanceLevel` extension or caller identity.
+///
+/// Fails closed to [`ClearanceLevel::Unclassified`] when absent unless
+/// `XAVIER_CONTEXT_MISSING_CLEARANCE_USE_DEFAULT` is explicitly set to `1`,
+/// `true`, or `yes`, in which case it falls back to [`default_clearance()`].
+pub fn resolve_requester_clearance(requester: Option<ClearanceLevel>) -> ClearanceLevel {
+    if let Some(level) = requester {
+        return level;
+    }
+    let opt_in = std::env::var(MISSING_REQUESTER_USE_DEFAULT_ENV)
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if opt_in {
+        default_clearance()
+    } else {
+        ClearanceLevel::Unclassified
+    }
+}
+
 /// Helper that checks if a user role has clearance level high enough
 /// to access a resource requiring a given clearance level.
 pub fn can_access_clearance(role: UserRole, required_level: ClearanceLevel) -> bool {
@@ -553,5 +577,42 @@ mod tests {
             return;
         }
         assert_eq!(default_clearance(), ClearanceLevel::Internal);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn resolve_requester_clearance_fails_closed_unless_opt_in() {
+        let prev_opt_in = std::env::var_os(MISSING_REQUESTER_USE_DEFAULT_ENV);
+        let prev_default = std::env::var_os(DEFAULT_CLEARANCE_ENV);
+        std::env::remove_var(MISSING_REQUESTER_USE_DEFAULT_ENV);
+        std::env::remove_var(DEFAULT_CLEARANCE_ENV);
+
+        // Explicit requester level is always preserved.
+        assert_eq!(
+            resolve_requester_clearance(Some(ClearanceLevel::Secret)),
+            ClearanceLevel::Secret
+        );
+        // Missing requester fails closed to Unclassified by default.
+        assert_eq!(
+            resolve_requester_clearance(None),
+            ClearanceLevel::Unclassified
+        );
+
+        // Explicit opt-in delegates missing requester to default_clearance() (Internal).
+        std::env::set_var(MISSING_REQUESTER_USE_DEFAULT_ENV, "1");
+        assert_eq!(resolve_requester_clearance(None), ClearanceLevel::Internal);
+        assert_eq!(
+            resolve_requester_clearance(Some(ClearanceLevel::Unclassified)),
+            ClearanceLevel::Unclassified
+        );
+
+        match prev_opt_in {
+            Some(v) => std::env::set_var(MISSING_REQUESTER_USE_DEFAULT_ENV, v),
+            None => std::env::remove_var(MISSING_REQUESTER_USE_DEFAULT_ENV),
+        }
+        match prev_default {
+            Some(v) => std::env::set_var(DEFAULT_CLEARANCE_ENV, v),
+            None => std::env::remove_var(DEFAULT_CLEARANCE_ENV),
+        }
     }
 }
