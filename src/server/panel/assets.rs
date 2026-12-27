@@ -203,9 +203,9 @@ pub fn asset_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use std::sync::Mutex;
+    use tokio::sync::Mutex;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    static ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
     struct EnvGuard {
         orig_cwd: PathBuf,
@@ -277,7 +277,7 @@ mod tests {
 
     #[tokio::test]
     async fn panel_index_renders_503_without_cargo_manifest_dir_and_picks_up_new_build() {
-        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _lock = ENV_LOCK.lock().await;
         let tmp = tempfile::tempdir().expect("tempdir");
 
         // Unbuilt Vite checkout in cwd must not be served.
