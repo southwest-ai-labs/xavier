@@ -7,9 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
-  issues: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -166,6 +164,9 @@ jobs:
   build-desktop:
     name: Desktop (AppImage + deb)
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      issues: write
     uses: ./.github/workflows/desktop.yml
 
   server-packages:
