@@ -18,6 +18,14 @@ set -euo pipefail
 : "${RUN_URL:?RUN_URL required}"
 : "${WORKFLOW_NAME:?WORKFLOW_NAME required}"
 
+# A pull request reports its own failures; an issue would outlive the branch.
+case "${GITHUB_EVENT_NAME:-}" in
+  pull_request | pull_request_target | merge_group)
+    echo "e2e-failure-incident: $GITHUB_EVENT_NAME run, no issue needed"
+    exit 0
+    ;;
+esac
+
 JOB_NAME="${JOB_NAME:-$WORKFLOW_NAME}"
 RUNNER_OS="${RUNNER_OS:-Linux}"
 HEAD_BRANCH="${HEAD_BRANCH:-main}"
@@ -100,7 +108,7 @@ if [ "$CONCLUSION" = "failure" ] || [ "$CONCLUSION" = "cancelled" ] || [ "$CONCL
       echo "$ERROR_LOG"
       echo '```'
       echo ""
-      echo "@agent-core The CI test failure persists in the latest run. Please review and provide a fix via local execution (Google Antigravity & agy CLI)."
+      echo "The failure persists in the latest run."
     } > /tmp/e2e-comment.md
     gh issue comment "$EXISTING" --body-file /tmp/e2e-comment.md
   else
