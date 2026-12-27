@@ -1810,13 +1810,15 @@ mod tests {
         // to 2984/18132 (-9 / -182, re-measured); migrating Indexer to
         // PluginManager and removing plugin_host.rs + dead contains_call takes
         // it to 36 files / 2942 symbols / 17800 edges (-1 file, -42 symbols,
-        // -332 edges, re-measured).
+        // -332 edges, re-measured); aligning query::cosine_similarity and
+        // adding its edge-case unit test takes it to 36 files / 2946 symbols /
+        // 17816 edges (+4 symbols, +16 edges, re-measured).
         // Pure-native output; incompatible PATH sidecars are rejected at
         // registration. Re-measure (never copy) if parsers or fixture sources
         // change.
         assert_eq!(stats.total_files, 36, "file count mismatch");
-        assert_eq!(stats.total_symbols, 2942, "symbol count mismatch");
-        assert_eq!(edges_count, 17800, "edge count mismatch");
+        assert_eq!(stats.total_symbols, 2946, "symbol count mismatch");
+        assert_eq!(edges_count, 17816, "edge count mismatch");
     }
 
     #[tokio::test]

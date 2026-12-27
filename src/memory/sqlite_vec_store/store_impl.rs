@@ -22,21 +22,7 @@ use super::{graph, vector, VecSqliteMemoryStore};
 /// Compute cosine similarity between two f32 vectors.
 /// Used for semantic deduplication.
 pub fn cosine_similarity(v1: &[f32], v2: &[f32]) -> f32 {
-    if v1.is_empty() || v2.is_empty() || v1.len() != v2.len() {
-        return 0.0;
-    }
-    let mut dot_product = 0.0;
-    let mut norm_a = 0.0;
-    let mut norm_b = 0.0;
-    for i in 0..v1.len() {
-        dot_product += v1[i] * v2[i];
-        norm_a += v1[i] * v1[i];
-        norm_b += v2[i] * v2[i];
-    }
-    if norm_a == 0.0 || norm_b == 0.0 {
-        return 0.0;
-    }
-    dot_product / (norm_a.sqrt() * norm_b.sqrt())
+    xavier_core_logic::cosine_similarity(v1, v2)
 }
 
 /// Check if the new string contains the old string.
