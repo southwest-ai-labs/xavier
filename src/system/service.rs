@@ -175,6 +175,9 @@ pub fn check_service_status_with<F: FnOnce(&str) -> bool>(
                 None => {}
             }
         }
+        if !matches!(service, "xavier.service" | "xavier") {
+            return "unknown (systemctl unavailable)".into();
+        }
         active_platform = ServicePlatform::LinuxNonSystemd { wsl: detect_wsl() };
     }
     let lbl = active_platform.label();
@@ -249,4 +252,41 @@ pub fn read_log_file_lines(
         out = out.split_off(out.len() - n);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct BusUnavailableRunner;
+    impl CommandRunner for BusUnavailableRunner {
+        fn run(&self, _: &str, _: &[&str]) -> io::Result<CommandResult> {
+            Ok(CommandResult {
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "Failed to connect to bus: unavailable\n".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn non_xavier_unit_on_systemd_reports_systemctl_unavailable_when_bus_fails() {
+        let s = check_service_status_with(
+            "xavier-guardian-missing.service",
+            ServicePlatform::LinuxSystemd,
+            &BusUnavailableRunner,
+            "127.0.0.1:8006",
+            |_| false,
+        );
+        assert_eq!(s, "unknown (systemctl unavailable)");
+
+        let non_systemd = check_service_status_with(
+            "hermes.service",
+            ServicePlatform::LinuxNonSystemd { wsl: true },
+            &BusUnavailableRunner,
+            "127.0.0.1:8006",
+            |_| false,
+        );
+        assert!(non_systemd.starts_with("unsupported (wsl (non-systemd);"));
+    }
 }
