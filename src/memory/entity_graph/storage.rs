@@ -44,6 +44,9 @@ pub struct GraphData {
     pub outgoing: HashMap<String, HashSet<String>>,
     pub incoming: HashMap<String, HashSet<String>>,
     pub memory_entities: HashMap<String, HashSet<String>>,
+    /// When the snapshot this data comes from was written.
+    #[serde(default)]
+    pub saved_at: Option<Timestamp>,
 }
 
 impl GraphData {
@@ -214,6 +217,55 @@ impl GraphData {
                 .entry(relation.target.clone())
                 .or_default()
                 .insert(relation.source.clone());
+        }
+    }
+
+    /// Forget memories: their entity links and the relations they support.
+    ///
+    /// Only the index entries of the dropped relations are updated. Rebuilding
+    /// the indexes would copy every key of the graph.
+    pub(super) fn remove_memories(&mut self, memory_ids: &HashSet<String>, now: Timestamp) {
+        for memory_id in memory_ids {
+            for entity_id in self.memory_entities.remove(memory_id).unwrap_or_default() {
+                if let Some(entity) = self.entities.get_mut(&entity_id) {
+                    entity.memory_count = entity.memory_count.saturating_sub(1);
+                    entity.last_seen = now;
+                }
+            }
+        }
+
+        let dropped: Vec<String> = self
+            .relations
+            .values()
+            .filter(|relation| relation.provenance.iter().any(|id| memory_ids.contains(id)))
+            .map(|relation| relation.id.clone())
+            .collect();
+        let mut pairs: HashSet<(String, String)> = HashSet::new();
+        for relation in dropped.iter().filter_map(|id| self.relations.remove(id)) {
+            self.relation_lookup.remove(&relation_lookup_key(
+                &relation.source,
+                &relation.target,
+                &relation.relation_type,
+            ));
+            pairs.insert((relation.source, relation.target));
+        }
+        if pairs.is_empty() {
+            return;
+        }
+        // Another relation type may still link the same two entities.
+        let linked: HashSet<(&str, &str)> = self
+            .relations
+            .values()
+            .map(|relation| (relation.source.as_str(), relation.target.as_str()))
+            .collect();
+        pairs.retain(|(source, target)| !linked.contains(&(source.as_str(), target.as_str())));
+        for (source, target) in &pairs {
+            if let Some(targets) = self.outgoing.get_mut(source) {
+                targets.remove(target);
+            }
+            if let Some(sources) = self.incoming.get_mut(target) {
+                sources.remove(source);
+            }
         }
     }
 

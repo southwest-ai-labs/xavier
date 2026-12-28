@@ -86,7 +86,7 @@ test.describe("ConfigModal Light Theme Compliance", () => {
     await page.goto("/");
     await page.waitForLoadState("domcontentloaded");
 
-    const settingsButton = page.locator('button[aria-label="Open Control Node"], button[title="Control Node"]');
+    const settingsButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"], button[title="Control Node"]');
 
     // If login is shown, log in (auto-waiting handles the timing)
     const loginButton = page.locator('button:has-text("Sign in")');

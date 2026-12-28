@@ -10,21 +10,53 @@ The CLI talks to the local HTTP server for most remote operations and falls back
 
 ## Global Configuration
 
-The current `Cli` parser exposes subcommands directly. The following global flags are planned/documented operational conventions and may be wired by wrappers or future parser updates:
+The `Cli` parser accepts `--json` globally before or after any subcommand, and `--agent` as a top-level alias before any subcommand (subcommands such as `chat`, `ask`, `token issue`, and `agent` retain their own `--agent <NAME>` option):
 
-| Flag | Description |
-|---|---|
-| `--config <path>` | Use an explicit Xavier config file. Equivalent environment pattern: `XAVIER_CONFIG_PATH=<path>`. |
-| `--verbose` | Enable verbose logs. Equivalent environment pattern: `RUST_LOG=debug` or `XAVIER_LOG_LEVEL=debug`. |
-| `--json` | Prefer JSON output where command handlers support a format flag or already return JSON. |
+| Flag | Status | Description |
+|---|---|---|
+| `--json` | active (global) | Emit machine-readable JSON on stdout (accepted before or after any subcommand). |
+| `--agent` | active (top-level alias) | Agent-mode alias for `--json` before any subcommand (e.g. `xavier --agent search "query"`). |
+| `--config <path>` | planned convention | Use an explicit Xavier config file. Equivalent environment pattern: `XAVIER_CONFIG_PATH=<path>`. |
+| `--verbose` | planned convention | Enable verbose logs. Equivalent environment pattern: `RUST_LOG=debug` or `XAVIER_LOG_LEVEL=debug`. |
+
+### Uniform JSON Envelope
+
+Core memory and navigation commands (`search`, `add`, `stats`, `ls`) and startup/runtime error paths emit a single JSON envelope on stdout when `--json` (or `--agent`) is active, routing any offline fallback warnings or diagnostics to stderr:
+
+```json
+{
+  "status": "ok",
+  "command": "search",
+  "duration_ms": 14,
+  "data": { "query": "event bus", "offline": false, "results": [] }
+}
+```
+
+On error, stdout contains a structured error envelope while preserving the standard CLI exit codes below:
+
+```json
+{
+  "status": "error",
+  "command": "search",
+  "duration_ms": 4,
+  "error": {
+    "code": "AUTH_FAILED",
+    "message": "AUTH_FAILED (HTTP 401): ...",
+    "exit_code": 3
+  }
+}
+```
+
+Subcommands with established machine-readable schemas (`recall --json`, `service --json`, `logs --json` NDJSON, `doctor --json`, etc.) preserve their existing payload shapes.
 
 Important environment variables:
 
 | Variable | Description |
 |---|---|
 | `XAVIER_TOKEN` | Token sent to HTTP endpoints as `X-Xavier-Token`. |
-| `XAVIER_BASE_URL` | Base URL used by HTTP-backed CLI commands, usually `http://localhost:8006`. |
-| `XAVIER_PORT` | HTTP server port. |
+| `XAVIER_URL` | Canonical base URL used by HTTP-backed CLI commands. Falls back to `XAVIER_HOST` + `XAVIER_PORT` or settings default (`http://127.0.0.1:8006`). |
+| `XAVIER_HOST` | HTTP server bind address. Defaults to `127.0.0.1`. |
+| `XAVIER_PORT` | HTTP server port. Defaults to `8006`. |
 | `XAVIER_WORKSPACE_DIR` | Workspace data directory. |
 | `XAVIER_ENV_FILE` | Explicit path to shared `KEY=VALUE` env contract (otherwise discovers `~/.config/xavier/env` or `$XDG_CONFIG_HOME/xavier/env`). |
 
@@ -58,7 +90,7 @@ Flags:
 |---|---|---|
 | `--mcp-port <port>` | `8100` | MCP HTTP+SSE port. `0` disables it. |
 | `--no-ui` | off | Serve only the REST/MCP API, without the admin web panel. |
-| `--host <addr>` | `XAVIER_HOST` | Host binding address, e.g. `0.0.0.0` or `127.0.0.1`. Overrides `XAVIER_HOST` for this process. |
+| `--host <addr>` | `XAVIER_HOST` (`127.0.0.1`) | Host binding address, e.g. `127.0.0.1` or `0.0.0.0`. Overrides `XAVIER_HOST` for this process. |
 | `--http` | — | Compatibility flag for HTTP server start. |
 
 ```bash
@@ -99,6 +131,29 @@ Start the stdio MCP server.
 ```bash
 xavier mcp
 ```
+
+### `xavier hook session-start`
+
+Lifecycle hook for agent CLIs (reads optional JSON hook payload from stdin and writes JSON to stdout). Injects up to five recent memories stored under `projects/<repository>/` for the current repository; linked git worktrees resolve to their main repository name.
+
+Flags:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--client <claude\|codex>` | required | Target agent CLI envelope format (`claude` or `codex`). |
+
+Behavior:
+- Reads `XAVIER_URL` (falling back to `XAVIER_HOST` / `XAVIER_PORT` and settings) and `XAVIER_TOKEN`.
+- Enforces a 5-second total deadline so the hook never stalls agent startup.
+- Fails open: if Xavier is stopped, times out, lacks `XAVIER_TOKEN`, or rejects the request, the command exits `0` with empty stdout and a single diagnostic line on stderr. Resumed sessions (`"source": "resume"` on stdin) emit nothing.
+- Memories are quoted as untrusted evidence, and the hook stores nothing.
+
+```bash
+xavier hook session-start --client claude
+xavier hook session-start --client codex
+```
+
+For full Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) hook configuration snippets, see the [MCP Integration Guide](./guides/MCP_INTEGRATION.md#5-session-context-hook-claude-code-codex).
 
 ### `xavier health`
 
@@ -155,14 +210,15 @@ Flags:
 | `--cluster <id>` | Cluster ID. |
 | `--level <level>` | Memory level. |
 | `--relation <relation>` | Relation name. |
+| `--path <path>` | Relative memory path (e.g. `projects/xavier/decisions/mesh.md`). Cannot be empty, start with `/`, or contain `..`. |
 
 ```bash
-xavier add "Use signed manifests for mesh sync" "mesh decision" --kind decision --cluster mesh --level semantic
+xavier add "Use signed manifests for mesh sync" "mesh decision" --kind decision --cluster mesh --level semantic --path projects/xavier/decisions/mesh.md
 ```
 
 ### `xavier search <query> [limit]`
 
-Search memories.
+Search memories via the HTTP API, falling back to the local SQLite store when the daemon is unreachable or returns a non-auth HTTP error.
 
 Flags:
 
@@ -171,31 +227,43 @@ Flags:
 | `-n, --max-results <n>` | Preferred result count. Overrides positional `limit`. |
 | `--cluster <id>` | Filter by cluster. Can be repeated. |
 | `--level <level>` | Filter by level. Can be repeated. |
+| `--offline-ok` | Allow offline local fallback even when the HTTP server returns `401`/`403`. |
 
 ```bash
 xavier search "mesh sync" --max-results 5 --cluster mesh
+xavier search "mesh sync" --offline-ok
 ```
 
 ### `xavier recall <query>`
 
-Recall memories with score-oriented display.
+Recall memories with score-oriented display. Falls back to the local SQLite store when the daemon is unreachable or returns a non-auth HTTP error.
 
 Flags:
 
 | Flag | Default | Description |
 |---|---|---|
 | `-l, --limit <n>` | `10` | Result count. |
+| `--json` | `false` | Emit structured JSON (`query`, `count`, `offline`, `results`) to stdout. |
+| `--offline-ok` | `false` | Allow offline local fallback even when the HTTP server returns `401`/`403`. |
 
 ```bash
 xavier recall "Data Commons encryption" --limit 8
+xavier recall "Data Commons encryption" --json --offline-ok
 ```
 
 ### `xavier stats`
 
-Show Xavier statistics.
+Show Xavier statistics. Falls back to local offline store statistics when the daemon is unreachable or returns a non-auth HTTP error.
+
+Flags:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--offline-ok` | `false` | Allow offline local fallback even when the HTTP server returns `401`/`403`. |
 
 ```bash
 xavier stats
+xavier stats --offline-ok
 ```
 
 ### `xavier export`

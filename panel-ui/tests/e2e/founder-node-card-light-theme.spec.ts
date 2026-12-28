@@ -162,7 +162,7 @@ test.describe("FounderNodeStatusCard Light Theme E2E", () => {
     await expect(statusCard).toBeHidden();
 
     // Open Config Modal to switch theme
-    const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
+    const brainButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await expect(brainButton).toBeVisible();
     await brainButton.click();
 

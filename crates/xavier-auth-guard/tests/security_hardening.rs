@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use xavier_auth_guard::{
     constant_time_eq, CachedXavierToken, PublicRoutePolicy, RouteAccessDecision,
 };

@@ -2714,6 +2714,7 @@ async fn start_http_server_inner(
     let working_memory_for_shutdown = Arc::clone(&workspace_state.working_memory);
     let durable_store_for_shutdown = workspace_state.durable_store();
     let shutdown_task_tracker = tokio_util::task::TaskTracker::new();
+    let workspace_for_shutdown = Arc::clone(&workspace_state);
 
     let maloca_wiring = crate::cli::maloca_wiring::build_maloca_router(&state, shutdown.clone());
     let maloca_router = maloca_wiring.router;
@@ -3218,6 +3219,7 @@ async fn start_http_server_inner(
             shutdown.shutdown();
             shutdown.wait_for_shutdown(Duration::from_secs(5)).await;
         }
+        workspace_for_shutdown.flush_entity_graph().await;
         run_graceful_shutdown_cleanup(
             &shutdown_task_tracker,
             xavier::memory::access::SHUTDOWN_FLUSH_TIMEOUT,

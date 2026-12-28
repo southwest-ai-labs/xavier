@@ -563,25 +563,13 @@ pub async fn legacy_manifest_handler(
         return legacy_uninitialized_response().into_response();
     };
 
-    match crate::memory::sync::manifest::build_manifest(sync.store().as_ref()).await {
-        Ok(manifest) => {
-            let mut filtered = Vec::new();
-            for entry in manifest {
-                if let Some(ref record_path) = entry.record_path {
-                    if let Ok(Some(rec)) = sync.store().get(&entry.namespace, record_path).await {
-                        let level =
-                            rec.clearance
-                                .max(crate::security::clearance::level_from_metadata(
-                                    &rec.metadata,
-                                ));
-                        if crate::security::clearance::can_access(caller_clearance, level) {
-                            filtered.push(entry);
-                        }
-                    }
-                }
-            }
-            (StatusCode::OK, Json(filtered)).into_response()
-        }
+    match crate::memory::sync::manifest::build_manifest_for_clearance(
+        sync.store().as_ref(),
+        caller_clearance,
+    )
+    .await
+    {
+        Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
         Err(e) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to build manifest: {}", e),
@@ -1019,5 +1007,93 @@ mod tests {
         .await
         .into_response();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    struct MemorySyncResetGuard;
+
+    impl Drop for MemorySyncResetGuard {
+        fn drop(&mut self) {
+            super::reset_memory_sync_for_test();
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn legacy_manifest_handler_filters_clearance_with_zero_store_gets() {
+        use crate::memory::sync::manifest::tests::{make_clearance_record, CountingStore};
+        use crate::memory::sync::Manifest;
+        use crate::security::clearance::ClearanceLevel;
+        use axum::response::IntoResponse;
+
+        let _guard = MemorySyncResetGuard;
+        let store = Arc::new(CountingStore::new(vec![
+            make_clearance_record(
+                "r1",
+                "ws-1",
+                "/memories/public",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "unclassified" }),
+            ),
+            make_clearance_record(
+                "r2",
+                "ws-2",
+                "/memories/internal",
+                ClearanceLevel::Internal,
+                serde_json::Value::Null,
+            ),
+            make_clearance_record(
+                "r3",
+                "ws-3",
+                "/memories/meta-secret",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "secret" }),
+            ),
+        ]));
+        super::init_memory_sync(Arc::new(PeerMemorySync::new(
+            store.clone(),
+            "test-node".to_string(),
+        )));
+
+        // Missing extension falls back to ClearanceLevel::Unclassified.
+        store.reset_counts();
+        let resp = super::legacy_manifest_handler(None).await.into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(paths, vec!["/memories/public"]);
+        assert_eq!(
+            store.get_calls(),
+            0,
+            "legacy_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls(), 1);
+        assert_eq!(store.list_calls(), 3);
+
+        // Explicit Confidential extension includes Unclassified + Internal, excludes metadata Secret.
+        store.reset_counts();
+        let resp = super::legacy_manifest_handler(Some(axum::extract::Extension(
+            ClearanceLevel::Confidential,
+        )))
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(paths, vec!["/memories/public", "/memories/internal"]);
+        assert_eq!(
+            store.get_calls(),
+            0,
+            "legacy_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls(), 1);
+        assert_eq!(store.list_calls(), 3);
     }
 }
