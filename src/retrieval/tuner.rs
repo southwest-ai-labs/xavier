@@ -341,6 +341,8 @@ mod tests {
             precision_at_k: 0.14,
             sigma: 0.0,
             category: None,
+            p95_ms: 0.0,
+            groups: Vec::new(),
         };
         let current = RetrievalMetrics {
             recall_at_k: 0.60,
@@ -363,6 +365,8 @@ mod tests {
             precision_at_k: 0.18,
             sigma: 0.0,
             category: None,
+            p95_ms: 0.0,
+            groups: Vec::new(),
         };
         let current = RetrievalMetrics {
             recall_at_k: 0.78,
@@ -385,6 +389,8 @@ mod tests {
             precision_at_k: 0.16,
             sigma: 0.0,
             category: None,
+            p95_ms: 0.0,
+            groups: Vec::new(),
         };
         let improved = RetrievalMetrics {
             recall_at_k: 0.85,
@@ -413,6 +419,8 @@ mod tests {
             precision_at_k: 0.0,
             sigma: 0.0,
             category: None,
+            p95_ms: 0.0,
+            groups: Vec::new(),
         };
         let current = RetrievalMetrics {
             recall_at_k: 0.5,

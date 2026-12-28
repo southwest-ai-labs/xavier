@@ -9,7 +9,9 @@
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use xavier::retrieval::eval::{is_hit, CaseResult, EvalDataset, RetrievalMetrics};
+use xavier::retrieval::eval::{
+    is_hit, run_offline_benchmark, CaseResult, EvalDataset, RetrievalMetrics,
+};
 use xavier::retrieval::history::{self, analyze_drift_trend, HistoryEntry, TuningHistory};
 use xavier::retrieval::tuner::{detect_recall_drift, tune, RetrievalConfig};
 
@@ -18,11 +20,17 @@ use crate::cli::commands::spawn::load_spawn_memory;
 
 /// Default benchmark dataset shipped with the repo.
 const DEFAULT_DATASET: &str = "scripts/benchmarks/datasets/internal_swal_openclaw_memory.json";
+/// Default versioned synthetic dataset for `--offline` benchmarks.
+const DEFAULT_OFFLINE_DATASET: &str = "scripts/benchmarks/datasets/offline_retrieval_v1.json";
 
 /// Dispatch the `regen` subcommands.
 pub async fn handle_regen_command(cmd: RegenCommand) -> Result<()> {
     match cmd {
-        RegenCommand::Benchmark { dataset, json } => run_benchmark(dataset, json).await,
+        RegenCommand::Benchmark {
+            dataset,
+            json,
+            offline,
+        } => run_benchmark(dataset, json, offline).await,
         RegenCommand::Tune { dataset, json } => run_tune(dataset, json).await,
         RegenCommand::History { limit, json } => run_history(limit, json),
     }
@@ -74,7 +82,11 @@ fn load_baseline(path: &Path) -> Result<Option<RetrievalMetrics>> {
 
 /// Run the recall@k benchmark: execute each case's query against local memory,
 /// check hits against expected_path, and aggregate metrics.
-async fn run_benchmark(dataset: Option<PathBuf>, json: bool) -> Result<()> {
+async fn run_benchmark(dataset: Option<PathBuf>, json: bool, offline: bool) -> Result<()> {
+    if offline {
+        return run_benchmark_offline(dataset, json).await;
+    }
+
     let path = resolve_dataset_path(dataset);
     let ds = EvalDataset::load(&path)
         .map_err(|e| anyhow::anyhow!("Failed to load benchmark dataset {}: {e}", path.display()))?;
@@ -165,6 +177,60 @@ async fn run_benchmark(dataset: Option<PathBuf>, json: bool) -> Result<()> {
             }
         }
     }
+
+    Ok(())
+}
+
+/// Run an isolated offline benchmark in a temporary directory using live `search_pipelined`.
+async fn run_benchmark_offline(dataset: Option<PathBuf>, json: bool) -> Result<()> {
+    let path = match dataset {
+        Some(p) => p,
+        None => std::env::var("XAVIER_BENCHMARK_DATASET")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(DEFAULT_OFFLINE_DATASET)),
+    };
+    let ds = EvalDataset::load(&path)
+        .map_err(|e| anyhow::anyhow!("Failed to load benchmark dataset {}: {e}", path.display()))?;
+
+    std::env::set_var("XAVIER_EMBEDDER", "disabled");
+
+    let report = run_offline_benchmark(&ds, 5)
+        .await
+        .map_err(|e| anyhow::anyhow!("Offline benchmark failed: {e}"))?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!(
+        "Offline Benchmark: {} (v{}, {} docs, {} cases, k={})\n",
+        report.dataset, report.version, report.num_documents, report.num_cases, report.k
+    );
+    println!(
+        "{:<16} {:>5} {:>10} {:>7} {:>9}",
+        "group", "cases", "recall@5", "MRR", "p95_ms"
+    );
+    println!("{}", "-".repeat(51));
+    for g in &report.groups {
+        println!(
+            "{:<16} {:>5} {:>9.1}% {:>7.3} {:>9.2}",
+            g.group,
+            g.num_cases,
+            g.recall_at_k * 100.0,
+            g.mrr,
+            g.p95_ms
+        );
+    }
+    println!("{}", "-".repeat(51));
+    println!(
+        "{:<16} {:>5} {:>9.1}% {:>7.3} {:>9.2}",
+        "overall",
+        report.overall.num_cases,
+        report.overall.recall_at_k * 100.0,
+        report.overall.mrr,
+        report.overall.p95_ms
+    );
 
     Ok(())
 }

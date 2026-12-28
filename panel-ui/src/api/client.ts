@@ -1,6 +1,9 @@
 import type {
   Agent,
   ClearanceLevel,
+  CreateApiTokenPayload,
+  CreateApiTokenResponse,
+  ListApiTokensResponse,
   MemoryEntry,
   MeshRole,
   MeshStatus,
@@ -837,6 +840,48 @@ export class ApiClient {
     );
   }
 
+  async switchProvider(provider: string, strategy?: string) {
+    return this.fetch<SwitchProviderResponse>("/v1/providers/switch", {
+      method: "POST",
+      body: JSON.stringify(strategy ? { provider, strategy } : { provider }),
+    });
+  }
+
+  // API Tokens
+  async listApiTokens() {
+    return this.fetch<ListApiTokensResponse>("/security/tokens");
+  }
+
+  async createApiToken(payload: CreateApiTokenPayload) {
+    return this.fetch<CreateApiTokenResponse>("/security/tokens", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async revokeApiToken(id: string) {
+    return this.fetch<{ status: string }>(
+      `/security/tokens/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  async rotateApiToken(id: string) {
+    return this.fetch<CreateApiTokenResponse>(
+      `/security/tokens/${encodeURIComponent(id)}/rotate`,
+      {
+        method: "POST",
+      },
+    );
+  }
+
+  // Messaging Status
+  async getMessagingStatus() {
+    return this.fetch<MessagingStatusResponse>("/v1/messaging/status");
+  }
+
   // System
   async systemScan() {
     return this.fetch<SystemScan>("/v1/system/scan");
@@ -1262,6 +1307,27 @@ export interface ProviderConfig {
   model: string;
   api_key?: string;
   base_url?: string;
+}
+
+export interface SwitchProviderResponse {
+  success: boolean;
+  previous: string;
+  new: string;
+  strategy: string;
+  timestamp: string;
+}
+
+export interface MessagingChannelStatus {
+  configured: boolean;
+  active: boolean;
+}
+
+export interface MessagingStatusResponse {
+  discord: MessagingChannelStatus;
+  slack: MessagingChannelStatus;
+  telegram: MessagingChannelStatus;
+  whatsapp: MessagingChannelStatus;
+  teams: MessagingChannelStatus;
 }
 
 export interface SystemScan {

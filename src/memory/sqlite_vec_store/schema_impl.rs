@@ -505,13 +505,15 @@ impl VecSqliteMemoryStore {
                 value TEXT
             );",
         )?;
-        let mut stmt =
-            conn.prepare("SELECT value FROM embedding_model_meta WHERE key = 'active'")?;
-        let mut rows = stmt.query([])?;
-        let old_model: Option<String> = if let Some(row) = rows.next()? {
-            Some(row.get(0)?)
-        } else {
-            None
+        let old_model: Option<String> = {
+            let mut stmt =
+                conn.prepare("SELECT value FROM embedding_model_meta WHERE key = 'active'")?;
+            let mut rows = stmt.query([])?;
+            if let Some(row) = rows.next()? {
+                Some(row.get(0)?)
+            } else {
+                None
+            }
         };
 
         if old_model.as_deref() != Some(active_model) {
@@ -523,15 +525,21 @@ impl VecSqliteMemoryStore {
                 return Ok(ReindexAction::None);
             }
 
-            let n_rows = conn.execute(
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let n_rows = tx.execute(
                 "UPDATE memory_records SET embedding = NULL WHERE embedding IS NOT NULL",
                 [],
             )?;
-            conn.execute("DELETE FROM memory_embeddings", [])?;
-            conn.execute(
+            tx.execute("DELETE FROM memory_embeddings", [])?;
+            tx.execute("DELETE FROM memory_embeddings_768", [])?;
+            tx.execute(
                 "INSERT OR REPLACE INTO embedding_model_meta (key, value) VALUES ('active', ?1)",
                 params![active_model],
             )?;
+            tx.commit()?;
             Ok(ReindexAction::Invalidated(n_rows))
         } else {
             Ok(ReindexAction::None)
@@ -539,12 +547,14 @@ impl VecSqliteMemoryStore {
     }
 
     fn migrate_embeddings_on_startup(conn: &Connection) -> Result<()> {
-        // 1. Check if we already migrated embeddings (meaning memory_embeddings is not empty)
+        // 1. Check if we already migrated embeddings (either vector table is non-empty)
         let current_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM memory_embeddings", (), |row| {
-                row.get(0)
-            })
-            .context("startup embedding migration: failed to count memory_embeddings")?;
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM memory_embeddings) + (SELECT COUNT(*) FROM memory_embeddings_768)",
+                (),
+                |row| row.get(0),
+            )
+            .context("startup embedding migration: failed to count vector tables")?;
 
         if current_count > 0 {
             return Ok(());
@@ -561,7 +571,7 @@ impl VecSqliteMemoryStore {
             .context("startup embedding migration: failed to query memory_records")?;
 
         let mut migrated = 0;
-        // 3. Loop and migrate each embedding to the new native vector table
+        // 3. Loop and migrate each embedding to the dimension-matched vector table
         while let Some(row) = select_rows.next()? {
             let id: String = row.get(0)?;
             let workspace_id: String = row.get(1)?;
@@ -573,11 +583,17 @@ impl VecSqliteMemoryStore {
             }
 
             let native_vec_blob = vector::serialize_embedding(&floats);
+            let table_name = if floats.len() == 768 {
+                "memory_embeddings_768"
+            } else {
+                "memory_embeddings"
+            };
+            let sql = format!(
+                "INSERT OR REPLACE INTO {} (id, workspace_id, embedding) VALUES (?1, ?2, ?3)",
+                table_name
+            );
 
-            conn.execute(
-                "INSERT OR REPLACE INTO memory_embeddings (id, workspace_id, embedding) VALUES (?1, ?2, ?3)",
-                params![id, workspace_id, native_vec_blob]
-            )?;
+            conn.execute(&sql, params![id, workspace_id, native_vec_blob])?;
             migrated += 1;
         }
 
@@ -607,6 +623,11 @@ mod tests {
                 embedding BLOB
             );
             CREATE TABLE IF NOT EXISTS memory_embeddings (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT,
+                embedding BLOB
+            );
+            CREATE TABLE IF NOT EXISTS memory_embeddings_768 (
                 id TEXT PRIMARY KEY,
                 workspace_id TEXT,
                 embedding BLOB
@@ -1770,5 +1791,133 @@ mod tests {
             )
             .unwrap();
         assert_eq!(saved_model, "new-model");
+    }
+
+    #[tokio::test]
+    async fn model_change_clears_both_vector_tables_atomically() {
+        let conn = setup_test_db();
+        conn.execute_batch(
+            "INSERT INTO embedding_model_meta (key, value) VALUES ('active', 'old-model');
+             INSERT INTO memory_records (id, embedding) VALUES ('mem_128', X'1234'), ('mem_768', X'5678');
+             INSERT INTO memory_embeddings (id, workspace_id, embedding) VALUES ('mem_128', 'ws_1', X'1234');
+             INSERT INTO memory_embeddings_768 (id, workspace_id, embedding) VALUES ('mem_768', 'ws_1', X'5678');",
+        )
+        .unwrap();
+
+        let action =
+            VecSqliteMemoryStore::check_and_handle_embedding_model_change(&conn, "new-model", true)
+                .await
+                .unwrap();
+        assert_eq!(action, ReindexAction::Invalidated(2));
+
+        let c128: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memory_embeddings", [], |r| r.get(0))
+            .unwrap();
+        let c768: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memory_embeddings_768", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let non_null: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_records WHERE embedding IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let saved: String = conn
+            .query_row(
+                "SELECT value FROM embedding_model_meta WHERE key = 'active'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((c128, c768, non_null), (0, 0, 0));
+        assert_eq!(saved, "new-model");
+    }
+
+    #[tokio::test]
+    async fn model_change_rolls_back_atomically_on_failure() {
+        let conn = setup_test_db();
+        conn.execute_batch(
+            "INSERT INTO embedding_model_meta (key, value) VALUES ('active', 'old-model');
+             INSERT INTO memory_records (id, embedding) VALUES ('mem_1', X'1234');
+             INSERT INTO memory_embeddings (id, workspace_id, embedding) VALUES ('mem_1', 'ws_1', X'5678');
+             DROP TABLE memory_embeddings_768;",
+        )
+        .unwrap();
+
+        let err =
+            VecSqliteMemoryStore::check_and_handle_embedding_model_change(&conn, "new-model", true)
+                .await;
+        assert!(err.is_err());
+
+        let emb: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT embedding FROM memory_records WHERE id = 'mem_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let c128: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memory_embeddings", [], |r| r.get(0))
+            .unwrap();
+        let saved: String = conn
+            .query_row(
+                "SELECT value FROM embedding_model_meta WHERE key = 'active'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(emb.is_some());
+        assert_eq!(c128, 1);
+        assert_eq!(saved, "old-model");
+    }
+
+    #[test]
+    fn migrate_embeddings_on_startup_routes_768d_to_768_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memory_records (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, embedding BLOB);
+             CREATE TABLE memory_embeddings (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, embedding BLOB NOT NULL);
+             CREATE TABLE memory_embeddings_768 (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, embedding BLOB NOT NULL);",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO memory_records (id, workspace_id, embedding) VALUES ('m768', 'ws', ?1)",
+            params![vector::serialize_embedding(&vec![0.2f32; 768])],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO memory_records (id, workspace_id, embedding) VALUES ('m128', 'ws', ?1)",
+            params![vector::serialize_embedding(&vec![0.3f32; 128])],
+        )
+        .unwrap();
+
+        VecSqliteMemoryStore::migrate_embeddings_on_startup(&conn).unwrap();
+
+        let c768: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_embeddings_768 WHERE id = 'm768'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let c128: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_embeddings WHERE id = 'm128'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let wrong_768: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_embeddings WHERE id = 'm768'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((c768, c128, wrong_768), (1, 1, 0));
     }
 }

@@ -1325,54 +1325,14 @@ pub fn parse_service_status_output(
 /// scope (`systemctl --system`) if the unit is not found in user scope or user systemd is unavailable.
 /// Returns status formatted with scope (e.g. "active (user)", "inactive (user)", "not-found").
 pub fn check_service_status(service: &str) -> String {
-    use std::process::Command;
-
-    // 1. Query user scope: systemctl --user is-active <service>
-    let user_res = Command::new("systemctl")
-        .args(["--user", "is-active", service])
-        .output();
-
-    match user_res {
-        Ok(output) => {
-            let parsed = parse_service_status_output(
-                output.status.code(),
-                &String::from_utf8_lossy(&output.stdout),
-                &String::from_utf8_lossy(&output.stderr),
-                "user",
-            );
-            match parsed {
-                ServiceScopeResult::Found(status) => return status,
-                ServiceScopeResult::NotFound | ServiceScopeResult::Unavailable(_) => {
-                    // Fall back to system scope
-                }
-            }
-        }
-        Err(_) => {
-            // systemctl unavailable or failed to execute, try system scope
-        }
-    }
-
-    // 2. Query system scope: systemctl --system is-active <service>
-    let system_res = Command::new("systemctl")
-        .args(["--system", "is-active", service])
-        .output();
-
-    match system_res {
-        Ok(output) => {
-            let parsed = parse_service_status_output(
-                output.status.code(),
-                &String::from_utf8_lossy(&output.stdout),
-                &String::from_utf8_lossy(&output.stderr),
-                "system",
-            );
-            match parsed {
-                ServiceScopeResult::Found(status) => status,
-                ServiceScopeResult::NotFound => "not-found".to_string(),
-                ServiceScopeResult::Unavailable(_) => "unknown (systemctl unavailable)".to_string(),
-            }
-        }
-        Err(_) => "unknown (systemctl unavailable)".to_string(),
-    }
+    use crate::system::service::{
+        check_service_status_with, detect_platform, resolve_daemon_addr, run_system_cmd,
+    };
+    let platform = detect_platform(std::env::var_os("XAVIER_SYSTEMCTL_CMD").is_some());
+    let addr = resolve_daemon_addr();
+    check_service_status_with(service, platform, run_system_cmd, &addr, |a| {
+        tcp_probe(a) == "established"
+    })
 }
 
 /// Performs a synchronous TCP connection check with 2s timeout

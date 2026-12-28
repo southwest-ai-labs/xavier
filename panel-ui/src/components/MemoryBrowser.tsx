@@ -13,6 +13,7 @@ import { ApiClient } from "../api/client";
 import { useDebounce } from "../hooks/useDebounce";
 import type { MemoryEntry } from "../types";
 import MemoryDetailModal from "./MemoryDetailModal";
+import { IconButton } from "./ui/IconButton";
 
 const PAGE_SIZE = 20;
 
@@ -165,8 +166,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
         >
           <div className="flex items-center justify-between">
             <h3 className="font-semibold text-slate-900 dark:text-white/90">Add New Memory</h3>
-            <button
-              type="button"
+            <IconButton
               onClick={() => setShowAdd(false)}
               aria-label="Close add memory form"
             >
@@ -175,7 +175,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
                 className="text-slate-400 dark:text-white/40 hover:text-slate-900 dark:hover:text-white"
                 aria-hidden="true"
               />
-            </button>
+            </IconButton>
           </div>
           <textarea
             value={newContent}

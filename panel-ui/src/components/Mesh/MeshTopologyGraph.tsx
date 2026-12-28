@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../../types";
+import { IconButton } from "../ui/IconButton";
+import { StatusIndicator } from "../ui/StatusIndicator";
 
 export type NodeCategory = "master" | "storage" | "employee";
 
@@ -100,17 +102,6 @@ const getClearanceBadgeClass = (level: ClearanceLevel) => {
 	}
 };
 
-const getStatusDot = (status: "online" | "degraded" | "offline") => {
-	switch (status) {
-		case "online":
-			return "bg-[#39ff14] shadow-[0_0_8px_#39ff14]";
-		case "degraded":
-			return "bg-amber-400 shadow-[0_0_8px_#fbbf24]";
-		case "offline":
-			return "bg-rose-500 shadow-[0_0_8px_#f43f5e]";
-	}
-};
-
 /**
  * ⚡ Bolt Performance Optimization
  *
@@ -126,8 +117,8 @@ const MasterNodeCard = React.memo(function MasterNodeCard({ node }: { node: Topo
 			</div>
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
-					{node.alias}
-					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
+					<span>{node.alias}</span>
+					<StatusIndicator status={node.status} size="xs" />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -164,8 +155,8 @@ const StorageNodeCard = React.memo(function StorageNodeCard({ node }: { node: To
 			</div>
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
-					{node.alias}
-					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
+					<span>{node.alias}</span>
+					<StatusIndicator status={node.status} size="xs" />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -208,8 +199,8 @@ const EmployeeNodeCard = React.memo(function EmployeeNodeCard({
 			</div>
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
-					{node.alias}
-					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
+					<span>{node.alias}</span>
+					<StatusIndicator status={node.status} size="xs" />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -397,14 +388,13 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 				{selectedNodeForRevoke && (
 					<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
 						<div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-2xl relative">
-							<button
-								type="button"
+							<IconButton
 								onClick={handleCloseRevokeModal}
 								aria-label="Close modal"
-								className="absolute top-4 right-4 text-white/40 hover:text-white transition-colors"
+								className="absolute top-4 right-4 text-white/40 hover:text-white"
 							>
 								<X className="w-5 h-5" aria-hidden="true" />
-							</button>
+							</IconButton>
 
 							<div className="flex items-center gap-3 text-rose-400">
 								<div className="w-10 h-10 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center">
