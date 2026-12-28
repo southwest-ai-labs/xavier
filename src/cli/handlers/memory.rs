@@ -1468,6 +1468,7 @@ pub async fn offline_prune(
 /// Handler for POST /memory/prune
 pub async fn memory_prune_handler(
     State(state): State<CliState>,
+    workspace: Option<Extension<WorkspaceContext>>,
     headers: HeaderMap,
     axum::extract::Json(payload): axum::extract::Json<serde_json::Value>,
 ) -> Response {
@@ -1494,7 +1495,7 @@ pub async fn memory_prune_handler(
                     .flatten()
                     .filter_map(|id| id.as_str().map(str::to_string))
                     .collect();
-                evict_deleted_from_index(&state, &ids).await;
+                evict_deleted_from_index(&state, workspace.as_deref(), &ids).await;
             }
             json_response(StatusCode::OK, val)
         }
@@ -1513,25 +1514,13 @@ pub async fn memory_manifest_handler(
     let caller_clearance = requester
         .map(|axum::extract::Extension(level)| level)
         .unwrap_or_else(xavier::security::clearance::default_clearance);
-    match xavier::memory::sync::manifest::build_manifest(&*state.store).await {
-        Ok(manifest) => {
-            let mut filtered = Vec::new();
-            for entry in manifest {
-                if let Some(ref record_path) = entry.record_path {
-                    if let Ok(Some(rec)) = state.store.get(&entry.namespace, record_path).await {
-                        let rec_level =
-                            rec.clearance
-                                .max(xavier::security::clearance::level_from_metadata(
-                                    &rec.metadata,
-                                ));
-                        if xavier::security::clearance::can_access(caller_clearance, rec_level) {
-                            filtered.push(entry);
-                        }
-                    }
-                }
-            }
-            (StatusCode::OK, Json(filtered)).into_response()
-        }
+    match xavier::memory::sync::manifest::build_manifest_for_clearance(
+        &*state.store,
+        caller_clearance,
+    )
+    .await
+    {
+        Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({
@@ -1839,9 +1828,24 @@ pub async fn memory_pull_since_handler(
 
 /// Search and stats read the in-memory index, so rows deleted straight from the
 /// store must leave it too. The rows are already gone: a failure is only logged.
-async fn evict_deleted_from_index(state: &CliState, ids: &[String]) {
+///
+/// The v1 and MCP routes read the index and the graph of the workspace, which are
+/// not the ones of `state`. In a request for a space, the extension is that space
+/// and not the store the rows were in.
+async fn evict_deleted_from_index(
+    state: &CliState,
+    workspace: Option<&WorkspaceContext>,
+    ids: &[String],
+) {
     if let Err(error) = state.qmd_memory.index_remove_deleted(ids).await {
         tracing::warn!(%error, "deleted memories may stay searchable until restart");
+    }
+    let Some(context) = workspace.filter(|context| context.workspace_id == state.workspace_id)
+    else {
+        return;
+    };
+    if let Err(error) = context.workspace.forget_deleted_memories(ids).await {
+        tracing::warn!(%error, "deleted memories may stay in the workspace until restart");
     }
 }
 
@@ -1920,9 +1924,13 @@ pub async fn delete_handler(
     match deleted {
         Ok(Some((deleted_id, deleted_path))) => {
             if scoped.space.is_none() {
-                evict_deleted_from_index(&state, std::slice::from_ref(&deleted_id)).await;
-            }
-            if let Some(Extension(ws)) = workspace {
+                evict_deleted_from_index(
+                    &state,
+                    workspace.as_deref(),
+                    std::slice::from_ref(&deleted_id),
+                )
+                .await;
+            } else if let Some(Extension(ws)) = workspace {
                 if let Err(error) = ws.workspace.remove_memory_entities(&deleted_id).await {
                     tracing::warn!(%error, memory_id = %deleted_id, "failed to remove entity graph memory index");
                 }
@@ -3366,5 +3374,373 @@ mod tests_search_embeddings_opt_in {
             reduction_pct > 80.0,
             "serialized size should drop >80% (stripped={stripped_len}B full={full_len}B reduction={reduction_pct:.2}%)"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_manifest_clearance {
+    use super::*;
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+    use parking_lot::Mutex;
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::RwLock as AsyncRwLock;
+    use xavier::agents::provider::router::{ProviderKind, ProviderRouter};
+    use xavier::agents::rate_limit::RateLimitManager;
+    use xavier::app::proxy_use_case::ProxyUseCase;
+    use xavier::app::qmd_memory_adapter::QmdMemoryAdapter;
+    use xavier::app::security_service::SecurityService;
+    use xavier::codebase::conversations_db::ConversationsDb;
+    use xavier::coordination::{KeyLendingEngine, SimpleAgentRegistry, XavierEventBus};
+    use xavier::embedding::NoopEmbedder;
+    use xavier::memory::agent_indexer::AgentIndexer;
+    use xavier::memory::file_indexer::{FileIndexer, FileIndexerConfig};
+    use xavier::memory::qmd_memory::QmdMemory;
+    use xavier::memory::store::{MemoryBackend, MemoryRecord, MemoryStore};
+    use xavier::memory::sync::Manifest;
+    use xavier::secrets::audit::QmdAuditLogger;
+    use xavier::security::clearance::ClearanceLevel;
+    use xavier::security::sessions::SessionManager;
+    use xavier::tasks::store::{InMemoryTaskStore, TaskService};
+
+    struct CountingMemoryStore {
+        records: std::sync::Mutex<Vec<MemoryRecord>>,
+        get_calls: AtomicUsize,
+        list_calls: AtomicUsize,
+        list_workspaces_calls: AtomicUsize,
+    }
+
+    impl CountingMemoryStore {
+        fn new(records: Vec<MemoryRecord>) -> Self {
+            Self {
+                records: std::sync::Mutex::new(records),
+                get_calls: AtomicUsize::new(0),
+                list_calls: AtomicUsize::new(0),
+                list_workspaces_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn reset_counts(&self) {
+            self.get_calls.store(0, Ordering::SeqCst);
+            self.list_calls.store(0, Ordering::SeqCst);
+            self.list_workspaces_calls.store(0, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MemoryStore for CountingMemoryStore {
+        fn backend(&self) -> MemoryBackend {
+            MemoryBackend::Memory
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        async fn health(&self) -> anyhow::Result<String> {
+            Ok("ok".into())
+        }
+        async fn put(&self, record: MemoryRecord) -> anyhow::Result<()> {
+            self.records.lock().unwrap().push(record);
+            Ok(())
+        }
+        async fn get(
+            &self,
+            workspace_id: &str,
+            id_or_path: &str,
+        ) -> anyhow::Result<Option<MemoryRecord>> {
+            self.get_calls.fetch_add(1, Ordering::SeqCst);
+            let records = self.records.lock().unwrap();
+            Ok(records
+                .iter()
+                .find(|r| {
+                    r.workspace_id == workspace_id && (r.path == id_or_path || r.id == id_or_path)
+                })
+                .cloned())
+        }
+        async fn update(&self, _record: MemoryRecord) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn delete(
+            &self,
+            _workspace_id: &str,
+            _id_or_path: &str,
+        ) -> anyhow::Result<Option<MemoryRecord>> {
+            Ok(None)
+        }
+        async fn list(&self, workspace_id: &str) -> anyhow::Result<Vec<MemoryRecord>> {
+            self.list_calls.fetch_add(1, Ordering::SeqCst);
+            let records = self.records.lock().unwrap();
+            Ok(records
+                .iter()
+                .filter(|r| r.workspace_id == workspace_id)
+                .cloned()
+                .collect())
+        }
+        async fn list_workspaces(&self) -> anyhow::Result<Vec<String>> {
+            self.list_workspaces_calls.fetch_add(1, Ordering::SeqCst);
+            let records = self.records.lock().unwrap();
+            let mut seen = HashSet::new();
+            let mut ids = Vec::new();
+            for rec in records.iter() {
+                if seen.insert(rec.workspace_id.clone()) {
+                    ids.push(rec.workspace_id.clone());
+                }
+            }
+            Ok(ids)
+        }
+        async fn search(
+            &self,
+            _workspace_id: &str,
+            _query: &str,
+            _filters: Option<&xavier::memory::schema::MemoryQueryFilters>,
+        ) -> anyhow::Result<Vec<MemoryRecord>> {
+            Ok(Vec::new())
+        }
+        async fn load_workspace_state(
+            &self,
+            _workspace_id: &str,
+        ) -> anyhow::Result<xavier::memory::store::DurableWorkspaceState> {
+            anyhow::bail!("not implemented")
+        }
+        async fn save_beliefs(
+            &self,
+            _workspace_id: &str,
+            _beliefs: Vec<xavier::domain::memory::belief::BeliefEdge>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn save_session_token(
+            &self,
+            _workspace_id: &str,
+            _token: xavier::memory::store::SessionTokenRecord,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn is_session_token_valid(
+            &self,
+            _workspace_id: &str,
+            _token: &str,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        async fn save_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _checkpoint: xavier::checkpoint::Checkpoint,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn load_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<Option<xavier::checkpoint::Checkpoint>> {
+            Ok(None)
+        }
+        async fn list_checkpoints(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+        ) -> anyhow::Result<Vec<xavier::checkpoint::Checkpoint>> {
+            Ok(Vec::new())
+        }
+        async fn delete_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn make_record(
+        id: &str,
+        workspace_id: &str,
+        path: &str,
+        clearance: ClearanceLevel,
+        metadata: serde_json::Value,
+    ) -> MemoryRecord {
+        let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        MemoryRecord {
+            id: id.into(),
+            workspace_id: workspace_id.into(),
+            path: path.into(),
+            content: format!("content-{id}"),
+            metadata,
+            embedding: vec![],
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+            primary: false,
+            parent_id: None,
+            cluster_id: None,
+            level: Default::default(),
+            relation: None,
+            clearance,
+            revisions: vec![],
+            encrypted_dek: None,
+            content_iv: None,
+            metadata_iv: None,
+            score: 0.0,
+            deleted_at: None,
+            embedding_status: "ok".into(),
+            embedding_attempts: 0,
+        }
+    }
+
+    async fn test_state_with_store(store: Arc<dyn MemoryStore>) -> CliState {
+        let docs = Arc::new(AsyncRwLock::new(Vec::new()));
+        let qmd_memory = Arc::new(QmdMemory::new_with_workspace(docs, "test-ws"));
+        let memory_port = Arc::new(QmdMemoryAdapter::new(Arc::clone(&qmd_memory)));
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cg_path = temp_dir.path().join("code_graph.db");
+        let cg_db = Arc::new(code_graph::db::CodeGraphDB::new(&cg_path).unwrap());
+        let cg_state = Arc::new(tokio::sync::RwLock::new(
+            crate::cli::state::CodeGraphState {
+                db: cg_db.clone(),
+                indexer: Arc::new(code_graph::indexer::Indexer::new(cg_db.clone())),
+                query: Arc::new(code_graph::query::QueryEngine::new(cg_db)),
+            },
+        ));
+        CliState {
+            memory: memory_port,
+            qmd_memory,
+            store,
+            workspace_id: "test-ws".to_string(),
+            workspace_dir: PathBuf::from("."),
+            state_dir: PathBuf::from("."),
+            auth_db: None,
+            code_graph: cg_state,
+            security: Arc::new(SecurityService::new()),
+            security_scan: Arc::new(SecurityService::new()),
+            _time_store: None,
+            agent_registry: SimpleAgentRegistry::new(None),
+            panel_store: Arc::new(
+                ConversationsDb::open_in_memory("test-project")
+                    .await
+                    .unwrap(),
+            ),
+            secrets_engine: Arc::new(KeyLendingEngine::new(Box::new(QmdAuditLogger::new()), None)),
+            event_bus: XavierEventBus::new(10),
+            tasks: Arc::new(TaskService::new(Arc::new(InMemoryTaskStore::new()))),
+            rate_manager: Arc::new(RateLimitManager::new()),
+            prompt_cache: Arc::new(Mutex::new(HashMap::new())),
+            http_client: reqwest::Client::new(),
+            proxy_use_case: Arc::new(ProxyUseCase::new(
+                Arc::new(RateLimitManager::new()),
+                Arc::new(Mutex::new(HashMap::new())),
+            )),
+            usage_counters: Arc::new(xavier::observability::UsageCounters::new()),
+            session_manager: Arc::new(SessionManager::new(60)),
+            provider_router: Arc::new(tokio::sync::RwLock::new(ProviderRouter::new(
+                ProviderKind::OpenAI,
+            ))),
+            embedder: Arc::new(NoopEmbedder),
+            agent_indexer: Arc::new(AgentIndexer::new(FileIndexer::new(
+                FileIndexerConfig::default(),
+                None,
+            ))),
+            auth_store: None,
+            xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(None),
+            openclaw_indexer: Arc::new(
+                xavier::memory::openclaw_indexer::OpenClawAgentIndexer::new(Arc::new(NoopEmbedder)),
+            ),
+            multi_db: xavier::storage::multi_db::MultiDbManager::new(),
+            system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            maloca: xavier::maloca::MalocaStore::open(
+                &temp_dir.path().join("maloca-test-manifest"),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_manifest_handler_filters_clearance_with_zero_store_gets() {
+        let store = Arc::new(CountingMemoryStore::new(vec![
+            make_record(
+                "r1",
+                "ws-1",
+                "/memories/public",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "unclassified" }),
+            ),
+            make_record(
+                "r2",
+                "ws-2",
+                "/memories/internal",
+                ClearanceLevel::Internal,
+                serde_json::Value::Null,
+            ),
+            make_record(
+                "r3",
+                "ws-3",
+                "/memories/meta-secret",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "secret" }),
+            ),
+            make_record(
+                "r4",
+                "ws-3",
+                "/memories/top-secret",
+                ClearanceLevel::TopSecret,
+                serde_json::Value::Null,
+            ),
+        ]));
+        let state = test_state_with_store(store.clone()).await;
+
+        // Missing extension falls back to default_clearance() (Internal by default).
+        store.reset_counts();
+        let resp = memory_manifest_handler(State(state.clone()), None)
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(paths, vec!["/memories/public", "/memories/internal"]);
+        assert_eq!(
+            store.get_calls.load(Ordering::SeqCst),
+            0,
+            "memory_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.list_calls.load(Ordering::SeqCst), 3);
+
+        // Explicit Secret extension includes metadata-Secret, excludes TopSecret.
+        store.reset_counts();
+        let resp = memory_manifest_handler(
+            State(state),
+            Some(axum::extract::Extension(ClearanceLevel::Secret)),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/memories/public",
+                "/memories/internal",
+                "/memories/meta-secret"
+            ]
+        );
+        assert_eq!(
+            store.get_calls.load(Ordering::SeqCst),
+            0,
+            "memory_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.list_calls.load(Ordering::SeqCst), 3);
     }
 }
