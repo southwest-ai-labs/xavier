@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use code_graph::plugin::types::{FileToParse, PluginConfig, PluginDescriptor, PluginEngine};
 use code_graph::plugin::PluginManager;
 use code_graph::plugin::ProcessEngine;

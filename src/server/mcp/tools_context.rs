@@ -323,15 +323,14 @@ async fn restore_snapshot(
 
     // Budget: 4 characters per token, the estimator's own ratio.
     let max_chars = token_budget * 4;
-    let original_tokens = crate::context::estimate_tokens(&loaded.body);
+    let original_tokens = crate::server::context_contract::estimate_context_tokens(&loaded.body);
     let context: String = loaded.body.chars().take(max_chars).collect();
     let truncated = loaded.body.chars().count() > max_chars;
-    let optimized_tokens = crate::context::estimate_tokens(&context);
-    let savings_percentage = if original_tokens > 0 {
-        (original_tokens as f32 - optimized_tokens as f32) / original_tokens as f32 * 100.0
-    } else {
-        0.0
-    };
+    let optimized_tokens = crate::server::context_contract::estimate_context_tokens(&context);
+    let savings_percentage = crate::server::context_contract::compute_savings_percentage(
+        original_tokens,
+        optimized_tokens,
+    );
 
     let result = json!({
         "status": "ok",
@@ -350,7 +349,8 @@ async fn restore_snapshot(
         "token_usage": {
             "original": original_tokens,
             "optimized": optimized_tokens,
-            "savings_percentage": format!("{:.1}%", savings_percentage)
+            "budget": token_budget,
+            "savings_percentage": savings_percentage
         },
         "source": "snapshot",
         "checkpoint_id": checkpoint_id,
@@ -678,7 +678,8 @@ pub async fn handle_context_tool(
                 "token_usage": {
                     "original": restored.original_tokens,
                     "optimized": restored.optimized_tokens,
-                    "savings_percentage": format!("{:.1}%", restored.savings_percentage)
+                    "budget": restored.depth.token_budget(),
+                    "savings_percentage": restored.savings_percentage
                 }
             });
 

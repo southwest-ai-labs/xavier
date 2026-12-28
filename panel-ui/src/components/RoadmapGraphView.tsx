@@ -373,10 +373,14 @@ export default function RoadmapGraphView({
 								</button>
 							)}
 							<div className="flex flex-col">
-								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
+								<label
+									htmlFor="roadmap-start-date"
+									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
+								>
 									Start Date
 								</label>
 								<input
+									id="roadmap-start-date"
 									type="date"
 									value={startDate}
 									onChange={(e) => setStartDate(e.target.value)}
@@ -384,10 +388,14 @@ export default function RoadmapGraphView({
 								/>
 							</div>
 							<div className="flex flex-col">
-								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
+								<label
+									htmlFor="roadmap-end-date"
+									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
+								>
 									End Date
 								</label>
 								<input
+									id="roadmap-end-date"
 									type="date"
 									value={endDate}
 									onChange={(e) => setEndDate(e.target.value)}
@@ -395,10 +403,14 @@ export default function RoadmapGraphView({
 								/>
 							</div>
 							<div className="flex flex-col">
-								<label className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
+								<label
+									htmlFor="roadmap-milestone"
+									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
+								>
 									Milestone
 								</label>
 								<select
+									id="roadmap-milestone"
 									value={selectedMilestone}
 									onChange={(e) => setSelectedMilestone(e.target.value)}
 									className="h-7 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-emerald-500 transition-colors w-32"
@@ -459,7 +471,7 @@ export default function RoadmapGraphView({
 									<button
 										type="button"
 										onClick={handleScanCodebase}
-										className="flex items-center justify-center gap-2 px-6 py-2.5 bg-emerald-500 text-slate-950 font-semibold tracking-wider uppercase text-xs rounded-xl hover:bg-emerald-400 focus:outline-none transition-all duration-200 cursor-pointer"
+										className="flex items-center justify-center gap-2 px-6 py-2.5 bg-emerald-500 text-slate-950 font-semibold tracking-wider uppercase text-xs rounded-xl hover:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] transition-all duration-200 cursor-pointer"
 									>
 										<Play className="w-4 h-4 fill-current" />
 										Scan Now

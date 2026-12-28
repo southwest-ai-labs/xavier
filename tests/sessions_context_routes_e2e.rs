@@ -269,18 +269,54 @@ async fn context_regenerate_deepen_and_stats_answer_over_http() {
     let _xdg = isolate_xdg(home.path());
     let tok = Some(ROOT_TOKEN);
 
+    let r = "/v1/context/regenerate";
+    assert_eq!(
+        call(
+            &t.app,
+            Method::POST,
+            r,
+            tok,
+            Some(json!({"session_id": "sess-empty", "depth": "shallow"}))
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &t.app,
+            Method::POST,
+            r,
+            tok,
+            Some(json!({"session_id": "sess-empty", "depth": "extreme"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let seed = Some(session_event(
+        "message",
+        Some("hello fixture from the session"),
+    ));
+    assert_eq!(
+        call(&t.app, Method::POST, "/xavier/events/session", tok, seed)
+            .await
+            .0,
+        StatusCode::OK
+    );
     let (status, body) = call(
         &t.app,
         Method::POST,
-        "/v1/context/regenerate",
+        r,
         tok,
-        Some(json!({"session_id": "sess-empty", "depth": "shallow"})),
+        Some(json!({"session_id": "sess-fixture-1", "depth": "shallow"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "ok", "{body}");
     assert!(body["context"].is_string(), "{body}");
     assert!(body["token_usage"].is_object(), "{body}");
+    assert_eq!(body["token_usage"]["budget"], 150, "{body}");
     assert!(body["savings"]["original_tokens"].is_number(), "{body}");
 
     // Negative: depth is required.
