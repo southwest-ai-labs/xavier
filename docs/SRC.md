@@ -110,7 +110,6 @@ xavier/
 │   │   │   ├── rust.rs
 │   │   │   └── typescript.rs
 │   │   ├── plugin/
-│   │   │   ├── discovery.rs
 │   │   │   ├── engine.rs
 │   │   │   ├── fallback.rs
 │   │   │   ├── health.rs
@@ -730,7 +729,6 @@ xavier/
 │   │   ├── router.rs
 │   │   ├── runtime.rs
 │   │   ├── self_harness_coordinator.rs
-│   │   ├── self_improve.rs
 │   │   ├── supervisor.rs
 │   │   ├── system1.rs
 │   │   ├── system2.rs
@@ -852,7 +850,6 @@ xavier/
 │   │   │   ├── onboarding.rs
 │   │   │   ├── panel.rs
 │   │   │   ├── plugins.rs
-│   │   │   ├── provider.rs
 │   │   │   ├── proxy_auth_tests.rs
 │   │   │   ├── quota.rs
 │   │   │   ├── recovery.rs
@@ -1185,9 +1182,6 @@ xavier/
 │   │   ├── auth.rs
 │   │   ├── mod.rs
 │   │   └── token_bucket.rs
-│   ├── models/
-│   │   ├── mini_expert.rs
-│   │   └── mod.rs
 │   ├── node_identity/
 │   │   ├── bip39_seed.rs
 │   │   ├── check_codes.rs
@@ -1406,7 +1400,6 @@ xavier/
 │   ├── time/
 │   │   └── mod.rs
 │   ├── tools/
-│   │   ├── gitcore_tools.rs
 │   │   ├── kanban.rs
 │   │   ├── mod.rs
 │   │   ├── search_tools.rs
@@ -1425,7 +1418,6 @@ xavier/
 │   │   └── tauri_utils.rs
 │   ├── verification/
 │   │   ├── auto_verifier.rs
-│   │   ├── cycle.rs
 │   │   ├── feature_scanner.rs
 │   │   └── mod.rs
 │   └── workspace/
