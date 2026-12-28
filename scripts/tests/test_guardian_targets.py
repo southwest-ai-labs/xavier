@@ -3,7 +3,7 @@ import importlib.util
 import tempfile
 import os
 import json
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, UTC
 
 # Import the target validator using importlib
 spec = importlib.util.spec_from_file_location(
@@ -14,7 +14,7 @@ spec.loader.exec_module(targets)
 
 class TestGuardianTargets(unittest.TestCase):
     def setUp(self):
-        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=timezone.utc)
+        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=UTC)
 
     def test_valid_target(self):
         valid_payload = {

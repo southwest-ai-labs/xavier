@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 DEFAULT_BASE_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
@@ -367,7 +367,7 @@ def run_pipeline(bundle_dir, base_model, out_dir, hp, backend, keep_intermediate
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    started = datetime.now(timezone.utc).isoformat()
+    started = datetime.now(UTC).isoformat()
     merged_dir, info = train_lora(bundle_dir, base_model, out, hp)
     gguf = convert_to_gguf(merged_dir, out)
     if not keep_intermediate:

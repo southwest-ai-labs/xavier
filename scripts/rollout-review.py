@@ -4,25 +4,23 @@ import datetime
 import importlib.util
 import json
 import os
-import re
 import sys
-from typing import List, Dict, Any, Tuple
 
 spec = importlib.util.spec_from_file_location("tbd_metrics", os.path.join(os.path.dirname(__file__), "tbd-metrics.py"))
 tbd_metrics = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tbd_metrics)
 
-def get_revert_prs(date_filter: str, mock_file: str = None) -> List[Dict]:
+def get_revert_prs(date_filter: str, mock_file: str = None) -> list[dict]:
     if mock_file:
         with open(mock_file) as f:
             return json.load(f)
     try:
         prs = tbd_metrics.run_gh_cmd(["gh", "pr", "list", "--state", "all", "--search", f"created:>={date_filter} revert in:title", "--limit", "1000", "--json", "number,createdAt,mergedAt,title,state"])
         return prs if prs else []
-    except Exception as e:
+    except Exception:
         return []
 
-def get_missed_failures(fast_gate_runs: List[Dict], incidents: List[Dict], window_start: datetime.datetime, window_end: datetime.datetime, prs: List[Dict] = None) -> int:
+def get_missed_failures(fast_gate_runs: list[dict], incidents: list[dict], window_start: datetime.datetime, window_end: datetime.datetime, prs: list[dict] = None) -> int:
     # A missed failure is a main red (incident) within the window from a change that passed the fast gate.
     # fast-gate.yml runs on pull_request, so run headSha is the PR head (headRefOid).
     # When merged to main, the incident references the merge commit on main.
@@ -92,7 +90,7 @@ def get_missed_failures(fast_gate_runs: List[Dict], incidents: List[Dict], windo
 
     return missed_failures
 
-def calculate_metrics(prs: List[Dict], issues: List[Dict], runs_data: List[Dict], revert_prs: List[Dict], window_start: datetime.datetime, window_end: datetime.datetime) -> Dict:
+def calculate_metrics(prs: list[dict], issues: list[dict], runs_data: list[dict], revert_prs: list[dict], window_start: datetime.datetime, window_end: datetime.datetime) -> dict:
     window_prs = []
     window_incidents = []
     window_fast_gate_runs = []
@@ -203,7 +201,7 @@ def calculate_metrics(prs: List[Dict], issues: List[Dict], runs_data: List[Dict]
 def format_val(v, fmt="{:.1f}"):
     return fmt.format(v) if v is not None else "n/a"
 
-def generate_report(activation_date_str: str, before_metrics: Dict, after_metrics: Dict) -> Tuple[str, str]:
+def generate_report(activation_date_str: str, before_metrics: dict, after_metrics: dict) -> tuple[str, str]:
     b_cfr = before_metrics["cfr"]
     a_cfr = after_metrics["cfr"]
 

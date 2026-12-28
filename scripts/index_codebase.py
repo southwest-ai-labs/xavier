@@ -13,7 +13,6 @@ import sqlite3
 import datetime
 from pathlib import Path
 
-import os
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 XAVIER_ROOT = REPO_ROOT
@@ -149,13 +148,12 @@ def index_codebase():
     print(f"Found {len(files)} target files to index from codebase.")
     
     indexed_count = 0
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     
     for full_path, rel_path, project in files:
         try:
             stat = full_path.stat()
-            mtime_iso = datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.timezone.utc).isoformat()
-            ctime_iso = datetime.datetime.fromtimestamp(stat.st_ctime, tz=datetime.timezone.utc).isoformat()
+            mtime_iso = datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.UTC).isoformat()
+            ctime_iso = datetime.datetime.fromtimestamp(stat.st_ctime, tz=datetime.UTC).isoformat()
             
             with open(full_path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()

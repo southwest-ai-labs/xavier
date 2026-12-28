@@ -51,7 +51,7 @@ Instead of dispatching repetitive, low-latency code-intelligence chores to expen
 +------------------------------------+  +---------------------------------------------------------------+
 |      Local Training Track (P4)     |  |                 Cloud Ephemeral Pipeline (P3)                 |
 | - On-Device LoRA / QLoRA           |  | - Google Colab Free/Pro (T4 / A100 GPU)                       |
-| - llama.cpp / MLX fine-tuning      |  | - Unsloth / Hugging Face PEFT Pipeline (train_lora_colab.py)  |
+| - llama.cpp / MLX fine-tuning      |  | - Unsloth / Hugging Face PEFT Pipeline (train_expert.py)      |
 | - Consumer CPU / Apple Silicon     |  | - GGUF Quantization (Q4_K_M / Q8_0) & Zero-Leak Teardown     |
 +-----------------+------------------+  +-------------------------------+-------------------------------+
                   |                                                     |
@@ -445,7 +445,7 @@ For confidential environments where code cannot leave the local workstation:
 ### Track B: Ephemeral Cloud Pipeline (P3 Google Colab Free / Pro)
 
 For fast training utilizing remote hardware (NVIDIA T4 or A100):
-- **Script**: [`scripts/training/legacy/train_lora_colab.py`](../../scripts/training/legacy/train_lora_colab.py)
+- **Script**: [`scripts/training/train_expert.py`](../../scripts/training/train_expert.py)
 - **Features**:
   - Uses Unsloth or Hugging Face PEFT with 4-bit bitsandbytes quantization.
   - Pulls anonymized dataset via `/v1/training/datasets/{id}/train`.
@@ -588,9 +588,8 @@ This specification operationalizes the following modules in the Xavier architect
 - [`src/data_commons/training.rs`](../../src/data_commons/training.rs): Deterministic training bundle exporter, ChaCha8 RNG splitting, and dataset scanning.
 - [`src/data_commons/privacy.rs`](../../src/data_commons/privacy.rs): Three-level privacy pipeline, Laplace DP noise generator, and $k$-anonymity verification.
 - [`src/humanchallenge/curation_gate.rs`](../../src/humanchallenge/curation_gate.rs): Human-in-the-loop quality threshold verification.
-- [`src/agents/mini_experts.rs`](../../src/agents/mini_experts.rs): Persistent registry for local mini-experts.
-- [`src/models/mini_expert.rs`](../../src/models/mini_expert.rs): Data structures, clearance mappings, and serialization formats.
+- [`src/agents/mini_experts.rs`](../../src/agents/mini_experts.rs): Persistent registry for local mini-experts, data structures, clearance mappings, and serialization formats.
 - [`src/server/training_routes.rs`](../../src/server/training_routes.rs): Axum REST API exposing dataset streaming, curation queues, and bundle exports.
-- [`scripts/training/legacy/train_lora_colab.py`](../../scripts/training/legacy/train_lora_colab.py): Remote T4/A100 GPU LoRA fine-tuning and GGUF quantization.
+- [`scripts/training/train_expert.py`](../../scripts/training/train_expert.py): Remote T4/A100 GPU LoRA fine-tuning and GGUF quantization.
 - [`scripts/mini-expert-train.sh`](../../scripts/mini-expert-train.sh): CLI orchestration pipeline connecting export, training, GGUF conversion, and Ollama deployment.
 - [`docs/FEATURE_STATUS.md`](../../docs/FEATURE_STATUS.md): Repository feature status tracking WAVE-4 and WAVE-5 milestones.

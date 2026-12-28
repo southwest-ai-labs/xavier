@@ -3,7 +3,7 @@ title: "Unified SQLite Storage"
 description: "Unified durable storage using SQLite + SQLite-vec for vectors, graph data, and memory persistence"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 Unified durable storage using SQLite + `sqlite-vec` for high-dimensional vector search, graph data nodes, and memory persistence. This feature ensures that all cognitive components (vectors, relationships, episodic memories, and session states) are stored in a unified, local-first database structure with robust connection pooling.

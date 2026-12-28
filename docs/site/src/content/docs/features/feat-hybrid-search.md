@@ -3,7 +3,7 @@ title: "BM25 + Vector Hybrid Search"
 description: "Hybrid Search combining BM25 keyword matching and vector retrieval with RRF merging"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-14
+**Status:** `stable` | **Last Tested:** 2026-07-14
 
 ## Overview
 Hybrid Search combining BM25 keyword matching via SQLite's FTS5 engine and high-dimensional vector retrieval with Reciprocal Rank Fusion (RRF) merging to achieve high-recall, precise semantic results.
