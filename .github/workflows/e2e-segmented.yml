@@ -67,8 +67,96 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Build-once/test-many: compile the ci-safe E2E test suites (and companion
+  # feature-gated suites) a single time with mold and share them as nextest
+  # archives so wave jobs execute prebuilt binaries instead of recompiling.
+  e2e-build:
+    name: Build E2E Archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: e2e-ci-safe
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-nextest
+      - name: Build ci-safe nextest archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest archive --package xavier --locked --features ci-safe --tests --archive-file e2e-ci-safe.tar.zst
+          ls -lh e2e-ci-safe.tar.zst
+      - name: Build experimental-telecom companion archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest archive --package xavier --locked --features ci-safe,experimental-telecom \
+            --test suite_11 --test suite_12 --archive-file e2e-ci-safe-experimental-telecom.tar.zst
+          ls -lh e2e-ci-safe-experimental-telecom.tar.zst
+      - name: Build experimental-humanchallenge companion archive
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest archive --package xavier --locked --features ci-safe,experimental-humanchallenge \
+            --test suite_12 --archive-file e2e-ci-safe-experimental-humanchallenge.tar.zst
+          ls -lh e2e-ci-safe-experimental-humanchallenge.tar.zst
+      - name: Build postgres companion archive
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest archive --package xavier --locked --features ci-safe,postgres \
+            --test suite_08 --archive-file e2e-ci-safe-postgres.tar.zst
+          ls -lh e2e-ci-safe-postgres.tar.zst
+      - name: Upload ci-safe archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-ci-safe-archive
+          path: e2e-ci-safe.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload experimental-telecom archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-telecom-archive
+          path: e2e-ci-safe-experimental-telecom.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload experimental-humanchallenge archive
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-humanchallenge-archive
+          path: e2e-ci-safe-experimental-humanchallenge.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload postgres archive
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-postgres-archive
+          path: e2e-ci-safe-postgres.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+
   e2e-01:
     name: W01 resto_a (22)
+    needs: [e2e-build]
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
     runs-on: ubuntu-latest
@@ -82,21 +170,30 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
+      - name: Download experimental-telecom archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-telecom-archive
       - name: Run all 22 targets of wave 01
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
+          E2E_ARCHIVE_EXPERIMENTAL_TELECOM: e2e-ci-safe-experimental-telecom.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'agent_lease_hooks_tests'
             'ci_version_gate'
@@ -140,6 +237,7 @@ jobs:
 
   e2e-02:
     name: W02 resto_b (19)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -154,21 +252,35 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
+      - name: Download experimental-telecom archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-telecom-archive
+      - name: Download experimental-humanchallenge archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-humanchallenge-archive
       - name: Run all 19 targets of wave 02
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
+          E2E_ARCHIVE_EXPERIMENTAL_TELECOM: e2e-ci-safe-experimental-telecom.tar.zst
+          E2E_ARCHIVE_EXPERIMENTAL_HUMANCHALLENGE: e2e-ci-safe-experimental-humanchallenge.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'adversarial_challenge_2_stress'
             'agent_task_lifecycle_tests'
@@ -210,6 +322,7 @@ jobs:
 
   e2e-03:
     name: W03 resto_c (18)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -224,21 +337,35 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
+      - name: Download experimental-telecom archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-telecom-archive
+      - name: Download experimental-humanchallenge archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-humanchallenge-archive
       - name: Run all 18 targets of wave 03
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
+          E2E_ARCHIVE_EXPERIMENTAL_TELECOM: e2e-ci-safe-experimental-telecom.tar.zst
+          E2E_ARCHIVE_EXPERIMENTAL_HUMANCHALLENGE: e2e-ci-safe-experimental-humanchallenge.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'benchmark'
             'clearance_audit_sqlite'
@@ -279,6 +406,7 @@ jobs:
 
   e2e-04:
     name: W04 resto_d (19)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -293,21 +421,30 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
+      - name: Download experimental-telecom archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-telecom-archive
       - name: Run all 19 targets of wave 04
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
+          E2E_ARCHIVE_EXPERIMENTAL_TELECOM: e2e-ci-safe-experimental-telecom.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'chronicle_harvest_test'
             'clearance_e2e'
@@ -365,6 +502,8 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
+      - name: Use mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
       - name: Install mesh build dependencies
         # Iroh uses rustls/aws-lc-sys: native C/C++ compilation and CMake.
         # pkg-config/OpenSSL are also part of Xavier's Linux build environment.
@@ -374,18 +513,31 @@ jobs:
       - name: Cache Cargo Dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          shared-key: e2e-mesh
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-nextest
+      - name: Build mesh nextest archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest archive --package xavier --locked --features ci-safe,mesh \
+            --test suite_07 --test suite_12 --test mesh_full_simulation_test \
+            --archive-file e2e-mesh.tar.zst
+          ls -lh e2e-mesh.tar.zst
       - name: Run all 11 targets of wave 05
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-mesh.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe,mesh --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'mesh_auth_binding_test'
             'mesh_full_simulation_test'
@@ -419,6 +571,7 @@ jobs:
 
   e2e-06:
     name: W06 search_embedding (8)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -433,21 +586,25 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
       - name: Run all 8 targets of wave 06
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'embedding_fallback_resilience'
             'embedding_fallback_test'
@@ -478,6 +635,7 @@ jobs:
 
   e2e-07:
     name: W07 session_sync_panel (12)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -492,21 +650,25 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
       - name: Run all 12 targets of wave 07
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'cli_health_stats_parity'
             'doctor_bounded_test'
@@ -541,6 +703,7 @@ jobs:
 
   e2e-08:
     name: W08 security_secrets (6)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -555,21 +718,30 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
+      - name: Download postgres archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-postgres-archive
       - name: Run all 6 targets of wave 08
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
+          E2E_ARCHIVE_POSTGRES: e2e-ci-safe-postgres.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'http_auth_edge_test'
             'profile_vault_e2e'
@@ -598,6 +770,7 @@ jobs:
 
   e2e-09:
     name: W09 memory_sync (9)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -612,21 +785,25 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
       - name: Run all 9 targets of wave 09
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'access_flush_drain'
             'cloud_memory_sync_cycle_test'
@@ -658,6 +835,7 @@ jobs:
 
   e2e-10:
     name: W10 maloca (4)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -672,21 +850,25 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
       - name: Run all 4 targets of wave 10
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'maloca_data_node_test'
             'maloca_live_sync_test'
@@ -713,6 +895,7 @@ jobs:
 
   e2e-11:
     name: W11 telemetry_skill (7)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -727,21 +910,25 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
       - name: Run all 7 targets of wave 11
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'airgap_cli_hardening'
             'ledger_skill_entries'
@@ -771,6 +958,7 @@ jobs:
 
   e2e-12:
     name: W12 codegraph (4)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -785,21 +973,25 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
       - name: Run all 4 targets of wave 12
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'codegraph_installer_e2e'
             'codegraph_dump_path_e2e'
@@ -826,6 +1018,7 @@ jobs:
 
   e2e-13:
     name: W13 storage/tooling (4)
+    needs: [e2e-build]
     if: github.event_name != 'pull_request'
     outputs:
       failed: ${{ steps.run-wave.outputs.failed }}
@@ -840,21 +1033,25 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.101.0
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          shared-key: e2e-ci-safe
-          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'e2e-01' }}
+          tool: cargo-nextest
+      - name: Download ci-safe archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-ci-safe-archive
       - name: Run all 4 targets of wave 13
         id: run-wave
         # Keep running after a red target; the shared helper checks exit status
         # and test counts, while the gate consumes the failed-target summary.
         shell: bash
+        env:
+          E2E_ARCHIVE_FILE: e2e-ci-safe.tar.zst
         run: |
           set +e +o pipefail
           set -u
           source scripts/e2e-wave-target.sh
-          cargo test --package xavier --features ci-safe --no-run --quiet 2>&1 | tail -20 || true
           targets=(
             'delivery_scripts'
             'oss_scanner_config'
@@ -884,7 +1081,7 @@ jobs:
   # aggregates their results and goes RED iff any wave reported a failing target.
   gate:
     name: E2E gate
-    needs: [e2e-01, e2e-02, e2e-03, e2e-04, e2e-05, e2e-06, e2e-07, e2e-08, e2e-09, e2e-10, e2e-11, e2e-12, e2e-13]
+    needs: [e2e-build, e2e-01, e2e-02, e2e-03, e2e-04, e2e-05, e2e-06, e2e-07, e2e-08, e2e-09, e2e-10, e2e-11, e2e-12, e2e-13]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -894,6 +1091,11 @@ jobs:
         run: |
           set -u
           gate_failed=0
+          build_status=$(jq -r '.["e2e-build"].result // ""' <<< "$NEEDS_JSON")
+          if [ "$build_status" != "success" ]; then
+            echo "::error::e2e-build ended with status ${build_status:-unknown}"
+            gate_failed=1
+          fi
           check() {
             local job="$1" result="$2" status="$3"
             if [ -z "$result" ] && { [ "$status" = "failure" ] || [ "$status" = "cancelled" ]; }; then

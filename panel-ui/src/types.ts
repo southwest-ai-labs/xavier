@@ -13,6 +13,8 @@ export type PanelMessage = {
   plain_text: string;
   openui_lang?: string | null;
   created_at: string;
+  status?: "sending" | "sent" | "failed";
+  error?: string;
   metadata?:
     | {
         confidence?: number;

@@ -34,7 +34,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -213,7 +213,7 @@ def dispatch_agi(cli: str, task: str, project: str | None, agent_id: str, timeou
     print(f"[dispatch] {cli} termino rc={rc} en {duration}s, output={len(out)} chars")
 
     # 4. PERSIST (guardar resultado del dispatch)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     persist_path = f"dispatch/{project or 'global'}/{agent_id}/{ts}"
     summary = f"Dispatch {cli} para tarea: {task[:200]}. Salida (ultimos 600 chars): ...{out[-600:]}"
     mem_id = persist(persist_path, summary, "session", project, agent_id)
@@ -293,7 +293,7 @@ def main():
         result = jules_status(args.repo)
 
     # guardar reporte
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     report = REPORTS_DIR / f"dispatch_{args.cmd}_{ts}.json"
     report.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"\n[report] {report}")

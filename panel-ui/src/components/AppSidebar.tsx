@@ -18,6 +18,7 @@ import {
 	X,
 } from "lucide-react";
 import type React from "react";
+import { useEscapeDismiss } from "../hooks/useEscapeDismiss";
 import WorkspaceSelector from "./WorkspaceSelector";
 
 export type CoreViewId = "chat" | "purerag" | "brain2" | "studio";
@@ -71,6 +72,7 @@ export default function AppSidebar({
 	mobileOpen,
 	onCloseMobile,
 }: AppSidebarProps) {
+	useEscapeDismiss(mobileOpen, onCloseMobile);
 	const coreItems: NavItemConfig[] = [
 		{
 			id: "chat",

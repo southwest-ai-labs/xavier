@@ -77,6 +77,29 @@ jobs:
       - name: Ledger evidence audit (blocking)
         run: python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0
 
+      - name: Ledger status immutability guard (blocking)
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          base="${PR_BASE:-${MERGE_GROUP_BASE:-}}"
+          if [[ -z "$base" ]]; then
+            base="$(git merge-base HEAD origin/main)"
+          fi
+          python3 scripts/audit/ledger_status_guard.py \
+            --repo-root . \
+            --base "$base" \
+            --head HEAD \
+            --ledger .gitcore/features.json
+
       - name: Classify change (report-only)
         continue-on-error: true
         env:

@@ -1,11 +1,11 @@
 use axum::{extract::Query, Extension, Json};
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use xavier::agents::RuntimeConfig;
 use xavier::server::v1_api::{
-    v1_memories_add, v1_memories_list, v1_memories_search, V1AddMemoryRequest, V1AddParams,
-    V1PaginationParams, V1SearchRequest,
+    v1_memories_add, v1_memories_graph, v1_memories_list, v1_memories_search, V1AddMemoryRequest,
+    V1AddParams, V1PaginationParams, V1SearchRequest,
 };
 use xavier::workspace::{WorkspaceConfig, WorkspaceContext, WorkspaceState};
 
@@ -115,6 +115,86 @@ fn bench_v1_api(c: &mut Criterion) {
             let _ = xavier::sync::chunks::export_to_chunk(&temp_dir, &docs, &mut manifest);
         });
     });
+
+    let mut graph_group = c.benchmark_group("v1_memories_graph");
+    graph_group.sample_size(20);
+    for &doc_count in &[200usize, 2_000usize] {
+        let graph_dir = temp_dir.join(format!("graph-{}", doc_count));
+        std::fs::create_dir_all(&graph_dir).expect("create graph bench dir");
+        let graph_ws = runtime.block_on(async {
+            WorkspaceState::new(
+                WorkspaceConfig {
+                    id: format!("bench-graph-{}", doc_count),
+                    token: "bench-token".to_string(),
+                    plan: xavier::workspace::PlanTier::Pro,
+                    memory_backend: xavier::memory::MemoryBackend::File,
+                    storage_limit_bytes: None,
+                    request_limit: None,
+                    request_unit_limit: None,
+                    embedding_provider_mode: xavier::workspace::EmbeddingProviderMode::BringYourOwn,
+                    managed_google_embeddings: false,
+                    sync_policy: xavier::workspace::SyncPolicy::LocalOnly,
+                    protocol: Default::default(),
+                    dedup: Default::default(),
+                },
+                RuntimeConfig::default(),
+                graph_dir.join("threads"),
+            )
+            .await
+            .expect("create graph bench workspace")
+        });
+        let graph_context = WorkspaceContext {
+            workspace_id: format!("bench-graph-{}", doc_count),
+            workspace: Arc::new(graph_ws),
+        };
+
+        runtime.block_on(async {
+            for i in 0..doc_count {
+                let t1 = (i + 1) % doc_count;
+                let t2 = (i + 7) % doc_count;
+                let t3 = ((i + 13) % doc_count) & !1;
+                let prefix = if i % 2 == 0 {
+                    format!("PrefixTarget-{}", i)
+                } else {
+                    format!("# Shared Note {}", i)
+                };
+                let content = format!(
+                    "{prefix}: references [[doc title {t1}]], [[GRAPH/DOC/{t2}]], [[PrefixTarget-{t3}]], [[# Shared Note]], and [[missing-{i}]].",
+                );
+                let _ = graph_context
+                    .workspace
+                    .memory
+                    .add_document(
+                        format!("graph/doc/{}", i),
+                        content,
+                        serde_json::json!({
+                            "title": format!("Doc Title {}", i),
+                            "index": i
+                        }),
+                    )
+                    .await;
+            }
+        });
+
+        graph_group.bench_with_input(
+            BenchmarkId::from_parameter(doc_count),
+            &doc_count,
+            |b, _| {
+                b.iter(|| {
+                    runtime.block_on(async {
+                        v1_memories_graph(
+                            Extension(graph_context.clone()),
+                            Some(Extension(
+                                xavier::security::clearance::ClearanceLevel::TopSecret,
+                            )),
+                        )
+                        .await
+                    })
+                });
+            },
+        );
+    }
+    graph_group.finish();
 }
 
 criterion_group!(v1_api_benches, bench_v1_api);
