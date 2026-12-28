@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::info;
 
+use super::memory_service::{self as ms, MemoryServiceError as E};
+use crate::error::ApiError;
 use crate::{
     memory::{
         qmd_memory::query_with_embedding_filtered,
@@ -2647,18 +2649,13 @@ pub async fn v1_memories_prune(
     Extension(workspace): Extension<WorkspaceContext>,
     Json(payload): Json<V1PruneRequest>,
 ) -> impl IntoResponse {
-    match crate::server::memory_service::prune_memories(
-        &workspace,
-        None,
-        crate::server::memory_service::MemoryPruneRequest {
-            kind: payload.kind,
-            path_prefix: payload.path_prefix,
-            older_than_days: payload.older_than_days.unwrap_or(0),
-            dry_run: payload.dry_run.unwrap_or(true),
-        },
-    )
-    .await
-    {
+    let req = ms::MemoryPruneRequest {
+        kind: payload.kind,
+        path_prefix: payload.path_prefix,
+        older_than_days: payload.older_than_days.unwrap_or(0),
+        dry_run: payload.dry_run.unwrap_or(true),
+    };
+    match ms::prune_memories(&workspace, None, req).await {
         Ok(res) => Json(V1PruneResponse {
             status: "ok".to_string(),
             matched: res.matched,
@@ -2666,18 +2663,10 @@ pub async fn v1_memories_prune(
             dry_run: res.dry_run,
         })
         .into_response(),
-        Err(crate::server::memory_service::MemoryServiceError::Validation(msg)) => {
-            crate::error::ApiError::validation(msg).into_response()
-        }
-        Err(crate::server::memory_service::MemoryServiceError::Forbidden(msg)) => {
-            crate::error::ApiError::forbidden(msg).into_response()
-        }
-        Err(crate::server::memory_service::MemoryServiceError::NotFound(msg)) => {
-            crate::error::ApiError::not_found(msg).into_response()
-        }
-        Err(crate::server::memory_service::MemoryServiceError::Internal(msg)) => {
-            crate::error::ApiError::internal(msg).into_response()
-        }
+        Err(E::Validation(m)) => ApiError::validation(m).into_response(),
+        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_response(),
+        Err(E::NotFound(m)) => ApiError::not_found(m).into_response(),
+        Err(E::Internal(m)) => ApiError::internal(m).into_response(),
     }
 }
 
@@ -2687,55 +2676,37 @@ pub async fn v1_memories_update(
     Path(id): Path<String>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
-    let content = if let Some(text) = payload.text {
-        Some(text)
-    } else {
-        payload.messages.map(|messages| {
-            messages
-                .into_iter()
-                .map(|msg| format!("{}: {}", msg.role, msg.content))
+    let content = payload.text.or_else(|| {
+        payload.messages.map(|msgs| {
+            msgs.into_iter()
+                .map(|m| format!("{}: {}", m.role, m.content))
                 .collect::<Vec<_>>()
                 .join("\n")
         })
+    });
+    let req = ms::MemoryUpdateRequest {
+        id,
+        content,
+        path: payload.path,
+        metadata: payload.metadata,
+        user_id: payload.user_id,
+        kind: payload.kind.as_deref().and_then(MemoryKind::parse),
+        evidence_kind: payload.evidence_kind,
+        namespace: payload.namespace,
+        provenance: payload.provenance,
+        clearance: None,
     };
-
-    let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
-    match crate::server::memory_service::update_memory(
-        &workspace,
-        None,
-        crate::server::memory_service::MemoryUpdateRequest {
-            id,
-            content,
-            path: payload.path,
-            metadata: payload.metadata,
-            user_id: payload.user_id,
-            kind: resolved_kind,
-            evidence_kind: payload.evidence_kind,
-            namespace: payload.namespace,
-            provenance: payload.provenance,
-            clearance: None,
-        },
-    )
-    .await
-    {
+    match ms::update_memory(&workspace, None, req).await {
         Ok(res) => Json(serde_json::json!({
             "status": "ok",
             "message": "Memory updated successfully",
             "id": res.id,
         }))
         .into_response(),
-        Err(crate::server::memory_service::MemoryServiceError::Validation(msg)) => {
-            crate::error::ApiError::bad_request(msg).into_ok_response()
-        }
-        Err(crate::server::memory_service::MemoryServiceError::NotFound(_)) => {
-            crate::error::ApiError::not_found("Memory not found").into_ok_response()
-        }
-        Err(crate::server::memory_service::MemoryServiceError::Forbidden(msg)) => {
-            crate::error::ApiError::forbidden(msg).into_ok_response()
-        }
-        Err(crate::server::memory_service::MemoryServiceError::Internal(msg)) => {
-            crate::error::ApiError::internal(msg).into_ok_response()
-        }
+        Err(E::Validation(m)) => ApiError::bad_request(m).into_ok_response(),
+        Err(E::NotFound(_)) => ApiError::not_found("Memory not found").into_ok_response(),
+        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_ok_response(),
+        Err(E::Internal(m)) => ApiError::internal(m).into_ok_response(),
     }
 }
 
@@ -2744,22 +2715,17 @@ pub async fn v1_memories_delete(
     Extension(workspace): Extension<WorkspaceContext>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    match crate::server::memory_service::delete_memory(&workspace, None, &id).await {
+    match ms::delete_memory(&workspace, None, &id).await {
         Ok(_) => Json(serde_json::json!({
             "status": "ok",
             "message": "Memory deleted successfully"
         }))
         .into_response(),
-        Err(crate::server::memory_service::MemoryServiceError::Validation(msg)) => {
-            crate::error::ApiError::bad_request(msg).into_ok_response()
+        Err(E::Validation(m)) => ApiError::bad_request(m).into_ok_response(),
+        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_ok_response(),
+        Err(E::NotFound(_) | E::Internal(_)) => {
+            ApiError::not_found("Memory not found").into_ok_response()
         }
-        Err(crate::server::memory_service::MemoryServiceError::Forbidden(msg)) => {
-            crate::error::ApiError::forbidden(msg).into_ok_response()
-        }
-        Err(
-            crate::server::memory_service::MemoryServiceError::NotFound(_)
-            | crate::server::memory_service::MemoryServiceError::Internal(_),
-        ) => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
     }
 }
 

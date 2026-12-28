@@ -1,16 +1,21 @@
-//! Shared in-process memory CRUD and prune service used by both REST (`/v1/memories/*`)
-//! and MCP (`:8100` JSON-RPC / STDIO) handlers so validation, clearance enforcement,
-//! and entity graph cascade cleanup follow a single execution path.
+//! Shared in-process memory CRUD and prune service for REST (`/v1/memories/*`) and MCP handlers.
 
-use crate::memory::schema::{
-    EvidenceKind, MemoryKind, MemoryNamespace, MemoryProvenance, TypedMemoryPayload,
+use crate::memory::{
+    qmd_memory::MemoryDocument,
+    schema::{
+        resolve_metadata, EvidenceKind, MemoryKind, MemoryNamespace, MemoryProvenance,
+        TypedMemoryPayload,
+    },
 };
-use crate::security::clearance::ClearanceLevel;
+use crate::security::clearance::{check_write_clearance, level_from_metadata, ClearanceLevel};
 use crate::workspace::WorkspaceContext;
+use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Domain error returned by shared memory service operations.
+type Result<T> = std::result::Result<T, MemoryServiceError>;
+use MemoryServiceError as E;
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum MemoryServiceError {
     #[error("{0}")]
@@ -23,7 +28,6 @@ pub enum MemoryServiceError {
     Internal(String),
 }
 
-/// Shared input for updating an existing memory document.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryUpdateRequest {
     pub id: String,
@@ -38,7 +42,6 @@ pub struct MemoryUpdateRequest {
     pub clearance: Option<ClearanceLevel>,
 }
 
-/// Shared output of a memory update operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryUpdateResult {
     pub id: String,
@@ -46,14 +49,12 @@ pub struct MemoryUpdateResult {
     pub revision: u64,
 }
 
-/// Shared output of a memory delete operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryDeleteResult {
     pub id: String,
     pub path: String,
 }
 
-/// Shared input for pruning memories.
 #[derive(Debug, Clone)]
 pub struct MemoryPruneRequest {
     pub kind: Option<String>,
@@ -62,7 +63,6 @@ pub struct MemoryPruneRequest {
     pub dry_run: bool,
 }
 
-/// Shared output of a memory prune operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryPruneResult {
     pub matched: usize,
@@ -70,114 +70,77 @@ pub struct MemoryPruneResult {
     pub dry_run: bool,
 }
 
-/// Validate a memory ID for safe ASCII identifier characters.
-pub fn validate_memory_id(id: &str) -> Result<(), MemoryServiceError> {
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return Err(MemoryServiceError::Validation(
-            "Invalid memory ID".to_string(),
+fn internal(e: impl ToString) -> E {
+    E::Internal(e.to_string())
+}
+fn not_found(id: &str) -> E {
+    E::NotFound(format!("Memory not found: {id}"))
+}
+
+pub fn validate_memory_id(id: &str) -> Result<()> {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    if id.is_empty() || !id.bytes().all(valid) {
+        return Err(E::Validation("Invalid memory ID".into()));
+    }
+    Ok(())
+}
+
+pub fn get_doc_last_accessed(doc: &MemoryDocument) -> Timestamp {
+    ["last_accessed_at", "updated_at", "created_at"]
+        .into_iter()
+        .find_map(|k| doc.metadata[k].as_str()?.parse().ok())
+        .unwrap_or_else(Timestamp::now)
+}
+
+fn check_clearance(metadata: &Value, ceiling: Option<ClearanceLevel>) -> Result<()> {
+    if ceiling.is_some_and(|c| level_from_metadata(metadata) > c) {
+        return Err(E::Forbidden(
+            "Memory clearance exceeds caller clearance".into(),
         ));
     }
     Ok(())
 }
 
-/// Extract the effective last-accessed timestamp for a `MemoryDocument`.
-pub fn get_doc_last_accessed(doc: &crate::memory::qmd_memory::MemoryDocument) -> jiff::Timestamp {
-    if let Some(last_accessed_val) = doc
-        .metadata
-        .get("last_accessed_at")
-        .and_then(|v| v.as_str())
-    {
-        if let Ok(parsed) = last_accessed_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(updated_at_val) = doc.metadata.get("updated_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = updated_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(created_at_val) = doc.metadata.get("created_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = created_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    jiff::Timestamp::now()
+async fn load_memory(ws: &WorkspaceContext, id: &str) -> Result<MemoryDocument> {
+    ws.workspace
+        .memory
+        .get(id)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found(id))
 }
 
-/// Update an existing memory document in-process, incrementing its revision and
-/// reindexing all memory layers (including the entity graph).
 pub async fn update_memory(
-    workspace: &WorkspaceContext,
+    ws: &WorkspaceContext,
     caller_clearance: Option<ClearanceLevel>,
     req: MemoryUpdateRequest,
-) -> Result<MemoryUpdateResult, MemoryServiceError> {
+) -> Result<MemoryUpdateResult> {
     validate_memory_id(&req.id)?;
-
-    let existing = workspace
-        .workspace
-        .memory
-        .get(&req.id)
-        .await
-        .map_err(|e| MemoryServiceError::Internal(e.to_string()))?
-        .ok_or_else(|| MemoryServiceError::NotFound(format!("Memory not found: {}", req.id)))?;
-
-    if let Some(ceiling) = caller_clearance {
-        let existing_level = crate::security::clearance::level_from_metadata(&existing.metadata);
-        if existing_level > ceiling {
-            return Err(MemoryServiceError::Forbidden(
-                "Memory clearance exceeds caller clearance".to_string(),
-            ));
-        }
-    }
-
+    let existing = load_memory(ws, &req.id).await?;
+    check_clearance(&existing.metadata, caller_clearance)?;
     let content = match req.content {
-        Some(text) if text.is_empty() => {
-            return Err(MemoryServiceError::Validation(
-                "content cannot be empty".to_string(),
-            ));
-        }
-        Some(text) => text,
-        None => existing.content.clone(),
+        Some(t) if t.is_empty() => return Err(E::Validation("content cannot be empty".into())),
+        Some(t) => t,
+        None => existing.content,
     };
-
     let path = req
         .path
-        .clone()
         .or_else(|| req.user_id.clone())
-        .unwrap_or_else(|| existing.path.clone());
-
-    let mut metadata = existing.metadata.clone();
+        .unwrap_or(existing.path);
+    let revision = existing.metadata["revision"].as_u64().unwrap_or(1) + 1;
+    let mut metadata = existing.metadata;
     if let Some(extra) = req.metadata {
-        if let (Some(target), Some(source)) = (metadata.as_object_mut(), extra.as_object()) {
-            for (key, value) in source {
-                target.insert(key.clone(), value.clone());
-            }
-        } else {
-            metadata = extra;
+        match (metadata.as_object_mut(), extra.as_object()) {
+            (Some(t), Some(s)) => t.extend(s.iter().map(|(k, v)| (k.clone(), v.clone()))),
+            _ => metadata = extra,
         }
     }
-
     let mut namespace = req.namespace;
     if let Some(uid) = req.user_id {
-        metadata["user_id"] = serde_json::json!(uid);
-        if namespace
-            .as_ref()
-            .and_then(|value| value.user_id.as_ref())
-            .is_none()
-        {
-            let mut value = namespace.unwrap_or_default();
-            value.user_id = metadata
-                .get("user_id")
-                .and_then(|entry| entry.as_str())
-                .map(|entry| entry.to_string());
-            namespace = Some(value);
-        }
+        metadata["user_id"] = uid.clone().into();
+        let ns = namespace.get_or_insert_with(Default::default);
+        ns.user_id.get_or_insert(uid);
     }
-
     let typed = TypedMemoryPayload {
         kind: req.kind,
         clearance: req.clearance,
@@ -186,176 +149,95 @@ pub async fn update_memory(
         provenance: req.provenance,
         ..Default::default()
     };
-
     if let Some(ceiling) = caller_clearance {
-        let resolved = crate::memory::schema::resolve_metadata(
-            &path,
-            &metadata,
-            &workspace.workspace_id,
-            Some(&typed),
-        )
-        .map_err(|e| MemoryServiceError::Validation(e.to_string()))?;
-        crate::security::clearance::check_write_clearance(resolved.clearance, ceiling)
-            .map_err(|msg| MemoryServiceError::Forbidden(msg.to_string()))?;
+        let resolved = resolve_metadata(&path, &metadata, &ws.workspace_id, Some(&typed))
+            .map_err(|e| E::Validation(e.to_string()))?;
+        check_write_clearance(resolved.clearance, ceiling).map_err(|m| E::Forbidden(m.into()))?;
     }
-
-    let next_revision = existing
-        .metadata
-        .get("revision")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(1)
-        + 1;
-
-    match workspace
+    let id = ws
         .workspace
         .update_primary_memory(&req.id, path.clone(), content, metadata, Some(typed))
         .await
-    {
-        Ok(Some(updated_id)) => Ok(MemoryUpdateResult {
-            id: updated_id,
-            path,
-            revision: next_revision,
-        }),
-        Ok(None) => Err(MemoryServiceError::NotFound(format!(
-            "Memory not found: {}",
-            req.id
-        ))),
-        Err(error) => Err(MemoryServiceError::Internal(error.to_string())),
-    }
+        .map_err(internal)?
+        .ok_or_else(|| not_found(&req.id))?;
+    Ok(MemoryUpdateResult { id, path, revision })
 }
 
-/// Delete a memory document in-process and remove its references from the entity graph.
 pub async fn delete_memory(
-    workspace: &WorkspaceContext,
+    ws: &WorkspaceContext,
     caller_clearance: Option<ClearanceLevel>,
     id: &str,
-) -> Result<MemoryDeleteResult, MemoryServiceError> {
+) -> Result<MemoryDeleteResult> {
     validate_memory_id(id)?;
-
-    if let Some(ceiling) = caller_clearance {
-        let existing = workspace
-            .workspace
-            .memory
-            .get(id)
-            .await
-            .map_err(|e| MemoryServiceError::Internal(e.to_string()))?
-            .ok_or_else(|| MemoryServiceError::NotFound(format!("Memory not found: {id}")))?;
-        let existing_level = crate::security::clearance::level_from_metadata(&existing.metadata);
-        if existing_level > ceiling {
-            return Err(MemoryServiceError::Forbidden(
-                "Memory clearance exceeds caller clearance".to_string(),
-            ));
-        }
+    if caller_clearance.is_some() {
+        check_clearance(&load_memory(ws, id).await?.metadata, caller_clearance)?;
     }
-
-    match workspace.workspace.memory.delete(id).await {
-        Ok(Some(doc)) => {
-            let memory_id = doc.id.clone().unwrap_or_else(|| doc.path.clone());
-            if let Err(error) = workspace.workspace.remove_memory_entities(&memory_id).await {
-                tracing::warn!(%error, memory_id = %memory_id, "failed to remove entity graph memory index");
-            }
-            Ok(MemoryDeleteResult {
-                id: memory_id,
-                path: doc.path,
-            })
-        }
-        Ok(None) => Err(MemoryServiceError::NotFound(format!(
-            "Memory not found: {id}"
-        ))),
-        Err(error) => Err(MemoryServiceError::Internal(error.to_string())),
+    let doc = ws
+        .workspace
+        .memory
+        .delete(id)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found(id))?;
+    let id = doc.id.unwrap_or_else(|| doc.path.clone());
+    if let Err(error) = ws.workspace.remove_memory_entities(&id).await {
+        tracing::warn!(%error, memory_id = %id, "failed to remove entity graph memory index");
     }
+    Ok(MemoryDeleteResult { id, path: doc.path })
 }
 
-/// Prune matching memories by kind, path prefix, or age. When `dry_run` is false,
-/// deletes all matching memories and cleans their entity graph entries.
 pub async fn prune_memories(
-    workspace: &WorkspaceContext,
+    ws: &WorkspaceContext,
     caller_clearance: Option<ClearanceLevel>,
     req: MemoryPruneRequest,
-) -> Result<MemoryPruneResult, MemoryServiceError> {
+) -> Result<MemoryPruneResult> {
     let kind = req.kind.filter(|s| !s.trim().is_empty());
     let path_prefix = req.path_prefix.filter(|s| !s.trim().is_empty());
-    let older_than_days = req.older_than_days;
-    let dry_run = req.dry_run;
-
-    if kind.is_none() && path_prefix.is_none() && older_than_days <= 0 {
-        return Err(MemoryServiceError::Validation(
-            "At least one filter required".to_string(),
-        ));
+    if kind.is_none() && path_prefix.is_none() && req.older_than_days <= 0 {
+        return Err(E::Validation("At least one filter required".into()));
     }
-
-    let memory = &workspace.workspace.memory;
-    memory
-        .ensure_loaded()
-        .await
-        .map_err(|e| MemoryServiceError::Internal(e.to_string()))?;
+    let memory = &ws.workspace.memory;
+    memory.ensure_loaded().await.map_err(internal)?;
     let docs = std::sync::Arc::clone(&memory.docs).read_owned().await;
+    let older_than_days = req.older_than_days;
 
-    let (matched_ids, clearance_violation) = tokio::task::spawn_blocking(move || {
-        let threshold = jiff::Timestamp::now()
-            .checked_sub(jiff::Span::new().hours(older_than_days.max(0) * 24))
-            .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let matched_ids = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+        let threshold = Timestamp::now()
+            .checked_sub(Span::new().hours(older_than_days.max(0) * 24))
+            .unwrap_or(Timestamp::UNIX_EPOCH);
         let mut ids = Vec::new();
-        let mut violation = false;
+        let (kind, prefix) = (kind.as_deref(), path_prefix.as_deref());
         for doc in docs.iter() {
-            if let Some(ref k) = kind {
-                let doc_kind = doc
-                    .metadata
-                    .get("kind")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if !doc_kind.eq_ignore_ascii_case(k) {
-                    continue;
-                }
-            }
-            if let Some(ref prefix) = path_prefix {
-                if !doc.path.starts_with(prefix) {
-                    continue;
-                }
-            }
-            if older_than_days > 0 && get_doc_last_accessed(doc) >= threshold {
+            let dk = doc.metadata["kind"].as_str().unwrap_or("");
+            let skip = kind.is_some_and(|k| !dk.eq_ignore_ascii_case(k))
+                || prefix.is_some_and(|p| !doc.path.starts_with(p))
+                || (older_than_days > 0 && get_doc_last_accessed(doc) >= threshold);
+            if skip {
                 continue;
             }
-            if let Some(ceiling) = caller_clearance {
-                if crate::security::clearance::level_from_metadata(&doc.metadata) > ceiling {
-                    violation = true;
-                    continue;
-                }
-            }
+            check_clearance(&doc.metadata, caller_clearance)?;
             ids.push(doc.id.clone().unwrap_or_else(|| doc.path.clone()));
         }
-        (ids, violation)
+        Ok(ids)
     })
     .await
-    .map_err(|e| MemoryServiceError::Internal(format!("memory_prune scan task failed: {e}")))?;
+    .map_err(|e| E::Internal(format!("memory_prune scan task failed: {e}")))??;
 
-    if clearance_violation {
-        return Err(MemoryServiceError::Forbidden(
-            "Memory clearance exceeds caller clearance".to_string(),
-        ));
-    }
-
-    let matched = matched_ids.len();
+    let (matched, dry_run) = (matched_ids.len(), req.dry_run);
     let deleted = if !dry_run && !matched_ids.is_empty() {
-        let count = workspace
-            .workspace
-            .memory
-            .delete_many(&matched_ids)
-            .await
-            .map_err(|err| {
-                tracing::error!(error = %err, matched, "Failed to batch prune memories");
-                MemoryServiceError::Internal(err.to_string())
-            })?;
-        for memory_id in &matched_ids {
-            if let Err(error) = workspace.workspace.remove_memory_entities(memory_id).await {
-                tracing::warn!(%error, memory_id = %memory_id, "failed to remove entity graph memory index during prune");
+        let count = memory.delete_many(&matched_ids).await.map_err(|err| {
+            tracing::error!(error = %err, matched, "Failed to batch prune memories");
+            internal(err)
+        })?;
+        for id in &matched_ids {
+            if let Err(error) = ws.workspace.remove_memory_entities(id).await {
+                tracing::warn!(%error, memory_id = %id, "failed to remove entity graph memory index during prune");
             }
         }
         count
     } else {
         0
     };
-
     Ok(MemoryPruneResult {
         matched,
         deleted,
