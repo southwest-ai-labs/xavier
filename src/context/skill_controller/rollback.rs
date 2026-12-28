@@ -14,15 +14,11 @@ use super::backup::{atomic_write, BackupError, BackupKind, MAX_BACKUP_BYTES};
 use super::policy::{FsPolicy, RootKind};
 use super::projector::{ProjectorError, RootLock, LOCKS_SUBDIR};
 use super::state::{Journal, JournalAction, JournalEntry, StateError};
+use super::symlink::{atomic_symlink_swap, remove_symlink};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-#[cfg(unix)]
-use std::os::unix::fs::symlink;
-// Package destinations are directories, so a directory link is the Windows equivalent.
-#[cfg(windows)]
-use std::os::windows::fs::symlink_dir as symlink;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -226,30 +222,25 @@ fn hash_file(path: &Path) -> io::Result<String> {
 }
 
 fn remove_owned(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => remove_symlink(path),
+        Ok(meta) if meta.is_file() => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        },
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to remove a destination that is not an owned file or symlink",
+        )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
 }
 
-/// D9-style atomic swap, own to this module since the projector's helper is private:
-/// stage the link at a unique temporary name beside the destination, `rename` into
-/// place, then fsync the parent directory.
+/// D9-style atomic swap using the shared cross-platform symlink helper.
 fn atomic_symlink_restore(destination: &Path, target: &Path) -> io::Result<()> {
-    let parent = destination.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "destination has no parent directory",
-        )
-    })?;
-    let tmp = parent.join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
-    symlink(target, &tmp)?;
-    if let Err(err) = fs::rename(&tmp, destination) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    fs::File::open(parent)?.sync_all()
+    atomic_symlink_swap(destination, target)
 }
 
 fn restore_copy(destination: &Path, backup_path: &Path) -> Result<(), BackupError> {
@@ -416,7 +407,7 @@ mod tests {
         let journal = journal_for(tmp.path());
         seed_refresh_and_create(&policy, &roots, &journal);
 
-        fs::remove_file(target.join("newone")).expect("remove owned link");
+        remove_symlink(&target.join("newone")).expect("remove owned link");
         fs::write(target.join("newone"), b"user content").expect("user edit");
 
         let report = rollback_transaction(&journal, &policy, "tx-2", false).expect("rollback");

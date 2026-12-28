@@ -1,4 +1,5 @@
 import type { OpenUiNode } from "../../utils/openuiParser";
+import { MarkdownContent } from "../MarkdownContent";
 import { Accordion } from "./Accordion";
 import { Card } from "./Card";
 import { ListBlock } from "./ListBlock";
@@ -35,8 +36,8 @@ export function OpenUiNodeRenderer({ node }: { node: OpenUiNode }) {
 			);
 		case "TextContent":
 			return (
-				<div className="openui-text-content text-sm leading-relaxed text-white/80 whitespace-pre-wrap font-sans">
-					{node.content}
+				<div className="openui-text-content text-sm leading-relaxed text-[var(--foreground)] font-sans">
+					<MarkdownContent content={node.content} />
 				</div>
 			);
 		case "ListBlock":
@@ -61,9 +62,9 @@ export function OpenUiNodeRenderer({ node }: { node: OpenUiNode }) {
 			return <InfoCard title={node.title} value={node.value} />;
 		case "text":
 			return (
-				<p className="openui-text text-xs text-white/70 leading-relaxed font-sans whitespace-pre-wrap">
-					{node.content}
-				</p>
+				<div className="openui-text text-xs text-[var(--foreground-muted)] leading-relaxed font-sans">
+					<MarkdownContent content={node.content} compact />
+				</div>
 			);
 		default:
 			return null;
