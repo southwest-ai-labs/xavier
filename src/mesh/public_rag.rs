@@ -35,24 +35,25 @@ pub struct PublicRagResult {
 /// 2. `XAVIER_SWAL_DIR` environment variable
 /// 3. Fallback to `SWAL_REPOS_DIR` or `~/proyectosSWAL`
 pub fn resolve_swal_workspace_dir() -> PathBuf {
-    if let Ok(val) = std::env::var("SWAL_WORKSPACE_DIR") {
+    resolve_swal_workspace_dir_with(|key| std::env::var(key).ok())
+}
+
+fn resolve_swal_workspace_dir_with<F: FnMut(&str) -> Option<String>>(mut get_env: F) -> PathBuf {
+    use crate::utils::home::{non_empty_env, resolve_swal_home_with};
+
+    if let Some(val) = non_empty_env(&mut get_env, "SWAL_WORKSPACE_DIR") {
         PathBuf::from(val)
-    } else if let Ok(val) = std::env::var("XAVIER_SWAL_DIR") {
+    } else if let Some(val) = non_empty_env(&mut get_env, "XAVIER_SWAL_DIR") {
         PathBuf::from(val)
-    } else if let Ok(env_path) = std::env::var("SWAL_REPOS_DIR") {
+    } else if let Some(env_path) = non_empty_env(&mut get_env, "SWAL_REPOS_DIR") {
         PathBuf::from(env_path)
     } else {
-        let home = std::env::var("HOME").map(PathBuf::from).ok();
-        let swal_home = home.as_ref().map(|h| h.join("proyectosSWAL"));
-        if let Some(ref p) = swal_home {
-            if p.exists() {
-                p.clone()
-            } else {
-                PathBuf::from("proyectosSWAL")
-            }
-        } else {
-            PathBuf::from("proyectosSWAL")
-        }
+        resolve_swal_home_with(
+            &mut get_env,
+            "SWAL public RAG workspace",
+            &["SWAL_WORKSPACE_DIR", "XAVIER_SWAL_DIR", "SWAL_REPOS_DIR"],
+            true,
+        )
     }
 }
 
@@ -408,5 +409,32 @@ mod tests {
         let query_res = engine.search("IrohTransport", 10).unwrap();
         assert_eq!(query_res.symbols.len(), 1);
         assert_eq!(query_res.symbols[0].name, "IrohTransport");
+    }
+
+    #[test]
+    fn resolve_swal_workspace_dir_uses_cross_platform_home_and_overrides() {
+        use crate::utils::home::{env_from, path_env_parts};
+        let tmp = tempdir().unwrap();
+        let swal = tmp.path().join("proyectosSWAL");
+        std::fs::create_dir_all(&swal).unwrap();
+        let (h, drv, name) = path_env_parts(tmp.path());
+        let res = |e: &[(&str, &str)]| super::resolve_swal_workspace_dir_with(env_from(e));
+
+        assert_eq!(res(&[("HOME", h)]), swal);
+        assert_eq!(res(&[("USERPROFILE", h)]), swal);
+        assert_eq!(res(&[("HOMEDRIVE", drv), ("HOMEPATH", name)]), swal);
+        assert_eq!(
+            res(&[
+                ("SWAL_WORKSPACE_DIR", "/ws"),
+                ("XAVIER_SWAL_DIR", "/x"),
+                ("HOME", h)
+            ]),
+            PathBuf::from("/ws")
+        );
+        assert_eq!(
+            res(&[("XAVIER_SWAL_DIR", "/x"), ("SWAL_REPOS_DIR", "/r")]),
+            PathBuf::from("/x")
+        );
+        assert_eq!(res(&[]), PathBuf::from("proyectosSWAL"));
     }
 }

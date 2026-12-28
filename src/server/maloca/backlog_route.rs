@@ -221,25 +221,19 @@ impl UnifiedBacklogService {
         if let Some(ref custom) = self.custom_workspace_dir {
             dirs_to_scan.push(custom.clone());
         } else {
-            if let Ok(env_dir) = std::env::var("SWAL_WORKSPACE_DIR") {
-                dirs_to_scan.push(PathBuf::from(env_dir));
-            }
-
-            let canonical_swal = if let Ok(env_path) = std::env::var("SWAL_REPOS_DIR") {
-                PathBuf::from(env_path)
-            } else {
-                let home = std::env::var("HOME").map(PathBuf::from).ok();
-                let swal_home = home.as_ref().map(|h| h.join("proyectosSWAL"));
-                if let Some(ref p) = swal_home {
-                    if p.exists() {
-                        p.clone()
-                    } else {
-                        PathBuf::from("proyectosSWAL")
-                    }
+            let has_ws = if let Ok(env_dir) = std::env::var("SWAL_WORKSPACE_DIR") {
+                if !env_dir.trim().is_empty() {
+                    dirs_to_scan.push(PathBuf::from(env_dir));
+                    true
                 } else {
-                    PathBuf::from("proyectosSWAL")
+                    false
                 }
+            } else {
+                false
             };
+
+            let canonical_swal =
+                Self::resolve_canonical_swal_with(|k| std::env::var(k).ok(), has_ws);
 
             if canonical_swal.exists() {
                 dirs_to_scan.push(canonical_swal);
@@ -266,6 +260,23 @@ impl UnifiedBacklogService {
 
         aggregated_projects.sort_by(|a, b| a.repo_name.cmp(&b.repo_name));
         aggregated_projects
+    }
+
+    fn resolve_canonical_swal_with<F: FnMut(&str) -> Option<String>>(
+        mut get_env: F,
+        has_workspace_override: bool,
+    ) -> PathBuf {
+        use crate::utils::home::{non_empty_env, resolve_swal_home_with};
+
+        if let Some(env_path) = non_empty_env(&mut get_env, "SWAL_REPOS_DIR") {
+            return PathBuf::from(env_path);
+        }
+        resolve_swal_home_with(
+            &mut get_env,
+            "SWAL backlog workspace",
+            &["SWAL_WORKSPACE_DIR", "SWAL_REPOS_DIR"],
+            !has_workspace_override,
+        )
     }
 
     /// Filters aggregated features according to query parameters.
@@ -931,5 +942,26 @@ mod tests {
         assert!(ids.contains(&"maloca-pwa"));
         // Plus the two scanned .gitcore features from apps/ and cores/.
         assert_eq!(all.total, 4);
+    }
+
+    #[test]
+    fn resolve_canonical_swal_uses_cross_platform_home_and_override() {
+        use crate::utils::home::{env_from, path_env_parts};
+        let tmp = tempdir().unwrap();
+        let swal = tmp.path().join("proyectosSWAL");
+        std::fs::create_dir_all(&swal).unwrap();
+        let (h, drv, name) = path_env_parts(tmp.path());
+        let res = |e: &[(&str, &str)]| {
+            UnifiedBacklogService::resolve_canonical_swal_with(env_from(e), false)
+        };
+
+        assert_eq!(res(&[("HOME", h)]), swal);
+        assert_eq!(res(&[("USERPROFILE", h)]), swal);
+        assert_eq!(res(&[("HOMEDRIVE", drv), ("HOMEPATH", name)]), swal);
+        assert_eq!(
+            res(&[("SWAL_REPOS_DIR", "/r"), ("USERPROFILE", h)]),
+            PathBuf::from("/r")
+        );
+        assert_eq!(res(&[]), PathBuf::from("proyectosSWAL"));
     }
 }
