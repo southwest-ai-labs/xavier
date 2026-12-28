@@ -20,8 +20,10 @@ paths = [
 # 8a827d62 (#2863): ingest-screening fixture in tests/v1_api_ingest_test.rs.
 # A merge re-stages that line, so the commit hash is not enough for
 # `gitleaks protect --staged`. The regex matches the fixture value only.
+# dfb8da2d (#4500): fake readonly test email in src/server/mcp/tests.rs (replaced in follow-up commit).
 commits = [
   "8a827d627381f1002a23875d63ea06de5d334a96",
+  "dfb8da2d2d539ee9ef7e18db16c676138215d758",
 ]
 regexes = [
   '''wp-ingest-jwt-secret-0123456789abcdef''',

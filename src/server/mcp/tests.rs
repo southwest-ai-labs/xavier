@@ -4461,7 +4461,7 @@ async fn rbac_rejects_readonly_role_for_memory_crud_and_graph_delete() {
     let (state, workspace) = test_state().await;
     let readonly = crate::security::auth::Claims::new(
         "readonly-user".to_string(),
-        "readonly@swal.dev".to_string(),
+        "readonly@xavier".to_string(),
         crate::security::auth::UserRole::Readonly,
         jiff::Span::new().hours(1),
     );
