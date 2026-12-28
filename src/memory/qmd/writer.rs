@@ -187,8 +187,17 @@ pub(crate) fn memory_record_from_document(
     MemoryRecord::from_document(workspace_id, document, primary, parent_id)
 }
 
-/// Parent id of a document as the store records it: `metadata.parent_id`, or,
-/// for a derived (non-primary) document, its `metadata.source_path`.
+/// Parent id recorded on a document in memory: either its explicit `parent_id`
+/// field or `metadata.parent_id`.
+fn doc_parent_id(doc: &MemoryDocument) -> Option<&str> {
+    doc.parent_id
+        .as_deref()
+        .or_else(|| doc.metadata.get("parent_id").and_then(Value::as_str))
+}
+
+/// Parent id of a document as the store records it: `metadata.parent_id`,
+/// `document.parent_id`, or, for a derived (non-primary) document, its
+/// `metadata.source_path`.
 pub(crate) fn derive_parent_id(document: &MemoryDocument) -> Option<String> {
     let primary = document
         .metadata
@@ -200,6 +209,7 @@ pub(crate) fn derive_parent_id(document: &MemoryDocument) -> Option<String> {
         .get("parent_id")
         .and_then(|value| value.as_str())
         .map(|value| value.to_string())
+        .or_else(|| document.parent_id.clone())
         .or_else(|| {
             (!primary)
                 .then(|| {
@@ -365,8 +375,9 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
         return Ok(doc.id);
     }
 
+    memory.ensure_loaded().await?;
+
     let canonical_path = is_canonical_path(&doc.path);
-    let mut updated_in_memory = false;
 
     if !canonical_path {
         if let Some(existing_id) =
@@ -394,17 +405,15 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
         }
     }
 
+    let store = memory.store().await;
     {
-        // The duplicate check and the append happen under one guard, so a
-        // concurrent writer can never observe an absent record here and then
-        // push a second copy of it.
+        // Hold the write guard across the duplicate check, store commit, and
+        // in-memory update so concurrent writers cannot race into duplicate
+        // store rows, while a store error still leaves `docs` untouched.
         let mut docs = memory.docs.write().await;
-        if canonical_path {
-            if let Some(existing) = docs.iter_mut().find(|d| d.path == doc.path) {
-                // The initial lookup may predate a concurrent insert. Reconcile
-                // identity under the write guard before persisting or returning.
-                // An in-memory doc without an id keeps the caller's id, so the
-                // returned id is always the one persisted.
+        let canonical_idx = if canonical_path {
+            if let Some((idx, existing)) = docs.iter().enumerate().find(|(_, d)| d.path == doc.path)
+            {
                 let stored_id = existing.id.clone();
                 doc.id = stored_id.clone().or(doc.id.take());
                 if stored_id.is_some()
@@ -412,34 +421,50 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
                 {
                     return Ok(doc.id);
                 }
-                *existing = doc.clone();
-                updated_in_memory = true;
+                Some(idx)
+            } else {
+                None
             }
-        } else if docs
-            .iter()
-            .any(|d| is_identical_document(d, &doc.path, &doc.content, &doc.metadata))
-        {
-            return Ok(doc.id);
+        } else {
+            if let Some(existing) = docs
+                .iter()
+                .find(|d| is_identical_document(d, &doc.path, &doc.content, &doc.metadata))
+            {
+                return Ok(existing.id.clone().or(doc.id));
+            }
+            None
+        };
+
+        if let Some(store) = &store {
+            let record = memory_record_from_document(&memory.workspace_id, &doc);
+            if doc.content_vector.as_ref().is_some_and(Vec::is_empty) {
+                store.put_without_embedding(record).await?;
+            } else {
+                store.put(record).await?;
+            }
         }
 
-        if !updated_in_memory {
+        if let Some(idx) = canonical_idx {
+            docs[idx] = doc.clone();
+        } else {
             docs.push(doc.clone());
         }
     }
 
     // Only a write that actually lands is announced: a short-circuited retry is
     // invisible to the bus instead of looking like a second event.
-    emit_operation_event(memory, "add", &doc.path, &doc.metadata).await;
     memory.invalidate_cache().await;
-    if let Some(store) = memory.store().await {
-        let record = memory_record_from_document(&memory.workspace_id, &doc);
-        if doc.content_vector.as_ref().is_some_and(Vec::is_empty) {
-            store.put_without_embedding(record).await?;
-        } else {
-            store.put(record).await?;
+    emit_operation_event(memory, "add", &doc.path, &doc.metadata).await;
+    Ok(doc.id)
+}
+
+fn effective_embedding(doc: &MemoryDocument) -> &[f32] {
+    if let Some(vec) = doc.content_vector.as_deref() {
+        if !vec.is_empty() {
+            return vec;
         }
     }
-    Ok(doc.id)
+    &doc.embedding
 }
 
 /// Update.
@@ -448,27 +473,47 @@ pub async fn update(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<()> {
         .map_err(|reason| anyhow::anyhow!("Content validation failed: {reason}"))?;
     stamp_integrity(&mut doc.metadata, &check);
 
-    emit_operation_event(memory, "update", &doc.path, &doc.metadata).await;
-    let persisted = doc.clone();
-    let mut docs = memory.docs.write().await;
-    if let Some(existing) = docs
-        .iter_mut()
-        .find(|d| d.id == doc.id || d.path == doc.path)
+    memory.ensure_loaded().await?;
+    let store = memory.store().await;
     {
-        *existing = doc;
-    } else {
-        docs.push(doc);
+        let mut docs = memory.docs.write().await;
+        let existing_idx = docs
+            .iter()
+            .position(|d| (doc.id.is_some() && d.id == doc.id) || d.path == doc.path);
+        let mut invalidated_embedding = false;
+        if let Some(idx) = existing_idx {
+            let existing = &docs[idx];
+            let content_changed = existing.content != doc.content;
+            let incoming_emb = effective_embedding(&doc);
+            let existing_emb = effective_embedding(existing);
+            let caller_supplied_new_embedding =
+                !incoming_emb.is_empty() && incoming_emb != existing_emb;
+            if content_changed && !caller_supplied_new_embedding {
+                doc.embedding.clear();
+                doc.content_vector = None;
+                invalidated_embedding = true;
+            }
+        }
+
+        if let Some(store) = &store {
+            let mut record = memory_record_from_document(&memory.workspace_id, &doc);
+            if invalidated_embedding {
+                record.embedding.clear();
+                record.embedding_status = "pending".to_string();
+                record.embedding_attempts = 0;
+            }
+            store.update(record).await?;
+        }
+
+        if let Some(idx) = existing_idx {
+            docs[idx] = doc.clone();
+        } else {
+            docs.push(doc.clone());
+        }
     }
-    drop(docs);
+
     memory.invalidate_cache().await;
-    if let Some(store) = memory.store().await {
-        store
-            .update(memory_record_from_document(
-                &memory.workspace_id,
-                &persisted,
-            ))
-            .await?;
-    }
+    emit_operation_event(memory, "update", &doc.path, &doc.metadata).await;
     Ok(())
 }
 
@@ -520,9 +565,8 @@ pub async fn index_remove_deleted(memory: &QmdMemory, ids: &[String]) -> Result<
         let mut docs = memory.docs.write().await;
         let before = docs.len();
         docs.retain(|doc| {
-            let parent = doc.metadata.get("parent_id").and_then(Value::as_str);
             !doc.id.as_deref().is_some_and(|id| ids.contains(id))
-                && !parent.is_some_and(|id| ids.contains(id))
+                && !doc_parent_id(doc).is_some_and(|id| ids.contains(id))
         });
         before - docs.len()
     };
@@ -548,19 +592,50 @@ pub async fn index_remove_deleted(memory: &QmdMemory, ids: &[String]) -> Result<
 pub async fn delete(memory: &QmdMemory, path_or_id: &str) -> Result<Option<MemoryDocument>> {
     memory.ensure_loaded().await?;
 
-    let mut docs = memory.docs.write().await;
-    let removed = docs
-        .iter()
-        .position(|doc| doc.path == path_or_id || doc.id.as_deref() == Some(path_or_id))
-        .map(|index| docs.remove(index));
-    drop(docs);
+    let store = memory.store().await;
+    let removed = {
+        let mut docs = memory.docs.write().await;
+        let Some(target) = docs
+            .iter()
+            .find(|doc| doc.path == path_or_id || doc.id.as_deref() == Some(path_or_id))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+
+        let mut deleted_ids: HashSet<String> = HashSet::new();
+        if let Some(id) = &target.id {
+            deleted_ids.insert(id.clone());
+        }
+
+        if let Some(store) = &store {
+            if let Some(deleted_record) = store.delete(&memory.workspace_id, path_or_id).await? {
+                deleted_ids.insert(deleted_record.id);
+            }
+        }
+
+        let mut removed_target = None;
+        let mut kept = Vec::with_capacity(docs.len());
+        for doc in docs.drain(..) {
+            let is_target = removed_target.is_none()
+                && (doc.path == path_or_id
+                    || doc.id.as_deref() == Some(path_or_id)
+                    || doc.id.as_deref().is_some_and(|id| deleted_ids.contains(id)));
+            if is_target {
+                removed_target = Some(doc);
+            } else if doc_parent_id(&doc).is_some_and(|parent| deleted_ids.contains(parent)) {
+                // Evict cascade-deleted child records alongside the deleted parent.
+            } else {
+                kept.push(doc);
+            }
+        }
+        *docs = kept;
+        removed_target
+    };
 
     if let Some(ref doc) = removed {
-        emit_operation_event(memory, "delete", &doc.path, &doc.metadata).await;
         memory.invalidate_cache().await;
-        if let Some(store) = memory.store().await {
-            let _ = store.delete(&memory.workspace_id, path_or_id).await?;
-        }
+        emit_operation_event(memory, "delete", &doc.path, &doc.metadata).await;
     }
 
     Ok(removed)
@@ -575,14 +650,50 @@ pub async fn delete_many(memory: &QmdMemory, paths_or_ids: &[String]) -> Result<
     memory.ensure_loaded().await?;
 
     let targets: HashSet<&str> = paths_or_ids.iter().map(String::as_str).collect();
+    let store = memory.store().await;
 
     let removed = {
         let mut docs = memory.docs.write().await;
+        let mut ids = Vec::new();
+        let mut fallback_paths = Vec::new();
+        let mut deleted_ids: HashSet<String> = HashSet::new();
+        for doc in docs.iter() {
+            if targets.contains(doc.path.as_str())
+                || doc.id.as_deref().is_some_and(|id| targets.contains(id))
+            {
+                if let Some(id) = &doc.id {
+                    ids.push(id.clone());
+                    deleted_ids.insert(id.clone());
+                } else {
+                    fallback_paths.push(doc.path.clone());
+                }
+            }
+        }
+
+        if ids.is_empty() && fallback_paths.is_empty() {
+            return Ok(0);
+        }
+
+        if let Some(store) = &store {
+            if !ids.is_empty() {
+                let _ = store.delete_many(&memory.workspace_id, &ids).await?;
+            }
+            for path in &fallback_paths {
+                if let Some(deleted_record) = store.delete(&memory.workspace_id, path).await? {
+                    deleted_ids.insert(deleted_record.id);
+                }
+            }
+        }
+
         let mut removed = Vec::new();
         let mut kept = Vec::with_capacity(docs.len());
         for doc in docs.drain(..) {
             if targets.contains(doc.path.as_str())
-                || doc.id.as_deref().is_some_and(|id| targets.contains(id))
+                || doc
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| targets.contains(id) || deleted_ids.contains(id))
+                || doc_parent_id(&doc).is_some_and(|parent| deleted_ids.contains(parent))
             {
                 removed.push(doc);
             } else {
@@ -593,31 +704,11 @@ pub async fn delete_many(memory: &QmdMemory, paths_or_ids: &[String]) -> Result<
         removed
     };
 
-    if removed.is_empty() {
-        return Ok(0);
-    }
-
     let removed_count = removed.len();
-    for doc in &removed {
-        emit_operation_event(memory, "delete", &doc.path, &doc.metadata).await;
-    }
-    memory.invalidate_cache().await;
-
-    if let Some(store) = memory.store().await {
-        let mut ids = Vec::with_capacity(removed_count);
-        let mut fallback_paths = Vec::new();
-        for doc in removed {
-            if let Some(id) = doc.id {
-                ids.push(id);
-            } else {
-                fallback_paths.push(doc.path);
-            }
-        }
-        if !ids.is_empty() {
-            let _ = store.delete_many(&memory.workspace_id, &ids).await?;
-        }
-        for path in fallback_paths {
-            let _ = store.delete(&memory.workspace_id, &path).await?;
+    if removed_count > 0 {
+        memory.invalidate_cache().await;
+        for doc in &removed {
+            emit_operation_event(memory, "delete", &doc.path, &doc.metadata).await;
         }
     }
 
@@ -628,34 +719,37 @@ pub async fn delete_many(memory: &QmdMemory, paths_or_ids: &[String]) -> Result<
 pub async fn clear(memory: &QmdMemory) -> Result<usize> {
     memory.ensure_loaded().await?;
 
-    let drained = {
+    let store = memory.store().await;
+    let removed = {
         let mut docs = memory.docs.write().await;
-        std::mem::take(&mut *docs)
-    };
+        if docs.is_empty() {
+            return Ok(0);
+        }
 
-    if drained.is_empty() {
-        return Ok(0);
-    }
-
-    let removed = drained.len();
-    memory.invalidate_cache().await;
-
-    if let Some(store) = memory.store().await {
-        let mut ids = Vec::with_capacity(removed);
+        let mut ids = Vec::with_capacity(docs.len());
         let mut fallback_paths = Vec::new();
-        for doc in drained {
-            if let Some(id) = doc.id {
-                ids.push(id);
+        for doc in docs.iter() {
+            if let Some(id) = &doc.id {
+                ids.push(id.clone());
             } else {
-                fallback_paths.push(doc.path);
+                fallback_paths.push(doc.path.clone());
             }
         }
-        if !ids.is_empty() {
-            let _ = store.delete_many(&memory.workspace_id, &ids).await?;
+
+        if let Some(store) = &store {
+            if !ids.is_empty() {
+                let _ = store.delete_many(&memory.workspace_id, &ids).await?;
+            }
+            for path in &fallback_paths {
+                let _ = store.delete(&memory.workspace_id, path).await?;
+            }
         }
-        for path in fallback_paths {
-            let _ = store.delete(&memory.workspace_id, &path).await?;
-        }
+
+        std::mem::take(&mut *docs).len()
+    };
+
+    if removed > 0 {
+        memory.invalidate_cache().await;
     }
 
     Ok(removed)
@@ -2197,5 +2291,209 @@ mod batch_delete_and_clear_tests {
             batch_elapsed < seq_elapsed,
             "batched delete_many ({batch_elapsed:?}) should be faster than sequential delete ({seq_elapsed:?})"
         );
+    }
+}
+
+#[cfg(test)]
+mod cache_consistency_tests {
+    use super::super::QmdMemory;
+    use crate::memory::qmd_memory::types::MemoryDocument;
+    use crate::memory::sqlite_vec_store::{VecSqliteMemoryStore, VecSqliteStoreConfig};
+    use crate::memory::store::MemoryStore;
+    use serde_json::json;
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    const WS: &str = "test-cache-consistency-ws";
+
+    async fn open_store(db: &Path) -> Arc<VecSqliteMemoryStore> {
+        let cfg = VecSqliteStoreConfig {
+            path: db.to_path_buf(),
+            embedding_dimensions: 4,
+        };
+        Arc::new(VecSqliteMemoryStore::new(cfg).await.expect("open store"))
+    }
+
+    async fn open_mem(store: Arc<dyn MemoryStore>) -> QmdMemory {
+        let mem = QmdMemory::new_lazy(WS);
+        mem.set_store(store).await;
+        mem
+    }
+
+    async fn hits(mem: &QmdMemory, q: &str) -> usize {
+        mem.bm25_search(q, 10, None).await.expect("search").len()
+    }
+
+    async fn assert_hits(mems: &[&QmdMemory], expected: &[(&str, usize)]) {
+        for m in mems {
+            for &(tok, n) in expected {
+                assert_eq!(hits(m, tok).await, n, "unexpected hits for {tok}");
+            }
+        }
+    }
+
+    fn doc(id: Option<&str>, path: &str, content: &str, parent: Option<&str>) -> MemoryDocument {
+        MemoryDocument {
+            id: id.map(str::to_string),
+            path: path.to_string(),
+            content: content.to_string(),
+            metadata: parent.map_or_else(|| json!({}), |p| json!({ "parent_id": p })),
+            content_vector: Some(vec![0.1, 0.2, 0.3, 0.4]),
+            embedding: vec![0.1, 0.2, 0.3, 0.4],
+            parent_id: parent.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn single_and_bulk_delete_evict_children_before_and_after_restart() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = tmp.path().join("cascade_delete.db");
+        let mem = open_mem(open_store(&db).await).await;
+
+        for (id, p, c, par) in [
+            ("p1", "n/p1", "p1_tok", None),
+            ("c1", "n/c1", "c1_tok", Some("p1")),
+            ("p2", "n/p2", "p2_tok", None),
+            ("c2", "n/c2", "c2_tok", Some("p2")),
+            ("p3", "n/p3", "p3_tok", None),
+            ("c3", "n/c3", "c3_tok", Some("p3")),
+            ("keep", "n/keep", "keep_tok", None),
+        ] {
+            mem.add(doc(Some(id), p, c, par)).await.expect("add");
+        }
+        assert_eq!(hits(&mem, "c1_tok").await, 1);
+        assert_eq!(hits(&mem, "c2_tok").await, 1);
+
+        assert!(mem.delete("p1").await.expect("delete p1").is_some());
+        assert_eq!(hits(&mem, "c1_tok").await, 0);
+        assert_eq!(
+            mem.delete_many(&["p2".into(), "p3".into()])
+                .await
+                .expect("delete_many"),
+            4
+        );
+
+        let restarted = open_mem(open_store(&db).await).await;
+        assert_hits(
+            &[&mem, &restarted],
+            &[
+                ("p1_tok", 0),
+                ("c1_tok", 0),
+                ("p2_tok", 0),
+                ("c2_tok", 0),
+                ("p3_tok", 0),
+                ("c3_tok", 0),
+                ("keep_tok", 1),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn failed_store_writes_leave_cache_unchanged() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = tmp.path().join("failed_writes.db");
+        let mem = open_mem(open_store(&db).await).await;
+
+        for (id, p, c) in [("s1", "n/s1", "s1_tok"), ("s2", "n/s2", "s2_tok")] {
+            mem.add(doc(Some(id), p, c, None)).await.expect("seed");
+        }
+
+        // Inject SQLite write failures on memory_records without altering stored rows.
+        let conn = rusqlite::Connection::open(&db).expect("open sqlite");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_ins BEFORE INSERT ON memory_records BEGIN SELECT RAISE(ABORT, 'fail'); END;
+             CREATE TRIGGER fail_upd BEFORE UPDATE ON memory_records BEGIN SELECT RAISE(ABORT, 'fail'); END;
+             CREATE TRIGGER fail_del BEFORE DELETE ON memory_records BEGIN SELECT RAISE(ABORT, 'fail'); END;",
+        )
+        .expect("install triggers");
+        drop(conn);
+
+        assert!(mem
+            .add(doc(Some("ph"), "n/ph", "phantom_tok", None))
+            .await
+            .is_err());
+        assert!(mem
+            .update(doc(Some("s1"), "n/s1", "bad_upd_tok", None))
+            .await
+            .is_err());
+        assert!(mem.delete("s1").await.is_err());
+        assert!(mem.delete_many(&["s1".into(), "s2".into()]).await.is_err());
+        assert!(mem.clear().await.is_err());
+
+        let restarted = open_mem(open_store(&db).await).await;
+        assert_eq!(mem.all_documents().await.len(), 2);
+        assert_eq!(restarted.all_documents().await.len(), 2);
+        assert_hits(
+            &[&mem, &restarted],
+            &[
+                ("phantom_tok", 0),
+                ("bad_upd_tok", 0),
+                ("s1_tok", 1),
+                ("s2_tok", 1),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn update_none_id_and_lazy_load_write_ordering() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = tmp.path().join("update_and_lazy.db");
+        let store = open_store(&db).await;
+
+        let seeded = super::memory_record_from_document(
+            WS,
+            &doc(Some("seeded-1"), "n/seeded", "seeded_v1_tok", None),
+        );
+        store.put(seeded).await.expect("seed");
+
+        // add() on an unloaded lazy QmdMemory must complete ensure_loaded() first.
+        let mem = open_mem(store.clone()).await;
+        assert!(!mem.is_loaded());
+        mem.add(doc(None, "n/first", "first_tok", None))
+            .await
+            .expect("add first");
+        assert!(mem.is_loaded() && mem.lazy_init_calls.load(Ordering::SeqCst) == 1);
+        mem.add(doc(None, "n/second", "second_v1_tok", None))
+            .await
+            .expect("add second");
+
+        // update() with id: None must match only by path, leaving n/first intact.
+        mem.update(doc(None, "n/second", "second_v2_tok", None))
+            .await
+            .expect("update second");
+        assert_hits(
+            &[&mem],
+            &[
+                ("seeded_v1_tok", 1),
+                ("first_tok", 1),
+                ("second_v2_tok", 1),
+                ("second_v1_tok", 0),
+            ],
+        )
+        .await;
+
+        // update() on a fresh unloaded lazy QmdMemory must also ensure_loaded() first.
+        let mem2 = open_mem(store).await;
+        assert!(!mem2.is_loaded());
+        mem2.update(doc(Some("seeded-1"), "n/seeded", "seeded_v2_tok", None))
+            .await
+            .expect("update seeded");
+        assert!(mem2.is_loaded() && mem2.lazy_init_calls.load(Ordering::SeqCst) == 1);
+
+        let restarted = open_mem(open_store(&db).await).await;
+        assert_hits(
+            &[&mem2, &restarted],
+            &[
+                ("seeded_v2_tok", 1),
+                ("first_tok", 1),
+                ("second_v2_tok", 1),
+                ("second_v1_tok", 0),
+            ],
+        )
+        .await;
     }
 }

@@ -209,7 +209,7 @@ export function ColabAuthButton({
             onMouseEnter={() => setShowTooltip(true)}
             onMouseLeave={() => setShowTooltip(false)}
             onClick={() => setShowTooltip((prev) => !prev)}
-            className="p-1 text-white/40 hover:text-white/70 transition-colors focus:outline-none rounded"
+            className="p-1 text-white/40 hover:text-white/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] rounded"
             aria-label="Información de privacidad"
           >
             <Info className="w-3.5 h-3.5" />

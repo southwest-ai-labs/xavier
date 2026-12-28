@@ -2,6 +2,7 @@ import { AlertCircle, Check, Download, Loader2, RefreshCw } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 interface OllamaModelManagerProps {
   token: string;
@@ -116,19 +117,17 @@ export function OllamaModelManager({
     <div className="bg-[var(--surface-card)]/80 dark:bg-[#050505]/80 border border-[var(--border-subtle)] dark:border-white/10 rounded-[24px] p-6 backdrop-blur-xl shadow-2xl space-y-6 text-[var(--foreground)] dark:text-white">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="relative">
-            <div
-              className={`w-2.5 h-2.5 rounded-full ${error ? "bg-red-500" : "bg-[#39ff14]"}`}
-            />
-            {!error && (
-              <div className="absolute inset-0 w-2.5 h-2.5 rounded-full bg-[#39ff14] animate-ping opacity-75" />
-            )}
-          </div>
           <h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/80 dark:text-white/80">
             Ollama Model Manager
           </h3>
+          <StatusIndicator
+            status={error ? "error" : "healthy"}
+            size="xs"
+            pulse={!error}
+          />
         </div>
         <button
+          type="button"
           onClick={loadData}
           disabled={loading || pulling}
           aria-label="Refrescar modelos"
