@@ -486,13 +486,16 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 				</div>
 
 				{/* Category Filter Pills */}
+				{/* biome-ignore lint/a11y/useSemanticElements: flex pill group uses role="group" with aria-label instead of fieldset */}
 				<div
+					role="group"
 					className="flex flex-wrap items-center gap-1.5 bg-[var(--surface-card)] p-1 rounded-xl border border-[var(--border-subtle)]"
 					aria-label="Filter events by category"
 				>
 					<button
 						type="button"
 						onClick={() => setFilterCategory("all")}
+						aria-pressed={filterCategory === "all"}
 						className={`px-3 py-1 rounded-lg text-xs font-medium transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
 							filterCategory === "all"
 								? "bg-[#39ff14]/20 text-[#39ff14] border border-[#39ff14]/40"
@@ -505,6 +508,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 					<button
 						type="button"
 						onClick={() => setFilterCategory("clearance")}
+						aria-pressed={filterCategory === "clearance"}
 						className={`px-3 py-1 rounded-lg text-xs font-medium transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
 							filterCategory === "clearance"
 								? "bg-[#39ff14]/20 text-[#39ff14] border border-[#39ff14]/40"
@@ -517,6 +521,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 					<button
 						type="button"
 						onClick={() => setFilterCategory("signature")}
+						aria-pressed={filterCategory === "signature"}
 						className={`px-3 py-1 rounded-lg text-xs font-medium transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
 							filterCategory === "signature"
 								? "bg-[#39ff14]/20 text-[#39ff14] border border-[#39ff14]/40"
@@ -529,6 +534,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 					<button
 						type="button"
 						onClick={() => setFilterCategory("blocked")}
+						aria-pressed={filterCategory === "blocked"}
 						className={`px-3 py-1 rounded-lg text-xs font-medium transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
 							filterCategory === "blocked"
 								? "bg-rose-500/20 text-rose-300 border border-rose-500/40"

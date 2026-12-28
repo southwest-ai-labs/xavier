@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Xavier - Code Diff & Human Review Dashboard</title>
+  <title lang="en">Xavier - Code Diff & Human Review Dashboard</title>
   <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;700&family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
   <style>
     :root {
@@ -37,6 +37,30 @@
       overflow: hidden;
       display: flex;
       flex-direction: column;
+    }
+
+    /* Skip navigation link */
+    .skip-link {
+      position: fixed;
+      top: -100%;
+      left: 8px;
+      z-index: 100;
+      background: var(--accent);
+      color: #0a0f18;
+      padding: 8px 16px;
+      border-radius: 4px;
+      text-decoration: none;
+      font-weight: 700;
+    }
+
+    .skip-link:focus {
+      top: 8px;
+      outline: 2px solid #ffffff;
+      outline-offset: 2px;
+    }
+
+    main.workspace:focus {
+      outline: none;
     }
 
     /* Top bar */
@@ -498,12 +522,13 @@
   </style>
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Saltar al contenido principal</a>
 
   <!-- Top Navigation Header -->
   <header>
     <div class="logo-container">
       <span class="logo-badge">XAVIER 1.0</span>
-      <h1>Code Diff & Human Review Plane</h1>
+      <h1 lang="en">Code Diff & Human Review Plane</h1>
     </div>
     <div class="header-actions">
       <input type="text" class="search-box" placeholder="Buscar RAG memories / commits..." id="global-search">
@@ -526,7 +551,7 @@
     </div>
 
     <!-- Main Workspace Area -->
-    <div class="workspace" id="main-workspace">
+    <main class="workspace" id="main-content" tabindex="-1">
       
       <!-- Commit Overview Header Card -->
       <div class="panel-card workspace-header-panel">
@@ -597,7 +622,7 @@
         </div>
       </div>
 
-    </div>
+    </main>
 
   </div>
 

@@ -120,6 +120,13 @@ pub struct MemoryQueryFilters {
     pub federated: Option<FederatedSearchRequest>,
 }
 
+impl MemoryQueryFilters {
+    /// Returns `true` when any filter field differs from its default (`None`).
+    pub fn has_any_filter(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
 fn default_max_hops() -> u8 {
     1
 }
