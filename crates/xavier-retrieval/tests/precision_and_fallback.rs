@@ -84,6 +84,7 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
             dedupe_key: Some("codegraph-main".to_string()),
             updated_at_ms: 1000,
             symbols: vec!["QueryEngine".to_string(), "code_graph_db_path".to_string()],
+            lifecycle_multiplier: 1.0,
         },
     );
     cands.insert(
@@ -96,6 +97,7 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
             dedupe_key: Some("codegraph-main".to_string()),
             updated_at_ms: 999,
             symbols: vec![],
+            lifecycle_multiplier: 1.0,
         },
     );
     cands.insert(
@@ -108,6 +110,7 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
             dedupe_key: None,
             updated_at_ms: 900,
             symbols: vec![],
+            lifecycle_multiplier: 1.0,
         },
     );
 
@@ -153,4 +156,45 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
         health.active_adapter.as_deref(),
         Some("lexical-window-deterministic")
     );
+}
+
+#[test]
+fn fingerprint_deduplication_folds_uppercase_accented_spanish_characters() {
+    let cand = |id: &str, content: &str, updated_at_ms| RetrievalCandidate {
+        id: id.into(),
+        path: "notes/decision.md".into(),
+        kind: "note".into(),
+        content: content.into(),
+        dedupe_key: None,
+        updated_at_ms,
+        symbols: vec![],
+    };
+    let cands = HashMap::from([
+        (
+            "doc-upper".into(),
+            cand(
+                "doc-upper",
+                "DECISIÓN DE CONFIGURACIÓN: ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ",
+                2000,
+            ),
+        ),
+        (
+            "doc-lower".into(),
+            cand(
+                "doc-lower",
+                "decisión de configuración: árbol épico índice óptimo útil ñandú",
+                1500,
+            ),
+        ),
+    ]);
+    let (_, hits) = xavier_retrieval::fuse_three_way_rrf(
+        "decision configuracion",
+        &cands,
+        &["doc-upper".into(), "doc-lower".into()],
+        &[],
+        &[],
+        5,
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].candidate.id, "doc-upper");
 }
