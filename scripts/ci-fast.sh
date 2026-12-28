@@ -59,6 +59,7 @@ run sandbox-audit sandbox_audit & PIDS+=($!)
 run strategy-leak bash scripts/check-strategy-leak.sh & PIDS+=($!)
 run affected-harness bash scripts/tests/affected-tests-batch-test.sh & PIDS+=($!)
 run ledger-tests python3 -m unittest discover -s scripts/tests -p 'test_ledger_*.py' & PIDS+=($!)
+run ledger-honesty python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0 & PIDS+=($!)
 # CI formats in its own job.
 if [ "$MODE" = --push ]; then
     run fmt cargo "+$RUST_TOOLCHAIN" fmt --all -- --check & PIDS+=($!)

@@ -3,7 +3,7 @@ title: "Dependency Security Hygiene (Dependabot)"
 description: "Triage and remediate Dependabot alerts on main"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 Continuous security auditing, vulnerability triage, and dependency remediation. This feature tracks known CVEs, overrides vulnerable node packages in the web panel, upgrades core crates like `jsonwebtoken`, and documents outstanding transitive issues.

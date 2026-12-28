@@ -3,7 +3,7 @@ title: "Auto-Improvement Loop"
 description: "Closed-loop auto-improvement: benchmark â†’ gap analysis â†’ generate experiment â†’ validate â†’ merge â†’ re-measure"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 A continuous self-optimizing engine that automatically measures, analyzes, and refines system performance. It implements a closed loop: benchmarking retrieval recall, executing gap analysis, generating candidate hyperparameter experiments, validating outcomes, and merging optimal parameters (e.g., RRF weights).

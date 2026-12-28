@@ -1,4 +1,10 @@
-import { ArrowDown } from "lucide-react";
+import {
+	AlertCircle,
+	ArrowDown,
+	Check,
+	Copy,
+	RefreshCw,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -8,6 +14,7 @@ import {
 import type { PanelMessage } from "../types";
 import { parseOpenUi } from "../utils/openuiParser";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { MarkdownContent } from "./MarkdownContent";
 import { RenderSurface } from "./OpenUi/RenderSurface";
 import LoadingSpinner from "./ui/LoadingSpinner";
 
@@ -16,6 +23,9 @@ interface ChatHistoryProps {
 	streamingMessageId: string | null;
 	isLoading?: boolean;
 	onStreamingComplete?: (messageId: string) => void;
+	onRegenerate?: (messageId: string) => void;
+	onRetryMessage?: (messageId: string) => void;
+	onDismissFailedMessage?: (messageId: string) => void;
 }
 
 const WIDTH_CLASSES: Record<ConversationWidth, string> = {
@@ -116,53 +126,20 @@ function StreamingMessageRenderer({
 	onStreamingComplete?: (messageId: string) => void;
 	onStreamProgress?: () => void;
 }) {
-	const [streamedText, setStreamedText] = useState("");
-	const [isStreaming, setIsStreaming] = useState(false);
-
 	useEffect(() => {
-		if (!isStreamingActive) {
-			setStreamedText(message.plain_text || "");
-			setIsStreaming(false);
-			return;
-		}
-
-		const fullText = message.plain_text || "";
-		if (fullText.length === 0) {
-			setIsStreaming(false);
-			onStreamingComplete?.(message.id);
-			return;
-		}
-
-		let currentIndex = 0;
-		setIsStreaming(true);
-		setStreamedText("");
-
-		const intervalId = setInterval(() => {
-			currentIndex += 5;
-			setStreamedText(fullText.slice(0, currentIndex));
-			onStreamProgress?.();
-
-			if (currentIndex >= fullText.length) {
-				setIsStreaming(false);
-				clearInterval(intervalId);
-				onStreamingComplete?.(message.id);
-			}
-		}, 20);
-
-		return () => clearInterval(intervalId);
-	}, [message, isStreamingActive, onStreamingComplete, onStreamProgress]);
+		if (!isStreamingActive) return;
+		onStreamProgress?.();
+		onStreamingComplete?.(message.id);
+	}, [message.id, isStreamingActive, onStreamingComplete, onStreamProgress]);
 
 	return (
-		<div className="flex flex-col gap-4 w-full">
-			<p className="text-sm leading-relaxed font-mono whitespace-pre-wrap">
-				{streamedText}
-				{isStreaming && (
-					<span className="inline-flex items-center gap-1.5 ml-1">
-						<span className="animate-pulse opacity-70">▊</span>
-						<LoadingSpinner size={12} className="text-[var(--accent)]" />
-					</span>
-				)}
-			</p>
+		<div className="flex flex-col gap-3 w-full">
+			<MarkdownContent content={message.plain_text || ""} />
+			{isStreamingActive && (
+				<span className="inline-flex items-center gap-1.5">
+					<LoadingSpinner size={12} className="text-[var(--accent)]" />
+				</span>
+			)}
 		</div>
 	);
 }
@@ -181,15 +158,34 @@ const ChatMessageItem = memo(function ChatMessageItem({
 	msg,
 	isStreamingActive,
 	verboseChat,
+	isLoading,
 	onStreamingComplete,
 	onStreamProgress,
+	onRegenerate,
+	onRetryMessage,
+	onDismissFailedMessage,
 }: {
 	msg: PanelMessage;
 	isStreamingActive: boolean;
 	verboseChat: boolean;
+	isLoading?: boolean;
 	onStreamingComplete?: (messageId: string) => void;
 	onStreamProgress?: () => void;
+	onRegenerate?: (messageId: string) => void;
+	onRetryMessage?: (messageId: string) => void;
+	onDismissFailedMessage?: (messageId: string) => void;
 }) {
+	const [copiedMessage, setCopiedMessage] = useState(false);
+	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(() => {
+		return () => {
+			if (copyTimerRef.current) {
+				clearTimeout(copyTimerRef.current);
+			}
+		};
+	}, []);
+
 	const parsedMetadata = useMemo(() => {
 		if (!msg.metadata) return null;
 		if (typeof msg.metadata === "string") {
@@ -217,6 +213,23 @@ const ChatMessageItem = memo(function ChatMessageItem({
 		return parseOpenUi(msg.openui_lang);
 	}, [msg.role, msg.openui_lang]);
 
+	const handleCopyMessage = useCallback(async () => {
+		try {
+			await navigator.clipboard?.writeText(mainText || msg.plain_text || "");
+			setCopiedMessage(true);
+			if (copyTimerRef.current) {
+				clearTimeout(copyTimerRef.current);
+			}
+			copyTimerRef.current = setTimeout(() => {
+				setCopiedMessage(false);
+			}, 1500);
+		} catch {
+			// Clipboard API unavailable
+		}
+	}, [mainText, msg.plain_text]);
+
+	const isFailedUserMessage = msg.role === "user" && msg.status === "failed";
+
 	return (
 		<motion.div
 			initial={{ opacity: 0, y: 12, filter: "blur(4px)" }}
@@ -238,12 +251,14 @@ const ChatMessageItem = memo(function ChatMessageItem({
 
 			{/* Bubble */}
 			<div
-				className={`flex flex-col max-w-[85%] ${msg.role === "user" ? "items-end" : "items-start"}`}
+				className={`flex flex-col max-w-[85%] ${msg.role === "user" ? "items-end" : "items-start flex-1 min-w-0"}`}
 			>
 				<div
 					className={`px-4 py-3 rounded-2xl backdrop-blur-md ${
 						msg.role === "user"
-							? "bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] shadow-sm rounded-tr-sm"
+							? isFailedUserMessage
+								? "bg-[var(--surface)]/70 border border-red-500/40 text-[var(--foreground)]/85 shadow-sm rounded-tr-sm"
+								: "bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] shadow-sm rounded-tr-sm"
 							: "bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--foreground)] neon-glow-subtle w-full rounded-tl-sm"
 					}`}
 				>
@@ -309,12 +324,14 @@ const ChatMessageItem = memo(function ChatMessageItem({
 							>
 								<div className="flex flex-col gap-2 w-full">
 									<RenderSurface nodes={openUiNodes} />
-									<div
-										className="plain-text text-xs text-[var(--foreground-muted)] border-t border-[var(--border-subtle)] pt-2 font-mono"
-										data-testid="assistant-plain-text"
-									>
-										{mainText}
-									</div>
+									{mainText && (
+										<div
+											className="plain-text text-xs text-[var(--foreground-muted)] border-t border-[var(--border-subtle)] pt-2"
+											data-testid="assistant-plain-text"
+										>
+											<MarkdownContent content={mainText} compact />
+										</div>
+									)}
 								</div>
 							</ErrorBoundary>
 						) : (
@@ -332,16 +349,94 @@ const ChatMessageItem = memo(function ChatMessageItem({
 						)
 					) : (
 						<p
-							className="plain-text text-sm leading-relaxed font-sans"
+							className="plain-text text-sm leading-relaxed font-sans whitespace-pre-wrap break-words"
 							data-testid="user-plain-text"
 						>
 							{msg.plain_text}
 						</p>
 					)}
+
+					{/* Quiet footer action row on assistant cards */}
+					{msg.role === "assistant" && (
+						<div className="flex items-center gap-1.5 mt-3 pt-2 border-t border-[var(--border-subtle)]/60">
+							<button
+								type="button"
+								onClick={() => void handleCopyMessage()}
+								aria-label={copiedMessage ? "Copied response" : "Copy response"}
+								data-testid="copy-message-btn"
+								className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+							>
+								{copiedMessage ? (
+									<>
+										<Check
+											className="w-3.5 h-3.5 text-[var(--accent)]"
+											aria-hidden="true"
+										/>
+										<span>Copied</span>
+									</>
+								) : (
+									<>
+										<Copy className="w-3.5 h-3.5" aria-hidden="true" />
+										<span>Copy</span>
+									</>
+								)}
+							</button>
+
+							{onRegenerate && (
+								<button
+									type="button"
+									onClick={() => onRegenerate(msg.id)}
+									disabled={isLoading}
+									aria-label="Regenerate response"
+									data-testid="regenerate-message-btn"
+									className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+								>
+									<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+									<span>Regenerate</span>
+								</button>
+							)}
+						</div>
+					)}
 				</div>
 
+				{/* Inline recovery bar for failed user messages */}
+				{isFailedUserMessage && (
+					<div
+						className="mt-1.5 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-[11px] font-mono"
+						data-testid="failed-message-bar"
+						role="alert"
+					>
+						<AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+						<span className="truncate max-w-[240px]">
+							{msg.error ? `Failed to send — ${msg.error}` : "Failed to send"}
+						</span>
+						<div className="flex items-center gap-1 ml-1">
+							{onRetryMessage && (
+								<button
+									type="button"
+									onClick={() => onRetryMessage(msg.id)}
+									data-testid="retry-message-btn"
+									className="px-2 py-0.5 rounded bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+								>
+									Retry
+								</button>
+							)}
+							{onDismissFailedMessage && (
+								<button
+									type="button"
+									onClick={() => onDismissFailedMessage(msg.id)}
+									data-testid="dismiss-message-btn"
+									className="px-2 py-0.5 rounded text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+								>
+									Dismiss
+								</button>
+							)}
+						</div>
+					</div>
+				)}
+
 				{/* Timestamp below bubble for user messages */}
-				{msg.role === "user" && (
+				{msg.role === "user" && !isFailedUserMessage && (
 					<span className="text-[9px] text-[var(--foreground-muted)] mt-1 mr-1">
 						{new Date(msg.created_at).toLocaleTimeString()}
 					</span>
@@ -365,6 +460,9 @@ export default memo(function ChatHistory({
 	streamingMessageId,
 	isLoading = false,
 	onStreamingComplete,
+	onRegenerate,
+	onRetryMessage,
+	onDismissFailedMessage,
 }: ChatHistoryProps) {
 	const { conversationWidth, verboseChat } = useChatPreferences();
 	const widthClass = WIDTH_CLASSES[conversationWidth] || WIDTH_CLASSES.default;
@@ -425,7 +523,7 @@ export default memo(function ChatHistory({
 
 	return (
 		<div
-			className={`absolute top-0 bottom-[112px] left-1/2 -translate-x-1/2 w-full ${widthClass} px-4 pt-2 pb-4 flex flex-col justify-end pointer-events-none z-10`}
+			className={`absolute top-0 bottom-[132px] left-1/2 -translate-x-1/2 w-full ${widthClass} px-4 pt-2 pb-4 flex flex-col justify-end pointer-events-none z-10`}
 		>
 			<div
 				ref={scrollRef}
@@ -441,17 +539,21 @@ export default memo(function ChatHistory({
 					msOverflowStyle: "none",
 				}}
 			>
+				{messages.map((msg) => (
+					<ChatMessageItem
+						key={msg.id}
+						msg={msg}
+						isStreamingActive={msg.id === streamingMessageId}
+						verboseChat={verboseChat}
+						isLoading={isLoading}
+						onStreamingComplete={onStreamingComplete}
+						onStreamProgress={scrollToBottomIfPinned}
+						onRegenerate={onRegenerate}
+						onRetryMessage={onRetryMessage}
+						onDismissFailedMessage={onDismissFailedMessage}
+					/>
+				))}
 				<AnimatePresence>
-					{messages.map((msg) => (
-						<ChatMessageItem
-							key={msg.id}
-							msg={msg}
-							isStreamingActive={msg.id === streamingMessageId}
-							verboseChat={verboseChat}
-							onStreamingComplete={onStreamingComplete}
-							onStreamProgress={scrollToBottomIfPinned}
-						/>
-					))}
 					{isLoading && !streamingMessageId && (
 						<motion.div
 							initial={{ opacity: 0, y: 12 }}

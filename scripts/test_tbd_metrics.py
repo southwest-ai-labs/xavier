@@ -1,8 +1,6 @@
 import unittest
 from unittest.mock import patch, MagicMock
 from datetime import datetime, timezone, timedelta
-import json
-import sys
 import os
 import io
 import subprocess

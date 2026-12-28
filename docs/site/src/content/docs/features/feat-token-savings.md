@@ -3,7 +3,7 @@ title: "Token Savings Progressive Disclosure"
 description: "MemGPT-style index-first MCP search + page-in context + real memory layers for ~90% agent token savings"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 A high-performance context retrieval pipeline designed to reduce token usage by ~90% for active LLM agents. Drawing inspiration from MemGPT, it introduces an index-first approach that separates metadata/snippet discovery from full-text content pagination, preventing excessive context-window inflation.

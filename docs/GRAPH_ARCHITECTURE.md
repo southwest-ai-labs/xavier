@@ -1,6 +1,6 @@
 # 🕸️ Xavier Graph Architecture & Knowledge Interconnection Model
 
-This document outlines the interconnected graph topologies that power **Xavier v1.0.0**, bridging static codebase structures, epistemic agent beliefs, session conversation memories, test verification traces, and commit histories.
+This document outlines the interconnected graph topologies that power **Xavier**, bridging static codebase structures, epistemic agent beliefs, session conversation memories, test verification traces, and commit histories.
 
 ---
 
@@ -58,7 +58,7 @@ graph TD
 - **Traceability**: Every cognitive memory points to its originating `session_id`, enabling agents to trace back the exact rationale for past decisions.
 
 ### D. Verification & Test Coverage Matrix
-- **Unit Tests**: 1,994 tests validating micro-behaviors across stores, PRAGMAs, migrations, and encryption.
+- **Unit Tests**: Validate micro-behaviors across stores, PRAGMAs, migrations, and encryption by running `scripts/cargo-agent.sh test`.
 - **Integration Test Suites**:
   - [`tests/mesh_full_simulation_test.rs`](../tests/mesh_full_simulation_test.rs): 3-node mesh convergence, wallet gating, P2P/ICE, ephemeral passes, DAO governance.
   - [`tests/mesh_security_sync_test.rs`](../tests/mesh_security_sync_test.rs): ACL clearance matrix, tamper detection, replay attack resistance.
@@ -81,15 +81,15 @@ curl -s -X POST http://localhost:8006/v1/memories/search \
   }'
 ```
 
-### 2. Context Package Generation (`POST /v1/memory/context-package`)
+### 2. Context Package Generation (`POST /v1/context/package`)
 Assembles bounded working context, graph entity neighborhoods, and relevant code symbols into a token-budgeted prompt payload:
 ```bash
-curl -s -X POST http://localhost:8006/v1/memory/context-package \
+curl -s -X POST http://localhost:8006/v1/context/package \
   -H "Authorization: Bearer $XAVIER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "query": "NAT traversal and STUN candidates",
-    "token_budget": 2048
+    "max_tokens_budget": 2048
   }'
 ```
 

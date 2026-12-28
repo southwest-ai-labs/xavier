@@ -1,8 +1,10 @@
-# XAVIER ENCRYPTED PROTOCOL — SPEC v1.0
+# XAVIER ENCRYPTED PROTOCOL — SPEC v1.0 (Unimplemented Design Proposal)
+
+> **Status — Unimplemented Design Proposal:** The node-encryption protocol and its `POST /auth/handshake`, `POST /secure/search`, and `POST /secure/add` routes are **not implemented or mounted** on `main`. On `main`, `POST /auth/register` (`src/auth2/mod.rs`) registers **user accounts** (email/password + JWT sessions), not node tokens. See [`docs/api/README.md`](./api/README.md#2-authentication-protocol) for the live authentication routes.
 
 ## Summary
 
-All inter-node communication in Xavier is encrypted using AES-256-GCM over TLS 1.3. Even if traffic is intercepted, data is unreadable without the session key.
+Proposed design for encrypting inter-node communication in Xavier using AES-256-GCM over TLS 1.3. Even if traffic is intercepted, data is unreadable without the session key.
 
 ---
 
@@ -15,15 +17,17 @@ Malicious agent sends injection → Blocked by Anticipator
 Unauthorized node tries access → Blocked by node authentication
 ```
 
-### Protocol Flow
+### Protocol Flow (Proposed — Unimplemented)
+
+> **Note:** This flow is an unimplemented design proposal. `POST /auth/handshake` is not mounted on `main`, and the live `POST /auth/register` route (`src/auth2/mod.rs`) registers user accounts rather than node tokens (see [`docs/api/README.md`](./api/README.md#2-authentication-protocol)).
 
 ```
 Node A                    Xavier Server              Node B
    │                          │                        │
-   │──── /auth/register ─────►│                        │
+   │──── /auth/register ─────►│ (proposed node flow; live route registers user accounts)
    │◄─── node_token + master_key (secure channel) ───│
    │                          │                        │
-   │──── /auth/handshake ─────►│                        │
+   │──── /auth/handshake ─────►│ (unimplemented proposal)
    │◄─── session_key ─────────│                        │
    │                          │                        │
    │ Encrypt(request)         │                        │
@@ -38,9 +42,12 @@ Node A                    Xavier Server              Node B
 
 ## Key Exchange Protocol
 
-### 1. Node Registration
+### 1. Node Registration (Proposed — Unimplemented)
+
+> **Note:** On `main`, `POST /auth/register` (`src/auth2/mod.rs`) registers **user accounts** (email/password), not node tokens. See [`docs/api/README.md`](./api/README.md#2-authentication-protocol) for the live request/response contract.
 
 ```http
+# Proposed node-registration payload (not mounted on `main`)
 POST /auth/register
 Content-Type: application/json
 
@@ -60,9 +67,12 @@ Response:
 }
 ```
 
-### 2. Session Key Derivation
+### 2. Session Key Derivation (Proposed — Unimplemented)
+
+> **Note:** `POST /auth/handshake` is an unimplemented design proposal and is not mounted on `main`.
 
 ```http
+# Proposed endpoint (unimplemented — not mounted on `main`)
 POST /auth/handshake
 X-Xavier-Token: ntk_xxxxx
 Content-Type: application/json
@@ -227,15 +237,17 @@ async fn encrypted_handler(req: Request) -> Result<Response, Error> {
 
 ---
 
-## Backwards Compatibility
+## Backwards Compatibility (Proposed — Unimplemented)
 
-For local-only deployments (Free tier), encryption is optional:
+> **Note:** `POST /secure/add` and `POST /secure/search` are unimplemented design proposals and are not mounted on `main`. See [`docs/api/README.md`](./api/README.md) for live memory and authentication endpoints.
+
+For local-only deployments (Free tier), encryption would be optional:
 
 ```http
-# Unencrypted (local only)
+# Unencrypted (legacy local route; prefer /v1/memories on `main`)
 POST /memory/add
 
-# Encrypted (cloud tier)
+# Encrypted (unimplemented design proposal — not mounted on `main`)
 POST /secure/add
 ```
 
@@ -258,10 +270,12 @@ cargo test decryption_failures
 
 ## Status
 
+This document is an **unimplemented design proposal**. None of the proposed node-encryption endpoints (`POST /auth/handshake`, `POST /secure/search`, `POST /secure/add`) are mounted on `main`, and the live `POST /auth/register` route (`src/auth2/mod.rs`) registers user accounts rather than node tokens. For live authentication endpoints, see [`docs/api/README.md`](./api/README.md#2-authentication-protocol).
+
 | Component | Status |
 |-----------|--------|
-| Protocol design | ✅ Complete |
-| Rust implementation | TODO |
-| Integration with API | TODO |
-| Key rotation | TODO |
-| Performance testing | TODO |
+| Protocol design | ✅ Complete (proposal only) |
+| Rust implementation | Unimplemented (TODO) |
+| Integration with API (`/auth/handshake`, `/secure/search`, `/secure/add`) | Unimplemented (TODO) |
+| Key rotation | Unimplemented (TODO) |
+| Performance testing | Unimplemented (TODO) |

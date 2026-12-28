@@ -93,7 +93,11 @@ pub struct V1AddMemoryRequest {
 pub struct V1MemoryResponse {
     pub id: String,
     pub memory: String,
+    #[serde(default)]
+    pub path: String,
     pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
     pub metadata: serde_json::Value,
     /// Vector index state: `indexed` when the doc carries an embedding
     /// (hybrid search can rank it), `pending` when only lexical match applies.
@@ -142,6 +146,7 @@ pub struct V1SearchRequest {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct V1MemorySearchResponse {
     pub status: String,
+    pub count: usize,
     pub results: Vec<V1MemoryResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
@@ -1924,14 +1929,16 @@ pub async fn v1_memories_search(
         );
         axum::response::IntoResponse::into_response(Json(response))
     } else {
-        // mode="full" (default / backward compatible)
+        // mode="full" / mode="hybrid" (default / backward compatible)
         let results = documents
             .into_iter()
             .map(|doc| V1MemoryResponse {
                 embedding_status: embedding_status_of(&doc).to_string(),
                 id: doc.id.unwrap_or_default(),
                 memory: doc.content,
+                path: doc.path.clone(),
                 user_id: Some(doc.path),
+                score: Some(doc.score),
                 metadata: doc.metadata,
             })
             .collect::<Vec<_>>();
@@ -1948,12 +1955,17 @@ pub async fn v1_memories_search(
             apply_hard_cap_and_truncate(
                 response,
                 |r: &V1MemorySearchResponse| r.results.len(),
-                |r, len| r.results.truncate(len),
+                |r, len| {
+                    r.results.truncate(len);
+                    r.count = len;
+                },
                 |r, t| r.truncated = Some(t),
             )
         };
+        let count = results.len();
         let mut response = cap(V1MemorySearchResponse {
             status: "ok".to_string(),
+            count,
             results,
             truncated: None,
             degraded: Some(degraded),
@@ -1961,6 +1973,7 @@ pub async fn v1_memories_search(
         // A best match larger than the cap must not read as "nothing found".
         if response.results.is_empty() {
             response.results.extend(best);
+            response.count = response.results.len();
             response = cap(response);
         }
         axum::response::IntoResponse::into_response(Json(response))
@@ -2415,7 +2428,9 @@ pub async fn v1_memories_list(
                         embedding_status: embedding_status_of(doc).to_string(),
                         id: doc.id.clone().unwrap_or_default(),
                         memory: doc.content.clone(),
+                        path: doc.path.clone(),
                         user_id: Some(doc.path.clone()),
+                        score: None,
                         metadata: doc.metadata.clone(),
                     });
                 }
@@ -2581,7 +2596,9 @@ pub async fn v1_memories_get(
                     embedding_status: embedding_status_of(&doc).to_string(),
                     id: doc.id.unwrap_or_default(),
                     memory: final_content,
+                    path: doc.path.clone(),
                     user_id: Some(doc.path),
+                    score: None,
                     metadata: doc.metadata,
                 }
             }))
@@ -5271,6 +5288,205 @@ mod tests {
         let results_large = val_large["results"].as_array().expect("array");
         assert!(!results_large.is_empty());
         assert!(results_large.len() < 7);
+    }
+
+    #[tokio::test]
+    async fn test_v1_memories_search_hybrid_and_full_include_count_path_score_and_metadata() {
+        let (state, workspace) = test_state().await;
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+
+        let decision_metadata = serde_json::json!({
+            "topic": "search-contract",
+            "status": "Active",
+            "tags": ["xavier", "gestalt"]
+        });
+        let add_req = Request::builder()
+            .method("POST")
+            .uri("/v1/memories")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "text": "Decision: return count, path, and score in hybrid search responses.",
+                    "path": "gestalt/decision/search-contract",
+                    "metadata": decision_metadata
+                })
+                .to_string(),
+            ))
+            .expect("failed to build add request");
+        let resp = app.clone().oneshot(add_req).await.expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 1. Verify mode="hybrid" returns count, path, score, metadata, user_id, and memory
+        for mode in ["hybrid", "full"] {
+            let search_req = Request::builder()
+                .method("POST")
+                .uri("/v1/memories/search")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "query": "hybrid search responses",
+                        "limit": 10,
+                        "mode": mode
+                    })
+                    .to_string(),
+                ))
+                .expect("search request");
+            let resp = app
+                .clone()
+                .oneshot(search_req)
+                .await
+                .expect("execute request");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .expect("read body");
+            let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+            let results = val["results"].as_array().expect("results array");
+            assert_eq!(results.len(), 1, "expected 1 result for mode={mode}");
+            assert_eq!(
+                val["count"].as_u64(),
+                Some(results.len() as u64),
+                "top-level count must equal results.len() for mode={mode}"
+            );
+            let first = &results[0];
+            assert_eq!(
+                first["path"].as_str(),
+                Some("gestalt/decision/search-contract"),
+                "path must be populated for mode={mode}"
+            );
+            assert_eq!(
+                first["user_id"].as_str(),
+                Some("gestalt/decision/search-contract"),
+                "user_id must remain populated for backward compatibility"
+            );
+            assert!(
+                first["score"].as_f64().is_some(),
+                "score must be a finite number for mode={mode}"
+            );
+            assert!(
+                first["memory"]
+                    .as_str()
+                    .expect("memory string")
+                    .contains("hybrid search responses"),
+                "memory content must remain intact for mode={mode}"
+            );
+            assert_eq!(first["metadata"]["topic"], "search-contract");
+            assert_eq!(first["metadata"]["status"], "Active");
+        }
+
+        // 2. Verify hard-cap truncation updates count to match truncated results.len(),
+        //    including when a single oversized best match triggers the fallback path.
+        let oversized_content = format!("OversizedUniqueDecisionToken {}", "Z".repeat(10_000));
+        let add_oversized = Request::builder()
+            .method("POST")
+            .uri("/v1/memories")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "text": oversized_content,
+                    "path": "gestalt/decision/oversized-record",
+                    "metadata": {"topic": "oversized"}
+                })
+                .to_string(),
+            ))
+            .expect("failed to build add oversized request");
+        let resp = app
+            .clone()
+            .oneshot(add_oversized)
+            .await
+            .expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let search_oversized = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/search")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "query": "OversizedUniqueDecisionToken",
+                    "limit": 10,
+                    "mode": "hybrid"
+                })
+                .to_string(),
+            ))
+            .expect("search oversized request");
+        let resp = app
+            .clone()
+            .oneshot(search_oversized)
+            .await
+            .expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        assert!(body.len() <= 8192);
+        let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+        assert_eq!(val["truncated"], true);
+        let results = val["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            val["count"].as_u64(),
+            Some(results.len() as u64),
+            "count must equal results.len() after oversized best-match fallback"
+        );
+        assert_eq!(
+            results[0]["path"].as_str(),
+            Some("gestalt/decision/oversized-record")
+        );
+        assert!(results[0]["score"].as_f64().is_some());
+
+        // 3. Verify multi-result hard-cap truncation updates count to match truncated results.len().
+        let medium_content = "M".repeat(2000);
+        for i in 0..6 {
+            let add_med = Request::builder()
+                .method("POST")
+                .uri("/v1/memories")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "text": format!("MultiCapToken #{i} {medium_content}"),
+                        "path": format!("gestalt/decision/multi-cap-{i}"),
+                        "metadata": {"index": i}
+                    })
+                    .to_string(),
+                ))
+                .expect("failed to build add medium request");
+            let resp = app.clone().oneshot(add_med).await.expect("execute request");
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        let search_multi = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/search")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "query": "MultiCapToken",
+                    "limit": 10,
+                    "mode": "hybrid"
+                })
+                .to_string(),
+            ))
+            .expect("search multi request");
+        let resp = app.oneshot(search_multi).await.expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        assert!(body.len() <= 8192);
+        let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+        assert_eq!(val["truncated"], true);
+        let results = val["results"].as_array().expect("results array");
+        assert!(!results.is_empty() && results.len() < 6);
+        assert_eq!(
+            val["count"].as_u64(),
+            Some(results.len() as u64),
+            "count must equal truncated results.len() after multi-result hard-cap truncation"
+        );
     }
 
     /// #4237 review M2b: the exact path `xavier mesh join` uses — a signed
