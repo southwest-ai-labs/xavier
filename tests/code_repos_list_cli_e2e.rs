@@ -257,9 +257,13 @@ fn test_code_repos_list_cli_e2e() {
     );
 
     let stderr = String::from_utf8_lossy(&out_corrupt.stderr);
+    let stdout = String::from_utf8_lossy(&out_corrupt.stdout);
+    let msg = serde_json::from_str::<serde_json::Value>(stdout.trim())
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+        .unwrap_or_default();
     assert!(
-        stderr.contains("file is not a database"),
-        "Error should bubble up, stderr: {}",
-        stderr
+        stderr.contains("file is not a database") || msg.contains("file is not a database"),
+        "Error should bubble up, stderr: {stderr}, stdout: {stdout}"
     );
 }

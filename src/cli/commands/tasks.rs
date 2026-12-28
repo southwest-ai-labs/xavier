@@ -48,15 +48,7 @@ pub async fn handle_tasks_command(cmd: TasksCommand) -> Result<()> {
         })
     }
     .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => {
-            if is_json_requested {
-                println!("{}", serde_json::json!({ "error": error.to_string() }));
-            }
-            return Err(error);
-        }
-    };
+    let response = response?;
 
     let status = response.status();
     let body: serde_json::Value = response.json().await.unwrap_or_default();
