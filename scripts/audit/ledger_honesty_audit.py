@@ -137,6 +137,8 @@ def audit_ledger(repo_root: Path, ledger_path: Path, min_verified_pct: float) ->
     contradictory_stable: list[dict[str, Any]] = []
     missing_tests: list[dict[str, Any]] = []
     missing_panel_tests: list[dict[str, Any]] = []
+    missing_files: list[dict[str, Any]] = []
+    inflated_non_stable: list[dict[str, Any]] = []
     strict_verified_stable = 0
 
     for feat in features:
@@ -147,8 +149,12 @@ def audit_ledger(repo_root: Path, ledger_path: Path, min_verified_pct: float) ->
             for k in ("notes", "note", "evidence", "description", "honest_status")
         )
 
-        if status == "deferred":
-            deferred_ids.append(fid)
+        if status in {"deferred", "planned"}:
+            pct = feat.get("progress_pct")
+            if isinstance(pct, (int, float)) and pct >= 100:
+                inflated_non_stable.append({"id": fid, "status": status, "progress_pct": pct})
+            if status == "deferred":
+                deferred_ids.append(fid)
             continue
 
         is_stable = status in {"stable", "verified", "done", "complete"}
@@ -162,24 +168,34 @@ def audit_ledger(repo_root: Path, ledger_path: Path, min_verified_pct: float) ->
 
         rust_tests = feat.get("tests") or []
         panel_tests = feat.get("panel_tests") or []
+        declared_files = feat.get("files") or []
 
         if isinstance(rust_tests, str):
             rust_tests = [rust_tests]
         if isinstance(panel_tests, str):
             panel_tests = [panel_tests]
+        if isinstance(declared_files, str):
+            declared_files = [declared_files]
         feat_missing_rust = [
             t for t in rust_tests if not (isinstance(t, str) and test_exists(repo_root, corpus, t))
         ]
         feat_missing_panel = [
             t for t in panel_tests if not (isinstance(t, str) and test_exists(repo_root, corpus, t))
         ]
+        feat_missing_files = [
+            fp
+            for fp in declared_files
+            if isinstance(fp, str) and fp.strip() and not (repo_root / fp.strip()).exists()
+        ]
 
         if feat_missing_rust:
             missing_tests.append({"id": fid, "missing": feat_missing_rust})
         if feat_missing_panel:
             missing_panel_tests.append({"id": fid, "missing": feat_missing_panel})
+        if feat_missing_files:
+            missing_files.append({"id": fid, "missing": feat_missing_files})
 
-        if not contradictions and not feat_missing_rust and not feat_missing_panel:
+        if not contradictions and not feat_missing_rust and not feat_missing_panel and not feat_missing_files:
             strict_verified_stable += 1
 
     active_total = max(1, total - len(deferred_ids))
@@ -206,6 +222,8 @@ def audit_ledger(repo_root: Path, ledger_path: Path, min_verified_pct: float) ->
         and len(contradictory_stable) == 0
         and len(missing_tests) == 0
         and len(missing_panel_tests) == 0
+        and len(missing_files) == 0
+        and len(inflated_non_stable) == 0
         and len(metadata_drift) == 0
     )
 
@@ -221,6 +239,8 @@ def audit_ledger(repo_root: Path, ledger_path: Path, min_verified_pct: float) ->
         "contradictory_stable": contradictory_stable,
         "missing_tests": missing_tests,
         "missing_panel_tests": missing_panel_tests,
+        "missing_files": missing_files,
+        "inflated_non_stable": inflated_non_stable,
         "metadata_drift": metadata_drift,
     }
 
