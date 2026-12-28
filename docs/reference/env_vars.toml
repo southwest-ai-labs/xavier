@@ -1521,6 +1521,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_LOG_FILE"
+type = "string"
+default = ""
+description = "Path to a specific Xavier log file read by `xavier logs` when `journalctl` is unavailable"
+category = "Uncategorized"
+secret = false
+
+[[variables]]
 name = "XAVIER_LOG_RETENTION_DAYS"
 type = "string"
 default = ""
@@ -2366,6 +2374,22 @@ type = "string"
 default = ""
 description = "Internal"
 category = "Uncategorized"
+secret = false
+
+[[variables]]
+name = "XAVIER_SUPERSEDED_PENALTY"
+type = "f32"
+default = "0.35"
+description = "Multiplicative retrieval score penalty for SUPERSEDED documents, clamped to (0.0, 1.0]."
+category = "Retrieval"
+secret = false
+
+[[variables]]
+name = "XAVIER_DEPRECATED_PENALTY"
+type = "f32"
+default = "0.50"
+description = "Multiplicative retrieval score penalty for DEPRECATED documents, clamped to (0.0, 1.0]."
+category = "Retrieval"
 secret = false
 
 [[variables]]

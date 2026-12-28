@@ -20,22 +20,6 @@ impl QmdMemoryAdapter {
     }
 }
 
-/// Compute cosine similarity between two vectors.
-fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let mag_a: f32 = a.iter().map(|x| x * x).sum();
-    let mag_b: f32 = b.iter().map(|x| x * x).sum();
-    let norm = (mag_a * mag_b).sqrt();
-    if norm < f32::EPSILON {
-        0.0
-    } else {
-        dot / norm
-    }
-}
-
 #[async_trait]
 impl MemoryQueryPort for QmdMemoryAdapter {
     async fn search(
@@ -102,7 +86,7 @@ impl MemoryQueryPort for QmdMemoryAdapter {
                     }
                     if let Some(ref doc_emb) = doc.content_vector {
                         if !doc_emb.is_empty() {
-                            let sim = cosine_similarity(&embedding, doc_emb);
+                            let sim = xavier_core_logic::cosine_similarity(&embedding, doc_emb);
                             if sim > 0.90 {
                                 let is_better = best_match
                                     .as_ref()

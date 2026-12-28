@@ -1,5 +1,6 @@
 import { Clock, Key, Shield, Trash2, User } from "lucide-react";
 import type { SecretLease } from "../types";
+import { IconButton } from "./ui/IconButton";
 
 interface LeaseCardProps {
   lease: SecretLease;
@@ -53,13 +54,14 @@ export default function LeaseCard({ lease, onRevoke }: LeaseCardProps) {
             </div>
           </div>
         </div>
-        <button
+        <IconButton
+          aria-label="Revoke lease"
+          title="Revoke Lease"
           onClick={() => onRevoke(lease.lease_id)}
           className="p-2 text-white/20 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
-          title="Revoke Lease"
         >
-          <Trash2 className="w-4 h-4" />
-        </button>
+          <Trash2 className="w-4 h-4" aria-hidden="true" />
+        </IconButton>
       </div>
 
       <div className="mt-4 flex items-center justify-between">

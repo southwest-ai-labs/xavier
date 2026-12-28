@@ -117,7 +117,10 @@ pub struct DeepenRequest {
 /// Truncate fused skill instructions to the remaining token budget.
 /// Returns `None` when there is no budget left, so the caller injects
 /// nothing instead of the full untruncated body (issue #2826).
-fn compact_skill_instructions(instructions: String, remaining_budget: usize) -> Option<String> {
+pub(crate) fn compact_skill_instructions(
+    instructions: String,
+    remaining_budget: usize,
+) -> Option<String> {
     if instructions.is_empty() || remaining_budget == 0 {
         return None;
     }
@@ -129,7 +132,7 @@ fn compact_skill_instructions(instructions: String, remaining_budget: usize) -> 
     }
 }
 
-fn fusion_composition_document(
+pub(crate) fn fusion_composition_document(
     session_id: &str,
     composition: String,
     remaining_budget: usize,
@@ -845,5 +848,75 @@ mod tests {
             !context.contains("# Available Skills"),
             "ack prompt must stay skill-free even on Maximum"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_mcp_context_restore_uses_shared_service_with_fusion_and_clearance() {
+        use crate::security::clearance::ClearanceLevel;
+        use crate::server::mcp::{
+            tools_context::handle_context_tool,
+            tools_memory::{with_mcp_caller, McpCaller},
+        };
+
+        let (ws, _h, _r, prev) = fusion_test_workspace(
+            "mesh-architect",
+            "Design distributed mesh consensus protocols and architecture",
+        )
+        .await;
+        let canary = "TOP_SECRET_MESH_CANARY_9911";
+        let mem = &ws.workspace.memory;
+        let doc = format!("Distributed mesh consensus protocol secret plan: {canary}");
+        let meta = serde_json::json!({ "kind": "decision", "clearance": "SECRET" });
+        mem.add_document("memory/secret.md".into(), doc, meta)
+            .await
+            .unwrap();
+        let db = &ws.workspace.conversations_db;
+        let tid = db
+            .create_thread(Some("p"), None, Some("t"))
+            .await
+            .unwrap()
+            .id;
+        let msg = "Design the distributed mesh consensus protocol for the cluster";
+        db.store_message(&tid, "user", msg, None, None, None, None, Some(40))
+            .await
+            .unwrap();
+        let (st, _) = crate::server::mcp::tests::test_state().await;
+        let call = |sid: &str, depth: &str, clr: ClearanceLevel| {
+            let (st, ws) = (st.clone(), ws.clone());
+            let args = serde_json::json!({"session_id": sid, "depth": depth});
+            async move {
+                let caller = McpCaller {
+                    space: None,
+                    clearance: clr,
+                };
+                let f = handle_context_tool(st, ws, "xavier_context_restore", args);
+                let raw = with_mcp_caller(caller, f).await.unwrap();
+                let txt = raw["content"][0]["text"].as_str().unwrap_or("");
+                let body: serde_json::Value = serde_json::from_str(txt).unwrap_or_default();
+                (raw["isError"].as_bool().unwrap_or(true), body)
+            }
+        };
+
+        let (err, top) = call(&tid, "deep", ClearanceLevel::TopSecret).await;
+        let ctx = top["context"].as_str().unwrap();
+        assert!(!err && ctx.contains("# Available Skills") && ctx.contains(canary));
+        assert_eq!(
+            top["token_usage"]["optimized"].as_u64(),
+            Some(crate::context::estimate_tokens(ctx) as u64)
+        );
+        let (err, low) = call(&tid, "deep", ClearanceLevel::Unclassified).await;
+        assert!(!err && !low["context"].as_str().unwrap().contains(canary));
+        assert!(call(&tid, "extreme", ClearanceLevel::Unclassified).await.0);
+        assert!(
+            call(
+                "unknown-restore-svc",
+                "medium",
+                ClearanceLevel::Unclassified
+            )
+            .await
+            .0
+        );
+        restore_home(prev);
     }
 }

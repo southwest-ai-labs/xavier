@@ -72,3 +72,4 @@ export { default as ChallengeForm } from "./components/ChallengeForm.svelte";
 export { default as ChallengePanel } from "./components/ChallengePanel.svelte";
 
 export { setXavierBaseUrlResolver } from "./lib/config";
+export { focusTrap, type FocusTrapOptions, getFocusableElements } from "./lib/focusTrap";

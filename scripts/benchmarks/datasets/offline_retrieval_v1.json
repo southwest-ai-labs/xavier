@@ -1,0 +1,38 @@
+{
+  "dataset": "offline_retrieval_v1",
+  "version": "1.0.0",
+  "documents": [
+    { "path": "en/cache-eviction", "kind": "fact", "content": "The edge cache uses a segmented LRU eviction policy with a 15-minute TTL and a hard memory cap of 512 MB per worker node." },
+    { "path": "en/retry-backoff", "kind": "decision", "content": "Outbound webhook deliveries retry up to 5 times using exponential backoff starting at 250 milliseconds with full jitter." },
+    { "path": "en/snapshot-retention", "kind": "fact", "content": "Nightly ledger snapshots are compressed with zstd level 6 and retained for 30 days in cold archive storage." },
+    { "path": "es/rotacion-certificados", "kind": "fact", "content": "La rotacion automatica de certificados TLS internos se ejecuta cada 21 dias mediante un servicio programado sin reiniciar conexiones activas." },
+    { "path": "es/respaldo-incremental", "kind": "decision", "content": "Los respaldos incrementales de la base de datos se escriben cada 4 horas usando registros WAL verificados con suma SHA-256." },
+    { "path": "es/cola-tareas", "kind": "fact", "content": "La cola de tareas en segundo plano limita la concurrencia a 8 trabajadores por nodo y reintenta trabajos fallidos tras 60 segundos." },
+    { "path": "superseded/auth-timeout-v1", "kind": "decision", "content": "Legacy session policy v1: idle API sessions expire after 120 minutes without renewal.", "metadata": { "superseded": true, "superseded_by": "superseded/auth-timeout-v2" } },
+    { "path": "superseded/auth-timeout-v2", "kind": "decision", "content": "Current session policy v2: idle API sessions expire after 30 minutes and require refresh rotation. Supersedes auth-timeout-v1.", "metadata": { "supersedes": "superseded/auth-timeout-v1", "status": "active" } },
+    { "path": "superseded/pool-size-v1", "kind": "decision", "content": "Previous database pool limit v1: set max connections to 16 per service replica.", "metadata": { "superseded": true, "superseded_by": "superseded/pool-size-v2" } },
+    { "path": "superseded/pool-size-v2", "kind": "decision", "content": "Updated database pool limit v2: set max connections to 48 per service replica with 5-second acquire timeout. Supersedes pool-size-v1.", "metadata": { "supersedes": "superseded/pool-size-v1", "status": "active" } },
+    { "path": "superseded/log-format-v1", "kind": "decision", "content": "Deprecated logging format v1: emit plain text lines to stdout for worker diagnostics.", "metadata": { "superseded": true, "superseded_by": "superseded/log-format-v2" } },
+    { "path": "superseded/log-format-v2", "kind": "decision", "content": "Current logging format v2: emit structured JSON events with trace_id and span_id fields to stdout. Supersedes log-format-v1.", "metadata": { "supersedes": "superseded/log-format-v1", "status": "active" } },
+    { "path": "dup/rate-limit-canonical", "kind": "fact", "content": "Public gateway rate limiting enforces 120 requests per minute per client key using a token bucket with burst capacity 20." },
+    { "path": "dup/rate-limit-mirror", "kind": "fact", "content": "Public gateway rate limiting enforces 120 requests per minute per client key using a token bucket with burst capacity of 20." },
+    { "path": "dup/healthcheck-canonical", "kind": "fact", "content": "The readiness probe queries /health/ready every 10 seconds and marks a pod unhealthy after 3 consecutive non-200 responses." },
+    { "path": "dup/healthcheck-mirror", "kind": "fact", "content": "The readiness probe checks /health/ready every 10 seconds and marks a pod unhealthy after three consecutive non-200 responses." },
+    { "path": "dup/circuit-breaker-canonical", "kind": "fact", "content": "The upstream circuit breaker trips open when 50 percent of requests fail over a 30-second sliding window and half-opens after 15 seconds." },
+    { "path": "dup/circuit-breaker-mirror", "kind": "fact", "content": "The upstream circuit breaker trips open when 50% of requests fail over a 30-second sliding window and enters half-open after 15 seconds." }
+  ],
+  "cases": [
+    { "id": "en-01", "group": "english", "query": "What eviction policy and memory cap does the edge cache use?", "expected_path": "en/cache-eviction" },
+    { "id": "en-02", "group": "english", "query": "How does outbound webhook retry backoff work?", "expected_path": "en/retry-backoff" },
+    { "id": "en-03", "group": "english", "query": "How long are nightly ledger snapshots retained?", "expected_path": "en/snapshot-retention" },
+    { "id": "es-01", "group": "spanish", "query": "Cada cuantos dias se ejecuta la rotacion automatica de certificados TLS internos?", "expected_path": "es/rotacion-certificados" },
+    { "id": "es-02", "group": "spanish", "query": "Con que frecuencia se escriben los respaldos incrementales con registros WAL?", "expected_path": "es/respaldo-incremental" },
+    { "id": "es-03", "group": "spanish", "query": "Cual es el limite de concurrencia de la cola de tareas en segundo plano?", "expected_path": "es/cola-tareas" },
+    { "id": "sup-01", "group": "superseded", "query": "What is the current v2 idle API session expiration policy with refresh rotation?", "expected_path": "superseded/auth-timeout-v2" },
+    { "id": "sup-02", "group": "superseded", "query": "What is the updated v2 database pool max connections limit and acquire timeout?", "expected_path": "superseded/pool-size-v2" },
+    { "id": "sup-03", "group": "superseded", "query": "What is the current v2 structured JSON logging format with trace_id?", "expected_path": "superseded/log-format-v2" },
+    { "id": "dup-01", "group": "near_duplicate", "query": "What token bucket rate limit and burst capacity does the public gateway enforce?", "expected_path": "dup/rate-limit-" },
+    { "id": "dup-02", "group": "near_duplicate", "query": "How often does the readiness probe check /health/ready before marking a pod unhealthy?", "expected_path": "dup/healthcheck-" },
+    { "id": "dup-03", "group": "near_duplicate", "query": "When does the upstream circuit breaker trip open on a 30-second sliding window?", "expected_path": "dup/circuit-breaker-" }
+  ]
+}
