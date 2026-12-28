@@ -97,6 +97,33 @@ const MEMORYFRAGMENT_MAX_PROVENANCE_CHARS: usize = 2048;
 const CONTEXT_DEFAULT_MAX_CHARS: usize = 4000;
 const CONTEXT_ABSOLUTE_MAX_CHARS: usize = 16000;
 
+/// Shared input schema for all memory search tools (`mem_search`, `search_memory`, `memory_search`).
+fn mem_search_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string", "description": "Search query" },
+            "page": { "type": "number", "description": "Page number (1-based, default: 1)", "default": 1 },
+            "limit": { "type": "number", "description": "Maximum results (default: 10, max: 100)", "default": 10 },
+            "include_content": { "type": "boolean", "description": "Include full document body in each candidate (default false — prefer memory_context page-in by ids)", "default": false },
+            "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
+            "filters": { "type": "object", "description": "Optional filters" },
+            "namespace": {
+                "description": "Optional namespace filter: a project string or an object {project, agent_id, scope, session_id}",
+                "oneOf": [
+                    { "type": "string" },
+                    { "type": "object" }
+                ]
+            },
+            "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default (default false)", "default": false },
+            "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link; results carry source_space (default false)", "default": false },
+            "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum. Search always runs the hybrid BM25+vector+RRF pipeline; the response reports the mode actually used in `mode` (hybrid or lexical) and echoes this value as `requested_search_mode`.", "default": "hybrid" },
+            "repos": { "type": "array", "items": { "type": "string" }, "description": "Optional repository roots to search read-only" }
+        },
+        "required": ["query"]
+    })
+}
+
 /// Get xavier memory tools.
 pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
     vec![
@@ -120,47 +147,12 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         MCPTool {
             name: "mem_search".to_string(),
             description: "Fat index search (progressive disclosure step 1). Returns structured candidates {id,path,score,snippet,kind} WITHOUT full body by default. Set include_content=true only when necessary. Use memory_context with ids to page-in full text.".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Search query" },
-                    "page": { "type": "number", "description": "Page number (1-based, default: 1)", "default": 1 },
-                    "limit": { "type": "number", "description": "Maximum results (default: 10, max: 100)", "default": 10 },
-                    "include_content": { "type": "boolean", "description": "Include full document body in each candidate (default false — prefer memory_context page-in by ids)", "default": false },
-                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum. Search always runs the hybrid BM25+vector+RRF pipeline; the response reports the mode actually used in `mode` (hybrid or lexical) and echoes this value as `requested_search_mode`.", "default": "hybrid" },
-                    "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default (default false)", "default": false },
-                    "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link; results carry source_space (default false)", "default": false },
-                    "filters": { "type": "object", "description": "Optional filters" }
-                },
-                "required": ["query"]
-            }),
+            input_schema: mem_search_input_schema(),
         },
         MCPTool {
             name: "search_memory".to_string(),
             description: "[DEPRECATED — use mem_search instead] Search memory documents in Xavier".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Search query" },
-                    "page": { "type": "number", "description": "Page number (1-based, default: 1)", "default": 1 },
-                    "limit": { "type": "number", "description": "Maximum results", "default": 10 },
-                    "include_content": { "type": "boolean", "description": "Whether to include full content in results (default: false)", "default": false },
-                    "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
-                    "filters": { "type": "object", "description": "Optional filters" },
-                    "namespace": {
-                        "description": "Optional namespace filter: a project string or an object {project, agent_id, scope, session_id}",
-                        "oneOf": [
-                            { "type": "string" },
-                            { "type": "object" }
-                        ]
-                    },
-                    "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces excluded by default (default false)", "default": false },
-                    "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link (default false)", "default": false },
-                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum; the response reports the mode actually used in `mode`.", "default": "hybrid" },
-                    "repos": { "type": "array", "items": { "type": "string" }, "description": "Optional repository roots to search read-only" }
-                },
-                "required": ["query"]
-            }),
+            input_schema: mem_search_input_schema(),
         },
         MCPTool {
             name: "get_memory".to_string(),
@@ -317,25 +309,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         MCPTool {
             name: "memory_search".to_string(),
             description: "[DEPRECATED — use mem_search instead] Fat index search (same structured candidates as mem_search). Prefer mem_search → memory_context/get_memory → create_memory.".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Search query" },
-                    "page": { "type": "number", "description": "Page number (1-based, default: 1)", "default": 1 },
-                    "limit": { "type": "number", "description": "Maximum results (default: 10, max: 100)", "default": 10 },
-                    "include_content": { "type": "boolean", "description": "Include full document body in each candidate (default false — prefer memory_context page-in by ids)", "default": false },
-                    "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
-                    "filters": { "type": "object", "description": "Optional filters" },
-                    "namespace": {
-                        "description": "Optional namespace filter: a project string or an object {project, agent_id, scope, session_id}",
-                        "oneOf": [
-                            { "type": "string" },
-                            { "type": "object" }
-                        ]
-                    }
-                },
-                "required": ["query"]
-            }),
+            input_schema: mem_search_input_schema(),
         },
         MCPTool {
             name: "memory_context".to_string(),
@@ -3770,27 +3744,37 @@ mod tests {
     #[test]
     fn search_memory_schema_matches_handler() {
         let tools = get_xavier_memory_tools();
-        let schema = &tools
-            .iter()
-            .find(|t| t.name == "search_memory")
-            .expect("search_memory tool")
-            .input_schema;
-        let mut listed: Vec<&str> = schema["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        listed.sort_unstable();
         let mut read: Vec<&str> = MEM_SEARCH_ARGS.to_vec();
         read.sort_unstable();
-        assert_eq!(listed, read);
-        for name in ["mem_search", "search_memory"] {
-            let schema = &tools.iter().find(|t| t.name == name).unwrap().input_schema;
+
+        let reference_schema = &tools
+            .iter()
+            .find(|t| t.name == "mem_search")
+            .expect("mem_search tool")
+            .input_schema;
+
+        for name in SEARCH_TOOLS {
+            let schema = &tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} tool missing"))
+                .input_schema;
+            let mut listed: Vec<&str> = schema["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            listed.sort_unstable();
+            assert_eq!(listed, read, "{name} properties must match MEM_SEARCH_ARGS");
             assert_eq!(
                 schema["properties"]["search_mode"]["enum"],
                 json!(MEM_SEARCH_MODES),
-                "{name}"
+                "{name} search_mode enum"
+            );
+            assert_eq!(
+                schema, reference_schema,
+                "{name} input_schema must match mem_search"
             );
         }
     }
