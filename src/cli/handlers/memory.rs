@@ -69,8 +69,6 @@ pub(crate) struct ScopedMemory {
     pub workspace_id: String,
     /// `Some` when the request is bound to a space.
     pub space: Option<WorkspaceContext>,
-    /// Resolved `WorkspaceContext` when mounted by the server or auth middleware.
-    pub workspace: Option<WorkspaceContext>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -85,7 +83,6 @@ pub(crate) fn scoped_memory(
             qmd: state.qmd_memory.clone(),
             workspace_id: state.workspace_id.clone(),
             space: None,
-            workspace: workspace.cloned(),
         });
     };
     match workspace {
@@ -96,7 +93,6 @@ pub(crate) fn scoped_memory(
             qmd: ws.workspace.memory.clone(),
             workspace_id: ws.workspace_id.clone(),
             space: Some(ws.clone()),
-            workspace: Some(ws.clone()),
         }),
         _ => Err(json_response(
             StatusCode::FORBIDDEN,
@@ -651,20 +647,16 @@ pub struct GetMemoryQuery {
     /// The document id, as an alternative to `path`.
     #[serde(default)]
     pub id: Option<String>,
-    /// Optional 1-based comma-separated markdown section indices to extract.
-    #[serde(default)]
-    pub sections: Option<String>,
-    /// Optional `start-end` character range slice.
-    #[serde(default)]
-    pub range: Option<String>,
 }
 
 /// Get-by-path (or by-id) handler.
 ///
-/// Delegates to the shared workspace-aware memory lifecycle service so
-/// `GET /memory/get` and `GET /v1/memories/{id}` enforce identical key
-/// validation, workspace scoping, clearance checks, and `sections`/`range`
-/// slicing.
+/// `POST /memory/add` returns a `path`, but no route ever answered
+/// `GET /memory/get?path=...` — the request 404'd before reaching any
+/// handler (no such route was registered). `state.memory` already resolves
+/// either an id or a path (`QmdMemory::get` -> `reader::get`, with a store
+/// fallback that also matches by path), so this only exposes that existing
+/// lookup over HTTP.
 pub async fn get_handler(
     State(state): State<CliState>,
     requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
@@ -700,54 +692,32 @@ pub async fn get_handler(
         .map(|axum::extract::Extension(level)| level)
         .unwrap_or_else(xavier::security::clearance::default_clearance);
 
-    let options = xavier::app::memory_lifecycle_service::MemoryGetOptions {
-        primary_only: false,
-        slice: xavier::app::memory_lifecycle_service::MemorySliceOptions {
-            sections: query.sections,
-            range: query.range,
-        },
-    };
-
-    let result = if let Some(ref ws) = scoped.workspace {
-        xavier::app::memory_lifecycle_service::get_memory(ws, requester_level, &key, &options).await
-    } else {
-        xavier::app::memory_lifecycle_service::get_memory_from_qmd(
-            &scoped.qmd,
-            &scoped.workspace_id,
-            requester_level,
-            &key,
-            &options,
-        )
-        .await
-    };
-
-    match result {
-        Ok(record) => axum::Json(serde_json::json!({
-            "status": "ok",
-            "id": record.id,
-            "path": record.path,
-            "content": record.content,
-            "metadata": record.metadata,
-            "workspace_id": record.workspace_id,
-        }))
-        .into_response(),
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::InvalidKey(msg)) => (
-            StatusCode::BAD_REQUEST,
+    match scoped.memory.get(&key).await {
+        Ok(Some(record)) => {
+            if !xavier::security::clearance::can_access(
+                requester_level,
+                xavier::security::clearance::level_from_metadata(&record.metadata),
+            ) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(serde_json::json!({
+                        "status": "error",
+                        "message": "Access denied by classification clearance",
+                    })),
+                )
+                    .into_response();
+            }
             axum::Json(serde_json::json!({
-                "status": "error",
-                "message": msg,
-            })),
-        )
-            .into_response(),
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::Forbidden(msg)) => (
-            StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({
-                "status": "error",
-                "message": msg,
-            })),
-        )
-            .into_response(),
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::NotFound(_)) => (
+                "status": "ok",
+                "id": record.id,
+                "path": record.path,
+                "content": record.content,
+                "metadata": record.metadata,
+                "workspace_id": scoped.workspace_id,
+            }))
+            .into_response()
+        }
+        Ok(None) => (
             StatusCode::NOT_FOUND,
             axum::Json(serde_json::json!({
                 "status": "not_found",
@@ -755,11 +725,11 @@ pub async fn get_handler(
             })),
         )
             .into_response(),
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::Internal(msg)) => (
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             axum::Json(serde_json::json!({
                 "status": "error",
-                "message": msg,
+                "message": e.to_string(),
             })),
         )
             .into_response(),
@@ -1879,9 +1849,6 @@ async fn evict_deleted_from_index(state: &CliState, ids: &[String]) {
 pub async fn delete_handler(
     State(state): State<CliState>,
     headers: HeaderMap,
-    requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
-    space: Option<Extension<SpaceContext>>,
-    workspace: Option<Extension<WorkspaceContext>>,
     axum::extract::Json(payload): axum::extract::Json<DeleteMemoryRequest>,
 ) -> Response {
     let expected_token = match resolve_http_token() {
@@ -1905,15 +1872,6 @@ pub async fn delete_handler(
         }
     }
 
-    let scoped = match scoped_memory(
-        &state,
-        space.as_ref().map(|e| &e.0),
-        workspace.as_ref().map(|e| &e.0),
-    ) {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-
     let id_or_path = payload
         .id
         .or(payload.path)
@@ -1925,70 +1883,38 @@ pub async fn delete_handler(
         );
     };
 
-    let requester_level = requester
-        .map(|axum::extract::Extension(level)| level)
-        .unwrap_or_else(xavier::security::clearance::default_clearance);
-
-    let result = if let Some(ref ws) = scoped.workspace {
-        xavier::app::memory_lifecycle_service::delete_memory(ws, requester_level, id_or_path_str)
-            .await
-    } else {
-        xavier::app::memory_lifecycle_service::delete_memory_from_qmd(
-            &scoped.qmd,
-            &scoped.workspace_id,
-            requester_level,
-            id_or_path_str,
-        )
+    match state
+        .store
+        .delete(&state.workspace_id, id_or_path_str)
         .await
-    };
-
-    match result {
-        Ok(record) => json_response(
-            StatusCode::OK,
+    {
+        Ok(Some(record)) => {
+            evict_deleted_from_index(&state, std::slice::from_ref(&record.id)).await;
+            json_response(
+                StatusCode::OK,
+                serde_json::json!({
+                    "status": "ok",
+                    "deleted": true,
+                    "id": record.id,
+                    "path": record.path,
+                }),
+            )
+        }
+        Ok(None) => json_response(
+            StatusCode::NOT_FOUND,
             serde_json::json!({
-                "status": "ok",
-                "deleted": true,
-                "id": record.id,
-                "path": record.path,
+                "status": "not_found",
+                "deleted": false,
+                "id_or_path": id_or_path_str,
             }),
         ),
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::InvalidKey(msg)) => {
-            json_response(
-                StatusCode::BAD_REQUEST,
-                serde_json::json!({
-                    "status": "error",
-                    "message": msg,
-                }),
-            )
-        }
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::Forbidden(msg)) => {
-            json_response(
-                StatusCode::FORBIDDEN,
-                serde_json::json!({
-                    "status": "error",
-                    "message": msg,
-                }),
-            )
-        }
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::NotFound(_)) => {
-            json_response(
-                StatusCode::NOT_FOUND,
-                serde_json::json!({
-                    "status": "not_found",
-                    "deleted": false,
-                    "id_or_path": id_or_path_str,
-                }),
-            )
-        }
-        Err(xavier::app::memory_lifecycle_service::MemoryLifecycleError::Internal(msg)) => {
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({
-                    "status": "error",
-                    "message": msg,
-                }),
-            )
-        }
+        Err(error) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({
+                "status": "error",
+                "message": error.to_string(),
+            }),
+        ),
     }
 }
 

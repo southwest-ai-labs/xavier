@@ -1777,59 +1777,52 @@ pub async fn handle_memory_update(
     match name {
         "get_memory" => {
             let id = require_str_arg(arguments, "id")?;
-            let options = crate::app::memory_lifecycle_service::MemoryGetOptions {
-                primary_only: false,
-                slice: crate::app::memory_lifecycle_service::MemorySliceOptions {
-                    sections: arguments
-                        .get("sections")
-                        .and_then(|v| v.as_str())
-                        .map(String::from),
-                    range: arguments
-                        .get("range")
-                        .and_then(|v| v.as_str())
-                        .map(String::from),
-                },
-            };
-            let mut result = crate::app::memory_lifecycle_service::get_memory(
-                workspace,
-                caller_clearance(),
-                id,
-                &options,
-            )
-            .await
-            .map_err(|err| match err {
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::InvalidKey(msg) => {
-                    anyhow::Error::new(McpToolError::validation(msg))
-                }
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::NotFound(msg) => {
-                    anyhow::Error::new(McpToolError::not_found(msg))
-                }
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::Forbidden(msg) => {
-                    anyhow::Error::new(McpToolError::forbidden(msg))
-                }
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::Internal(msg) => {
-                    anyhow::Error::new(McpToolError::internal(msg))
-                }
-            })?;
+            let (record_id, path, revision, primary, content, mut metadata) =
+                if let Ok(Some(record)) = workspace.workspace.get_memory_record(id).await {
+                    (
+                        record.id,
+                        record.path,
+                        record.revision,
+                        record.primary,
+                        record.content,
+                        record.metadata,
+                    )
+                } else if let Ok(Some(doc)) = workspace.workspace.memory.get(id).await {
+                    (
+                        doc.id.unwrap_or_else(|| id.to_string()),
+                        doc.path,
+                        1,
+                        true,
+                        doc.content,
+                        doc.metadata,
+                    )
+                } else {
+                    return Err(anyhow::Error::new(McpToolError::not_found(format!(
+                        "Memory not found: {id}"
+                    ))));
+                };
 
-            scan_memory_metadata(state, &result.content, &mut result.metadata).await;
-            let content = render_memory_body(&result.metadata, &result.content, usize::MAX)
+            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
+                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
+            }
+            scan_memory_metadata(state, &content, &mut metadata).await;
+            let content = render_memory_body(&metadata, &content, usize::MAX)
                 .expect("unlimited memory body budget");
-            let separator = if needs_memory_boundary(&result.metadata) {
+            let separator = if needs_memory_boundary(&metadata) {
                 "\n"
             } else {
                 " "
             };
-            let public_meta = public_metadata(&result.metadata);
+            let public_meta = public_metadata(&metadata);
             Ok(serde_json::to_value(MCPToolResult {
                 content: vec![MCPContent::Text(MCPTextContent {
                     content_type: "text".to_string(),
                     text: format!(
                         "Id: {}\nPath: {}\nRevision: {}\nPrimary: {}\nContent:{separator}{}\nMetadata: {}",
-                        result.id,
-                        result.path,
-                        result.revision,
-                        result.primary,
+                        record_id,
+                        path,
+                        revision,
+                        primary,
                         content,
                         serde_json::to_string_pretty(&public_meta)?
                     ),
@@ -1840,56 +1833,53 @@ pub async fn handle_memory_update(
         }
         "memoryfragment_get" => {
             let id = require_str_arg(arguments, "id")?;
-            let options = crate::app::memory_lifecycle_service::MemoryGetOptions {
-                primary_only: false,
-                slice: crate::app::memory_lifecycle_service::MemorySliceOptions {
-                    sections: arguments
-                        .get("sections")
-                        .and_then(|v| v.as_str())
-                        .map(String::from),
-                    range: arguments
-                        .get("range")
-                        .and_then(|v| v.as_str())
-                        .map(String::from),
-                },
-            };
-            let mut result = crate::app::memory_lifecycle_service::get_memory(
-                workspace,
-                caller_clearance(),
-                id,
-                &options,
-            )
-            .await
-            .map_err(|err| match err {
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::InvalidKey(msg) => {
-                    anyhow::Error::new(McpToolError::validation(msg))
-                }
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::NotFound(msg) => {
-                    anyhow::Error::new(McpToolError::not_found(msg))
-                }
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::Forbidden(msg) => {
-                    anyhow::Error::new(McpToolError::forbidden(msg))
-                }
-                crate::app::memory_lifecycle_service::MemoryLifecycleError::Internal(msg) => {
-                    anyhow::Error::new(McpToolError::internal(msg))
-                }
-            })?;
+            let (record_id, path, revision, content, gestalt_context, tags, mut metadata) =
+                if let Ok(Some(record)) = workspace.workspace.get_memory_record(id).await {
+                    let gc = record.metadata.get("gestalt_context").cloned();
+                    let tg = record.metadata.get("tags").cloned();
+                    (
+                        record.id,
+                        record.path,
+                        record.revision,
+                        record.content,
+                        gc,
+                        tg,
+                        record.metadata,
+                    )
+                } else if let Ok(Some(doc)) = workspace.workspace.memory.get(id).await {
+                    let gc = doc.metadata.get("gestalt_context").cloned();
+                    let tg = doc.metadata.get("tags").cloned();
+                    (
+                        doc.id.unwrap_or_else(|| id.to_string()),
+                        doc.path,
+                        1,
+                        doc.content,
+                        gc,
+                        tg,
+                        doc.metadata,
+                    )
+                } else {
+                    return Err(anyhow::Error::new(McpToolError::not_found(format!(
+                        "Memory not found: {id}"
+                    ))));
+                };
 
-            let gestalt_context = result.metadata.get("gestalt_context").cloned();
-            let tags = result.metadata.get("tags").cloned();
-            scan_memory_metadata(state, &result.content, &mut result.metadata).await;
-            let content = render_memory_body(&result.metadata, &result.content, usize::MAX)
+            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
+                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
+            }
+            scan_memory_metadata(state, &content, &mut metadata).await;
+            let content = render_memory_body(&metadata, &content, usize::MAX)
                 .expect("unlimited memory body budget");
-            let separator = if needs_memory_boundary(&result.metadata) {
+            let separator = if needs_memory_boundary(&metadata) {
                 "\n"
             } else {
                 " "
             };
-            let public_meta = public_metadata(&result.metadata);
+            let public_meta = public_metadata(&metadata);
             Ok(serde_json::to_value(MCPToolResult {
                 content: vec![MCPContent::Text(MCPTextContent {
                     content_type: "text".to_string(),
-                    text: format!("Id: {}\nPath: {}\nRevision: {}\nContent:{separator}{}\nContext: {:?}\nTags: {:?}\nMetadata: {}", result.id, result.path, result.revision, content, gestalt_context, tags, serde_json::to_string_pretty(&public_meta)?),
+                    text: format!("Id: {}\nPath: {}\nRevision: {}\nContent:{separator}{}\nContext: {:?}\nTags: {:?}\nMetadata: {}", record_id, path, revision, content, gestalt_context, tags, serde_json::to_string_pretty(&public_meta)?),
                 })],
                 structured_content: None,
                 is_error: Some(false),
