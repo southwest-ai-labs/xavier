@@ -1,5 +1,7 @@
 //! PDF cascade: bookmarks -> layout -> LLM ToC -> fixed windows.
 
+xavier_test_sandbox::isolate_test_process!();
+
 #[cfg(all(feature = "sqlite", not(feature = "pdf-outline")))]
 #[test]
 fn test_pdf_ingest_default_features_returns_feature_disabled_error() {

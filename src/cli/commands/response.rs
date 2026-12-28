@@ -7,6 +7,155 @@
 use crate::cli::config::{auth_failed_message, is_auth_failure};
 use anyhow::{anyhow, Result};
 use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+/// Uniform JSON output envelope emitted on stdout when global `--json` / `--agent` is active.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JsonEnvelope<T = serde_json::Value> {
+    pub status: String,
+    pub command: String,
+    pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<JsonErrorBody>,
+}
+
+/// Structured error payload inside a [`JsonEnvelope`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JsonErrorBody {
+    pub code: String,
+    pub message: String,
+    pub exit_code: i32,
+}
+
+impl<T: Serialize> JsonEnvelope<T> {
+    /// Build a success envelope for `command`.
+    pub fn ok(command: impl Into<String>, duration_ms: u64, data: T) -> Self {
+        Self {
+            status: "ok".to_string(),
+            command: command.into(),
+            duration_ms,
+            data: Some(data),
+            error: None,
+        }
+    }
+}
+
+impl JsonEnvelope<serde_json::Value> {
+    /// Build an error envelope for `command`.
+    pub fn err(
+        command: impl Into<String>,
+        duration_ms: u64,
+        code: impl Into<String>,
+        message: impl Into<String>,
+        exit_code: i32,
+    ) -> Self {
+        Self {
+            status: "error".to_string(),
+            command: command.into(),
+            duration_ms,
+            data: None,
+            error: Some(JsonErrorBody {
+                code: code.into(),
+                message: message.into(),
+                exit_code,
+            }),
+        }
+    }
+}
+
+/// Elapsed duration in milliseconds clamped to `u64`.
+pub fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Map a CLI error to a machine-readable error code and standard exit code
+/// matching `docs/CLI.md` (`1` op failure, `2` usage/config, `3` auth, `4` unreachable, `5` unsupported).
+pub fn classify_cli_error(err: &anyhow::Error) -> (&'static str, i32) {
+    let msg = err.to_string();
+    let lower = msg.to_ascii_lowercase();
+    if msg.contains("AUTH_FAILED")
+        || msg.contains("HTTP 401")
+        || msg.contains("HTTP 403")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("xavier_token")
+    {
+        ("AUTH_FAILED", 3)
+    } else if msg.contains("CONNECTION_REFUSED")
+        || lower.contains("connection refused")
+        || lower.contains("connection failed")
+        || lower.contains("failed to reach xavier server")
+        || lower.contains("timed out")
+        || lower.contains("dns error")
+        || lower.contains("error sending request")
+    {
+        ("CONNECTION_FAILED", 4)
+    } else if lower.contains("invalid argument")
+        || lower.contains("invalid xavier configuration")
+        || lower.contains("xavier_data_dir looks like")
+    {
+        ("INVALID_ARGUMENT", 2)
+    } else if lower.contains("not available in this version")
+        || lower.contains("not supported on this version")
+    {
+        ("UNSUPPORTED", 5)
+    } else {
+        ("COMMAND_FAILED", 1)
+    }
+}
+
+/// Serialize a success [`JsonEnvelope`] as a single JSON line.
+pub fn format_ok_envelope(
+    command: &str,
+    duration_ms: u64,
+    data: serde_json::Value,
+) -> Result<String> {
+    let envelope = JsonEnvelope::ok(command, duration_ms, data);
+    Ok(serde_json::to_string(&envelope)?)
+}
+
+/// Serialize an error [`JsonEnvelope`] as a single JSON line.
+pub fn format_err_envelope(
+    command: &str,
+    duration_ms: u64,
+    code: &str,
+    message: &str,
+    exit_code: i32,
+) -> String {
+    let envelope = JsonEnvelope::err(command, duration_ms, code, message, exit_code);
+    serde_json::to_string(&envelope).unwrap_or_else(|_| {
+        format!(
+            r#"{{"status":"error","command":"{}","duration_ms":{},"error":{{"code":"{}","message":"serialization failed","exit_code":{}}}}}"#,
+            command, duration_ms, code, exit_code
+        )
+    })
+}
+
+/// Print a success [`JsonEnvelope`] to stdout.
+pub fn print_ok_envelope(command: &str, started: Instant, data: serde_json::Value) -> Result<()> {
+    println!(
+        "{}",
+        format_ok_envelope(command, elapsed_ms(started), data)?
+    );
+    Ok(())
+}
+
+/// Print an error [`JsonEnvelope`] to stdout.
+pub fn print_err_envelope(
+    command: &str,
+    started: Instant,
+    code: &str,
+    message: &str,
+    exit_code: i32,
+) {
+    println!(
+        "{}",
+        format_err_envelope(command, elapsed_ms(started), code, message, exit_code)
+    );
+}
 
 /// Longest server body echoed back to the user.
 const MAX_BODY_CHARS: usize = 2000;
@@ -143,5 +292,54 @@ mod tests {
 
         let ok = json_or_fail(get("/ok").await.unwrap(), "t").await.unwrap();
         assert_eq!(ok["total_files"], 7);
+    }
+
+    #[test]
+    fn json_envelope_ok_and_error_serialize_expected_fields() {
+        let ok_str =
+            format_ok_envelope("search", 12, serde_json::json!({"count": 1, "results": []}))
+                .expect("ok envelope should serialize");
+        let ok: serde_json::Value = serde_json::from_str(&ok_str).expect("valid JSON");
+        assert_eq!(ok["status"], "ok");
+        assert_eq!(ok["command"], "search");
+        assert_eq!(ok["duration_ms"], 12);
+        assert_eq!(ok["data"]["count"], 1);
+        assert!(ok.get("error").is_none());
+
+        let err_str = format_err_envelope("stats", 5, "AUTH_FAILED", "token rejected", 3);
+        let err: serde_json::Value = serde_json::from_str(&err_str).expect("valid JSON");
+        assert_eq!(err["status"], "error");
+        assert_eq!(err["command"], "stats");
+        assert_eq!(err["duration_ms"], 5);
+        assert!(err.get("data").is_none());
+        assert_eq!(err["error"]["code"], "AUTH_FAILED");
+        assert_eq!(err["error"]["message"], "token rejected");
+        assert_eq!(err["error"]["exit_code"], 3);
+    }
+
+    #[test]
+    fn classify_cli_error_maps_standard_exit_codes() {
+        assert_eq!(
+            classify_cli_error(&anyhow!("AUTH_FAILED (HTTP 401): bad token")),
+            ("AUTH_FAILED", 3)
+        );
+        assert_eq!(
+            classify_cli_error(&anyhow!("CONNECTION_REFUSED: dial tcp failed")),
+            ("CONNECTION_FAILED", 4)
+        );
+        assert_eq!(
+            classify_cli_error(&anyhow!("Invalid argument 'path': cannot be empty")),
+            ("INVALID_ARGUMENT", 2)
+        );
+        assert_eq!(
+            classify_cli_error(&anyhow!(
+                "adopt without --dry-run is not available in this version"
+            )),
+            ("UNSUPPORTED", 5)
+        );
+        assert_eq!(
+            classify_cli_error(&anyhow!("unexpected database error")),
+            ("COMMAND_FAILED", 1)
+        );
     }
 }

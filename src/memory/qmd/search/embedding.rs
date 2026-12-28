@@ -11,7 +11,9 @@ use crate::memory::qmd_memory::utils::*;
 use crate::memory::qmd_memory::QmdMemory;
 use crate::memory::schema::MemoryQueryFilters;
 
-use super::hybrid::{query_filtered, query_filtered_with_vector_results};
+use super::hybrid::{
+    expansion_budget, query_filtered, query_filtered_with_vector_results, search_deadline,
+};
 use super::vector::vsearch_filtered;
 
 /// Embedding-based search without filters.
@@ -26,6 +28,7 @@ pub async fn query_with_embedding(
 }
 
 /// Result of an embedding-based search, including degradation status.
+#[derive(Clone)]
 pub struct EmbeddingSearchResult {
     pub documents: Vec<MemoryDocument>,
     pub degraded: bool,
@@ -40,23 +43,27 @@ pub async fn query_with_embedding_filtered(
 ) -> Result<EmbeddingSearchResult> {
     // Before the deadline below: it bounds the search, not the first load.
     memory.ensure_loaded().await?;
-    let global_deadline_ms = std::env::var("XAVIER_SEARCH_DEADLINE_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2000);
+    let deadline = search_deadline();
+    // Best answer so far: hitting the deadline must not throw away finished work.
+    let best = std::sync::Mutex::new(None);
 
     match tokio::time::timeout(
-        std::time::Duration::from_millis(global_deadline_ms),
-        query_with_embedding_filtered_inner(memory, query_text, limit, filters),
+        deadline,
+        query_with_embedding_filtered_inner(memory, query_text, limit, filters, &best),
     )
     .await
     {
         Ok(result) => result,
         Err(_) => {
+            let best = best.into_inner().unwrap_or_else(|e| e.into_inner());
             tracing::warn!(
-                deadline_ms = global_deadline_ms,
-                "search global deadline exceeded, degrading gracefully to cached BM25 results"
+                deadline_ms = deadline.as_millis() as u64,
+                partial = best.is_some(),
+                "search deadline exceeded, answering with the results found so far"
             );
+            if let Some(best) = best {
+                return Ok(best);
+            }
             let fallback_docs = memory
                 .search_with_cache_filtered(query_text, limit, filters)
                 .await
@@ -90,21 +97,28 @@ async fn query_with_embedding_filtered_inner(
     query_text: &str,
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
+    best: &std::sync::Mutex<Option<EmbeddingSearchResult>>,
 ) -> Result<EmbeddingSearchResult> {
+    let keep_best = |documents: Vec<MemoryDocument>, degraded: bool| {
+        *best.lock().unwrap_or_else(|e| e.into_inner()) = Some(EmbeddingSearchResult {
+            documents,
+            degraded,
+        });
+    };
     let total_start = std::time::Instant::now();
 
     // Stage 1: Speaker extraction & pronoun resolution
     let stage1_start = std::time::Instant::now();
     let mut processed_query = query_text.to_string();
 
-    let query_has_pronoun = {
-        let q_lower = query_text.to_lowercase();
-        q_lower.contains("she")
-            || q_lower.contains("he")
-            || q_lower.contains("her")
-            || q_lower.contains("his")
-            || q_lower.contains("him")
-    };
+    // Whole words: "the" contains "he", and a match reads the whole corpus.
+    let query_has_pronoun = query_text
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| {
+            ["she", "he", "her", "his", "him"]
+                .iter()
+                .any(|pronoun| word.eq_ignore_ascii_case(pronoun))
+        });
 
     // Full-corpus scans are CPU-bound: keep them off the Tokio workers.
     let docs = std::sync::Arc::clone(&memory.docs).read_owned().await;
@@ -163,12 +177,23 @@ async fn query_with_embedding_filtered_inner(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(2000);
 
-    let (query_vector, degraded) = match tokio::time::timeout(
+    // The keyword search runs meanwhile. Its result is the answer if the vector
+    // search does not finish, and is cached for the hybrid ranking below.
+    let keyword_search = async {
+        let found = memory
+            .search_with_cache_filtered(&processed_query, limit, filters)
+            .await?;
+        keep_best(found.documents, true);
+        anyhow::Ok(())
+    };
+    let embedding = tokio::time::timeout(
         std::time::Duration::from_millis(timeout_ms),
         generate_embedding(&processed_query),
-    )
-    .await
-    {
+    );
+    let (keyword_search, embedding) = tokio::join!(keyword_search, embedding);
+    keyword_search?;
+
+    let (query_vector, degraded) = match embedding {
         Ok(Ok(v)) if !v.is_empty() => (v, false),
         Ok(Ok(_)) => (Vec::new(), true),
         Ok(Err(e)) => {
@@ -221,139 +246,121 @@ async fn query_with_embedding_filtered_inner(
 
     // Stage 4: Reranking & expansion
     let stage4_start = std::time::Instant::now();
-    // Expansion issues a SECOND full search with a longer query. On large corpora that
-    // dominates the request (measured 12-53s on a 35k-memory store while the first pass
-    // stayed at 0.1-0.4s) and it only adds recall on top of results already computed.
-    // Latency-critical nodes can disable it with XAVIER_SEARCH_EXPANSION=0.
-    if let Some(initial_results) = precomputed_vector_results.as_deref() {
-        if !initial_results.is_empty() {
-            let mut context_terms = Vec::new();
-            let processed_query_lower = processed_query.to_lowercase();
-
-            let common_words: std::collections::HashSet<&str> =
-                std::collections::HashSet::from_iter([
-                    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "have",
-                    "has", "had", "do", "does", "did", "will", "would", "could", "should", "may",
-                    "might", "must", "shall", "can", "need", "dare", "to", "of", "in", "for", "on",
-                    "with", "at", "by", "from", "as", "into", "through", "during", "before",
-                    "after", "above", "below", "that", "this", "these", "those", "it", "its",
-                    "they", "them", "what", "which", "who", "whom", "whose", "where", "when",
-                    "why", "how",
-                ]);
-
-            for doc in initial_results.iter().take(2) {
-                for word in doc.content.split_whitespace() {
-                    let w_clean = word
-                        .trim_matches(|c: char| !c.is_alphanumeric())
-                        .to_lowercase();
-                    if w_clean.len() >= 4
-                        && !common_words.contains(w_clean.as_str())
-                        && !processed_query_lower.contains(&w_clean)
-                    {
-                        context_terms.push(w_clean);
-                    }
-                }
-            }
-
-            if context_terms.len() >= 2 {
-                let expanded_query = format!("{} {}", processed_query, context_terms.join(" "));
-                let expanded_vector = match tokio::time::timeout(
-                    std::time::Duration::from_millis(timeout_ms),
-                    generate_embedding(&expanded_query),
-                )
-                .await
-                {
-                    Ok(Ok(vector)) => vector,
-                    _ => Vec::new(),
-                };
-                if !expanded_vector.is_empty() {
-                    // Merge, don't replace: the expanded query widens recall, but
-                    // the original query's ranking (exact/unique-token matches)
-                    // keeps priority. Pure replacement buried exact matches below
-                    // take(limit) whenever expansion terms matched other docs.
-                    let base_vector_results = precomputed_vector_results.map(|mut hits| {
-                        hits.truncate(limit);
-                        hits
-                    });
-                    let base = query_filtered_with_vector_results(
-                        memory,
-                        &processed_query,
-                        query_vector,
-                        limit,
-                        filters,
-                        base_vector_results,
-                    )
-                    .await
-                    .unwrap_or_default();
-                    let mut seen: std::collections::HashSet<String> = base
-                        .iter()
-                        .map(|d| d.id.clone().unwrap_or_else(|| format!("path:{}", d.path)))
-                        .collect();
-                    let mut merged = base;
-                    if let Ok(expanded_docs) =
-                        query_filtered(memory, &expanded_query, expanded_vector, limit, filters)
-                            .await
-                    {
-                        for d in expanded_docs {
-                            let key = d.id.clone().unwrap_or_else(|| format!("path:{}", d.path));
-                            if seen.insert(key) {
-                                merged.push(d);
-                            }
-                        }
-                    }
-                    merged.truncate(limit);
-                    let res = Ok(EmbeddingSearchResult {
-                        documents: merged,
-                        degraded: false,
-                    });
-                    tracing::info!(
-                        total_ms = total_start.elapsed().as_millis(),
-                        stage1_ms = stage1_duration.as_millis(),
-                        stage2_ms = stage2_duration.as_millis(),
-                        stage3_ms = stage3_duration.as_millis(),
-                        stage4_ms = stage4_start.elapsed().as_millis(),
-                        degraded = false,
-                        expanded = true,
-                        "search completed"
-                    );
-                    return res;
-                }
-            }
-        }
-    }
-
-    let res = match precomputed_vector_results {
-        Some(mut hits) => {
-            hits.truncate(limit);
-            query_filtered_with_vector_results(
-                memory,
-                &processed_query,
-                query_vector,
-                limit,
-                filters,
-                Some(hits),
-            )
-            .await
-        }
-        None => query_filtered(memory, &processed_query, query_vector, limit, filters).await,
-    }
-    .map(|docs| EmbeddingSearchResult {
-        documents: docs,
-        degraded,
+    let base_vector_results = precomputed_vector_results.clone().map(|mut hits| {
+        hits.truncate(limit);
+        hits
     });
+    let base = query_filtered_with_vector_results(
+        memory,
+        &processed_query,
+        query_vector,
+        limit,
+        filters,
+        base_vector_results,
+    )
+    .await?;
+    keep_best(base.clone(), false);
+
+    // Expansion issues a SECOND full search with a longer query. It only adds recall
+    // on top of `base`, so it gets a small budget of its own and `base` is the answer
+    // when that runs out. XAVIER_SEARCH_EXPANSION=0 disables it.
+    let expanded = tokio::time::timeout(
+        expansion_budget(),
+        expanded_search(
+            memory,
+            &processed_query,
+            precomputed_vector_results.as_deref().unwrap_or_default(),
+            limit,
+            filters,
+            std::time::Duration::from_millis(timeout_ms),
+        ),
+    )
+    .await
+    .unwrap_or_default();
+    let expanded_hits = expanded.len();
+
+    // Merge, don't replace: the ranking of the original query keeps priority.
+    // Pure replacement buried exact matches below take(limit) whenever the
+    // expansion terms matched other docs.
+    let mut documents = base;
+    let mut seen: std::collections::HashSet<String> = documents.iter().map(document_key).collect();
+    documents.extend(
+        expanded
+            .into_iter()
+            .filter(|doc| seen.insert(document_key(doc))),
+    );
+    documents.truncate(limit);
     tracing::info!(
         total_ms = total_start.elapsed().as_millis(),
         stage1_ms = stage1_duration.as_millis(),
         stage2_ms = stage2_duration.as_millis(),
         stage3_ms = stage3_duration.as_millis(),
         stage4_ms = stage4_start.elapsed().as_millis(),
-        degraded = degraded,
-        expanded = false,
+        degraded = false,
+        expanded_hits,
         "search completed"
     );
-    res
+    Ok(EmbeddingSearchResult {
+        documents,
+        degraded: false,
+    })
 }
 
+fn document_key(doc: &MemoryDocument) -> String {
+    doc.id
+        .clone()
+        .unwrap_or_else(|| format!("path:{}", doc.path))
+}
+
+/// Search again with terms taken from the best vector hits. Empty when there is
+/// nothing to add.
+async fn expanded_search(
+    memory: &QmdMemory,
+    query: &str,
+    vector_hits: &[MemoryDocument],
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+    embedding_timeout: std::time::Duration,
+) -> Vec<MemoryDocument> {
+    let query_lower = query.to_lowercase();
+    let common_words: std::collections::HashSet<&str> = std::collections::HashSet::from_iter([
+        "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had",
+        "do", "does", "did", "will", "would", "could", "should", "may", "might", "must", "shall",
+        "can", "need", "dare", "to", "of", "in", "for", "on", "with", "at", "by", "from", "as",
+        "into", "through", "during", "before", "after", "above", "below", "that", "this", "these",
+        "those", "it", "its", "they", "them", "what", "which", "who", "whom", "whose", "where",
+        "when", "why", "how",
+    ]);
+
+    let mut context_terms = Vec::new();
+    for doc in vector_hits.iter().take(2) {
+        for word in doc.content.split_whitespace() {
+            let term = word
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            if term.len() >= 4
+                && !common_words.contains(term.as_str())
+                && !query_lower.contains(&term)
+            {
+                context_terms.push(term);
+            }
+        }
+    }
+    if context_terms.len() < 2 {
+        return Vec::new();
+    }
+
+    let expanded_query = format!("{query} {}", context_terms.join(" "));
+    let embedding = tokio::time::timeout(embedding_timeout, generate_embedding(&expanded_query));
+    match embedding.await {
+        Ok(Ok(vector)) if !vector.is_empty() => {
+            query_filtered(memory, &expanded_query, vector, limit, filters)
+                .await
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +540,53 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "expanded embedding must respect the 500ms fallback budget, took {elapsed:?}"
         );
+    }
+
+    /// The second search for the expansion used up the deadline, and the finished
+    /// vector search was thrown away for a keyword-only answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_slow_expansion_does_not_degrade_a_finished_search() {
+        let _temp_env = crate::settings::tests::TempEnv::new();
+        for key in [
+            "XAVIER_EMBEDDING_PROVIDER_MODE",
+            "XAVIER_EMBED_PROVIDER",
+            "XAVIER_EMBEDDER",
+            "XAVIER_EMBEDDING_URL",
+            "XAVIER_EMBEDDING_LOCAL_URL",
+            "XAVIER_EMBEDDING_MODEL",
+            "XAVIER_EMBEDDING_FALLBACK_BUDGET_MS",
+            "XAVIER_SEARCH_EXPANSION",
+            "XAVIER_SEARCH_EXPANSION_BUDGET_MS",
+        ] {
+            std::env::remove_var(key);
+        }
+        let base = run_slow_embed_server("registration", 5).await;
+        std::env::set_var("XAVIER_OLLAMA_URL", format!("{base}/api/embed"));
+        std::env::set_var("XAVIER_OLLAMA_MODEL", "test-embed");
+        std::env::set_var("XAVIER_OLLAMA_DIMS", TEST_DIM.to_string());
+        std::env::set_var("_XAVIER_TEST_OLLAMA_PROBE_URL", format!("{base}/v1/models"));
+        let memory = QmdMemory::new(Arc::new(AsyncRwLock::new(vec![
+            test_doc("notes/alpha", "alpha cluster registration workflow ledger"),
+            test_doc("notes/beta", "alpha cluster registration workflow index"),
+        ])));
+
+        // The expansion stops at its own budget, and the deadline alone keeps the
+        // finished search as well.
+        for (deadline_ms, expansion_ms) in [("4000", "200"), ("800", "4000")] {
+            std::env::set_var("XAVIER_SEARCH_DEADLINE_MS", deadline_ms);
+            std::env::set_var("XAVIER_SEARCH_EXPANSION_BUDGET_MS", expansion_ms);
+            let start = Instant::now();
+            let result = query_with_embedding_filtered(&memory, "node provisioning", 5, None)
+                .await
+                .expect("search must not fail");
+            let elapsed = start.elapsed();
+            // No document has a word of the query: only the vector search finds them.
+            assert_eq!(result.documents.len(), 2, "deadline {deadline_ms}");
+            assert!(!result.degraded, "deadline {deadline_ms}");
+            assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        }
+        std::env::remove_var("_XAVIER_TEST_OLLAMA_PROBE_URL");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

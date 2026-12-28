@@ -18,7 +18,7 @@
 ### Desde código fuente
 
 ```bash
-cd E:\scripts-python\code-graph
+cd code-graph
 cargo build --release
 # Binary en target/release/code-graph.exe
 ```

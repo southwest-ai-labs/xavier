@@ -34,6 +34,26 @@
     min-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   }
 
+  /* Global keyboard focus indicator (WCAG 2.2 SC 2.4.7 / G195 / C15) */
+  :focus-visible {
+    outline: 2px solid var(--swal-accent, #06b6d4);
+    outline-offset: 2px;
+  }
+
+  @supports not selector(:focus-visible) {
+    :focus {
+      outline: 2px solid var(--swal-accent, #06b6d4);
+      outline-offset: 2px;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight !important;
+      outline-offset: 2px;
+    }
+  }
+
   /* ——— CRT Scanline overlay (activar con .swal-crt en body) ——— */
   .swal-crt::after {
     content: ' ';

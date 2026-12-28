@@ -20,6 +20,7 @@ import { MeshClient } from "../../api/meshClient";
 import type { MeshPeer } from "../../types";
 import MeshConfig from "../MeshConfig";
 import TopStatusBar from "../TopStatusBar";
+import { StatusIndicator } from "../ui/StatusIndicator";
 import DaoGovernancePanel, {
   type Proposal,
   type VoteChoice,
@@ -217,14 +218,16 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
   );
 
   const [chatLog, setChatLog] = useState<
-    Array<{ sender: string; text: string; time: string }>
+    Array<{ id: string; sender: string; text: string; time: string }>
   >([
     {
+      id: "gateway-init-1",
       sender: "Primary Gateway",
       text: "Peer connection established. P2P channel active.",
       time: "10:14",
     },
     {
+      id: "relay-init-2",
       sender: "Storage Relay",
       text: "Vector index snapshot synchronized successfully.",
       time: "10:15",
@@ -237,6 +240,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
     setChatLog((prev) => [
       ...prev,
       {
+        id: `local-${Date.now()}-${prev.length}`,
         sender: "Local Node (You)",
         text: chatMessage.trim(),
         time: new Date().toLocaleTimeString([], {
@@ -375,7 +379,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
       </header>
 
       {/* Main Tab View Content */}
-      <main className="flex-1 overflow-y-auto p-4 md:p-6 bg-slate-950/60">
+      <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-slate-950/60">
         {/* Networks Tab */}
         {activeTab === "networks" && (
           <div className="h-full">
@@ -411,7 +415,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   <span className="text-xs font-medium text-white/80">
                     Local Node (You)
                   </span>
-                  <span className="w-2 h-2 rounded-full bg-[#39ff14]" />
+                  <StatusIndicator status="online" size="xs" />
                 </div>
                 <p className="text-[11px] font-mono text-white/40">
                   Role: Primary Validator
@@ -426,7 +430,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   <span className="text-xs font-medium text-white/80">
                     node_alpha_8f
                   </span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <StatusIndicator status="online" size="xs" />
                 </div>
                 <p className="text-[11px] font-mono text-white/40">
                   Role: Gateway Node
@@ -441,7 +445,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   <span className="text-xs font-medium text-white/80">
                     node_beta_3a
                   </span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <StatusIndicator status="online" size="xs" />
                 </div>
                 <p className="text-[11px] font-mono text-white/40">
                   Role: Storage Relay
@@ -514,8 +518,8 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             </div>
 
             <div className="flex-1 p-4 space-y-3 overflow-y-auto min-h-[320px]">
-              {chatLog.map((msg, index) => (
-                <ChatMessageItem key={`${msg.sender}-${index}`} msg={msg} />
+              {chatLog.map((msg) => (
+                <ChatMessageItem key={msg.id} msg={msg} />
               ))}
             </div>
 
@@ -575,7 +579,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             </div>
           </div>
         )}
-      </main>
+      </div>
     </div>
   );
 };

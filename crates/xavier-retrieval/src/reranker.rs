@@ -110,7 +110,14 @@ impl RerankerPort for LexicalWindowReranker {
                     0.0
                 };
 
-            let combined = (hit.fused_score * 10.0) + (coverage * 0.65) + exact_phrase_bonus;
+            let m = hit.candidate.lifecycle_multiplier;
+            let mul = if m.is_finite() {
+                m.clamp(0.01, 1.0)
+            } else {
+                1.0
+            };
+            let combined =
+                ((hit.fused_score * 10.0) + (coverage * 0.65) + exact_phrase_bonus) * mul;
             scored.push((hit.candidate.id.clone(), combined));
         }
 

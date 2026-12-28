@@ -224,7 +224,7 @@ test.describe("Xavier Studio Dark & Antigravity Appearance E2E Verification", ()
     await page.screenshot({ path: studioDarkPath, fullPage: true });
 
     // 3. Open Config Modal to inspect Appearance tab
-    const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
+    const brainButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await expect(brainButton).toBeVisible({ timeout: 15000 });
     await brainButton.click();
 
