@@ -1,0 +1,12 @@
+# CI/CD and repository configuration
+/.github/ @iberi22
+
+# Security-critical modules
+/src/auth2/ @iberi22
+/src/security/ @iberi22
+/src/crypto/ @iberi22
+/src/keystore/ @iberi22
+/src/secrets/ @iberi22
+/src/clavis/ @iberi22
+/src/node_identity/ @iberi22
+/src/billing/ @iberi22

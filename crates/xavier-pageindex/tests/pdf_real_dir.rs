@@ -1,6 +1,8 @@
 //! Manual smoke over real PDFs: `XAVIER_PAGEINDEX_PDF_DIR=<dir> cargo test --test pdf_real_dir -- --ignored --nocapture`.
 //! The PDFs are never committed.
 
+xavier_test_sandbox::isolate_test_process!();
+
 #[cfg(feature = "pdf-outline")]
 #[derive(Default)]
 struct Quality {

@@ -28,6 +28,7 @@ import { SecurityReminderBanner } from "./components/Onboarding/SecurityReminder
 import ParticleBackground from "./components/ParticleBackground";
 import { PureRagView } from "./components/PureRag/PureRagView";
 import RoadmapGraphView from "./components/RoadmapGraphView";
+import SkipLink from "./components/SkipLink";
 import SystemAlertBanner from "./components/SystemAlertBanner";
 import { AgentResponderSelect } from "./components/Telecom/AgentResponderSelect";
 import DirectChatView from "./components/Telecom/DirectChatView";
@@ -42,6 +43,7 @@ import { XavierLandingView } from "./components/XavierLandingView";
 import { isXavierCloudHostname } from "./config/cloud";
 import { initialBookmarks } from "./data";
 import { TrainingStudioView } from "./features/training-studio/TrainingStudioView";
+import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import { loadBuildFeatures, useFeature } from "./lib/buildFeatures";
 import { ThemeProvider } from "./lib/theme/theme-provider";
 import { MalocaView } from "./maloca";
@@ -122,6 +124,22 @@ function AppContent() {
 	const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
 		null,
 	);
+	const [lastSucceededDraft, setLastSucceededDraft] = useState<{
+		text: string;
+		seq: number;
+	} | null>(null);
+	const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
+	const activeRequestControllerRef = useRef<AbortController | null>(null);
+
+	useEffect(() => {
+		selectedThreadIdRef.current = selectedThreadId;
+	}, [selectedThreadId]);
+
+	useEffect(() => {
+		return () => {
+			activeRequestControllerRef.current?.abort();
+		};
+	}, []);
 
 	const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
 	const [widgets, setWidgets] = useState<CanvasWidget[]>([]);
@@ -232,6 +250,9 @@ function AppContent() {
 
 			if (!response.ok) {
 				throw new Error(await response.text());
+			}
+			if (response.status === 204) {
+				return undefined as T;
 			}
 			return (await response.json()) as T;
 		},
@@ -358,18 +379,14 @@ function AppContent() {
 	}, []);
 
 	const openThread = useCallback(
-		async (threadId: string, currentToken = token) => {
-			if (!currentToken) return;
+		async (threadId: string) => {
+			if (!token) return;
 			try {
 				setToastError(null);
-				const response = await authorizedFetch(
+				const detail = await api<ThreadDetail>(
 					`/panel/api/threads/${threadId}`,
-					{
-						token: currentToken,
-					},
 				);
-				if (!response.ok) throw new Error("Failed to load thread");
-				const detail = (await response.json()) as ThreadDetail;
+				selectedThreadIdRef.current = threadId;
 				setSelectedThreadId(threadId);
 				setStreamingMessageId(null);
 				setMessages(detail.messages.map(normalizeMessage));
@@ -379,21 +396,21 @@ function AppContent() {
 				);
 			}
 		},
-		[token],
+		[api, token],
 	);
 
 	const loadThreads = useCallback(
-		async (currentToken: string) => {
+		async (options?: { forceSelectFirst?: boolean }) => {
+			if (!token) return;
 			try {
 				setToastError(null);
-				const response = await authorizedFetch("/panel/api/threads", {
-					token: currentToken,
-				});
-				if (!response.ok) throw new Error("Token rejected by Xavier");
-				const data = (await response.json()) as ThreadSummary[];
+				const data = await api<ThreadSummary[]>("/panel/api/threads");
 				setThreads(data);
-				if (!selectedThreadId && data[0]) {
-					void openThread(data[0].id, currentToken);
+				if (
+					(options?.forceSelectFirst || !selectedThreadIdRef.current) &&
+					data[0]
+				) {
+					void openThread(data[0].id);
 				}
 			} catch (cause) {
 				setToastError(
@@ -401,16 +418,24 @@ function AppContent() {
 				);
 			}
 		},
-		[openThread, selectedThreadId],
+		[api, openThread, token],
 	);
 
 	useEffect(() => {
 		if (!token) return;
-		void loadThreads(token);
+		void loadThreads();
 		void loadPanelData(token);
 
 		const handleWorkspaceChanged = () => {
-			void loadThreads(token);
+			activeRequestControllerRef.current?.abort();
+			activeRequestControllerRef.current = null;
+			selectedThreadIdRef.current = null;
+			setSelectedThreadId(null);
+			setMessages([]);
+			setThreads([]);
+			setStreamingMessageId(null);
+			setIsLoading(false);
+			void loadThreads({ forceSelectFirst: true });
 			void loadPanelData(token);
 		};
 
@@ -431,6 +456,7 @@ function AppContent() {
 				body: JSON.stringify({ title: "New Session" }),
 			});
 			setThreads((current) => [thread, ...current]);
+			selectedThreadIdRef.current = thread.id;
 			setSelectedThreadId(thread.id);
 			setStreamingMessageId(null);
 			setMessages([]);
@@ -441,49 +467,95 @@ function AppContent() {
 		}
 	}, [api]);
 
-	const sendMessage = useCallback(
-		async (draft: string) => {
-			if (!draft.trim()) return;
+	const deleteThread = useCallback(
+		async (threadId: string) => {
+			try {
+				setToastError(null);
+				await api<void>(`/panel/api/threads/${threadId}`, {
+					method: "DELETE",
+				});
+				setThreads((current) =>
+					current.filter((item) => item.id !== threadId),
+				);
+				if (selectedThreadIdRef.current === threadId) {
+					selectedThreadIdRef.current = null;
+					setSelectedThreadId(null);
+					setStreamingMessageId(null);
+					setMessages([]);
+				}
+			} catch (cause) {
+				setToastError(
+					cause instanceof Error ? cause.message : "Failed to delete thread",
+				);
+			}
+		},
+		[api],
+	);
 
-			const tempId = Date.now().toString();
+	const sendMessage = useCallback(
+		async (
+			draft: string,
+			options?: { retryMessageId?: string },
+		): Promise<boolean> => {
+			if (!draft.trim()) return false;
+
+			const optimisticId = options?.retryMessageId ?? Date.now().toString();
 			const newUserMsg: PanelMessage = {
-				id: tempId,
+				id: optimisticId,
 				role: "user",
 				plain_text: draft,
 				created_at: new Date().toISOString(),
+				status: "sending",
 			};
 
 			if (!hasConfig) {
 				setMessages((prev) => [
 					...prev,
-					newUserMsg,
+					{ ...newUserMsg, status: "sent" },
 					{
-						id: `${tempId}_sys`,
+						id: `${optimisticId}_sys`,
 						role: "assistant",
 						plain_text:
 							"⚠️ Sistema no configurado: No se detectaron proveedores de IA. Por favor, abre los ajustes y configura tu API Key de OpenAI o Gemini.",
 						created_at: new Date().toISOString(),
 					},
 				]);
-				return;
+				return true;
 			}
 
-			// Optimistic UI updates
-			setMessages((prev) => [...prev, newUserMsg]);
+			// Abort any previous in-flight request before starting a new one
+			activeRequestControllerRef.current?.abort();
+			const controller = new AbortController();
+			activeRequestControllerRef.current = controller;
+
+			// Optimistic UI updates (in-place when retrying a failed message)
+			if (options?.retryMessageId) {
+				setMessages((prev) =>
+					prev.map((m) =>
+						m.id === options.retryMessageId
+							? { ...m, status: "sending", error: undefined }
+							: m,
+					),
+				);
+			} else {
+				setMessages((prev) => [...prev, newUserMsg]);
+			}
 
 			try {
 				setIsLoading(true);
 				setToastError(null);
 
 				// Create thread if none exists
-				let targetThreadId = selectedThreadId;
+				let targetThreadId = selectedThreadIdRef.current;
 				if (!targetThreadId) {
 					const thread = await api<ThreadSummary>("/panel/api/threads", {
 						method: "POST",
 						body: JSON.stringify({ title: draft.slice(0, 30) }),
+						signal: controller.signal,
 					});
 					setThreads((current) => [thread, ...current]);
 					targetThreadId = thread.id;
+					selectedThreadIdRef.current = thread.id;
 					setSelectedThreadId(thread.id);
 				}
 
@@ -493,16 +565,18 @@ function AppContent() {
 						thread_id: targetThreadId,
 						message: draft,
 					}),
+					signal: controller.signal,
 				});
 
+				selectedThreadIdRef.current = payload.thread.id;
 				setSelectedThreadId(payload.thread.id);
 				const normalized = payload.messages.map(normalizeMessage);
 				setMessages(normalized);
-
-				const lastMessage = normalized[normalized.length - 1];
-				if (lastMessage?.role === "assistant") {
-					setStreamingMessageId(lastMessage.id);
-				}
+				setStreamingMessageId(null);
+				setLastSucceededDraft((prev) => ({
+					text: draft,
+					seq: (prev?.seq ?? 0) + 1,
+				}));
 
 				setThreads((current) => {
 					const next = [
@@ -511,15 +585,78 @@ function AppContent() {
 					];
 					return next;
 				});
+				return true;
 			} catch (cause) {
-				setToastError(
-					cause instanceof Error ? cause.message : "Failed to send message",
+				const isAbort =
+					(cause instanceof DOMException && cause.name === "AbortError") ||
+					(cause instanceof Error && cause.name === "AbortError");
+				if (isAbort) {
+					if (!options?.retryMessageId) {
+						setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+					} else {
+						setMessages((prev) =>
+							prev.map((m) =>
+								m.id === optimisticId
+									? { ...m, status: "failed", error: "Request cancelled" }
+									: m,
+							),
+						);
+					}
+					return false;
+				}
+
+				const errorMessage =
+					cause instanceof Error ? cause.message : "Failed to send message";
+				setMessages((prev) =>
+					prev.map((m) =>
+						m.id === optimisticId
+							? { ...m, status: "failed", error: errorMessage }
+							: m,
+					),
 				);
+				setToastError(errorMessage);
+				return false;
 			} finally {
-				setIsLoading(false);
+				if (activeRequestControllerRef.current === controller) {
+					activeRequestControllerRef.current = null;
+					setIsLoading(false);
+				}
 			}
 		},
-		[api, hasConfig, selectedThreadId],
+		[api, hasConfig],
+	);
+
+	const handleStopRequest = useCallback(() => {
+		activeRequestControllerRef.current?.abort();
+		activeRequestControllerRef.current = null;
+		setIsLoading(false);
+	}, []);
+
+	const handleRetryMessage = useCallback(
+		(messageId: string) => {
+			const failedMsg = messages.find((m) => m.id === messageId);
+			if (!failedMsg) return;
+			void sendMessage(failedMsg.plain_text, { retryMessageId: messageId });
+		},
+		[messages, sendMessage],
+	);
+
+	const handleDismissFailedMessage = useCallback((messageId: string) => {
+		setMessages((prev) => prev.filter((m) => m.id !== messageId));
+	}, []);
+
+	const handleRegenerateMessage = useCallback(
+		(assistantMessageId: string) => {
+			const idx = messages.findIndex((m) => m.id === assistantMessageId);
+			if (idx <= 0) return;
+			for (let i = idx - 1; i >= 0; i -= 1) {
+				if (messages[i].role === "user" && messages[i].plain_text.trim()) {
+					void sendMessage(messages[i].plain_text);
+					return;
+				}
+			}
+		},
+		[messages, sendMessage],
 	);
 
 	const handleStreamingComplete = useCallback((id: string) => {
@@ -644,6 +781,77 @@ function AppContent() {
 			window.location.hostname === "xavier.localhost" ||
 			hash === "#/landing");
 
+	const isMalocaRoute = hash === "#/maloca" || hash.startsWith("#/maloca/");
+	const isMeshRoute = hash === "#/mesh" || hash.startsWith("#/mesh/");
+	const isWalletRoute = hash === "#/wallet" || hash.startsWith("#/wallet/");
+	const isTelecomHubRoute =
+		hasTelecom && (hash === "#/telecom" || hash.startsWith("#/telecom/hub"));
+	const isTelecomAuditRoute =
+		hasTelecom &&
+		(hash === "#/telecom/audit-trail" ||
+			hash.startsWith("#/telecom/audit-trail/"));
+	const isTelecomDirectRoute =
+		hasTelecom &&
+		(hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/"));
+	const isTelecomGroupRoute =
+		hasTelecom &&
+		(hash === "#/telecom-group-room" ||
+			hash.startsWith("#/telecom-group-room/"));
+	const isTelecomResponderRoute =
+		hasTelecom &&
+		(hash === "#/telecom/agent-responder" ||
+			hash.startsWith("#/telecom/agent-responder/"));
+	const isAnyTelecomRoute =
+		isTelecomHubRoute ||
+		isTelecomAuditRoute ||
+		isTelecomDirectRoute ||
+		isTelecomGroupRoute ||
+		isTelecomResponderRoute;
+
+	// A saved or linked tab may point at a view this binary does not serve.
+	const visibleTopTab: CoreViewId | WorkspaceViewId =
+		activeTopTab === "studio" && !hasTraining ? "chat" : activeTopTab;
+
+	const activeNavView: NavViewId = isMalocaRoute
+		? "maloca"
+		: isMeshRoute
+			? "mesh"
+			: isWalletRoute
+				? "wallet"
+				: isAnyTelecomRoute
+					? "telecom"
+					: visibleTopTab;
+
+	const activeViewTitle = VIEW_TITLES[activeNavView];
+
+	const pageTitle = (() => {
+		if (
+			isLandingDomain &&
+			!isAuthenticated &&
+			hash !== "#/login" &&
+			hash !== "#/register"
+		) {
+			return "Welcome";
+		}
+		if (isTauri && health === "offline") {
+			return "Node Connection";
+		}
+		if (!isAuthenticated && isVerifyingSession) {
+			return "Verifying Session";
+		}
+		if (!isAuthenticated) {
+			if (hash === "#/register") return "Create Account";
+			if (hash === "#/recovery") return "Account Recovery";
+			return "Sign In";
+		}
+		if (hash === "#/2fa/setup") return "Two-Factor Setup";
+		if (hash === "#/2fa/backup") return "Backup Codes";
+		if (hash === "#/master-key") return "Master Key";
+		return activeViewTitle;
+	})();
+
+	useDocumentTitle(pageTitle);
+
 	if (
 		isLandingDomain &&
 		!isAuthenticated &&
@@ -714,37 +922,6 @@ function AppContent() {
 	if (hash === "#/2fa/backup") return <BackupCodesPage />;
 	if (hash === "#/master-key") return <MasterKeyPage />;
 
-	const isMalocaRoute = hash === "#/maloca" || hash.startsWith("#/maloca/");
-	const isMeshRoute = hash === "#/mesh" || hash.startsWith("#/mesh/");
-	const isWalletRoute = hash === "#/wallet" || hash.startsWith("#/wallet/");
-	const isTelecomHubRoute =
-		hasTelecom && (hash === "#/telecom" || hash.startsWith("#/telecom/hub"));
-	const isTelecomAuditRoute =
-		hasTelecom &&
-		(hash === "#/telecom/audit-trail" ||
-			hash.startsWith("#/telecom/audit-trail/"));
-	const isTelecomDirectRoute =
-		hasTelecom &&
-		(hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/"));
-	const isTelecomGroupRoute =
-		hasTelecom &&
-		(hash === "#/telecom-group-room" ||
-			hash.startsWith("#/telecom-group-room/"));
-	const isTelecomResponderRoute =
-		hasTelecom &&
-		(hash === "#/telecom/agent-responder" ||
-			hash.startsWith("#/telecom/agent-responder/"));
-	const isAnyTelecomRoute =
-		isTelecomHubRoute ||
-		isTelecomAuditRoute ||
-		isTelecomDirectRoute ||
-		isTelecomGroupRoute ||
-		isTelecomResponderRoute;
-
-	// A saved or linked tab may point at a view this binary does not serve.
-	const visibleTopTab: CoreViewId | WorkspaceViewId =
-		activeTopTab === "studio" && !hasTraining ? "chat" : activeTopTab;
-
 	const isCloudSession =
 		typeof window !== "undefined" &&
 		(isXavierCloudHostname(window.location.hostname) ||
@@ -762,20 +939,9 @@ function AppContent() {
 		!securityOnboardingCompleted &&
 		!isCloudSession;
 
-	const activeNavView: NavViewId = isMalocaRoute
-		? "maloca"
-		: isMeshRoute
-			? "mesh"
-			: isWalletRoute
-				? "wallet"
-				: isAnyTelecomRoute
-					? "telecom"
-					: visibleTopTab;
-
-	const activeViewTitle = VIEW_TITLES[activeNavView];
-
 	return (
 		<div className="relative w-full h-screen font-sans bg-[var(--background)] flex flex-row overflow-hidden text-[var(--foreground)] transition-colors duration-200">
+			<SkipLink />
 			<ParticleBackground />
 			<ErrorToast message={toastError} onClose={() => setToastError(null)} />
 
@@ -840,57 +1006,99 @@ function AppContent() {
 
 					{/* Active View Content */}
 					{isMalocaRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<MalocaView onClose={handleCloseMaloca} />
-						</div>
+						</main>
 					) : isMeshRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<MeshHubView
 								embedded
 								token={token || undefined}
 								onClose={handleCloseMesh}
 							/>
-						</div>
+						</main>
 					) : isTelecomHubRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<TelecomHubView
 								embedded
 								token={token || undefined}
 								onClose={handleCloseMesh}
 							/>
-						</div>
+						</main>
 					) : isTelecomAuditRoute ? (
-						<div className="flex-1 w-full relative overflow-y-auto bg-slate-950 p-4 sm:p-6">
-							<TelecomAuditTrailView
-								token={token || undefined}
-								initialEvents={[]}
-								onClose={() => {
-									window.location.hash = "#/telecom";
-								}}
-							/>
-						</div>
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative overflow-y-auto outline-none"
+						>
+							<div className="min-h-full w-full bg-slate-950 p-4 sm:p-6">
+								<TelecomAuditTrailView
+									token={token || undefined}
+									initialEvents={[]}
+									onClose={() => {
+										window.location.hash = "#/telecom";
+									}}
+								/>
+							</div>
+						</main>
 					) : isTelecomDirectRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<DirectChatView onBack={handleCloseMesh} />
-						</div>
+						</main>
 					) : isTelecomGroupRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<GroupRoomView onClose={handleCloseMesh} />
-						</div>
+						</main>
 					) : isTelecomResponderRoute ? (
-						<main className="flex-1 w-full relative overflow-y-auto p-6 sm:p-8 max-w-xl mx-auto">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative overflow-y-auto p-6 sm:p-8 max-w-xl mx-auto outline-none"
+						>
 							<AgentResponderSelect />
 						</main>
 					) : isWalletRoute ? (
-						<main className="flex-1 w-full relative overflow-y-auto p-4 sm:p-6 flex items-start justify-center">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative overflow-y-auto p-4 sm:p-6 flex items-start justify-center outline-none"
+						>
 							<WalletView onClose={handleCloseMesh} />
 						</main>
 					) : visibleTopTab === "brain2" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8 outline-none"
+						>
 							<Brain2VramDashboard token={token || undefined} />
 						</main>
 					) : visibleTopTab === "purerag" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8 outline-none"
+						>
 							<PureRagView
 								token={token || undefined}
 								onNavigateToGraph={(_nodeId, _nodeTitle) => {
@@ -899,11 +1107,19 @@ function AppContent() {
 							/>
 						</main>
 					) : visibleTopTab === "studio" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8 outline-none"
+						>
 							<TrainingStudioView token={token || undefined} />
 						</main>
 					) : visibleTopTab === "roadmap" ? (
-						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 min-h-0 overflow-hidden outline-none"
+						>
 							<RoadmapGraphView
 								graphData={graphData}
 								onUpdateGraphData={handleUpdateGraphData}
@@ -911,7 +1127,11 @@ function AppContent() {
 							/>
 						</main>
 					) : visibleTopTab === "artifacts" ? (
-						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 min-h-0 overflow-hidden outline-none"
+						>
 							<BookmarksView
 								bookmarks={
 									bookmarks.length > 0
@@ -923,11 +1143,19 @@ function AppContent() {
 							/>
 						</main>
 					) : visibleTopTab === "agents" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto p-4 sm:p-6 md:p-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto p-4 sm:p-6 md:p-8 outline-none"
+						>
 							<AgentsView token={token || ""} />
 						</main>
 					) : visibleTopTab === "usage" ? (
-						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 min-h-0 overflow-hidden outline-none"
+						>
 							<UsageMetricsPanel token={token || ""} />
 						</main>
 					) : (
@@ -938,11 +1166,16 @@ function AppContent() {
 								activeThread={activeThread}
 								onSelectThread={(threadId) => void openThread(threadId)}
 								onCreateThread={() => void createThread()}
+								onDeleteThread={(threadId) => void deleteThread(threadId)}
 								isLoading={_isLoading}
 							/>
 
 							<div className="flex-1 w-full relative min-h-0">
-								<main className="h-full w-full flex items-center justify-center relative pb-24 sm:pb-28 z-10 px-4">
+								<main
+									id="main-content"
+									tabIndex={-1}
+									className="h-full w-full flex items-center justify-center relative pb-24 sm:pb-28 z-10 px-4 outline-none"
+								>
 									{messages.length === 0 && !_isLoading && (
 										<section
 											className="w-full max-w-2xl mx-auto flex flex-col items-center justify-center text-center px-4 py-8"
@@ -978,6 +1211,9 @@ function AppContent() {
 									streamingMessageId={streamingMessageId}
 									isLoading={_isLoading}
 									onStreamingComplete={handleStreamingComplete}
+									onRegenerate={handleRegenerateMessage}
+									onRetryMessage={handleRetryMessage}
+									onDismissFailedMessage={handleDismissFailedMessage}
 								/>
 
 								<AnimatePresence>
@@ -991,7 +1227,9 @@ function AppContent() {
 												onSendMessage={sendMessage}
 												onOpenConfig={() => handleOpenConfig("appearance")}
 												onSystemMessage={handleSystemMessage}
+												onStop={handleStopRequest}
 												isLoading={_isLoading}
+												lastSucceededDraft={lastSucceededDraft}
 											/>
 										</motion.div>
 									)}
