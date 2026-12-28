@@ -861,14 +861,14 @@ export const MemoryCard = memo(function MemoryCard({
 
   return (
     <article
-      className={`bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm group ${
+      className={`relative bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm group ${
         selected
           ? "border-emerald-500 dark:border-[#39ff14] ring-1 ring-emerald-500/30 dark:ring-[#39ff14]/30"
           : "border-slate-200 dark:border-white/10"
       }`}
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="pt-0.5">
+        <div className="relative z-10 pt-0.5">
           <input
             type="checkbox"
             checked={selected}
@@ -881,9 +881,9 @@ export const MemoryCard = memo(function MemoryCard({
           <button
             type="button"
             onClick={() => onSelect?.(memory)}
-            className="w-full text-left cursor-pointer focus:outline-none"
+            className="block w-full text-left font-normal cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 dark:focus-visible:ring-[#39ff14]/70 after:content-[''] after:absolute after:inset-0 after:rounded-2xl"
           >
-            <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <span className="flex items-center gap-2 mb-2 flex-wrap">
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${KIND_COLOR[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-white/40 border-slate-200 dark:border-white/10"}`}
               >
@@ -904,18 +904,18 @@ export const MemoryCard = memo(function MemoryCard({
               <span className="text-[10px] text-slate-400 dark:text-white/30 ml-auto font-mono">
                 {new Date(memory.created_at).toLocaleDateString()}
               </span>
-            </div>
-            <p
-              className={`text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded && "line-clamp-2"}`}
+            </span>
+            <span
+              className={`block text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded ? "line-clamp-2" : ""}`}
             >
               {memory.content}
-            </p>
+            </span>
           </button>
           {memory.content.length > 200 && (
             <button
               type="button"
               onClick={() => setExpanded(!expanded)}
-              className="text-xs text-emerald-600 dark:text-[#39ff14] mt-2 hover:underline font-medium cursor-pointer"
+              className="relative z-10 text-xs text-emerald-600 dark:text-[#39ff14] mt-2 hover:underline font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 dark:focus-visible:ring-[#39ff14]/70 rounded"
             >
               {expanded ? "Show less" : "Show more"}
             </button>

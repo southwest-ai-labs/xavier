@@ -48,7 +48,7 @@ class TestShadowGateEvidence(unittest.TestCase):
 
         args = {"since": "2026-10-01", "until": None, "out": None, "json": False}
         with patch.object(self.mod, 'datetime', spec=datetime.datetime) as mock_datetime:
-            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.timezone.utc)
+            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.UTC)
             mock_datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
             mock_datetime.min = datetime.datetime.min
             out = self.run_main(args, gh_res)
@@ -73,7 +73,7 @@ class TestShadowGateEvidence(unittest.TestCase):
 
         args = {"since": "2026-10-01", "until": None, "out": None, "json": False}
         with patch.object(self.mod, 'datetime', spec=datetime.datetime) as mock_datetime:
-            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.timezone.utc)
+            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.UTC)
             mock_datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
             mock_datetime.min = datetime.datetime.min
             out = self.run_main(args, gh_res)
@@ -83,7 +83,7 @@ class TestShadowGateEvidence(unittest.TestCase):
     def test_insufficient_window(self):
         args = {"since": "2026-10-01", "until": None, "out": None, "json": False}
         with patch.object(self.mod, 'datetime', spec=datetime.datetime) as mock_datetime:
-            mock_datetime.now.return_value = datetime.datetime(2026, 10, 5, tzinfo=datetime.timezone.utc)
+            mock_datetime.now.return_value = datetime.datetime(2026, 10, 5, tzinfo=datetime.UTC)
             mock_datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
             mock_datetime.min = datetime.datetime.min
             out = self.run_main(args, {})
@@ -105,7 +105,7 @@ class TestShadowGateEvidence(unittest.TestCase):
 
         args = {"since": "2026-10-01", "until": None, "out": None, "json": False}
         with patch.object(self.mod, 'datetime', spec=datetime.datetime) as mock_datetime:
-            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.timezone.utc)
+            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.UTC)
             mock_datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
             mock_datetime.min = datetime.datetime.min
             out = self.run_main(args, gh_res)
@@ -158,7 +158,7 @@ class TestShadowGateEvidence(unittest.TestCase):
 
         args = {"since": "2026-10-01", "until": None, "out": None, "json": False}
         with patch.object(self.mod, 'datetime', spec=datetime.datetime) as mock_datetime:
-            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.timezone.utc)
+            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.UTC)
             mock_datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
             mock_datetime.min = datetime.datetime.min
             out = self.run_main(args, gh_res)
@@ -192,7 +192,7 @@ class TestShadowGateEvidence(unittest.TestCase):
 
         args = {"since": "2026-10-01", "until": None, "out": None, "json": False}
         with patch.object(self.mod, 'datetime', spec=datetime.datetime) as mock_datetime:
-            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.timezone.utc)
+            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.UTC)
             mock_datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
             mock_datetime.min = datetime.datetime.min
             out = self.run_main(args, gh_res)
@@ -232,7 +232,7 @@ class TestShadowGateEvidence(unittest.TestCase):
 
         args = {"since": "2026-10-01", "until": None, "out": None, "json": False}
         with patch.object(self.mod, 'datetime', spec=datetime.datetime) as mock_datetime:
-            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.timezone.utc)
+            mock_datetime.now.return_value = datetime.datetime(2026, 10, 20, tzinfo=datetime.UTC)
             mock_datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
             mock_datetime.min = datetime.datetime.min
             out = self.run_main(args, gh_res)
