@@ -152,20 +152,7 @@ impl AskOutcome {
 
 /// Cosine similarity; 0.0 for mismatched/empty/zero vectors.
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    if a.is_empty() || a.len() != b.len() {
-        return 0.0;
-    }
-    let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
-    for (x, y) in a.iter().zip(b) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    if na == 0.0 || nb == 0.0 {
-        0.0
-    } else {
-        dot / (na.sqrt() * nb.sqrt())
-    }
+    xavier_core_logic::cosine_similarity(a, b)
 }
 
 /// Lazily-built process-wide embedder from the daemon environment.

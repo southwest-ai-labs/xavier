@@ -70,14 +70,31 @@ pub fn l2_normalize(v: &[f32]) -> Vec<f32> {
 
 /// Cosine similarity between two vectors.
 ///
-/// Both vectors are L2-normalised before computing the dot product, so the
-/// result is in `[-1.0, 1.0]`.  Returns `0.0` if either vector is zero.
+/// Computed in a single pass with zero heap allocations and clamped to `[-1.0, 1.0]`.
+/// Returns `0.0` if slices are empty, differ in length, have non-positive squared
+/// norms, or yield a non-finite (`NaN` or infinite) result.
 #[inline]
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    debug_assert_eq!(a.len(), b.len(), "cosine_similarity: dimension mismatch");
-    let na = l2_normalize(a);
-    let nb = l2_normalize(b);
-    na.iter().zip(nb.iter()).map(|(x, y)| x * y).sum()
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f32;
+    let mut norm_a = 0.0_f32;
+    let mut norm_b = 0.0_f32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        norm_a += x * x;
+        norm_b += y * y;
+    }
+    if norm_a <= 0.0 || norm_b <= 0.0 {
+        return 0.0;
+    }
+    let sim = dot / (norm_a.sqrt() * norm_b.sqrt());
+    if sim.is_finite() {
+        sim.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// Euclidean distance between two equal-length vectors.
@@ -193,6 +210,34 @@ mod tests {
         let zero = vec![0.0_f32, 0.0, 0.0];
         let v = vec![1.0_f32, 2.0, 3.0];
         assert_eq!(cosine_similarity(&zero, &v), 0.0);
+        assert_eq!(cosine_similarity(&v, &zero), 0.0);
+    }
+
+    #[test]
+    fn test_cosine_empty_slices_return_zero() {
+        assert_eq!(cosine_similarity(&[], &[]), 0.0);
+    }
+
+    #[test]
+    fn test_cosine_mismatched_lengths_return_zero() {
+        assert_eq!(cosine_similarity(&[1.0_f32, 2.0], &[1.0_f32]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0_f32], &[1.0_f32, 2.0]), 0.0);
+    }
+
+    #[test]
+    fn test_cosine_nan_returns_zero() {
+        assert_eq!(cosine_similarity(&[f32::NAN, 1.0], &[1.0, 1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0, 1.0], &[1.0, f32::NAN]), 0.0);
+    }
+
+    #[test]
+    fn test_cosine_inf_returns_zero() {
+        assert_eq!(cosine_similarity(&[f32::INFINITY, 1.0], &[1.0, 1.0]), 0.0);
+        assert_eq!(
+            cosine_similarity(&[f32::NEG_INFINITY, 1.0], &[1.0, 1.0]),
+            0.0
+        );
+        assert_eq!(cosine_similarity(&[1.0, 1.0], &[f32::INFINITY, 1.0]), 0.0);
     }
 
     // ── euclidean_distance ──────────────────────────────────────────────────

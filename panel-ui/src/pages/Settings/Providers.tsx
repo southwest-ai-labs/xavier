@@ -307,7 +307,7 @@ const ProviderConfigCard = React.memo(function ProviderConfigCard({
                   model: e.target.value,
                 })
               }
-              className="bg-transparent text-right text-xs text-[var(--foreground)]/80 dark:text-white/80 focus:text-[#39ff14] outline-none"
+              className="bg-transparent rounded px-1 text-right text-xs text-[var(--foreground)]/80 dark:text-white/80 focus:text-[#39ff14] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
             />
           </div>
         </div>

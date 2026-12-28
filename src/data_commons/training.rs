@@ -702,9 +702,9 @@ mod tests {
 
         let payload = serde_json::json!({
             "email": "user@example.com",
-            "message": "Contact user@example.com for info at /home/belal/secret.rs",
+            "message": "Contact user@example.com for info at /home/alice/secret.rs",
             "wallet": "0x71C84918370533a26017b3738b7156da7014EA52",
-            "author": "belal",
+            "author": "alice",
             "confidence": 0.95
         });
         let payload_str = serde_json::to_string(&payload).unwrap();
@@ -759,7 +759,7 @@ mod tests {
         assert!(!record_p3["message"]
             .as_str()
             .unwrap()
-            .contains("/home/belal"));
+            .contains("/home/alice"));
         assert!(record_p3["message"].as_str().unwrap().contains("[PATH]"));
         assert_ne!(record_p3["confidence"].as_f64().unwrap(), 0.95);
 
@@ -786,7 +786,7 @@ mod tests {
         // file path embedded in the message is intentionally preserved.
         assert_eq!(
             record_p4["message"],
-            "Contact user@example.com for info at /home/belal/secret.rs"
+            "Contact user@example.com for info at /home/alice/secret.rs"
         );
     }
 
