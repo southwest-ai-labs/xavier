@@ -110,7 +110,6 @@ xavier/
 │   │   │   ├── rust.rs
 │   │   │   └── typescript.rs
 │   │   ├── plugin/
-│   │   │   ├── discovery.rs
 │   │   │   ├── engine.rs
 │   │   │   ├── fallback.rs
 │   │   │   ├── health.rs
@@ -128,8 +127,7 @@ xavier/
 │       └── pipeline_test.rs
 ├── docs/
 │   ├── ARCHITECTURE/
-│   │   ├── ARCHITECTURE.md
-│   │   └── OVERVIEW.md
+│   │   └── ARCHITECTURE.md
 │   ├── CLI.md
 │   ├── DEPLOY/
 │   │   ├── CLOUD_RUN.md
@@ -160,7 +158,6 @@ xavier/
 │   │   ├── REQUIREMENTS.md
 │   │   ├── USER-STORIES.md
 │   │   └── index.md
-│   ├── XAVIER_RAG_GUIDE.md
 │   ├── adr/
 │   │   ├── 001-memory-domain.md
 │   │   ├── 002-ports-when.md
@@ -484,7 +481,6 @@ xavier/
 │       └── style.css
 ├── scripts/
 │   ├── README.md
-│   ├── _check_dbs.py
 │   ├── agent-sync-cron.sh
 │   ├── agent-sync.ps1
 │   ├── api-test.ps1
@@ -641,7 +637,6 @@ xavier/
 │   ├── test_agent_with_memory.ps1
 │   ├── test_sevier2.ps1
 │   ├── training/
-│   │   └── train_lora_colab.py
 │   ├── update-version.js
 │   ├── validate-cron.js
 │   ├── verify-pipeline.sh
@@ -734,7 +729,6 @@ xavier/
 │   │   ├── router.rs
 │   │   ├── runtime.rs
 │   │   ├── self_harness_coordinator.rs
-│   │   ├── self_improve.rs
 │   │   ├── supervisor.rs
 │   │   ├── system1.rs
 │   │   ├── system2.rs
@@ -856,7 +850,6 @@ xavier/
 │   │   │   ├── onboarding.rs
 │   │   │   ├── panel.rs
 │   │   │   ├── plugins.rs
-│   │   │   ├── provider.rs
 │   │   │   ├── proxy_auth_tests.rs
 │   │   │   ├── quota.rs
 │   │   │   ├── recovery.rs
@@ -1189,9 +1182,6 @@ xavier/
 │   │   ├── auth.rs
 │   │   ├── mod.rs
 │   │   └── token_bucket.rs
-│   ├── models/
-│   │   ├── mini_expert.rs
-│   │   └── mod.rs
 │   ├── node_identity/
 │   │   ├── bip39_seed.rs
 │   │   ├── check_codes.rs
@@ -1410,7 +1400,6 @@ xavier/
 │   ├── time/
 │   │   └── mod.rs
 │   ├── tools/
-│   │   ├── gitcore_tools.rs
 │   │   ├── kanban.rs
 │   │   ├── mod.rs
 │   │   ├── search_tools.rs
@@ -1429,7 +1418,6 @@ xavier/
 │   │   └── tauri_utils.rs
 │   ├── verification/
 │   │   ├── auto_verifier.rs
-│   │   ├── cycle.rs
 │   │   ├── feature_scanner.rs
 │   │   └── mod.rs
 │   └── workspace/

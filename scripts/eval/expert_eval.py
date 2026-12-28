@@ -27,7 +27,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "training"))
-from expert_core import ExpertError, extract_pair, read_pairs  # noqa: E402
+from expert_core import ExpertError, read_pairs  # noqa: E402
 
 _PUNCT = str.maketrans({c: " " for c in string.punctuation})
 

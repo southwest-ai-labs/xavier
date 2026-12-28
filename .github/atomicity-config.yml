@@ -1,5 +1,5 @@
-# Configuration for Commit Atomicity Check workflow
-# See: .github/workflows/commit-atomicity.yml
+# Configuration for Commit Atomicity Check
+# Enforced locally by scripts/hooks/pre-commit (validate_atomicity)
 
 # Enable or disable the atomicity check
 enabled: true

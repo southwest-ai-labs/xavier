@@ -1,8 +1,6 @@
 import unittest
 from unittest.mock import patch, MagicMock
-from datetime import datetime, timezone, timedelta
-import json
-import sys
+from datetime import datetime, timedelta, UTC
 import os
 import io
 import subprocess
@@ -23,10 +21,10 @@ class TestTBDMetrics(unittest.TestCase):
         self.assertIsNone(tbd_metrics.parse_time(None))
         dt = tbd_metrics.parse_time("2026-09-27T12:00:00Z")
         self.assertEqual(dt.year, 2026)
-        self.assertEqual(dt.tzinfo, timezone.utc)
+        self.assertEqual(dt.tzinfo, UTC)
 
     def test_get_week_cohort(self):
-        now = datetime(2026, 9, 27, 12, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 9, 27, 12, 0, 0, tzinfo=UTC)
         self.assertEqual(tbd_metrics.get_week_cohort(now, now), 0)
         self.assertEqual(tbd_metrics.get_week_cohort(now - timedelta(days=7), now), 1)
 
@@ -49,7 +47,7 @@ class TestTBDMetrics(unittest.TestCase):
 
     @patch('subprocess.run')
     def test_analyze_cohorts_first_commit(self, mock_run):
-        now = datetime(2026, 9, 27, 12, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 9, 27, 12, 0, 0, tzinfo=UTC)
         prs = [
             {"number": 1, "mergedAt": "2026-09-26T12:00:00Z", "createdAt": "2026-09-25T12:00:00Z", "mergeCommit": {"oid": "abc123def456"}}, # week 0, LT 24h
             {"number": 2, "mergedAt": "2026-09-20T12:00:00Z", "createdAt": "2026-09-18T12:00:00Z", "mergeCommit": {"oid": "safe456"}}, # week 1, LT 48h
@@ -69,7 +67,7 @@ class TestTBDMetrics(unittest.TestCase):
         self.assertEqual(cohorts[1]['lead_times'][0], 0.0)
 
     def test_analyze_cohorts_no_first_commit(self):
-        now = datetime(2026, 9, 27, 12, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 9, 27, 12, 0, 0, tzinfo=UTC)
         prs = [
             {"number": 1, "mergedAt": "2026-09-26T12:00:00Z", "createdAt": "2026-09-25T12:00:00Z", "mergeCommit": {"oid": "abc123def456"}},
         ]

@@ -4,7 +4,7 @@ import re
 import sys
 import argparse
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 def redact(payload: dict) -> dict:
     result = copy.deepcopy(payload)
@@ -135,7 +135,7 @@ def main():
     try:
         with open(args.event, 'r', encoding='utf-8') as f:
             event = json.load(f)
-    except Exception as e:
+    except Exception:
         print(f"Malformed event input", file=sys.stderr)
         sys.exit(2)
         
@@ -149,7 +149,7 @@ def main():
     else:
         existing_records = []
         
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     
     redacted_event = redact(event)
     record, new_records = record_incident(existing_records, redacted_event, now)

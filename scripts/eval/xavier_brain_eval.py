@@ -36,7 +36,7 @@ import time
 import urllib.request
 import urllib.error
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -232,12 +232,6 @@ def _score_case(case: dict, ranked_paths: list[str | None], latency: float, mode
         if hit and first_rank is None:
             first_rank = topk.index(expected) + 1
     mrr = round(1.0 / first_rank, 3) if first_rank else 0.0
-    # validacion de substring si esta declarado
-    substring_ok = None
-    if case.get("expected_substring"):
-        # buscar el contenido del resultado cuyo path == expected
-        # (no tenemos el content aqui; lo validamos aparte en el caller para xavier)
-        substring_ok = "deferred"
     out["metrics"] = {**hit_at_k, "mrr": mrr}
     out["passed"] = hit_at_k.get("hit@5", 0) == 1
     return out
@@ -343,7 +337,7 @@ def main():
     args = ap.parse_args()
 
     dataset = json.loads(Path(args.dataset).read_text(encoding="utf-8"))
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     mode = "no_xavier_grep" if args.no_xavier else "xavier_http"
 
     seeded, failed = 0, 0

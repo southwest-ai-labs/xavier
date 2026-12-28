@@ -2342,6 +2342,30 @@ pub fn save_last_known_sha(sha: &str) -> Result<()> {
     Ok(())
 }
 
+fn resolve_home_dir_from(home: Option<String>, user_profile: Option<String>) -> Option<PathBuf> {
+    [home, user_profile]
+        .into_iter()
+        .flatten()
+        .map(|v| v.trim().to_string())
+        .find(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn build_stamp_path_with(target_dir: Option<&str>, home_dir: Option<PathBuf>) -> PathBuf {
+    let target_dir = target_dir
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            home_dir
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".cache")
+                .join("xavier-target")
+        });
+    target_dir.join(".build-sha")
+}
+
 /// Path of the deploy build stamp (`$XAVIER_TARGET_DIR/.build-sha`, default
 /// `~/.cache/xavier-target/.build-sha`). Since #4264 H2a-2 the deploy
 /// script writes two tokens there — HEAD SHA and the sha256 of the
@@ -2349,16 +2373,13 @@ pub fn save_last_known_sha(sha: &str) -> Result<()> {
 /// rollback. `--skip-build` fails closed unless the stamp parses, names
 /// the checkout HEAD, and its hash matches the cached binary bytes.
 fn build_stamp_path() -> PathBuf {
-    let target_dir = std::env::var("XAVIER_TARGET_DIR")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-            PathBuf::from(home).join(".cache").join("xavier-target")
-        });
-    target_dir.join(".build-sha")
+    let target_dir = std::env::var("XAVIER_TARGET_DIR").ok();
+    let home_dir = resolve_home_dir_from(
+        std::env::var("HOME").ok(),
+        std::env::var("USERPROFILE").ok(),
+    )
+    .or_else(dirs::home_dir);
+    build_stamp_path_with(target_dir.as_deref(), home_dir)
 }
 
 /// Parsed build stamp: (HEAD SHA, sha256 of installed bytes). Old
@@ -2443,6 +2464,9 @@ fn strict_version_eq(a: &str, b: &str) -> bool {
 /// Valid identity evidence is therefore composite:
 /// 1. the running executable canonicalizes to the candidate slot binary
 ///    (slot-launch installs where ExecStart follows the active symlink), or
+///    canonicalizes to `slot_mgr.active_binary_path()` with bytes matching the
+///    candidate slot binary by SHA-256 (copy-swapped installs on non-Unix
+///    platforms such as Windows), or
 /// 2. git mode: the deploy build stamp names the candidate commit SHA
 ///    AND its sha256 equals the running executable's bytes (since #4264
 ///    H2a-2 the stamp binds HEAD to installed bytes: written only after
@@ -2470,8 +2494,18 @@ fn candidate_identity_confirmed_with(
     if let (Some(exe), Some(slot)) = (exe, candidate_slot) {
         let candidate_path = slot_mgr.slot_binary_path(slot);
         let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        if canonical(exe) == canonical(&candidate_path) {
+        let canonical_exe = canonical(exe);
+        if canonical_exe == canonical(&candidate_path) {
             return true;
+        }
+        if canonical_exe == canonical(slot_mgr.active_binary_path()) {
+            if let (Some(exe_hash), Some(candidate_hash)) =
+                (sha256_hex_of_file(exe), sha256_hex_of_file(&candidate_path))
+            {
+                if exe_hash == candidate_hash {
+                    return true;
+                }
+            }
         }
     }
     let candidate = candidate_sha.trim();
@@ -3639,6 +3673,134 @@ mod tests {
             "0.2.25.0",
             None,
         ));
+    }
+
+    #[test]
+    fn candidate_identity_confirms_copy_swapped_active_bin_by_sha256() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let slot_mgr = SlotManager::new(temp_dir.path(), "xavier").unwrap();
+        slot_mgr.ensure_dirs().unwrap();
+        let slot_b_path = slot_mgr.slot_binary_path(BinarySlot::SlotB);
+        let active_bin = slot_mgr.active_binary_path().to_path_buf();
+        let candidate_bytes = b"copy-swapped-windows-candidate-v1";
+        std::fs::write(&slot_b_path, candidate_bytes).unwrap();
+        std::fs::write(&active_bin, candidate_bytes).unwrap();
+
+        // Copy-swapped active_bin with matching bytes confirms SHA-based and
+        // same-version updates even when canonical paths differ.
+        assert!(candidate_identity_confirmed_with(
+            Some(&active_bin),
+            Some(BinarySlot::SlotB),
+            &slot_mgr,
+            "0123456789abcdef0123456789abcdef01234567",
+            "fedcba9876543210fedcba9876543210fedcba98",
+            "0.2.27",
+            None,
+        ));
+
+        // Mismatched bytes in active_bin fail closed.
+        std::fs::write(&active_bin, b"stale-previous-binary").unwrap();
+        assert!(!candidate_identity_confirmed_with(
+            Some(&active_bin),
+            Some(BinarySlot::SlotB),
+            &slot_mgr,
+            "0123456789abcdef0123456789abcdef01234567",
+            "fedcba9876543210fedcba9876543210fedcba98",
+            "0.2.27",
+            None,
+        ));
+
+        // Unrelated binary outside active_bin is rejected even with matching bytes.
+        let elsewhere_exe = temp_dir.path().join("elsewhere/xavier");
+        std::fs::create_dir_all(elsewhere_exe.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere_exe, candidate_bytes).unwrap();
+        assert!(!candidate_identity_confirmed_with(
+            Some(&elsewhere_exe),
+            Some(BinarySlot::SlotB),
+            &slot_mgr,
+            "0123456789abcdef0123456789abcdef01234567",
+            "fedcba9876543210fedcba9876543210fedcba98",
+            "0.2.27",
+            None,
+        ));
+
+        // Missing/unreadable candidate or active_bin fails closed (never None == None).
+        std::fs::remove_file(&slot_b_path).unwrap();
+        std::fs::remove_file(&active_bin).unwrap();
+        assert!(!candidate_identity_confirmed_with(
+            Some(&active_bin),
+            Some(BinarySlot::SlotB),
+            &slot_mgr,
+            "0123456789abcdef0123456789abcdef01234567",
+            "fedcba9876543210fedcba9876543210fedcba98",
+            "0.2.27",
+            None,
+        ));
+    }
+
+    #[test]
+    fn build_stamp_path_with_resolves_userprofile_when_home_unset() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let profile_dir = temp_dir.path().join("win-profile");
+        let home_dir = resolve_home_dir_from(None, Some(profile_dir.to_string_lossy().to_string()));
+        assert_eq!(
+            build_stamp_path_with(None, home_dir),
+            profile_dir
+                .join(".cache")
+                .join("xavier-target")
+                .join(".build-sha")
+        );
+
+        // Blank HOME also falls back to USERPROFILE.
+        let home_dir = resolve_home_dir_from(
+            Some("   ".to_string()),
+            Some(profile_dir.to_string_lossy().to_string()),
+        );
+        assert_eq!(
+            build_stamp_path_with(Some("  "), home_dir),
+            profile_dir
+                .join(".cache")
+                .join("xavier-target")
+                .join(".build-sha")
+        );
+
+        // Explicit XAVIER_TARGET_DIR takes precedence.
+        let custom_target = temp_dir.path().join("custom-target");
+        assert_eq!(
+            build_stamp_path_with(
+                Some(&custom_target.to_string_lossy()),
+                Some(profile_dir.clone()),
+            ),
+            custom_target.join(".build-sha")
+        );
+
+        // Neither target_dir nor home_dir falls back to ".".
+        assert_eq!(
+            build_stamp_path_with(None, None),
+            PathBuf::from(".")
+                .join(".cache")
+                .join("xavier-target")
+                .join(".build-sha")
+        );
+    }
+
+    #[tokio::test]
+    async fn build_stamp_path_reads_userprofile_when_home_unset() {
+        let _lock = TEST_ENV_LOCK.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut env = EnvVarGuard::new();
+        env.remove("XAVIER_TARGET_DIR");
+        env.remove("HOME");
+        env.set("USERPROFILE", temp_dir.path());
+
+        assert_eq!(
+            build_stamp_path(),
+            temp_dir
+                .path()
+                .join(".cache")
+                .join("xavier-target")
+                .join(".build-sha")
+        );
     }
 
     #[tokio::test]

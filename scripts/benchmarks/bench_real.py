@@ -134,7 +134,6 @@ print(f"Avg search:  {avg_s:.1f}ms")
 print(f"Avg query:   {avg_q:.1f}ms")
 print(f"Load/doc:    {load_ms:.1f}ms")
 
-import os
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 with open(f"{OUTPUT_DIR}/summary.json","w",encoding="utf-8") as f: json.dump(summary,f,indent=2)
 with open(f"{OUTPUT_DIR}/records.json","w",encoding="utf-8") as f: json.dump(results,f,indent=2)

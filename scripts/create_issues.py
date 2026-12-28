@@ -1,4 +1,4 @@
-import subprocess, json
+import subprocess
 
 issues = [
     {

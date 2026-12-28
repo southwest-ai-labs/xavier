@@ -3,7 +3,7 @@ title: "Code Graph Index"
 description: "AST-backed code indexing and symbol search through the `code-graph` sidecar crate"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 AST-backed code indexing and symbol search through the specialized `code-graph` sidecar crate. The code graph reads codebase files, extracts syntax trees using `tree-sitter`, and maps symbols and relationships to an FTS5-enabled SQLite index.

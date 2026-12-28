@@ -16,7 +16,7 @@ This repository follows **Git-Core Protocol v3.6** with Xavier (port 8006) as th
 
 ## 📌 REPO HYGIENE — MANDATORY (GitCore Protocol)
 
-Canonical reference: `$GITCORE_HOME/.gitcore/STRUCTURE.md`
+Canonical reference: `AGENTS.md` (Section 10: Canonical Directory Protocol & Agent Hygiene)
 
 ### ✅ Root — These BELONG at root (industry standard)
 - `AGENTS.md`, `SOUL.md`, `USER.md` — agent configs that AI agents expect at root
@@ -61,7 +61,7 @@ If you're a coding agent (Jules, Cursor, etc.) and you create temp files, **CLEA
 
 1. Read canonical files in order (see above)
 2. Query Xavier for relevant context (`POST /memory/search`)
-3. Follow `.gitcore/ARCHITECTURE.md` if issue presents conflicting stack choices
+3. Treat `main` code as the source of truth if documentation is stale; consult `.gitcore/ARCHITECTURE.md` for GitCore governance decisions and update stale docs when needed
 4. Keep commits atomic, conventional, referencing the issue
 5. After completion: store summary in Xavier, clean up temp files
 

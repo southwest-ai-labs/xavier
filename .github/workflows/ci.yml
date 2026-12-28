@@ -8,9 +8,9 @@ on:
   #
   # `paths` instead of `paths-ignore`: patterns are last-match-wins, so a
   # negation can be undone for the handful of docs that tests actually read.
-  # This matters because the integration suites run on PRs only with the
-  # `full-ci` label, so the main push is their ONLY run: if this workflow does
-  # not start, those tests never execute anywhere.
+  # This matters because non-sensitive PRs skip integration suites unless the
+  # `full-ci` label is applied, so the main push is their ONLY run: if this
+  # workflow does not start, those tests never execute anywhere.
   # The re-included paths are exactly the inputs of
   # tests/mcp_surface_split_doc.rs (docs/MCP_CONTRACT.md),
   # tests/oss_scanner_config.rs (.oss-scanner/**, including its Dockerfile) and
@@ -50,8 +50,10 @@ permissions:
 # tests, security scans, frontend build, version gate) plus CI Gate, so the
 # required check still reports. Heavy suites (MSRV, local-gllm, affected and
 # integration suites, hygiene tripwire, marketplace/espacios/repo-memory, full
-# ledger) generally skip there. The full-ci label opts PRs into the
-# integration suites independently of their target branch.
+# ledger) generally skip there. Sensitive changes
+# (`needs.changes.outputs.sensitive == 'true'`) and the `full-ci` label opt PRs
+# into the integration suites independently of their target branch;
+# non-sensitive PRs targeting `integration/**` keep the fast lane.
 
 # Pull requests: one group per PR, so a newer push cancels the superseded run.
 # Pushes to main and manual runs: one group per commit SHA and never cancelled.
@@ -82,9 +84,11 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       embedding: ${{ steps.filter.outputs.embedding }}
       crypto: ${{ steps.filter.outputs.crypto }}
+      sensitive: ${{ steps.sensitive-check.outputs.sensitive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
@@ -105,6 +109,8 @@ jobs:
               - 'benches/**'
               - 'build.rs'
               - '**/build.rs'
+              - 'scripts/check-module-reachability.py'
+              - 'scripts/tests/test_check_module_reachability.py'
               - '.github/workflows/ci.yml'
             frontend:
               - 'panel-ui/**'
@@ -134,6 +140,46 @@ jobs:
               - 'Cargo.lock'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
+            # Keep in sync with SENSITIVE_PATTERNS in scripts/check-sensitive-change.py.
+            sensitive:
+              - 'src/auth2/**'
+              - 'src/security/**'
+              - 'src/domain/security/**'
+              - 'src/clavis/**'
+              - 'src/secrets/**'
+              - 'src/crypto/**'
+              - 'src/keystore/**'
+              - 'src/mesh/**'
+              - 'src/node_identity/**'
+              - 'crates/xavier-crypto/**'
+              - 'crates/xavier-auth-guard/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/**/Cargo.toml'
+              - 'code-graph/**/Cargo.toml'
+              - 'build.rs'
+              - '**/build.rs'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+
+      - name: Detect sensitive changes and deleted/renamed tests
+        id: sensitive-check
+        env:
+          FILTER_SENSITIVE: ${{ steps.filter.outputs.sensitive }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            python3 scripts/check-sensitive-change.py \
+              --base "$PR_BASE" \
+              --head "${PR_HEAD:-HEAD}" \
+              --filter-sensitive "$FILTER_SENSITIVE" \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            echo "sensitive=${FILTER_SENSITIVE:-false}" >> "$GITHUB_OUTPUT"
+          fi
 
   # Job 1: Rust Format Check
   rust-fmt:
@@ -209,6 +255,11 @@ jobs:
 
           print("OK: no crate-wide dead_code/unused_imports allows in src/lib.rs or src/main.rs")
           PY
+
+      - name: Check Rust module reachability
+        run: |
+          python3 scripts/check-module-reachability.py
+          python3 -m unittest scripts/tests/test_check_module_reachability.py
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -667,12 +718,13 @@ jobs:
 
   integration-suites-setup:
     name: Setup Integration Suites
+    needs: changes
     runs-on: ubuntu-latest
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'merge_group' ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
+      (github.event_name == 'pull_request' && (needs.changes.outputs.sensitive == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -693,12 +745,12 @@ jobs:
   # jobs recompiled xavier from scratch (9-13 min each) to run 20-55 s of tests.
   integration-suites-build:
     name: Build Integration Suites Archive
-    needs: integration-suites-setup
+    needs: [changes, integration-suites-setup]
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'merge_group' ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
+      (github.event_name == 'pull_request' && (needs.changes.outputs.sensitive == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1351,10 +1403,15 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUST_EXPECTED: ${{ needs.changes.outputs.rust }}
           CROSS_PLATFORM_EXPECTED: ${{ needs.changes.outputs.rust == 'true' }}
-          SUITES_EXPECTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+          SUITES_EXPECTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (needs.changes.outputs.sensitive == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
         run: |
           if echo "$NEEDS_JSON" | jq -e '. | to_entries | any(.value.result == "failure" or .value.result == "cancelled")' >/dev/null; then
             echo "::error::One or more required jobs failed or were cancelled."
+            exit 1
+          fi
+
+          if ! jq -e '."hooks-self-test".result == "success"' <<< "$NEEDS_JSON" >/dev/null; then
+            echo "::error::hooks-self-test must succeed."
             exit 1
           fi
 

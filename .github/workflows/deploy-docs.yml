@@ -10,7 +10,9 @@ on:
       - 'panel-ui/**'
       - 'package.json'
       - 'pnpm-workspace.yaml'
+      - '.gitcore/features.json'
       - 'scripts/check-markdown-links.py'
+      - 'scripts/ledger-docs-sync.py'
       - '.github/workflows/deploy-docs.yml'
   pull_request:
     branches:
@@ -21,7 +23,9 @@ on:
       - 'panel-ui/**'
       - 'package.json'
       - 'pnpm-workspace.yaml'
+      - '.gitcore/features.json'
       - 'scripts/check-markdown-links.py'
+      - 'scripts/ledger-docs-sync.py'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -44,6 +48,9 @@ jobs:
 
       - name: Check Markdown links and file:// URIs
         run: python3 scripts/check-markdown-links.py
+
+      - name: Check ledger docs sync
+        run: python3 scripts/ledger-docs-sync.py --check
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7

@@ -52,7 +52,7 @@ export XAVIER_DATA_DIR="./data"
 
 ### Foreground Server
 ```bash
-xavier http --port 8006
+xavier http 8006
 ```
 
 ### Background Service (systemd)
