@@ -71,15 +71,30 @@ fn assert_error_envelope(body: &Value, expected_code: &str) {
     assert!(body["timestamp"].as_i64().is_some(), "body={body}");
 }
 
+async fn check_err(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    expected: StatusCode,
+    code: &str,
+) {
+    let root = ("X-Xavier-Token", router_harness::ROOT_TOKEN);
+    let (st, resp) = send(app, method, uri, root, body).await;
+    assert_eq!(st, expected, "{uri}: {resp}");
+    assert_error_envelope(&resp, code);
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn cross_surface_http_cli_mcp_error_and_security_block_parity() {
     let fixture = router_harness::test_app().await;
+    let app = &fixture.app;
     let root = ("X-Xavier-Token", router_harness::ROOT_TOKEN);
 
     // ── 1. HTTP: wired v1 endpoints return real 4xx status codes & keep JSON envelope ──
     let (st, added) = send(
-        &fixture.app,
+        app,
         Method::POST,
         "/v1/memories",
         root,
@@ -90,68 +105,55 @@ async fn cross_surface_http_cli_mcp_error_and_security_block_parity() {
     let secret_uri = format!("/v1/memories/{}", added["id"].as_str().unwrap());
     let readonly = format!("Bearer {}", router_harness::jwt(UserRole::Readonly));
 
-    for (method, uri, auth, payload, expected_st, expected_code) in [
-        (
-            Method::GET,
-            "/v1/memories/bad%20id!",
-            root,
-            None,
-            StatusCode::BAD_REQUEST,
-            "BAD_REQUEST",
-        ),
-        (
-            Method::GET,
-            "/v1/memories/missing-404",
-            root,
-            None,
-            StatusCode::NOT_FOUND,
-            "NOT_FOUND",
-        ),
-        (
-            Method::GET,
-            secret_uri.as_str(),
-            ("Authorization", readonly.as_str()),
-            None,
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-        ),
-        (
-            Method::DELETE,
-            "/v1/memories/bad%20id!",
-            root,
-            None,
-            StatusCode::BAD_REQUEST,
-            "BAD_REQUEST",
-        ),
-        (
-            Method::DELETE,
-            "/v1/memories/missing-404",
-            root,
-            None,
-            StatusCode::NOT_FOUND,
-            "NOT_FOUND",
-        ),
-        (
-            Method::POST,
-            "/v1/context/assemble",
-            root,
-            Some(json!({"task": "  "})),
-            StatusCode::BAD_REQUEST,
-            "VALIDATION_ERROR",
-        ),
-        (
-            Method::POST,
-            "/v1/context/package",
-            root,
-            Some(json!({"query": ""})),
-            StatusCode::BAD_REQUEST,
-            "VALIDATION_ERROR",
-        ),
-    ] {
-        let (st, body) = send(&fixture.app, method, uri, auth, payload).await;
-        assert_eq!(st, expected_st, "{uri}: {body}");
-        assert_error_envelope(&body, expected_code);
-    }
+    let (bad, nf, forb) = (
+        StatusCode::BAD_REQUEST,
+        StatusCode::NOT_FOUND,
+        StatusCode::FORBIDDEN,
+    );
+    let (g, d, p) = (Method::GET, Method::DELETE, Method::POST);
+    check_err(
+        app,
+        g.clone(),
+        "/v1/memories/bad%20id!",
+        None,
+        bad,
+        "BAD_REQUEST",
+    )
+    .await;
+    check_err(
+        app,
+        g.clone(),
+        "/v1/memories/missing-404",
+        None,
+        nf,
+        "NOT_FOUND",
+    )
+    .await;
+    let (st, body) = send(app, g, &secret_uri, ("Authorization", &readonly), None).await;
+    assert_eq!(st, forb, "{secret_uri}: {body}");
+    assert_error_envelope(&body, "FORBIDDEN");
+    check_err(
+        app,
+        d.clone(),
+        "/v1/memories/bad%20id!",
+        None,
+        bad,
+        "BAD_REQUEST",
+    )
+    .await;
+    check_err(app, d, "/v1/memories/missing-404", None, nf, "NOT_FOUND").await;
+    let t = Some(json!({"task": "  "}));
+    let q = Some(json!({"query": ""}));
+    check_err(
+        app,
+        p.clone(),
+        "/v1/context/assemble",
+        t,
+        bad,
+        "VALIDATION_ERROR",
+    )
+    .await;
+    check_err(app, p, "/v1/context/package", q, bad, "VALIDATION_ERROR").await;
 
     for (uri, payload, flag_key, flag_val) in [
         (
@@ -174,71 +176,58 @@ async fn cross_surface_http_cli_mcp_error_and_security_block_parity() {
     }
 
     // ── 2. CLI: real `xavier` binary against live HTTP router & 403 block server ──
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let server_app = fixture.app.clone();
-    let server_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, server_app).await;
-    });
+    async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        (
+            url,
+            tokio::spawn(async move {
+                let _ = axum::serve(l, app).await;
+            }),
+        )
+    }
+    let (base_url, server_task) = serve(fixture.app.clone()).await;
     let cli_tmp = tempfile::tempdir().unwrap();
-
     for args in [
         vec!["recall", INJECTION_PAYLOAD],
         vec!["recall", INJECTION_PAYLOAD, "--json", "--offline-ok"],
     ] {
         let out = run_cli(&args, cli_tmp.path(), &base_url).await;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success(),
-            "{args:?} must fail: {stdout} {stderr}"
+        let (so, se) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
         );
-        assert!(stderr.contains("security_policy_violation"), "{stderr}");
-        assert!(!stdout.contains("offline"), "no offline fallback: {stdout}");
+        assert!(!out.status.success(), "{args:?} must fail: {so} {se}");
+        assert!(se.contains("security_policy_violation"), "{se}");
+        assert!(!so.contains("offline"), "no offline fallback: {so}");
     }
     server_task.abort();
 
-    let block_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let block_url = format!("http://{}", block_listener.local_addr().unwrap());
     let block_app = Router::new().route(
         "/memory/add",
         post(|| async {
             (
                 StatusCode::FORBIDDEN,
-                Json(json!({
-                    "status": "blocked",
-                    "reason": "security_policy_violation",
-                    "detection": { "is_injection": true, "confidence": 0.99, "attack_type": "prompt_injection" }
-                })),
+                Json(json!({"status": "blocked", "reason": "security_policy_violation", "detection": {"is_injection": true, "confidence": 0.99, "attack_type": "prompt_injection"}})),
             )
         }),
     );
-    let block_task = tokio::spawn(async move {
-        let _ = axum::serve(block_listener, block_app).await;
-    });
+    let (block_url, block_task) = serve(block_app).await;
     let add_tmp = tempfile::tempdir().unwrap();
-    let add_out = run_cli(
+    let out = run_cli(
         &["add", "benign note blocked by server policy"],
         add_tmp.path(),
         &block_url,
     )
     .await;
     block_task.abort();
-
-    let add_stdout = String::from_utf8_lossy(&add_out.stdout);
-    let add_stderr = String::from_utf8_lossy(&add_out.stderr);
-    assert!(
-        !add_out.status.success(),
-        "add must fail: {add_stdout} {add_stderr}"
+    let (so, se) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
     );
-    assert!(
-        !add_stdout.contains("Memory added successfully"),
-        "{add_stdout}"
-    );
-    assert!(
-        add_stderr.contains("security_policy_violation"),
-        "{add_stderr}"
-    );
+    assert!(!out.status.success(), "add must fail: {so} {se}");
+    assert!(!so.contains("Memory added successfully"), "{so}");
+    assert!(se.contains("security_policy_violation"), "{se}");
     assert!(
         !add_tmp.path().join("data").exists(),
         "no local SQLite fallback"
@@ -247,19 +236,15 @@ async fn cross_surface_http_cli_mcp_error_and_security_block_parity() {
     // ── 3. MCP: `handle_tool_call` fails on the same blocked & missing-record cases ──
     let mcp_tmp = tempfile::tempdir().unwrap();
     let cg_db = Arc::new(code_graph::db::CodeGraphDB::in_memory().unwrap());
-    let code_indexer = Arc::new(code_graph::indexer::Indexer::new(Arc::clone(&cg_db)));
+    let ci = Arc::new(code_graph::indexer::Indexer::new(Arc::clone(&cg_db)));
+    let fi = |c| xavier::memory::file_indexer::FileIndexer::new(Default::default(), Some(c));
     let mcp_state = AppState {
         workspace_registry: Arc::new(WorkspaceRegistry::new()),
-        code_indexer: Arc::clone(&code_indexer),
+        code_indexer: Arc::clone(&ci),
         code_query: Arc::new(code_graph::query::QueryEngine::new(Arc::clone(&cg_db))),
         code_db: cg_db,
-        indexer: xavier::memory::file_indexer::FileIndexer::new(
-            Default::default(),
-            Some(Arc::clone(&code_indexer)),
-        ),
-        agent_indexer: xavier::memory::agent_indexer::AgentIndexer::new(
-            xavier::memory::file_indexer::FileIndexer::new(Default::default(), Some(code_indexer)),
-        ),
+        indexer: fi(Arc::clone(&ci)),
+        agent_indexer: xavier::memory::agent_indexer::AgentIndexer::new(fi(ci)),
         security_service: Arc::new(SecurityService::new()),
         code_graph_dump_path: None,
         telecom: None,
