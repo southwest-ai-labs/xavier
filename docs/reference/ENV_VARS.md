@@ -49,7 +49,6 @@
 | `XAVIER_EMBEDDER` | `string` | `—` | Legacy embedder selection | ❌ |
 | `XAVIER_EMBEDDING_API_FLAVOR` | `string` | `"openai-compatible"` | API flavor: `openai-compatible`, `anthropic-compatible` | ❌ |
 | `XAVIER_EMBEDDING_API_KEY` | `string` | (none) | API key for embedding provider | ✅ |
-| `XAVIER_EMBEDDING_ENDPOINT` | `string` | (same as EMBEDDING_URL) | Alternative embedding endpoint (takes precedence if set) | ❌ |
 | `XAVIER_EMBEDDING_MODEL` | `string` | `"embeddinggemma"` | Embedding model name | ❌ |
 | `XAVIER_EMBEDDING_URL` | `string` | `"http://localhost:11434/v1"` | Primary embedding endpoint URL | ❌ |
 | `XAVIER_OPENROUTER_API_KEY` | `string` | (none) | OpenRouter-specific API key for embeddings | ✅ |
@@ -188,7 +187,6 @@
 | `XAVIER_SECRET_EGRESS` | `string` | `—` | Egress policy configuration | ❌ |
 | `XAVIER_SHUTDOWN_GRACE_SECS` | `u64` | `10` | Server shutdown grace period in seconds | ❌ |
 | `XAVIER_STATE_DIR` | `string` | `$HOME` (then `$USERPROFILE`, then `.`)` | Base directory for persistent server state: `.xavier/auth.db`, Maloca store, node registry, etc. Set it explicitly (e.g. `/data` in Docker) so state survives container restarts. | ❌ |
-| `XAVIER_TLS_CERT` / `XAVIER_TLS_KEY` | `string` (PEM paths)` | (none) | When BOTH are set, the HTTP server terminates TLS 1.3 itself (`axum_server::bind_rustls`) instead of plain HTTP. Either var alone is ignored (both required). | ✅ |
 | `XAVIER_TOKEN` | `string` | `—` | Authentication token for HTTP API and CLI clients | ✅ |
 | `XAVIER_TOKEN_SECRET` | `string` | `—` | Secret key for HMAC signing in sync/verification | ✅ |
 | `XAVIER_TRUSTED_PROXIES` | `string` |  | Comma-separated IP addresses of reverse proxies trusted for client IP headers used by rate limiting | ❌ |
@@ -233,8 +231,6 @@
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
-| `XAVIER_CONFIG_SOURCE_CHILD` | `bool` | (unset) | Test-only marker for the config-source child-process test; not read in production | ❌ |
-| `XAVIER_CONTRACT_LITERAL` | `string` | (unset) | Test-only value used to verify env-contract values are loaded literally; not read in production | ❌ |
 | `XAVIER_TEST_MODE` | `bool` | (unset) | Alias of XAVIER_TEST: when set, `xavier doctor` treats a data dir under the system temp dir as an expected test setup instead of reporting test pollution | ❌ |
 
 ## Training
@@ -277,7 +273,6 @@
 | `XAVIER_CLEARANCE_AUDIT_PATH` | `string` |  | Internal | ❌ |
 | `XAVIER_CLEARANCE_AUDIT_SQLITE` | `string` |  | Internal | ❌ |
 | `XAVIER_CLEARANCE_TRUST_HEADER` | `string` |  | Internal | ❌ |
-| `XAVIER_CLOUD` | `string` |  | Internal | ❌ |
 | `XAVIER_CLOUD_BACKUP_INTERVAL_MINS` | `string` |  | Internal | ❌ |
 | `XAVIER_CLOUD_BACKUP_PASSPHRASE` | `string` |  | Internal | ✅ |
 | `XAVIER_CLOUD_BACKUP_PASSPHRASE_FILE` | `string` |  | Internal | ✅ |
@@ -285,12 +280,9 @@
 | `XAVIER_CODEGRAPH_BIN` | `string` |  | Internal | ❌ |
 | `XAVIER_CODEGRAPH_INSTALL_ACTIVE` | `string` |  | Internal | ❌ |
 | `XAVIER_CODEGRAPH_PROBE_DEPTH` | `string` | (unset) | Recursion guard for sidecar probing | ❌ |
-| `XAVIER_CODEGRAPH_REPROMPT` | `string` |  | Internal | ❌ |
 | `XAVIER_CODEGRAPH_UDS_PATH` | `string` |  | Internal | ❌ |
 | `XAVIER_CODE_EXTRA_ROOTS` | `string` |  | Internal | ❌ |
 | `XAVIER_CODE_GRAPH_SKIP_EMBED` | `string` |  | Internal | ❌ |
-| `XAVIER_CODE_SCAN` | `string` |  | Internal | ❌ |
-| `XAVIER_CODE_SYNC_INTERVAL_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_COMMAND_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_CONFIG_DIR` | `string` |  | Internal | ❌ |
 | `XAVIER_CONTEXT_SNAPSHOTS` | `string` |  | Internal | ❌ |
@@ -324,14 +316,8 @@
 | `XAVIER_ENV_FILE` | `string` |  | Internal | ❌ |
 | `XAVIER_EPHEMERAL_MAX_TOKENS` | `string` |  | Internal | ✅ |
 | `XAVIER_EPISODIC_LLM_SUMMARY_ENABLED` | `string` |  | Internal | ❌ |
-| `XAVIER_ERROR_INTERNAL` | `string` |  | Internal | ❌ |
-| `XAVIER_ERROR_NOT_FOUND` | `string` |  | Internal | ❌ |
-| `XAVIER_ERROR_SECURITY` | `string` |  | Internal | ❌ |
-| `XAVIER_ERROR_VALIDATION` | `string` |  | Internal | ❌ |
 | `XAVIER_EVENT_LOG_MAX_AGE_DAYS` | `string` |  | Internal | ❌ |
 | `XAVIER_EVENT_LOG_MAX_ROWS` | `string` |  | Internal | ❌ |
-| `XAVIER_EXEC_CANARY` | `string` |  | Internal | ❌ |
-| `XAVIER_EXEC_HANDLER_CANARY` | `string` |  | Internal | ❌ |
 | `XAVIER_EXPERT_FALLBACK_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_EXPLAIN_API_KEY_FILE` | `string` |  | Internal | ✅ |
 | `XAVIER_EXPLAIN_MODEL` | `string` |  | Internal | ❌ |
@@ -347,15 +333,12 @@
 | `XAVIER_HC_SESSIONS_DIR` | `string` |  | Internal | ❌ |
 | `XAVIER_HEADLESS` | `string` |  | Internal | ❌ |
 | `XAVIER_HOME` | `string` |  | Internal | ❌ |
-| `XAVIER_HTTP_HOST` | `string` |  | Internal | ❌ |
 | `XAVIER_HTTP_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_IMPROVE_STAGE_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_IMPROVE_TOTAL_TIMEOUT_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_INGESTION_INTERVAL_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_INSIDE_BUILD` | `string` |  | Internal | ❌ |
 | `XAVIER_INSIDE_TEST` | `string` |  | Internal | ❌ |
-| `XAVIER_INSIDE_TEST_INIT` | `string` |  | Internal | ❌ |
-| `XAVIER_ISOLATE_INIT` | `string` |  | Internal | ❌ |
 | `XAVIER_IS_MAINTAINER` | `string` |  | Internal | ❌ |
 | `XAVIER_KEYWORD_WEIGHT` | `string` |  | Internal | ✅ |
 | `XAVIER_KEY_PREFIX` | `string` |  | Internal | ✅ |
@@ -364,7 +347,6 @@
 | `XAVIER_LOG_DIR` | `string` |  | Internal | ❌ |
 | `XAVIER_LOG_RETENTION_DAYS` | `string` |  | Internal | ❌ |
 | `XAVIER_MAINTAINER_PRIVATE_KEY_HEX` | `string` |  | Internal | ✅ |
-| `XAVIER_MARKET_ACCESS_GRANT_KEY_WRAP_V1` | `string` |  | Internal | ✅ |
 | `XAVIER_MARKET_ANCHOR_INTERVAL_SECS` | `string` |  | Internal | ❌ |
 | `XAVIER_MARKET_CURRENCY` | `string` |  | Internal | ❌ |
 | `XAVIER_MARKET_IVN_QUORUM_RATIO` | `string` |  | Internal | ❌ |
@@ -387,8 +369,6 @@
 | `XAVIER_MESH_TOKEN` | `string` |  | Internal | ✅ |
 | `XAVIER_MIN_MATCH_SCORE` | `string` |  | Internal | ❌ |
 | `XAVIER_MODEL` | `string` |  | Internal | ❌ |
-| `XAVIER_NAME` | `string` |  | Internal | ❌ |
-| `XAVIER_NAT_PUNCH_V1` | `string` |  | Internal | ❌ |
 | `XAVIER_NODE_ID` | `string` |  | Internal | ❌ |
 | `XAVIER_NODE_REGISTRY_PATH` | `string` |  | Internal | ❌ |
 | `XAVIER_NODE_TOKEN` | `string` |  | Internal | ✅ |
@@ -403,15 +383,12 @@
 | `XAVIER_PAGEINDEX_ARM_ENABLED` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_ARM_WEIGHT` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_DB` | `string` |  | Internal | ❌ |
-| `XAVIER_PAGEINDEX_DUMP` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_INGEST_ROOTS` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_LINES_PER_PAGE` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_MAX_NODE_TOKENS` | `string` |  | Internal | ✅ |
 | `XAVIER_PAGEINDEX_MAX_RESPONSE_CHARS` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_MIN_NODE_TOKENS` | `string` |  | Internal | ✅ |
 | `XAVIER_PAGEINDEX_PDFIUM_LIB` | `string` |  | Internal | ❌ |
-| `XAVIER_PAGEINDEX_PDF_DIR` | `string` |  | Internal | ❌ |
-| `XAVIER_PAGEINDEX_PDF_ONLY` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_SUMMARIZE` | `string` |  | Internal | ❌ |
 | `XAVIER_PAGEINDEX_SUMMARY_MAX_WORDS` | `string` |  | Internal | ❌ |
 | `XAVIER_PANEL_UI_DIR` | `string` |  | Internal | ❌ |
@@ -470,14 +447,11 @@
 | `XAVIER_SYNC_CLEARANCE_CEILING` | `string` |  | Internal | ❌ |
 | `XAVIER_SYSTEMD_EMBEDDING_MODEL` | `string` |  | Internal | ❌ |
 | `XAVIER_TARGET_SHA` | `string` |  | Commit SHA the auto-update hook must deploy. The updater sets it for the hook process; deploy-local-xavier.sh fast-forwards the checkout to that SHA and refuses a dirty or divergent tree instead of installing the wrong one. | ❌ |
-| `XAVIER_TELECOM_SESSION_V1` | `string` |  | Internal | ❌ |
 | `XAVIER_TELEGRAM_BOT_TOKEN` | `string` |  | Internal | ✅ |
 | `XAVIER_TELEGRAM_NOTIFICATION_CHAT_ID` | `string` |  | Internal | ❌ |
 | `XAVIER_TELEMETRY_DB_PATH` | `string` |  | Internal | ❌ |
 | `XAVIER_TEMPORAL_HALF_LIFE_DAYS` | `string` |  | Internal | ❌ |
 | `XAVIER_TEST` | `string` |  | Internal | ❌ |
-| `XAVIER_TEST_OLLAMA_PROBE_URL` | `string` |  | Internal | ❌ |
-| `XAVIER_TEST_OLLAMA_REACHABLE_URL` | `string` |  | Internal | ❌ |
 | `XAVIER_TEST_REAL_HOME` | `string` |  | Internal | ❌ |
 | `XAVIER_TGD_CONFIDENCE_THRESHOLD` | `string` |  | Internal | ❌ |
 | `XAVIER_TGD_ENABLED` | `string` |  | Internal | ❌ |
@@ -489,7 +463,6 @@
 | `XAVIER_TGD_SCHEDULE` | `string` |  | Internal | ❌ |
 | `XAVIER_TLS_CERT` | `string` |  | Internal | ❌ |
 | `XAVIER_TLS_KEY` | `string` |  | Internal | ✅ |
-| `XAVIER_TOKEN_VAULT_ENTRY` | `string` |  | Internal | ✅ |
 | `XAVIER_TRAINING_MAX_RECORDS` | `string` |  | Internal | ❌ |
 | `XAVIER_TUI_DUMP` | `string` |  | Internal | ❌ |
 | `XAVIER_TUI_TAB` | `string` |  | Internal | ❌ |

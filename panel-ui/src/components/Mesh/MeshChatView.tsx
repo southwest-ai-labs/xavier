@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from "react";
+import React, { useCallback, useState, useRef, useEffect, useMemo } from "react";
+import { useEscapeDismiss } from "../../hooks/useEscapeDismiss";
 import {
   Lock,
   Paperclip,
@@ -226,6 +227,8 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isSidebarOpenMobile, setIsSidebarOpenMobile] = useState<boolean>(false);
+  const handleCloseMobileSidebar = useCallback(() => setIsSidebarOpenMobile(false), []);
+  useEscapeDismiss(isSidebarOpenMobile, handleCloseMobileSidebar);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -244,8 +247,8 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   // Auto-scroll message stream to bottom when active messages change
   useEffect(() => {
     if (
-      messageList &&
-      activeChannelId !== undefined &&
+      activeChannelId &&
+      messageList.length >= 0 &&
       messagesEndRef.current &&
       typeof messagesEndRef.current.scrollIntoView === "function"
     ) {
@@ -334,11 +337,11 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
     >
       {/* Sidebar Overlay for Mobile Layout */}
       {isSidebarOpenMobile && (
-        <button
-          type="button"
-          aria-label="Close sidebar"
-          className="fixed inset-0 bg-black/60 z-30 md:hidden border-0 p-0"
-          onClick={() => setIsSidebarOpenMobile(false)}
+        <div
+          aria-hidden="true"
+          data-testid="mesh-sidebar-backdrop"
+          className="fixed inset-0 bg-black/60 z-30 md:hidden"
+          onClick={handleCloseMobileSidebar}
         />
       )}
 

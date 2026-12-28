@@ -3,7 +3,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 # Shared interface contract (PLAN.md §Interface contracts):
 #   ActionResult {target_id, kind, action:"rollback", dry_run:bool,
@@ -17,7 +17,7 @@ ACTION_RESULT_KEYS = ("target_id", "kind", "action", "dry_run", "from_deployment
 
 
 def _utc_z() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def plan_recovery(decision: dict, target: dict, retained: dict, dry_run: bool = True, probe=None) -> dict:

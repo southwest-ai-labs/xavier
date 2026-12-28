@@ -588,8 +588,7 @@ This specification operationalizes the following modules in the Xavier architect
 - [`src/data_commons/training.rs`](../../src/data_commons/training.rs): Deterministic training bundle exporter, ChaCha8 RNG splitting, and dataset scanning.
 - [`src/data_commons/privacy.rs`](../../src/data_commons/privacy.rs): Three-level privacy pipeline, Laplace DP noise generator, and $k$-anonymity verification.
 - [`src/humanchallenge/curation_gate.rs`](../../src/humanchallenge/curation_gate.rs): Human-in-the-loop quality threshold verification.
-- [`src/agents/mini_experts.rs`](../../src/agents/mini_experts.rs): Persistent registry for local mini-experts.
-- [`src/models/mini_expert.rs`](../../src/models/mini_expert.rs): Data structures, clearance mappings, and serialization formats.
+- [`src/agents/mini_experts.rs`](../../src/agents/mini_experts.rs): Persistent registry for local mini-experts, data structures, clearance mappings, and serialization formats.
 - [`src/server/training_routes.rs`](../../src/server/training_routes.rs): Axum REST API exposing dataset streaming, curation queues, and bundle exports.
 - [`scripts/training/train_expert.py`](../../scripts/training/train_expert.py): Remote T4/A100 GPU LoRA fine-tuning and GGUF quantization.
 - [`scripts/mini-expert-train.sh`](../../scripts/mini-expert-train.sh): CLI orchestration pipeline connecting export, training, GGUF conversion, and Ollama deployment.

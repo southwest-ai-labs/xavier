@@ -4,7 +4,7 @@ import json
 import subprocess
 import re
 import sys
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, UTC
 
 def run_gh_cmd(cmd):
     try:
@@ -222,7 +222,7 @@ def main():
     if args.now:
         now = parse_time(args.now)
     else:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
     date_filter = (now - timedelta(days=args.weeks * 7)).strftime("%Y-%m-%d")
 
