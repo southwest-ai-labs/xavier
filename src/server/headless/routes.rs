@@ -98,29 +98,16 @@ pub async fn context(memory: &dyn MemoryQueryPort, params: ContextParams) -> imp
 
 #[derive(Debug, Deserialize)]
 pub struct SearchRequest {
-    #[serde(alias = "query")]
     pub text: String,
-    #[serde(default)]
     pub limit: Option<usize>,
-    #[serde(default)]
-    pub filters: Option<crate::memory::schema::MemoryQueryFilters>,
-    #[serde(default)]
-    pub active_zones: Option<Vec<crate::memory::schema::ContextZone>>,
-    #[serde(default)]
-    pub infer_zones: Option<bool>,
-    #[serde(default)]
-    pub primary_only: Option<bool>,
-    #[serde(default)]
-    pub include_activity: Option<bool>,
-    #[serde(default)]
-    pub search_mode: Option<String>,
+    pub filters: Option<serde_json::Value>,
 }
 
-/// Memory search (legacy `MemoryQueryPort` adapter, clamping limit to `1..=100`).
+/// Memory search.
 pub async fn memory_search(memory: &dyn MemoryQueryPort, req: SearchRequest) -> impl IntoResponse {
-    let limit = crate::memory::search_coordinator::clamp_search_limit(req.limit);
+    let limit = req.limit.unwrap_or(10);
     // Use MemoryQueryPort search
-    match memory.search(&req.text, limit, req.filters).await {
+    match memory.search(&req.text, limit, None).await {
         Ok(results) => {
             let results: Vec<MemoryRecord> = results.into_iter().take(limit).collect();
             AxumJson(HeadlessSearchResponse {
@@ -131,107 +118,6 @@ pub async fn memory_search(memory: &dyn MemoryQueryPort, req: SearchRequest) -> 
         }
         Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
-}
-
-/// Coordinated headless memory search backed by [`MemorySearchCoordinator`].
-///
-/// Shares limit clamping (`1..=100`), `primary_only`, prompt zone inference,
-/// `search_mode`, clearance enforcement, audit logging, and access accounting
-/// with `/memory/search`, `/v1/memories/search`, and MCP `mem_search`.
-pub async fn memory_search_coordinated(
-    memory: &crate::memory::qmd_memory::QmdMemory,
-    memory_manager: Option<&crate::memory::manager::MemoryManager>,
-    req: SearchRequest,
-    requester_clearance: crate::security::clearance::ClearanceLevel,
-    audit: Option<crate::memory::search_coordinator::SearchAuditContext>,
-) -> axum::response::Response {
-    let requested_search_mode = match req.search_mode.as_deref() {
-        None => crate::memory::hybrid_retrieval::RequestedSearchMode::Hybrid,
-        Some(raw) => match crate::memory::hybrid_retrieval::RequestedSearchMode::parse(raw) {
-            Some(parsed) => parsed,
-            None => {
-                return (
-                    axum::http::StatusCode::BAD_REQUEST,
-                    AxumJson(serde_json::json!({
-                        "error": format!("Invalid search_mode '{raw}': expected one of hybrid, bm25, semantic"),
-                        "total": 0,
-                        "results": [],
-                    })),
-                )
-                    .into_response();
-            }
-        },
-    };
-
-    let coordinated = match crate::memory::search_coordinator::MemorySearchCoordinator::search(
-        memory,
-        memory_manager,
-        crate::memory::search_coordinator::CoordinatedSearchRequest {
-            query: req.text,
-            limit: req.limit,
-            fetch_limit: None,
-            filters: req.filters,
-            active_zones: req.active_zones,
-            infer_zones: req
-                .infer_zones
-                .unwrap_or(crate::memory::search_coordinator::DEFAULT_INFER_ZONES),
-            primary_only: req.primary_only,
-            include_activity: req.include_activity,
-            search_mode: requested_search_mode,
-            depth: 0,
-            requester_clearance,
-            audit,
-            record_access: true,
-        },
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                AxumJson(serde_json::json!({
-                    "error": e.to_string(),
-                    "total": 0,
-                    "results": [],
-                    "degraded": true,
-                    "search_mode": "lexical",
-                })),
-            )
-                .into_response();
-        }
-    };
-
-    let results: Vec<serde_json::Value> = coordinated
-        .docs
-        .into_iter()
-        .map(|doc| {
-            let kind = doc
-                .metadata
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
-            serde_json::json!({
-                "id": doc.id.unwrap_or_default(),
-                "path": doc.path,
-                "content": doc.content,
-                "score": doc.score,
-                "kind": kind,
-                "metadata": doc.metadata,
-            })
-        })
-        .collect();
-
-    AxumJson(serde_json::json!({
-        "total": results.len(),
-        "results": results,
-        "hidden_by_clearance": coordinated.hidden_by_clearance,
-        "search_mode": coordinated.search_mode.as_str(),
-        "degraded": coordinated.degraded,
-        "degraded_reason": coordinated.degraded_reason,
-    }))
-    .into_response()
 }
 
 /// Tools.

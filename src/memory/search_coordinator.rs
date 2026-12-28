@@ -1,17 +1,6 @@
-//! Shared Memory Search Coordinator
-//!
-//! Single retrieval entry point shared by `/memory/search`, `/v1/memories/search`,
-//! `/headless/memory/search`, MCP `mem_search` / `search_memory`, and CLI offline
-//! search. Centralizes:
-//! - `limit` clamping to `1..=100` (default `10`),
-//! - `primary_only` resolution (default `true`, explicit opt-out via `Some(false)`),
-//! - `parse_zones_from_prompt` zone inference (default enabled when `active_zones` is
-//!   omitted, explicitly disableable via `infer_zones: false` or `active_zones: Some(vec![])`),
-//! - `RequestedSearchMode` (`hybrid`, `bm25`, `semantic`) execution,
-//! - clearance filter intersection (`intersect_clearance_filter`) and result ceiling
-//!   enforcement (`split_by_clearance`),
-//! - clearance read audit logging (`ClearanceReadAudit`), and
-//! - user access accounting (`record_user_access`).
+//! Shared Memory Search Coordinator for HTTP, MCP, headless, and CLI surfaces.
+//! Centralizes limit clamping (`1..=100`, default `10`), `primary_only` (default `true`),
+//! prompt zone inference, `RequestedSearchMode`, clearance enforcement/audit, and access accounting.
 
 use crate::memory::hybrid_retrieval::{search_pipelined_with_mode, RequestedSearchMode};
 use crate::memory::manager::MemoryManager;
@@ -22,15 +11,10 @@ use crate::security::clearance::{
 };
 use crate::security::clearance_audit::{self, ClearanceReadAudit};
 
-/// Default result limit when callers omit `limit`.
 pub const DEFAULT_SEARCH_LIMIT: usize = 10;
-/// Minimum allowed search result limit after clamping.
 pub const MIN_SEARCH_LIMIT: usize = 1;
-/// Maximum allowed search result limit after clamping.
 pub const MAX_SEARCH_LIMIT: usize = 100;
-/// Documented default for `primary_only` across all search surfaces.
 pub const DEFAULT_PRIMARY_ONLY: bool = true;
-/// Documented default for prompt zone inference when `active_zones` is omitted.
 pub const DEFAULT_INFER_ZONES: bool = true;
 
 /// Clamp an optional search limit to `1..=100` with default `10`.
@@ -58,33 +42,21 @@ pub struct SearchAuditContext {
 #[derive(Debug, Clone)]
 pub struct CoordinatedSearchRequest {
     pub query: String,
-    /// Optional requested page size; clamped to `1..=100` (default `10`).
     pub limit: Option<usize>,
-    /// Optional over-fetch ceiling (e.g. for paginated/deduped callers such as MCP).
-    /// When `None`, the coordinator fetches and truncates to the clamped `limit`.
+    /// Optional over-fetch ceiling (e.g. paginated/deduped callers); `None` truncates to clamped `limit`.
     pub fetch_limit: Option<usize>,
     pub filters: Option<MemoryQueryFilters>,
-    /// Explicit active zones. When `Some(empty)`, zone filtering is disabled.
+    /// Explicit active zones (`Some(empty)` disables zone filtering).
     pub active_zones: Option<Vec<ContextZone>>,
-    /// Whether to apply `parse_zones_from_prompt(&query)` when `active_zones` is `None`
-    /// and `filters.zones` is `None`. Defaults to `true`.
+    /// Apply `parse_zones_from_prompt(&query)` when zones are omitted (default `true`).
     pub infer_zones: bool,
-    /// Explicit override for `filters.primary_only`.
-    /// Resolution order: `request.primary_only` -> `filters.primary_only` -> `DEFAULT_PRIMARY_ONLY` (`true`).
+    /// Explicit `primary_only` override (`request` -> `filters` -> `DEFAULT_PRIMARY_ONLY`).
     pub primary_only: Option<bool>,
-    /// Explicit override for `filters.include_activity`.
     pub include_activity: Option<bool>,
-    /// Requested retrieval mode (`hybrid`, `bm25`, `semantic`).
     pub search_mode: RequestedSearchMode,
-    /// Optional relationship graph expansion depth (`0..=2`).
     pub depth: usize,
-    /// Requester's clearance ceiling enforced via `intersect_clearance_filter` and `split_by_clearance`.
     pub requester_clearance: ClearanceLevel,
-    /// Optional audit context for `ClearanceReadAudit`.
     pub audit: Option<SearchAuditContext>,
-    /// Whether to record access accounting for returned docs inside the coordinator.
-    /// Paginated callers (like MCP) can set this to `false` and call
-    /// [`MemorySearchCoordinator::record_access`] on the final returned page.
     pub record_access: bool,
 }
 
@@ -127,12 +99,10 @@ pub struct CoordinatedSearchResponse {
 pub struct MemorySearchCoordinator;
 
 impl MemorySearchCoordinator {
-    /// Resolve normalized [`MemoryQueryFilters`] applying explicit `primary_only`,
-    /// `include_activity`, `zones` / prompt zone inference, and clearance intersection.
+    /// Resolve normalized filters with `primary_only`, `include_activity`, zones, and clearance.
     pub fn resolve_filters(req: &CoordinatedSearchRequest) -> MemoryQueryFilters {
         let mut filters = req.filters.clone().unwrap_or_default();
 
-        // Requester can never query above their own clearance ceiling.
         if filters.clearances.is_some() {
             filters.clearances = Some(intersect_clearance_filter(
                 filters.clearances.as_deref(),
@@ -150,10 +120,6 @@ impl MemorySearchCoordinator {
             .unwrap_or(DEFAULT_PRIMARY_ONLY);
         filters.primary_only = Some(effective_primary_only);
 
-        // Zone resolution:
-        // 1. Explicit `active_zones` wins (empty vec disables zone filtering).
-        // 2. Explicit `filters.zones` is preserved (empty vec disables zone filtering).
-        // 3. Otherwise, infer zones from prompt when `infer_zones` is true.
         if let Some(zones) = &req.active_zones {
             filters.zones = (!zones.is_empty()).then(|| zones.clone());
         } else if let Some(existing_zones) = &filters.zones {
@@ -170,8 +136,7 @@ impl MemorySearchCoordinator {
         filters
     }
 
-    /// Execute a coordinated memory search with retrieval, depth expansion,
-    /// `primary_only` filtering, clearance enforcement, audit logging, and access accounting.
+    /// Execute coordinated retrieval, depth expansion, `primary_only`, clearance, audit, and access tracking.
     pub async fn search(
         memory: &QmdMemory,
         memory_manager: Option<&MemoryManager>,
@@ -273,6 +238,13 @@ mod tests {
         QmdMemory::new(Arc::new(RwLock::new(Vec::new())))
     }
 
+    async fn add_doc(memory: &QmdMemory, path: &str, content: &str, meta: serde_json::Value) {
+        memory
+            .add_document(path.into(), content.into(), meta)
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn clamp_search_limit_enforces_bounds_and_default() {
         assert_eq!(clamp_search_limit(None), 10);
@@ -285,58 +257,54 @@ mod tests {
 
     #[test]
     fn resolve_filters_applies_primary_only_and_zone_rules() {
-        let req = CoordinatedSearchRequest {
-            query: "estrategia general de memoria".to_string(),
+        let resolved = MemorySearchCoordinator::resolve_filters(&CoordinatedSearchRequest {
+            query: "estrategia general de memoria".into(),
             ..Default::default()
-        };
-        let resolved = MemorySearchCoordinator::resolve_filters(&req);
+        });
         assert_eq!(resolved.primary_only, Some(true));
         assert_eq!(resolved.zones, Some(vec![ContextZone::Global]));
 
-        let req_opt_out = CoordinatedSearchRequest {
-            query: "estrategia general de memoria".to_string(),
-            primary_only: Some(false),
-            infer_zones: false,
-            ..Default::default()
-        };
-        let resolved_opt_out = MemorySearchCoordinator::resolve_filters(&req_opt_out);
+        let resolved_opt_out =
+            MemorySearchCoordinator::resolve_filters(&CoordinatedSearchRequest {
+                query: "estrategia general de memoria".into(),
+                primary_only: Some(false),
+                infer_zones: false,
+                ..Default::default()
+            });
         assert_eq!(resolved_opt_out.primary_only, Some(false));
         assert_eq!(resolved_opt_out.zones, None);
 
-        let req_empty_zones = CoordinatedSearchRequest {
-            query: "estrategia general".to_string(),
+        let resolved_empty = MemorySearchCoordinator::resolve_filters(&CoordinatedSearchRequest {
+            query: "estrategia general".into(),
             active_zones: Some(Vec::new()),
             ..Default::default()
-        };
-        let resolved_empty = MemorySearchCoordinator::resolve_filters(&req_empty_zones);
+        });
         assert_eq!(resolved_empty.zones, None);
     }
 
     #[tokio::test]
     async fn coordinator_enforces_primary_only_default_and_opt_out() {
         let memory = sample_memory();
-        memory
-            .add_document(
-                "notes/primary".to_string(),
-                "harbour lantern primary note".to_string(),
-                json!({ "kind": "note" }),
-            )
-            .await
-            .unwrap();
-        memory
-            .add_document(
-                "notes/primary#derived/0".to_string(),
-                "harbour lantern derived chunk".to_string(),
-                json!({ "kind": "note", "source_path": "notes/primary" }),
-            )
-            .await
-            .unwrap();
+        add_doc(
+            &memory,
+            "notes/primary",
+            "harbour lantern primary note",
+            json!({ "kind": "note" }),
+        )
+        .await;
+        add_doc(
+            &memory,
+            "notes/primary#derived/0",
+            "harbour lantern derived chunk",
+            json!({ "kind": "note", "source_path": "notes/primary" }),
+        )
+        .await;
 
         let default_res = MemorySearchCoordinator::search(
             &memory,
             None,
             CoordinatedSearchRequest {
-                query: "harbour lantern".to_string(),
+                query: "harbour lantern".into(),
                 ..Default::default()
             },
         )
@@ -349,7 +317,7 @@ mod tests {
             &memory,
             None,
             CoordinatedSearchRequest {
-                query: "harbour lantern".to_string(),
+                query: "harbour lantern".into(),
                 primary_only: Some(false),
                 ..Default::default()
             },
@@ -362,28 +330,26 @@ mod tests {
     #[tokio::test]
     async fn coordinator_enforces_clearance_and_bm25_mode() {
         let memory = sample_memory();
-        memory
-            .add_document(
-                "docs/public".to_string(),
-                "quantum ledger public guide".to_string(),
-                json!({ "kind": "fact", "clearance": "unclassified" }),
-            )
-            .await
-            .unwrap();
-        memory
-            .add_document(
-                "docs/secret".to_string(),
-                "quantum ledger secret key".to_string(),
-                json!({ "kind": "fact", "clearance": "top_secret" }),
-            )
-            .await
-            .unwrap();
+        add_doc(
+            &memory,
+            "docs/public",
+            "quantum ledger public guide",
+            json!({ "kind": "fact", "clearance": "unclassified" }),
+        )
+        .await;
+        add_doc(
+            &memory,
+            "docs/secret",
+            "quantum ledger secret key",
+            json!({ "kind": "fact", "clearance": "top_secret" }),
+        )
+        .await;
 
         let res = MemorySearchCoordinator::search(
             &memory,
             None,
             CoordinatedSearchRequest {
-                query: "quantum ledger".to_string(),
+                query: "quantum ledger".into(),
                 search_mode: RequestedSearchMode::Bm25,
                 requester_clearance: ClearanceLevel::Internal,
                 ..Default::default()

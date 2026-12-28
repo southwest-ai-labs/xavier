@@ -436,80 +436,21 @@ pub async fn headless_spawn(
 // Memory
 // ═════════════════════════════════════════════════════════════════════════════
 
+#[allow(dead_code)] // Usado via serde deserialization
 #[derive(Debug, Deserialize)]
 pub struct MemorySearchRequest {
-    #[serde(alias = "text")]
     pub query: String,
-    #[serde(default)]
     pub limit: Option<usize>,
-    #[serde(default)]
-    pub filters: Option<xavier::memory::schema::MemoryQueryFilters>,
-    #[serde(default)]
-    pub active_zones: Option<Vec<xavier::memory::schema::ContextZone>>,
-    #[serde(default)]
-    pub infer_zones: Option<bool>,
-    #[serde(default)]
-    pub primary_only: Option<bool>,
-    #[serde(default)]
-    pub include_activity: Option<bool>,
-    #[serde(default)]
-    pub search_mode: Option<String>,
 }
 
-/// Headless memory search — delegates to the shared [`MemorySearchCoordinator`].
-pub async fn headless_memory_search(
-    State(state): State<CliState>,
-    requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
-    identity: Option<
-        axum::extract::Extension<
-            xavier::adapters::inbound::http::middleware::clearance::RequesterIdentity,
-        >,
-    >,
-    space: Option<axum::extract::Extension<xavier::espacio::tokens::SpaceContext>>,
-    workspace: Option<axum::extract::Extension<xavier::workspace::WorkspaceContext>>,
-    Json(req): Json<MemorySearchRequest>,
-) -> impl IntoResponse {
-    let scoped = match crate::cli::handlers::memory::scoped_memory(
-        &state,
-        space.as_ref().map(|e| &e.0),
-        workspace.as_ref().map(|e| &e.0),
-    ) {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    let requester_clearance = requester
-        .map(|axum::extract::Extension(level)| level)
-        .unwrap_or_else(xavier::security::clearance::default_clearance);
-    let (subject, role) = identity
-        .map(|axum::extract::Extension(id)| (id.subject, id.role))
-        .unwrap_or_else(|| ("anonymous".to_string(), "none".to_string()));
-    let memory_manager = scoped
-        .space
-        .as_ref()
-        .or_else(|| workspace.as_ref().map(|e| &e.0))
-        .map(|ws| ws.workspace.memory_manager.as_ref());
-    xavier::server::headless::routes::memory_search_coordinated(
-        &scoped.qmd,
-        memory_manager,
-        xavier::server::headless::routes::SearchRequest {
-            text: req.query,
-            limit: req.limit,
-            filters: req.filters,
-            active_zones: req.active_zones,
-            infer_zones: req.infer_zones,
-            primary_only: req.primary_only,
-            include_activity: req.include_activity,
-            search_mode: req.search_mode,
-        },
-        requester_clearance,
-        Some(xavier::memory::search_coordinator::SearchAuditContext {
-            subject,
-            role,
-            route: "/headless/memory/search".to_string(),
-            operation: "search".to_string(),
-        }),
+/// Headless memory search.
+pub async fn headless_memory_search(Json(_req): Json<MemorySearchRequest>) -> impl IntoResponse {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        AxumJson(json!({
+            "error": "Use POST /memory/search or POST /v1/memories/search"
+        })),
     )
-    .await
 }
 
 #[allow(dead_code)] // Usado via serde deserialization

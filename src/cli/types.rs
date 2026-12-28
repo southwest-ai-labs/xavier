@@ -16,15 +16,6 @@ pub struct SearchPayload {
     pub filters: Option<MemoryQueryFilters>,
     #[serde(default)]
     pub active_zones: Option<Vec<ContextZone>>,
-    /// Whether to apply `parse_zones_from_prompt` when `active_zones` is omitted (default `true`).
-    #[serde(default)]
-    pub infer_zones: Option<bool>,
-    /// Explicit override for `filters.primary_only` (default `true` across all surfaces).
-    #[serde(default)]
-    pub primary_only: Option<bool>,
-    /// Requested retrieval mode: `"hybrid"` (default), `"bm25"`, or `"semantic"`.
-    #[serde(default)]
-    pub search_mode: Option<String>,
     /// Convenience top-level opt-in for telemetry/noise namespaces
     /// (`activity/*`, `gestalt/thinking/*`, auto activity/insight records),
     /// which general search excludes by default. Equivalent to setting
@@ -40,94 +31,6 @@ pub struct SearchPayload {
     /// `embedding` vector of every hit in the response.
     #[serde(default)]
     pub include_embeddings: Option<bool>,
-}
-
-/// Unified filter options shared by `xavier search` and `xavier recall`.
-#[derive(Debug, Clone, Default)]
-pub struct CliSearchOptions {
-    pub clusters: Vec<String>,
-    pub levels: Vec<String>,
-    pub project: Option<String>,
-    pub agent_id: Option<String>,
-    pub scope: Option<String>,
-    pub kinds: Vec<String>,
-    pub path_prefix: Option<String>,
-    pub include_activity: bool,
-    pub active_zones: Vec<String>,
-    pub offline_ok: bool,
-}
-
-impl CliSearchOptions {
-    /// Convert CLI filter flags into canonical [`MemoryQueryFilters`] and optional `active_zones`.
-    pub fn to_filters_and_zones(
-        &self,
-    ) -> anyhow::Result<(MemoryQueryFilters, Option<Vec<ContextZone>>)> {
-        let parsed_levels = self
-            .levels
-            .iter()
-            .map(|l| xavier::memory::schema::MemoryLevel::parse(l))
-            .collect::<Vec<_>>();
-
-        let mut parsed_kinds = Vec::with_capacity(self.kinds.len());
-        for raw_kind in &self.kinds {
-            let trimmed = raw_kind.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let kind = xavier::memory::schema::MemoryKind::parse(trimmed).ok_or_else(|| {
-                anyhow::anyhow!("Invalid --kind value '{trimmed}': unrecognized memory kind")
-            })?;
-            parsed_kinds.push(kind);
-        }
-
-        let parsed_zones = self
-            .active_zones
-            .iter()
-            .filter(|z| !z.trim().is_empty())
-            .map(|z| ContextZone::parse(z))
-            .collect::<Vec<_>>();
-
-        let filters = MemoryQueryFilters {
-            cluster_ids: (!self.clusters.is_empty()).then(|| self.clusters.clone()),
-            levels: (!parsed_levels.is_empty()).then_some(parsed_levels),
-            project: self.project.clone(),
-            agent_id: self.agent_id.clone(),
-            scope: self.scope.clone(),
-            kinds: (!parsed_kinds.is_empty()).then_some(parsed_kinds),
-            path_prefix: self.path_prefix.clone(),
-            include_activity: self.include_activity.then_some(true),
-            ..MemoryQueryFilters::default()
-        };
-
-        let active_zones = (!parsed_zones.is_empty()).then_some(parsed_zones);
-        Ok((filters, active_zones))
-    }
-
-    /// Build the canonical `/memory/search` JSON request payload for CLI commands.
-    pub fn to_http_search_body(
-        &self,
-        query: &str,
-        limit: usize,
-        include_scores: bool,
-    ) -> anyhow::Result<serde_json::Value> {
-        let clamped_limit = xavier::memory::search_coordinator::clamp_search_limit(Some(limit));
-        let (filters, active_zones) = self.to_filters_and_zones()?;
-        let mut body = serde_json::json!({
-            "query": query,
-            "limit": clamped_limit,
-            "filters": filters,
-        });
-        if include_scores {
-            body["include_scores"] = serde_json::json!(true);
-        }
-        if self.include_activity {
-            body["include_activity"] = serde_json::json!(true);
-        }
-        if let Some(zones) = active_zones {
-            body["active_zones"] = serde_json::json!(zones);
-        }
-        Ok(body)
-    }
 }
 
 #[derive(Debug, Deserialize)]

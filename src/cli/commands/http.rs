@@ -54,19 +54,12 @@ pub(crate) fn format_recall_json_from_http(
         })
         .unwrap_or_default();
 
-    let mut payload = serde_json::json!({
+    serde_json::json!({
         "query": query,
         "count": results.len(),
         "offline": false,
         "results": results,
-    });
-    if let Some(search_mode) = resp_json["search_mode"].as_str() {
-        payload["search_mode"] = serde_json::json!(search_mode);
-    }
-    if let Some(degraded) = resp_json["degraded"].as_bool() {
-        payload["degraded"] = serde_json::json!(degraded);
-    }
-    payload
+    })
 }
 
 /// Normalize offline `MemoryDocument` results into the compact `xavier recall --json` schema.
@@ -148,27 +141,23 @@ pub async fn recall_memories(
     query: &str,
     limit: usize,
     json: bool,
-    options: crate::cli::types::CliSearchOptions,
+    offline_ok: bool,
 ) -> Result<()> {
     let token = xavier_token();
     let base_url = resolve_base_url();
     let url = format!("{}/memory/search", base_url);
 
-    let clamped_limit = xavier::memory::search_coordinator::clamp_search_limit(Some(limit));
-    let (filters, active_zones) = options.to_filters_and_zones()?;
-    let body = options.to_http_search_body(query, clamped_limit, true)?;
-    let offline_ok = options.offline_ok;
-    let include_activity = options.include_activity;
+    let body = serde_json::json!({
+        "query": query,
+        "limit": limit,
+        "include_scores": true,
+    });
 
     let client = CLI_HTTP_CLIENT.clone();
 
     let response = client
         .post(&url)
         .header("X-Xavier-Token", &token)
-        .header(
-            "X-Workspace-Id",
-            crate::cli::utils::resolve_active_workspace(),
-        )
         .json(&body)
         .send()
         .await;
@@ -189,10 +178,7 @@ pub async fn recall_memories(
             if let Some(items) = resp_json["results"].as_array() {
                 for (i, item) in items.iter().enumerate() {
                     let content = item["content"].as_str().unwrap_or("(no content)");
-                    let kind = item["kind"]
-                        .as_str()
-                        .or_else(|| item["metadata"]["kind"].as_str())
-                        .unwrap_or("unknown");
+                    let kind = item["metadata"]["kind"].as_str().unwrap_or("unknown");
                     let score = item["score"].as_f64().unwrap_or(0.0);
                     let preview = if content.len() > 120 {
                         format!("{}...", crate::memory::snippet::clip_chars(content, 120))
@@ -213,20 +199,8 @@ pub async fn recall_memories(
                 "recall",
                 json,
                 |memory| async move {
-                    let req = xavier::memory::search_coordinator::CoordinatedSearchRequest {
-                        query: query.to_string(),
-                        limit: Some(clamped_limit),
-                        filters: Some(filters),
-                        active_zones,
-                        include_activity: include_activity.then_some(true),
-                        ..Default::default()
-                    };
-                    match xavier::memory::search_coordinator::MemorySearchCoordinator::search(
-                        &memory, None, req,
-                    )
-                    .await
-                    {
-                        Ok(res) => print_offline_recall(query, &res.docs, json),
+                    match memory.search(query, limit).await {
+                        Ok(docs) => print_offline_recall(query, &docs, json),
                         Err(e) => {
                             if json {
                                 eprintln!("❌ Local search failed: {}", e);
@@ -247,20 +221,8 @@ pub async fn recall_memories(
                 "recall",
                 json,
                 |memory| async move {
-                    let req = xavier::memory::search_coordinator::CoordinatedSearchRequest {
-                        query: query.to_string(),
-                        limit: Some(clamped_limit),
-                        filters: Some(filters),
-                        active_zones,
-                        include_activity: include_activity.then_some(true),
-                        ..Default::default()
-                    };
-                    match xavier::memory::search_coordinator::MemorySearchCoordinator::search(
-                        &memory, None, req,
-                    )
-                    .await
-                    {
-                        Ok(res) => print_offline_recall(query, &res.docs, json),
+                    match memory.search(query, limit).await {
+                        Ok(docs) => print_offline_recall(query, &docs, json),
                         Err(e) => {
                             if json {
                                 eprintln!("❌ Local search failed: {}", e);
@@ -609,7 +571,6 @@ mod tests {
                 limit,
                 json,
                 offline_ok,
-                ..
             }) => {
                 assert_eq!(query, "event bus");
                 assert_eq!(limit, 5);
@@ -627,129 +588,11 @@ mod tests {
                 limit,
                 json,
                 offline_ok,
-                ..
             }) => {
                 assert_eq!(query, "event bus");
                 assert_eq!(limit, 10);
                 assert!(!json);
                 assert!(!offline_ok);
-            }
-            other => panic!("expected Command::Recall, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn search_and_recall_cli_parse_unified_filter_flags_and_build_body() {
-        let search_cli = Cli::try_parse_from([
-            "xavier",
-            "search",
-            "memory pipeline",
-            "--max-results",
-            "150",
-            "--project",
-            "xavier",
-            "--agent-id",
-            "agent-7",
-            "--scope",
-            "team",
-            "--kinds",
-            "decision,fact",
-            "--path-prefix",
-            "docs/adr",
-            "--include-activity",
-            "--active-zones",
-            "atomic,global",
-        ])
-        .expect("search with unified flags should parse");
-
-        let opts = match search_cli.cmd {
-            Some(Command::Search {
-                query,
-                max_results,
-                project,
-                agent_id,
-                scope,
-                kinds,
-                path_prefix,
-                include_activity,
-                active_zones,
-                ..
-            }) => {
-                assert_eq!(query, "memory pipeline");
-                assert_eq!(max_results, Some(150));
-                assert_eq!(project.as_deref(), Some("xavier"));
-                assert_eq!(agent_id.as_deref(), Some("agent-7"));
-                assert_eq!(scope.as_deref(), Some("team"));
-                assert_eq!(kinds, vec!["decision", "fact"]);
-                assert_eq!(path_prefix.as_deref(), Some("docs/adr"));
-                assert!(include_activity);
-                assert_eq!(active_zones, vec!["atomic", "global"]);
-                crate::cli::types::CliSearchOptions {
-                    project,
-                    agent_id,
-                    scope,
-                    kinds,
-                    path_prefix,
-                    include_activity,
-                    active_zones,
-                    ..Default::default()
-                }
-            }
-            other => panic!("expected Command::Search, got {:?}", other),
-        };
-
-        let body = opts
-            .to_http_search_body("memory pipeline", 150, true)
-            .expect("build HTTP search body");
-        assert_eq!(body["limit"], 100);
-        assert_eq!(body["filters"]["project"], "xavier");
-        assert_eq!(body["filters"]["agent_id"], "agent-7");
-        assert_eq!(body["filters"]["scope"], "team");
-        assert_eq!(body["filters"]["path_prefix"], "docs/adr");
-        assert_eq!(body["filters"]["include_activity"], true);
-        assert_eq!(body["include_activity"], true);
-        assert_eq!(
-            body["active_zones"],
-            serde_json::json!(["atomic", "global"])
-        );
-
-        let recall_cli = Cli::try_parse_from([
-            "xavier",
-            "recall",
-            "memory pipeline",
-            "--project",
-            "xavier",
-            "--agent-id",
-            "agent-7",
-            "--scope",
-            "team",
-            "--kind",
-            "decision",
-            "--path-prefix",
-            "docs/adr",
-            "--include-activity",
-            "--active-zone",
-            "cluster",
-        ])
-        .expect("recall with unified flags should parse");
-        match recall_cli.cmd {
-            Some(Command::Recall {
-                project,
-                agent_id,
-                scope,
-                kinds,
-                path_prefix,
-                include_activity,
-                active_zones,
-                ..
-            }) => {
-                assert_eq!(project.as_deref(), Some("xavier"));
-                assert_eq!(agent_id.as_deref(), Some("agent-7"));
-                assert_eq!(scope.as_deref(), Some("team"));
-                assert_eq!(kinds, vec!["decision"]);
-                assert_eq!(path_prefix.as_deref(), Some("docs/adr"));
-                assert!(include_activity);
-                assert_eq!(active_zones, vec!["cluster"]);
             }
             other => panic!("expected Command::Recall, got {:?}", other),
         }

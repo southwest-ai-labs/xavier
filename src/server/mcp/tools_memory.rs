@@ -127,10 +127,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "page": { "type": "number", "description": "Page number (1-based, default: 1)", "default": 1 },
                     "limit": { "type": "number", "description": "Maximum results (default: 10, max: 100)", "default": 10 },
                     "include_content": { "type": "boolean", "description": "Include full document body in each candidate (default false — prefer memory_context page-in by ids)", "default": false },
-                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Retrieval mode executed by the shared pipeline: 'hybrid' (BM25+vector+RRF, default), 'bm25' (lexical BM25 only), or 'semantic' (vector cosine similarity, degrading to lexical if no embedder is available). The response reports the mode actually used in `search_mode` and `mode`, and echoes this value as `requested_search_mode`.", "default": "hybrid" },
-                    "primary_only": { "type": "boolean", "description": "Exclude derived documents carrying `source_path` metadata (default true; set false to include derived chunks)", "default": true },
-                    "active_zones": { "type": "array", "items": { "type": "string", "enum": ["atomic", "cluster", "global", "relational"] }, "description": "Explicit context zones to search. Pass an empty array [] to disable zone filtering." },
-                    "infer_zones": { "type": "boolean", "description": "Infer context zones from the query prompt when active_zones is omitted (default true)", "default": true },
+                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum. Search always runs the hybrid BM25+vector+RRF pipeline; the response reports the mode actually used in `mode` (hybrid or lexical) and echoes this value as `requested_search_mode`.", "default": "hybrid" },
                     "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default (default false)", "default": false },
                     "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link; results carry source_space (default false)", "default": false },
                     "filters": { "type": "object", "description": "Optional filters" }
@@ -159,10 +156,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     },
                     "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces excluded by default (default false)", "default": false },
                     "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link (default false)", "default": false },
-                    "primary_only": { "type": "boolean", "description": "Exclude derived documents carrying `source_path` metadata (default true; set false to include derived chunks)", "default": true },
-                    "active_zones": { "type": "array", "items": { "type": "string", "enum": ["atomic", "cluster", "global", "relational"] }, "description": "Explicit context zones to search. Pass an empty array [] to disable zone filtering." },
-                    "infer_zones": { "type": "boolean", "description": "Infer context zones from the query prompt when active_zones is omitted (default true)", "default": true },
-                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Retrieval mode executed by the shared pipeline ('hybrid', 'bm25', or 'semantic'); the response reports the mode actually used in `search_mode` and `mode`.", "default": "hybrid" },
+                    "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum; the response reports the mode actually used in `mode`.", "default": "hybrid" },
                     "repos": { "type": "array", "items": { "type": "string" }, "description": "Optional repository roots to search read-only" }
                 },
                 "required": ["query"]
@@ -742,9 +736,6 @@ const MEM_SEARCH_ARGS: &[&str] = &[
     "namespace",
     "include_activity",
     "include_linked",
-    "primary_only",
-    "active_zones",
-    "infer_zones",
     "search_mode",
     "repos",
 ];
@@ -779,29 +770,6 @@ async fn handle_mem_search_inner(
             MEM_SEARCH_MODES.join(", ")
         ),
     };
-    let parsed_search_mode =
-        crate::memory::hybrid_retrieval::RequestedSearchMode::parse(requested_search_mode)
-            .unwrap_or(crate::memory::hybrid_retrieval::RequestedSearchMode::Hybrid);
-    let primary_only = match arguments.get("primary_only") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_bool().ok_or_else(|| {
-            anyhow::anyhow!("Invalid argument 'primary_only': must be a boolean")
-        })?),
-    };
-    let infer_zones = match arguments.get("infer_zones") {
-        None | Some(Value::Null) => crate::memory::search_coordinator::DEFAULT_INFER_ZONES,
-        Some(v) => v
-            .as_bool()
-            .ok_or_else(|| anyhow::anyhow!("Invalid argument 'infer_zones': must be a boolean"))?,
-    };
-    let active_zones: Option<Vec<crate::memory::schema::ContextZone>> =
-        match arguments.get("active_zones") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(
-                serde_json::from_value(v.clone())
-                    .map_err(|e| anyhow::anyhow!("Invalid argument 'active_zones': {e}"))?,
-            ),
-        };
     let include_content = arguments
         .get("include_content")
         .and_then(|v| v.as_bool())
@@ -832,50 +800,33 @@ async fn handle_mem_search_inner(
         }
     }
 
-    // Top-level convenience arg mirrors `filters.include_activity`.
-    let include_activity = arguments.get("include_activity").and_then(|v| v.as_bool());
-    if let Some(include_activity) = include_activity {
+    // Top-level convenience arg mirrors `filters.include_activity`: opts
+    // back into telemetry/noise namespaces (activity/*, gestalt/thinking/*,
+    // auto activity/insight records) that general search excludes by
+    // default. Checked *before* `has_filters` below so a bare
+    // `{"include_activity": true}` call (no other filter field set) isn't
+    // silently dropped by `filter_ref = None`.
+    if let Some(include_activity) = arguments.get("include_activity").and_then(|v| v.as_bool()) {
         filters.include_activity = Some(include_activity);
     }
 
-    let requester_clearance = caller_clearance();
-    let coordinated_req = crate::memory::search_coordinator::CoordinatedSearchRequest {
-        query: query.to_string(),
-        limit: Some(limit),
-        fetch_limit: Some(
-            page.saturating_mul(limit)
-                .saturating_mul(3)
-                .saturating_add(1),
-        ),
-        filters: Some(filters.clone()),
-        active_zones,
-        infer_zones,
-        primary_only,
-        include_activity,
-        search_mode: parsed_search_mode,
-        depth,
-        requester_clearance,
-        audit: Some(crate::memory::search_coordinator::SearchAuditContext {
-            subject: mcp_caller()
-                .and_then(|c| c.space.map(|s| format!("space:{}", s.space_id)))
-                .unwrap_or_else(|| "mcp".to_string()),
-            role: "mcp".to_string(),
-            route: "mcp:mem_search".to_string(),
-            operation: "search".to_string(),
-        }),
-        // MCP records access after dedupe & pagination so earlier pages are not re-counted.
-        record_access: false,
-    };
-    let effective_filters =
-        crate::memory::search_coordinator::MemorySearchCoordinator::resolve_filters(
-            &coordinated_req,
-        );
-    let filter_ref = Some(&effective_filters);
+    let has_filters = filters.project.is_some()
+        || filters.agent_id.is_some()
+        || filters.scope.is_some()
+        || filters.session_id.is_some()
+        || filters.user_id.is_some()
+        || filters.kinds.is_some()
+        || filters.path_prefix.is_some()
+        || filters.include_activity.is_some();
+    let filter_ref = if has_filters { Some(&filters) } else { None };
 
     // Over-fetch 3x the page window: clearance filtering and near-duplicate
     // dedupe run after the search, so fetching only the page would under-fill
     // it with templated duplicates instead of diverse results.
-    let fetch_limit = coordinated_req.fetch_limit.unwrap_or(limit);
+    let fetch_limit = page
+        .saturating_mul(limit)
+        .saturating_mul(3)
+        .saturating_add(1);
 
     if let Some(repos_arg) = arguments.get("repos").and_then(|v| v.as_array()) {
         let mut repos = Vec::new();
@@ -887,7 +838,6 @@ async fn handle_mem_search_inner(
         if !repos.is_empty() {
             let mut per_store = Vec::new();
             let mut legs = Vec::new();
-            let store_mode = parsed_search_mode.to_store_mode();
             for repo in &repos {
                 match crate::memory::repo_store_registry::open_repo_store(std::path::Path::new(
                     repo,
@@ -901,7 +851,7 @@ async fn handle_mem_search_inner(
                             .hybrid_search(
                                 &workspace.workspace_id,
                                 query,
-                                store_mode,
+                                crate::memory::store::HybridSearchMode::Both,
                                 filter_ref,
                                 fetch_limit,
                             )
@@ -1007,31 +957,55 @@ async fn handle_mem_search_inner(
 
     // Ranking and depth expansion are CPU-heavy: drive them from the blocking
     // pool so the async worker stays free and the tool timeout can fire.
-    let coordinated = {
+    let (results, search_mode, degraded, degraded_reason, reranker_adapter, intent) = {
         let memory = std::sync::Arc::clone(&workspace.workspace.memory);
-        let req = coordinated_req.clone();
+        let query = query.to_string();
+        let filters = filter_ref.cloned();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             runtime.block_on(async move {
-                crate::memory::search_coordinator::MemorySearchCoordinator::search(
-                    &memory, None, req,
+                let filter_ref = filters.as_ref();
+                let search = crate::memory::hybrid_retrieval::search_pipelined(
+                    &memory,
+                    &query,
+                    fetch_limit,
+                    filter_ref,
                 )
-                .await
+                .await?;
+                let crate::memory::hybrid_retrieval::PipelinedSearch {
+                    docs,
+                    mode,
+                    degraded,
+                    degraded_reason,
+                    reranker_adapter,
+                    intent,
+                } = search;
+                let results = if depth > 0 {
+                    memory.expand_depth(&docs, depth, filter_ref).await?
+                } else {
+                    docs
+                };
+                anyhow::Ok((
+                    results,
+                    mode,
+                    degraded,
+                    degraded_reason,
+                    reranker_adapter,
+                    intent,
+                ))
             })
         })
         .await
         .map_err(|e| anyhow::anyhow!("search task failed: {e}"))??
     };
 
-    let search_mode = coordinated.search_mode;
-    let degraded = coordinated.degraded;
-    let degraded_reason = coordinated.degraded_reason;
-    let reranker_adapter = coordinated.reranker_adapter;
-    let intent = coordinated.intent;
-    let hidden_by_clearance = coordinated.hidden_by_clearance;
+    let (results, hidden_by_clearance) =
+        crate::security::clearance::split_by_clearance(caller_clearance(), results, |d| {
+            crate::security::clearance::level_from_metadata(&d.metadata)
+        });
     // Collapse templated near-duplicates (e.g. hourly sentinel reports)
     // before pagination so the page keeps diverse documents.
-    let results = dedupe_near_duplicate_docs(coordinated.docs);
+    let results = dedupe_near_duplicate_docs(results);
 
     let offset = page.saturating_sub(1).saturating_mul(limit);
     let total_matched = results.len();
@@ -1041,7 +1015,7 @@ async fn handle_mem_search_inner(
     // Phase 1 access instrumentation (D6): record only the page actually
     // returned. Recording the whole `page * limit + 1` candidate set would
     // re-count pages 1..N-1 on every page-N request.
-    crate::memory::search_coordinator::MemorySearchCoordinator::record_access(
+    crate::memory::access::record_user_access(
         &workspace.workspace.memory_manager,
         &workspace.workspace.memory,
         &paged_results,
@@ -1104,15 +1078,13 @@ async fn handle_mem_search_inner(
                 // Link filters and the ceiling run after the search: over-fetch.
                 let linked_fetch = crate::espacio::linked_fetch_limit(fetch_limit);
                 for lm in resolved.searchable {
-                    let Ok(pipelined) =
-                        crate::memory::hybrid_retrieval::search_pipelined_with_mode(
-                            &lm.ctx.workspace.memory,
-                            query,
-                            linked_fetch,
-                            filter_ref,
-                            parsed_search_mode,
-                        )
-                        .await
+                    let Ok(pipelined) = crate::memory::hybrid_retrieval::search_pipelined(
+                        &lm.ctx.workspace.memory,
+                        query,
+                        linked_fetch,
+                        filter_ref,
+                    )
+                    .await
                     else {
                         linked_skipped
                             .push(json!({"space": lm.space_id, "reason": "SearchFailed"}));
@@ -1218,10 +1190,10 @@ async fn handle_mem_search_inner(
         "linked_skipped": linked_skipped,
         "hidden_by_clearance": hidden_by_clearance,
         "linked_hidden_by_clearance": linked_hidden_by_clearance,
-        // "hybrid" when the embedding/vector signal contributed, "semantic"
-        // for pure vector search, "lexical" when results are FTS/BM25-only.
+        // "hybrid" when the embedding/vector signal contributed, "lexical" when
+        // results are FTS/BM25-only (no embedder configured, or it timed out /
+        // failed and search degraded gracefully instead of hanging).
         "mode": search_mode.as_str(),
-        "search_mode": search_mode.as_str(),
         "degraded": degraded,
         "degraded_reason": degraded_reason,
         "reranker_adapter": reranker_adapter,

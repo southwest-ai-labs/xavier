@@ -152,17 +152,13 @@ pub fn rerank_with_pipeline(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestedSearchMode {
-    /// Combined BM25 + dense vector + Adaptive RRF retrieval (default).
     #[default]
     Hybrid,
-    /// Lexical BM25-only retrieval (skips embedding/vector leg; not degraded).
     Bm25,
-    /// Dense vector cosine similarity retrieval; degrades to BM25 if embeddings are unavailable.
     Semantic,
 }
 
 impl RequestedSearchMode {
-    /// Parse a user-supplied mode string (`"hybrid"`, `"bm25"`, `"lexical"`, `"semantic"`, `"vector"`).
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "hybrid" => Some(Self::Hybrid),
@@ -172,7 +168,6 @@ impl RequestedSearchMode {
         }
     }
 
-    /// Canonical wire representation (`"hybrid"`, `"bm25"`, or `"semantic"`).
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Hybrid => "hybrid",
@@ -181,7 +176,6 @@ impl RequestedSearchMode {
         }
     }
 
-    /// Map to the store-level `HybridSearchMode` used by federated repository stores.
     pub fn to_store_mode(&self) -> crate::memory::store::HybridSearchMode {
         match self {
             Self::Hybrid => crate::memory::store::HybridSearchMode::Both,
@@ -210,9 +204,6 @@ pub async fn search_pipelined_with_mode(
     filters: Option<&MemoryQueryFilters>,
     requested_mode: RequestedSearchMode,
 ) -> anyhow::Result<PipelinedSearch> {
-    // Lazy workspaces load their docs from the persistent store on first use;
-    // a store failure is a backend error and must propagate, never look like
-    // an empty result set.
     memory.ensure_loaded().await?;
 
     match requested_mode {
@@ -220,21 +211,17 @@ pub async fn search_pipelined_with_mode(
             let (docs, mode) = memory
                 .search_filtered_with_mode(query, limit, filters)
                 .await?;
-            let hybrid_signal = mode == SearchMode::Hybrid;
-            let embedder_was_configured = embedder_configured();
             finish_pipelined_search(
                 query,
                 docs,
                 mode,
-                hybrid_signal,
-                embedder_was_configured,
+                mode == SearchMode::Hybrid,
+                embedder_configured(),
                 None,
             )
         }
         RequestedSearchMode::Bm25 => {
             let docs = memory.bm25_search(query, limit, filters).await?;
-            // Caller explicitly requested lexical BM25: not a degradation even
-            // if an embedder happens to be configured.
             finish_pipelined_search(query, docs, SearchMode::Lexical, false, false, None)
         }
         RequestedSearchMode::Semantic => {

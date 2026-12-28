@@ -192,36 +192,14 @@ Run `xavier code scan .` in the repository root."
                 max_results,
                 cluster,
                 level,
-                project,
-                agent_id,
-                scope,
-                kinds,
-                path_prefix,
-                include_activity,
-                active_zones,
                 offline_ok,
             } => {
                 let base_url = resolve_base_url();
                 println!("Searching memories via HTTP API on {}", base_url);
                 // Prefer --max-results / -n flag over positional limit
                 let lim = (*max_results).or(*limit).unwrap_or(10);
-                search_memories_filtered(
-                    query,
-                    lim,
-                    crate::cli::types::CliSearchOptions {
-                        clusters: cluster.clone(),
-                        levels: level.clone(),
-                        project: project.clone(),
-                        agent_id: agent_id.clone(),
-                        scope: scope.clone(),
-                        kinds: kinds.clone(),
-                        path_prefix: path_prefix.clone(),
-                        include_activity: *include_activity,
-                        active_zones: active_zones.clone(),
-                        offline_ok: *offline_ok,
-                    },
-                )
-                .await
+                search_memories_filtered(query, lim, cluster.clone(), level.clone(), *offline_ok)
+                    .await
             }
             Command::Chat {
                 prompt,
@@ -284,33 +262,8 @@ Run `xavier code scan .` in the repository root."
                 query,
                 limit,
                 json,
-                project,
-                agent_id,
-                scope,
-                kinds,
-                path_prefix,
-                include_activity,
-                active_zones,
                 offline_ok,
-            } => {
-                http::recall_memories(
-                    query,
-                    *limit,
-                    *json,
-                    crate::cli::types::CliSearchOptions {
-                        project: project.clone(),
-                        agent_id: agent_id.clone(),
-                        scope: scope.clone(),
-                        kinds: kinds.clone(),
-                        path_prefix: path_prefix.clone(),
-                        include_activity: *include_activity,
-                        active_zones: active_zones.clone(),
-                        offline_ok: *offline_ok,
-                        ..Default::default()
-                    },
-                )
-                .await
-            }
+            } => http::recall_memories(query, *limit, *json, *offline_ok).await,
             Command::ExportPack {
                 topic,
                 max_level,

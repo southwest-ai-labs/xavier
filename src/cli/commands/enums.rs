@@ -104,32 +104,6 @@ pub enum Command {
         cluster: Vec<String>,
         #[arg(long)]
         level: Vec<String>,
-        /// Filter by project namespace
-        #[arg(long)]
-        project: Option<String>,
-        /// Filter by agent identifier
-        #[arg(long = "agent-id", alias = "agent_id")]
-        agent_id: Option<String>,
-        /// Filter by memory scope
-        #[arg(long)]
-        scope: Option<String>,
-        /// Filter by memory kind(s) (repeatable or comma-separated)
-        #[arg(long = "kind", alias = "kinds", value_delimiter = ',')]
-        kinds: Vec<String>,
-        /// Filter by document path prefix
-        #[arg(long = "path-prefix", alias = "path_prefix")]
-        path_prefix: Option<String>,
-        /// Include telemetry/activity records excluded by default
-        #[arg(long = "include-activity", alias = "include_activity")]
-        include_activity: bool,
-        /// Explicit context zones to search (atomic, cluster, global, relational)
-        #[arg(
-            long = "active-zone",
-            alias = "active-zones",
-            alias = "active_zones",
-            value_delimiter = ','
-        )]
-        active_zones: Vec<String>,
         /// Allow offline local fallback even when the server returns 401/403
         #[arg(long)]
         offline_ok: bool,
@@ -195,32 +169,6 @@ pub enum Command {
         /// Output results as structured JSON
         #[arg(long)]
         json: bool,
-        /// Filter by project namespace
-        #[arg(long)]
-        project: Option<String>,
-        /// Filter by agent identifier
-        #[arg(long = "agent-id", alias = "agent_id")]
-        agent_id: Option<String>,
-        /// Filter by memory scope
-        #[arg(long)]
-        scope: Option<String>,
-        /// Filter by memory kind(s) (repeatable or comma-separated)
-        #[arg(long = "kind", alias = "kinds", value_delimiter = ',')]
-        kinds: Vec<String>,
-        /// Filter by document path prefix
-        #[arg(long = "path-prefix", alias = "path_prefix")]
-        path_prefix: Option<String>,
-        /// Include telemetry/activity records excluded by default
-        #[arg(long = "include-activity", alias = "include_activity")]
-        include_activity: bool,
-        /// Explicit context zones to search (atomic, cluster, global, relational)
-        #[arg(
-            long = "active-zone",
-            alias = "active-zones",
-            alias = "active_zones",
-            value_delimiter = ','
-        )]
-        active_zones: Vec<String>,
         /// Allow offline local fallback even when the server returns 401/403
         #[arg(long)]
         offline_ok: bool,
