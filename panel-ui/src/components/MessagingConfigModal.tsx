@@ -20,6 +20,9 @@ import { ApiClient } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
 import { useEscapeDismiss } from "../hooks/useEscapeDismiss";
 import { useFeature } from "../lib/buildFeatures";
+import { IconButton } from "./ui/IconButton";
+import { StatusIndicator } from "./ui/StatusIndicator";
+import { Switch } from "./ui/Switch";
 
 interface MessagingConfigModalProps {
   onClose: () => void;
@@ -207,15 +210,14 @@ function PermissionsPanel() {
               {labels[key]?.desc}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setPerms((p) => ({ ...p, [key]: !p[key] }))}
-            className={`relative w-9 h-5 rounded-full transition-all duration-300 flex-shrink-0 ml-3 ${val ? "bg-[#39ff14]/20 border border-[#39ff14]/30" : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"}`}
-          >
-            <div
-              className={`absolute top-0.5 w-4 h-4 rounded-full transition-all duration-300 ${val ? "left-[calc(100%-18px)] bg-[#39ff14]" : "left-0.5 bg-white dark:bg-white/30"}`}
-            />
-          </button>
+          <Switch
+            checked={val}
+            onCheckedChange={(checked) => setPerms((p) => ({ ...p, [key]: checked }))}
+            aria-label={labels[key]?.label ?? key}
+            className="ml-3"
+            trackClassName={val ? "bg-[#39ff14]/20 border border-[#39ff14]/30" : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"}
+            thumbClassName={val ? "bg-[#39ff14]" : "bg-white dark:bg-white/30"}
+          />
         </div>
       ))}
     </div>
@@ -425,36 +427,36 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                         }))
                       }
                       placeholder={field.placeholder}
-                      className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 focus:border-[#39ff14]/30 focus:shadow-[0_0_10px_rgba(57,255,20,0.08)] text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none transition-all font-mono pr-16"
+                      className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 focus:border-[#39ff14]/30 focus:shadow-[0_0_10px_rgba(57,255,20,0.08)] text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none transition-all font-mono pr-20"
                     />
-                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1">
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                       {field.type === "password" && (
-                        <button
-                          type="button"
+                        <IconButton
+                          aria-label={revealed[field.key] ? `Hide ${field.label}` : `Show ${field.label}`}
+                          aria-pressed={Boolean(revealed[field.key])}
                           onClick={() =>
                             setRevealed((r) => ({
                               ...r,
                               [field.key]: !r[field.key],
                             }))
                           }
-                          className="p-1 text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60 transition-colors"
+                          className="text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60"
                         >
                           {revealed[field.key] ? (
-                            <EyeOff className="w-3.5 h-3.5" />
+                            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
                           ) : (
-                            <Eye className="w-3.5 h-3.5" />
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           )}
-                        </button>
+                        </IconButton>
                       )}
                       {values[field.key] && (
-                        <button
-                          type="button"
+                        <IconButton
                           aria-label={`Copy ${field.label}`}
                           onClick={() => handleCopy(values[field.key])}
-                          className="p-1 text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60 transition-colors"
+                          className="text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60"
                         >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        </IconButton>
                       )}
                     </div>
                   </div>
@@ -545,7 +547,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-rate-limit"
                   type="number"
                   defaultValue={30}
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div>
@@ -559,7 +561,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-msg-prefix"
                   type="text"
                   defaultValue="[Xavier]"
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div>
@@ -573,7 +575,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-retry-attempts"
                   type="number"
                   defaultValue={3}
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div className="p-3 rounded-lg bg-amber-500/5 border border-amber-500/15 flex items-start gap-2">
@@ -675,15 +677,22 @@ export default function MessagingConfigModal({
                     {p.icon}
                   </span>
                   <span
-                    className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
+                    className={`text-xs font-medium truncate flex-1 ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
                   >
                     {p.label}
                   </span>
                   {mockConnected && (
-                    <div className="absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-green-400 shadow-[0_0_4px_rgba(74,222,128,0.5)]" />
+                    <StatusIndicator
+                      status="connected"
+                      size="xs"
+                      className="shrink-0"
+                    />
                   )}
                   {isActive && (
-                    <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-white/20" />
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="w-3 h-3 shrink-0 text-black/40 dark:text-white/20"
+                    />
                   )}
                 </button>
               );
@@ -756,15 +765,22 @@ export function MessagingConfigInner({
                 {p.icon}
               </span>
               <span
-                className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
+                className={`text-xs font-medium truncate flex-1 ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
               >
                 {p.label}
               </span>
               {mockConnected && (
-                <div className="absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-green-400 shadow-[0_0_4px_rgba(74,222,128,0.5)]" />
+                <StatusIndicator
+                  status="connected"
+                  size="xs"
+                  className="shrink-0"
+                />
               )}
               {isActive && (
-                <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-white/20" />
+                <ChevronRight
+                  aria-hidden="true"
+                  className="w-3 h-3 shrink-0 text-black/40 dark:text-white/20"
+                />
               )}
             </button>
           );

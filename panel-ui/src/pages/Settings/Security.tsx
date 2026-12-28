@@ -20,6 +20,8 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
+import { IconButton } from "../../components/ui/IconButton";
+import { Switch } from "../../components/ui/Switch";
 import LeaseHistoryPage from "./LeaseHistoryPage";
 import LeasesPage from "./LeasesPage";
 
@@ -245,7 +247,7 @@ function TokensSection() {
 									id="token-label"
 									type="text"
 									placeholder="e.g. Jules Agent v2"
-									className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none"
+									className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
 								/>
 							</div>
 							<div>
@@ -285,7 +287,7 @@ function TokensSection() {
 								<input
 									id="expiration-date"
 									type="date"
-									className="bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none [color-scheme:dark]"
+									className="bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] [color-scheme:dark]"
 								/>
 							</div>
 							<div className="flex gap-2 pt-1">
@@ -346,24 +348,23 @@ function TokensSection() {
 												? token.prefix.replace(/\*/g, "•")
 												: token.prefix}
 										</code>
-										<button
-											type="button"
+										<IconButton
 											onClick={() => toggleReveal(token.id)}
 											aria-label={
 												revealed.includes(token.id)
 													? "Hide token"
 													: "Reveal token"
 											}
-											className="text-[var(--foreground)]/20 dark:text-white/20 hover:text-[var(--foreground)]/50 dark:text-white/50 transition-colors"
+											aria-pressed={revealed.includes(token.id)}
+											className="text-[var(--foreground)]/20 dark:text-white/20 hover:text-[var(--foreground)]/50 dark:text-white/50"
 										>
 											{revealed.includes(token.id) ? (
-												<EyeOff className="w-3 h-3" />
+												<EyeOff className="w-3 h-3" aria-hidden="true" />
 											) : (
-												<Eye className="w-3 h-3" />
+												<Eye className="w-3 h-3" aria-hidden="true" />
 											)}
-										</button>
-										<button
-											type="button"
+										</IconButton>
+										<IconButton
 											onClick={() => {
 												if (token.prefix) {
 													navigator.clipboard.writeText(token.prefix);
@@ -371,10 +372,10 @@ function TokensSection() {
 											}}
 											aria-label="Copy token"
 											title="Copy token prefix (secret is not retained in browser)"
-											className="text-[var(--foreground)]/20 dark:text-white/20 hover:text-[var(--foreground)]/50 dark:text-white/50 transition-colors"
+											className="text-[var(--foreground)]/20 dark:text-white/20 hover:text-[var(--foreground)]/50 dark:text-white/50"
 										>
-											<Copy className="w-3 h-3" />
-										</button>
+											<Copy className="w-3 h-3" aria-hidden="true" />
+										</IconButton>
 									</div>
 								</div>
 							</div>
@@ -493,7 +494,7 @@ function ApiKeysSection() {
 								disabled
 								placeholder="Managed via env / CLI (xavier config set-key)"
 								title="API key secret is managed by daemon environment variables and not exposed to the browser"
-								className="flex-1 bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/40 dark:text-white/40 text-xs px-3 py-2 rounded-lg outline-none font-mono cursor-not-allowed"
+								className="flex-1 bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/40 dark:text-white/40 text-xs px-3 py-2 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono cursor-not-allowed"
 							/>
 							<button
 								type="button"
@@ -654,15 +655,12 @@ function ProxySection() {
 							Reject all non-TLS outbound connections
 						</p>
 					</div>
-					<button
-						type="button"
-						role="switch"
-						aria-checked="true"
+					<Switch
+						checked={true}
 						aria-label="Toggle Enforce HTTPS Only"
-						className="relative w-9 h-5 rounded-full bg-[#39ff14]/20 border border-[#39ff14]/30"
-					>
-						<div className="absolute top-0.5 left-[calc(100%-18px)] w-4 h-4 rounded-full bg-[#39ff14] transition-all" />
-					</button>
+						trackClassName="bg-[#39ff14]/20 border border-[#39ff14]/30"
+						thumbClassName="bg-[#39ff14]"
+					/>
 				</div>
 				<div className="flex items-center justify-between p-3 rounded-lg bg-[var(--foreground)]/[0.02] dark:bg-white/[0.02] border border-[var(--border-subtle)] dark:border-white/[0.05]">
 					<div>

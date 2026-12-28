@@ -10,7 +10,9 @@ use autometrics::autometrics;
 
 use crate::memory::qmd_memory::config::*;
 use crate::memory::qmd_memory::query_builder;
-use crate::memory::qmd_memory::query_builder::{extract_candidate_terms_internal, normalize_query};
+use crate::memory::qmd_memory::query_builder::{
+    extract_candidate_terms_internal, normalize_query, promote_identifier_matches,
+};
 use crate::memory::qmd_memory::types::MemoryDocument;
 use crate::memory::qmd_memory::utils::*;
 use crate::memory::qmd_memory::QmdMemory;
@@ -67,6 +69,24 @@ pub async fn search_hybrid_optimized(
         .map(|(docs, _vector_used)| docs)
 }
 
+fn budget_from_env(key: &str, default_ms: u64) -> std::time::Duration {
+    let ms = std::env::var(key)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default_ms);
+    std::time::Duration::from_millis(ms)
+}
+
+/// Time a whole search may take.
+pub(super) fn search_deadline() -> std::time::Duration {
+    budget_from_env("XAVIER_SEARCH_DEADLINE_MS", 2000)
+}
+
+/// Time for the searches that only add results to a complete answer.
+pub(super) fn expansion_budget() -> std::time::Duration {
+    budget_from_env("XAVIER_SEARCH_EXPANSION_BUDGET_MS", 250)
+}
+
 /// Same as [`search_hybrid_optimized`] but also reports whether the vector
 /// (embedding) signal actually contributed to the result set. `false` means
 /// the result is lexical/FTS-only, either because no embedder is configured
@@ -79,16 +99,19 @@ pub async fn search_hybrid_optimized_with_mode(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<(Vec<MemoryDocument>, bool)> {
-    let deadline_ms = std::env::var("XAVIER_SEARCH_DEADLINE_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2000);
-    let expansion_budget_ms = std::env::var("XAVIER_SEARCH_EXPANSION_BUDGET_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(250);
-    let expansion_budget = std::time::Duration::from_millis(expansion_budget_ms);
-    let total_budget = std::time::Duration::from_millis(deadline_ms);
+    search_hybrid_opt(memory, query_text, limit, filters, true).await
+}
+
+pub(crate) async fn search_hybrid_opt(
+    memory: &QmdMemory,
+    query_text: &str,
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+    apply_lifecycle: bool,
+) -> Result<(Vec<MemoryDocument>, bool)> {
+    let expansion_budget = expansion_budget();
+    let expansion_budget_ms = expansion_budget.as_millis() as u64;
+    let total_budget = search_deadline();
     let query_bundle = query_builder::build_query_bundle_internal(query_text);
     let mut candidate_scores: HashMap<String, ScoredCandidate> = HashMap::new();
     let mut vector_used = false;
@@ -271,7 +294,9 @@ pub async fn search_hybrid_optimized_with_mode(
             });
     }
 
-    let reranked = rank_candidates(candidate_scores.into_values().collect(), limit);
+    let p = apply_lifecycle.then(crate::retrieval::scoring::LifecyclePenalties::from_env);
+    let mut reranked = rank_with(candidate_scores.into_values().collect(), limit, p);
+    promote_identifier_matches(query_text, &mut reranked, |candidate| &candidate.doc);
 
     Ok((
         reranked
@@ -381,11 +406,20 @@ pub fn compute_dynamic_decay_multiplier(doc: &MemoryDocument, now: jiff::Timesta
 /// Sorting before truncating is the point: truncating first drops the best
 /// document whenever it is not among the first values of a HashMap
 /// iteration.
-pub fn rank_candidates(mut candidates: Vec<ScoredCandidate>, limit: usize) -> Vec<ScoredCandidate> {
+pub fn rank_candidates(candidates: Vec<ScoredCandidate>, limit: usize) -> Vec<ScoredCandidate> {
+    let p = crate::retrieval::scoring::LifecyclePenalties::from_env();
+    rank_with(candidates, limit, Some(p))
+}
+
+fn rank_with(
+    mut candidates: Vec<ScoredCandidate>,
+    limit: usize,
+    penalties: Option<crate::retrieval::scoring::LifecyclePenalties>,
+) -> Vec<ScoredCandidate> {
     let now = jiff::Timestamp::now();
-    for candidate in candidates.iter_mut() {
-        let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        candidate.fused *= decay;
+    for c in candidates.iter_mut() {
+        let decay = compute_dynamic_decay_multiplier(&c.doc, now);
+        c.fused *= decay * penalties.map_or(1.0, |p| p.penalty_for_doc(&c.doc));
     }
     candidates.sort_by(|left, right| {
         right
@@ -481,9 +515,10 @@ pub async fn query_with_hybrid_search(
     // discard genuine direct matches whenever any vector hit survives.
     let mut fused: Vec<ScoredCandidate> = scores.into_values().collect();
     let now = jiff::Timestamp::now();
+    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
     for candidate in fused.iter_mut() {
         let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        candidate.fused *= decay;
+        candidate.fused *= decay * penalties.penalty_for_doc(&candidate.doc);
     }
     fused.sort_by(|left, right| {
         right
@@ -567,14 +602,24 @@ pub(super) async fn query_filtered_with_vector_results(
         expanded_terms.truncate(5);
     }
 
+    // Each term reads the whole corpus, so together they are bounded.
+    let expansion_deadline = tokio::time::Instant::now() + expansion_budget();
     for entity in expanded_terms {
-        if let Ok(expanded) = memory.search_with_cache_filtered(&entity, 2, filters).await {
-            for doc in expanded.documents {
-                if keyword_results.len() > 1 {
-                    keyword_results.insert(1, doc);
-                } else {
-                    keyword_results.push(doc);
+        let search = memory.search_with_cache_filtered(&entity, 2, filters);
+        match tokio::time::timeout_at(expansion_deadline, search).await {
+            Ok(Ok(expanded)) => {
+                for doc in expanded.documents {
+                    if keyword_results.len() > 1 {
+                        keyword_results.insert(1, doc);
+                    } else {
+                        keyword_results.push(doc);
+                    }
                 }
+            }
+            Ok(Err(_)) => {}
+            Err(_) => {
+                tracing::debug!("hybrid search: term expansion stopped by its budget");
+                break;
             }
         }
     }
@@ -640,6 +685,7 @@ pub(super) async fn query_filtered_with_vector_results(
 
     let mut fused: Vec<(f32, MemoryDocument)> = scores.into_values().collect();
     fused.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    promote_identifier_matches(query_text, &mut fused, |(_, doc)| doc);
 
     Ok(fused
         .into_iter()
@@ -1470,5 +1516,28 @@ mod latency_regression {
                 cache.remove(&key);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn issue_4330_superseded_skill_demoted_in_hybrid_search_and_historical_still_reachable() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let mk = |id: &str, body: &str| MemoryDocument {
+            id: Some(id.into()),
+            path: format!("skills/{id}"),
+            content: body.into(),
+            ..Default::default()
+        };
+        let old = mk("old", "---\nstatus: SUPERSEDED\n---\nrust cache janitor");
+        let new = mk("new", "# The one rule\nrust cache");
+        let m = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![old, new])));
+        let h = search_hybrid_opt(&m, "rust cache", 5, None, true)
+            .await
+            .unwrap();
+        assert_eq!(h.0[0].id.as_deref(), Some("new"));
+        let r = search_hybrid_opt(&m, "janitor", 5, None, true)
+            .await
+            .unwrap();
+        assert_eq!(r.0[0].id.as_deref(), Some("old"));
     }
 }

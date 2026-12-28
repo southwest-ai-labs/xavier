@@ -18,7 +18,7 @@ pub use multimodal::{
 pub use rrf::{reciprocal_rank_fusion, reciprocal_rank_fusion_weighted};
 pub use scoring::{
     calculate_recency_boost_factor, score_single_episodic, score_single_semantic,
-    score_single_working, WorkingScoringParams,
+    score_single_working, LifecyclePenalties, LifecycleStatus, WorkingScoringParams,
 };
 pub use snippet::{clip_chars, extract, Excerpt, SnippetBudget};
 pub use token_counter::{

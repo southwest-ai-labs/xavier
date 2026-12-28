@@ -144,6 +144,6 @@ $report = @{
     }
 } | ConvertTo-Json -Depth 5
 
-$reportPath = "E:\scripts-python\xavier\feedback_usage_report.json"
+$reportPath = Join-Path (Split-Path -Parent $PSScriptRoot) "feedback_usage_report.json"
 $report | Out-File -FilePath $reportPath -Encoding utf8
 Write-Host "`n📊 Report saved to: $reportPath"

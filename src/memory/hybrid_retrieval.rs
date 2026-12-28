@@ -25,6 +25,7 @@ use xavier_retrieval::{
     RetrievalConfig, RetrievalResponse,
 };
 
+use crate::memory::qmd_memory::query_builder::promote_identifier_matches;
 use crate::memory::qmd_memory::{MemoryDocument, QmdMemory, SearchMode};
 use crate::memory::schema::MemoryQueryFilters;
 
@@ -94,6 +95,7 @@ pub fn rerank_with_pipeline(
     let mut docs_by_key: HashMap<String, MemoryDocument> = HashMap::with_capacity(docs.len());
     let mut ranked_ids: Vec<String> = Vec::with_capacity(docs.len());
 
+    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
     for (index, doc) in docs.into_iter().enumerate() {
         let base_key = doc
             .id
@@ -120,6 +122,7 @@ pub fn rerank_with_pipeline(
             .and_then(|value| value.parse::<jiff::Timestamp>().ok())
             .map(|ts| ts.as_millisecond().max(0) as u64)
             .unwrap_or(0);
+        let lifecycle_multiplier = f64::from(penalties.penalty_for_doc(&doc));
         candidates.insert(
             key.clone(),
             RetrievalCandidate {
@@ -130,6 +133,7 @@ pub fn rerank_with_pipeline(
                 dedupe_key: None,
                 updated_at_ms,
                 symbols: Vec::new(),
+                lifecycle_multiplier,
             },
         );
         docs_by_key.insert(key.clone(), doc);
@@ -139,11 +143,16 @@ pub fn rerank_with_pipeline(
     let dense_ids: &[String] = if hybrid_signal { &ranked_ids } else { &[] };
     let response = pipeline.execute(query, &candidates, &ranked_ids, dense_ids, &[], None)?;
 
-    let ordered_docs = response
+    let mut ordered_docs = response
         .items
         .iter()
-        .filter_map(|item| docs_by_key.get(&item.id).cloned())
+        .filter_map(|item| {
+            let mut d = docs_by_key.get(&item.id)?.clone();
+            d.score = item.score as f32;
+            Some(d)
+        })
         .collect::<Vec<_>>();
+    promote_identifier_matches(query, &mut ordered_docs, |doc| doc);
 
     Ok((ordered_docs, response))
 }
@@ -161,7 +170,7 @@ pub async fn search_pipelined(
     // an empty result set.
     memory.ensure_loaded().await?;
     let (docs, mode) = memory
-        .search_filtered_with_mode(query, limit, filters)
+        .search_filtered_opt(query, limit, filters, false)
         .await?;
     let hybrid_signal = mode == SearchMode::Hybrid;
     let embedder_was_configured = embedder_configured();
@@ -398,6 +407,73 @@ mod tests {
         assert_eq!(ordered.len(), 2);
     }
 
+    #[test]
+    fn a_document_with_the_requested_identifier_stays_first() {
+        // The similar documents match more words and come first from the fusion.
+        let mut docs: Vec<MemoryDocument> = (0..5)
+            .map(|i| {
+                doc(
+                    &format!("similar-{i}"),
+                    &format!("notes/similar{i}.md"),
+                    "deploy notes for the narwhal service and its deploy steps",
+                )
+            })
+            .collect();
+        docs.push(doc("exact", "notes/other.md", "see blivet-narwhal-4482"));
+        let (ordered, _) = rerank_with_pipeline(
+            global_pipeline(),
+            "deploy notes blivet-narwhal-4482",
+            docs,
+            true,
+        )
+        .expect("pipeline must succeed");
+        assert_eq!(ordered[0].id.as_deref(), Some("exact"));
+        assert_eq!(ordered.len(), 6);
+    }
+
+    /// Documents with structured metadata got a positive score without having
+    /// one word of the query, and hid the only document that had it.
+    #[tokio::test]
+    async fn an_identifier_finds_its_document_among_unrelated_structured_ones() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        std::env::remove_var("XAVIER_EMBEDDING_URL");
+        let mut docs: Vec<MemoryDocument> = (0..60)
+            .map(|i| {
+                let mut unrelated = doc(
+                    &format!("fact-{i}"),
+                    &format!("facts/{i:02}.md"),
+                    "the quarterly report is ready",
+                );
+                unrelated.metadata = serde_json::json!({
+                    "kind": "repo",
+                    "memory_kind": "fact_atom",
+                    "evidence_kind": "fact_atom",
+                    "normalized_value": "report",
+                });
+                unrelated
+            })
+            .collect();
+        let mut exact = doc(
+            "exact",
+            "notes/old.md",
+            "probe token blivet-narwhal-4482 end",
+        );
+        exact.metadata["created_at"] = serde_json::json!("2020-01-01T00:00:00Z");
+        docs.push(exact);
+        let memory = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(docs)));
+
+        for query in ["blivet-narwhal-4482", "find `Blivet-Narwhal-4482` please"] {
+            let result = search_pipelined(&memory, query, 5, None).await.unwrap();
+            let ids: Vec<_> = result.docs.iter().filter_map(|d| d.id.as_deref()).collect();
+            assert_eq!(ids.first(), Some(&"exact"), "query {query}: {ids:?}");
+        }
+        let nothing = search_pipelined(&memory, "zzqx-unknown-9917", 5, None)
+            .await
+            .unwrap();
+        assert!(nothing.docs.is_empty(), "nothing contains that identifier");
+    }
+
     #[tokio::test]
     async fn fasec_search_pipelined_reports_lexical_without_embedder_as_not_degraded() {
         let _env = crate::settings::tests::TempEnv::new();
@@ -512,5 +588,44 @@ mod tests {
             engine.search(&memory, query).await.is_err(),
             "the query engine must not mask a backend error as Ok(empty)"
         );
+    }
+
+    #[test]
+    fn issue_4330_rerank_with_pipeline_preserves_lifecycle_penalty() {
+        let p = global_pipeline();
+        let mut sup = doc(
+            "old",
+            "s/old",
+            "Superseded by v2\nrust build cache janitor ramdisk",
+        );
+        sup.metadata = serde_json::json!({"kind": "skill", "status": "SUPERSEDED"});
+        let act = doc("new", "s/new", "The one rule for rust build cache.");
+        let (ord, _) = rerank_with_pipeline(p, "rust cache", vec![sup.clone(), act], true).unwrap();
+        assert_eq!(ord[0].id.as_deref(), Some("new"));
+        let (hist, _) = rerank_with_pipeline(p, "janitor ramdisk", vec![sup], false).unwrap();
+        assert_eq!(hist[0].id.as_deref(), Some("old"));
+    }
+
+    #[tokio::test]
+    async fn full_search_path_applies_lifecycle_penalty_exactly_once() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        std::env::remove_var("XAVIER_SUPERSEDED_PENALTY");
+        std::env::remove_var("XAVIER_DEPRECATED_PENALTY");
+        let now = jiff::Timestamp::now().to_string();
+        let mk = |status: &str| {
+            let mut d = doc("d1", "s/c.md", "The one rule for rust build cache target.");
+            d.metadata = serde_json::json!({"status": status, "updated_at": now});
+            QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![d])))
+        };
+        let (a, s, d) = (mk("active"), mk("SUPERSEDED"), mk("DEPRECATED"));
+        let q = "rust build cache target";
+        let ap = search_pipelined(&a, q, 5, None).await.unwrap().docs[0].score;
+        let sp = search_pipelined(&s, q, 5, None).await.unwrap().docs[0].score;
+        let dp = search_pipelined(&d, q, 5, None).await.unwrap().docs[0].score;
+        assert!((sp / ap - 0.35).abs() < 1e-5 && (dp / ap - 0.50).abs() < 1e-5);
+        let ad = a.search_filtered_with_mode(q, 5, None).await.unwrap().0[0].score;
+        let sd = s.search_filtered_with_mode(q, 5, None).await.unwrap().0[0].score;
+        assert!((sd / ad - 0.35).abs() < 1e-5);
     }
 }

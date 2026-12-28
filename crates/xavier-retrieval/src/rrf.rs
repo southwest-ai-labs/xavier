@@ -76,6 +76,10 @@ pub fn classify_query_intent(query: &str) -> QueryIntent {
     }
 }
 
+fn default_lifecycle_multiplier() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RetrievalCandidate {
     pub id: String,
@@ -85,6 +89,8 @@ pub struct RetrievalCandidate {
     pub dedupe_key: Option<String>,
     pub updated_at_ms: u64,
     pub symbols: Vec<String>,
+    #[serde(default = "default_lifecycle_multiplier")]
+    pub lifecycle_multiplier: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

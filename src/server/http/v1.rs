@@ -51,7 +51,7 @@ pub async fn memory_add(
         .ensure_within_storage_limit(&path, &content, &metadata)
         .await
     {
-        return crate::error::ApiError::validation(error.to_string()).into_ok_response();
+        return crate::error::ApiError::validation(error.to_string()).into_response();
     }
     #[derive(Debug, serde::Serialize)]
     pub struct AddMemoryResponse {
@@ -89,7 +89,7 @@ pub async fn memory_add(
         .await
     {
         return crate::error::ApiError::internal(format!("failed to add memory: {}", error))
-            .into_ok_response();
+            .into_response();
     }
 
     if embedding_pending {

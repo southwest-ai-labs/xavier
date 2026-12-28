@@ -1,6 +1,7 @@
 import { Eye, EyeOff } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
+import { IconButton } from "./ui/IconButton";
 
 interface PasswordInputProps
   extends React.InputHTMLAttributes<HTMLInputElement> {
@@ -38,16 +39,15 @@ export const PasswordInput: React.FC<PasswordInputProps> = ({
           className={
             isStudio
               ? `w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] pl-3.5 pr-10 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20 ${className || ""}`
-              : `w-full bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg p-3 text-sm focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono ${className || ""}`
+              : `w-full bg-[var(--surface)] border border-[var(--border-subtle)] text-[var(--foreground)] placeholder:text-[var(--foreground-muted)] rounded-lg py-3 pl-3 pr-10 text-sm focus:border-[var(--border-focus)] focus:outline-none transition-colors font-mono ${className || ""}`
           }
         />
-        <button
-          type="button"
+        <IconButton
           onClick={() => setShow(!show)}
           className={
             isStudio
-              ? "absolute inset-y-0 right-0 flex items-center pr-3 text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus,#3b82f6)]/50 rounded-sm"
-              : "absolute right-3 top-1/2 -translate-y-1/2 text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]/50 rounded-sm"
+              ? "absolute inset-y-0 right-0 flex items-center justify-center min-w-9 text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] focus-visible:ring-[var(--border-focus,#3b82f6)]/50 rounded-r-lg"
+              : "absolute inset-y-0 right-0 flex items-center justify-center min-w-9 text-[var(--foreground-muted)] hover:text-[var(--foreground)] rounded-r-lg"
           }
           title={show ? "Hide password" : "Show password"}
           aria-label={show ? "Hide password" : "Show password"}
@@ -58,7 +58,7 @@ export const PasswordInput: React.FC<PasswordInputProps> = ({
           ) : (
             <Eye size={isStudio ? 16 : 18} aria-hidden="true" />
           )}
-        </button>
+        </IconButton>
       </div>
     </div>
   );

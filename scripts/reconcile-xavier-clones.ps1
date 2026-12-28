@@ -1,6 +1,6 @@
 param(
     [switch]$Execute,
-    [string]$Root = 'E:\scripts-python',
+    [string]$Root = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$ArchiveName = 'xavier-reconcile-20260508'
 )
 
