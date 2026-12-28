@@ -548,7 +548,7 @@ mod latency_regression {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "manual benchmark for lexical scan on 532,000 synthetic documents"]
     async fn lexical_scan_bench_532k() {
         println!("Generating 532,000 synthetic MemoryDocuments...");
         let words = [

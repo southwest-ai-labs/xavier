@@ -1,5 +1,7 @@
 #![cfg(all(feature = "sqlite", feature = "markdown"))]
 
+xavier_test_sandbox::isolate_test_process!();
+
 use xavier_pageindex::store::SqliteStore;
 use xavier_pageindex::{
     BrowseQuery, IngestOptions, PageIndex, PageIndexError, Source, StructureOpts,

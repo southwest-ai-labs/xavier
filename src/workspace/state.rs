@@ -11,6 +11,7 @@ use tokio::fs;
 use tokio::sync::{broadcast, Mutex, RwLock};
 
 use super::config::WorkspaceConfig;
+use super::graph_snapshot::{reconcile, GraphSnapshotSaver, SAVE_DELAY};
 use super::ops::*;
 use super::usage::{
     EmbeddingProviderSnapshot, OptimizationMetrics, OptimizationUsageSnapshot, SyncPolicySnapshot,
@@ -103,6 +104,7 @@ pub struct WorkspaceState {
     pub runtime: Arc<AgentRuntime>,
     pub belief_graph: SharedBeliefGraph,
     pub entity_graph: SharedEntityGraph,
+    pub(super) graph_snapshot: Arc<GraphSnapshotSaver>,
     pub semantic_memory: Arc<SemanticMemory>,
     pub memory_manager: Arc<crate::memory::manager::MemoryManager>,
     pub checkpoint_manager: Arc<CheckpointManager>,
@@ -454,11 +456,19 @@ impl WorkspaceState {
         memory.set_belief_graph(Arc::clone(&belief_graph));
         let memory = Arc::new(memory);
         let entity_graph = Arc::new(EntityGraph::new());
+        let graph_snapshot = GraphSnapshotSaver::new(
+            Arc::clone(&entity_graph),
+            Arc::clone(&store),
+            config.id.clone(),
+            SAVE_DELAY,
+        );
         {
             let eg = Arc::clone(&entity_graph);
             let store_clone = Arc::clone(&store);
             let workspace_id = config.id.clone();
-            let docs = memory.all_documents().await;
+            let memory = Arc::clone(&memory);
+            memory.ensure_loaded().await.ok();
+            let saver = Arc::clone(&graph_snapshot);
             tokio::spawn(async move {
                 let mut restored = false;
                 match store_clone.load_entity_graph_snapshot(&workspace_id).await {
@@ -482,7 +492,16 @@ impl WorkspaceState {
                     }
                 }
 
-                if !restored {
+                if restored {
+                    match reconcile(&eg, &memory).await {
+                        Ok(true) => saver.mark_changed(),
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "failed to bring the entity graph up to date");
+                        }
+                    }
+                } else {
+                    let docs = memory.all_documents().await;
                     for document in &docs {
                         let memory_id = document
                             .id
@@ -500,14 +519,10 @@ impl WorkspaceState {
                         "entity graph indexing complete for {} documents",
                         docs.len()
                     );
-                    // Save initial snapshot after reindexing so it doesn't have to reindex next time!
-                    if let Ok(json) = eg.export_json().await {
-                        if let Err(error) = store_clone
-                            .save_entity_graph_snapshot(&workspace_id, &json)
-                            .await
-                        {
-                            tracing::warn!(%error, "failed to save initial entity graph snapshot after reindexing");
-                        }
+                    // Save the result so the next start does not reindex.
+                    saver.mark_changed();
+                    if let Err(error) = saver.flush().await {
+                        tracing::warn!(%error, "failed to save initial entity graph snapshot after reindexing");
                     }
                 }
             });
@@ -592,6 +607,7 @@ impl WorkspaceState {
             ),
             belief_graph,
             entity_graph,
+            graph_snapshot,
             semantic_memory,
             memory_manager,
             checkpoint_manager,
@@ -933,15 +949,7 @@ impl WorkspaceState {
             .map(|_| ());
 
         if result.is_ok() {
-            if let Ok(json) = self.entity_graph.export_json().await {
-                if let Err(error) = self
-                    .store
-                    .save_entity_graph_snapshot(&self.config.id, &json)
-                    .await
-                {
-                    tracing::warn!(%error, "failed to save entity graph snapshot after indexing");
-                }
-            }
+            self.graph_snapshot.mark_changed();
 
             let _ = crate::notifications::NOTIFICATIONS
                 .notify(
@@ -989,20 +997,32 @@ impl WorkspaceState {
 
     /// Remove memory entities.
     pub async fn remove_memory_entities(&self, memory_id: &str) -> Result<()> {
-        let result = self.entity_graph.remove_memory(memory_id).await;
-        if result.is_ok() {
-            if let Ok(json) = self.entity_graph.export_json().await {
-                if let Err(error) = self
-                    .store
-                    .save_entity_graph_snapshot(&self.config.id, &json)
-                    .await
-                {
-                    tracing::warn!(%error, "failed to save entity graph snapshot after removal");
-                }
-            }
-        }
-        result
+        self.entity_graph.remove_memory(memory_id).await?;
+        self.graph_snapshot.mark_changed();
+        Ok(())
     }
+
+    /// Drop memories that were deleted straight from the store from the search
+    /// index and the entity graph of this workspace.
+    pub async fn forget_deleted_memories(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.memory.index_remove_deleted(ids).await?;
+        self.entity_graph
+            .remove_memories(&ids.iter().cloned().collect())
+            .await;
+        self.graph_snapshot.mark_changed();
+        Ok(())
+    }
+
+    /// Write the pending entity graph snapshot, for a graceful shutdown.
+    pub async fn flush_entity_graph(&self) {
+        if let Err(error) = self.graph_snapshot.flush().await {
+            tracing::warn!(%error, "failed to save entity graph snapshot");
+        }
+    }
+
     /// List memory records.
     pub async fn list_memory_records(&self) -> Result<Vec<MemoryRecord>> {
         self.store.list(&self.config.id).await
@@ -1305,6 +1325,12 @@ impl WorkspaceState {
 
         let belief_graph = Arc::new(RwLock::new(BeliefGraph::new()));
         let entity_graph = Arc::new(EntityGraph::new());
+        let graph_snapshot = GraphSnapshotSaver::new(
+            Arc::clone(&entity_graph),
+            Arc::clone(&store),
+            workspace_id.clone(),
+            SAVE_DELAY,
+        );
         let semantic_memory = Arc::new(SemanticMemory::new());
         let memory_manager = Arc::new(crate::memory::manager::MemoryManager::new(
             Arc::clone(&memory),
@@ -1362,6 +1388,7 @@ impl WorkspaceState {
             runtime,
             belief_graph,
             entity_graph,
+            graph_snapshot,
             semantic_memory,
             memory_manager,
             checkpoint_manager,
