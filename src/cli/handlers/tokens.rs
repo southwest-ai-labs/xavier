@@ -9,7 +9,7 @@ use axum::{
 
 use crate::cli::handlers::json_response;
 use crate::cli::state::CliState;
-use crate::cli::types::CreateTokenPayload;
+use crate::cli::types::{CreateTokenPayload, UpdateTokenPausePayload};
 use xavier::security::tokens::TokenStore;
 
 /// List tokens handler.
@@ -60,6 +60,29 @@ pub async fn revoke_token_handler(
     let store = TokenStore::new();
     match store.revoke_token(&id).await {
         Ok(_) => json_response(StatusCode::OK, serde_json::json!({ "status": "ok" })),
+        Err(e) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({ "status": "error", "message": e.to_string() }),
+        ),
+    }
+}
+
+/// Pause or resume token handler.
+pub async fn set_token_paused_handler(
+    State(_state): State<CliState>,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateTokenPausePayload>,
+) -> Response {
+    let store = TokenStore::new();
+    match store.set_token_paused(&id, payload.paused).await {
+        Ok(Some(metadata)) => json_response(
+            StatusCode::OK,
+            serde_json::json!({ "status": "ok", "metadata": metadata }),
+        ),
+        Ok(None) => json_response(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({ "status": "error", "message": "Token not found" }),
+        ),
         Err(e) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             serde_json::json!({ "status": "error", "message": e.to_string() }),

@@ -367,6 +367,11 @@ pub struct CreateTokenPayload {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct UpdateTokenPausePayload {
+    pub paused: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CodeGraphViewParams {
     #[serde(default = "default_graph_view_mode")]
     pub mode: String,
