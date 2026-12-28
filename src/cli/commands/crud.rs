@@ -161,7 +161,9 @@ pub async fn handle_list(
                         out.push(V1MemoryResponse {
                             id: doc.id.clone().unwrap_or_default(),
                             memory: doc.content.clone(),
+                            path: doc.path.clone(),
                             user_id: Some(doc.path.clone()),
+                            score: None,
                             metadata: doc.metadata.clone(),
                             embedding_status: if vector_len > 0 {
                                 "indexed".to_string()
@@ -291,7 +293,9 @@ pub async fn handle_get(
         let mem = V1MemoryResponse {
             id: doc.id.unwrap_or(id_clone),
             memory: final_content,
+            path: doc.path.clone(),
             user_id: Some(doc.path),
+            score: None,
             metadata: doc.metadata,
             embedding_status: if vector_len > 0 {
                 "indexed".to_string()
