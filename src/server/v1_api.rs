@@ -510,7 +510,7 @@ pub async fn v1_memories_add(
         .ensure_within_storage_limit(&path, &content, &meta)
         .await
     {
-        return crate::error::ApiError::validation(error.to_string()).into_ok_response();
+        return crate::error::ApiError::validation(error.to_string()).into_response();
     }
 
     let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
@@ -582,7 +582,7 @@ pub async fn v1_memories_add(
             }))
             .into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -2278,7 +2278,7 @@ pub async fn v1_memory_recall_eval(
         }]
     } else {
         return crate::error::ApiError::validation("query, queries, or cases required")
-            .into_ok_response();
+            .into_response();
     };
 
     let mut case_results = Vec::new();
@@ -2629,7 +2629,7 @@ pub async fn v1_memories_outline(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     match workspace.workspace.memory.get(&id).await {
@@ -2656,7 +2656,7 @@ pub async fn v1_memories_outline(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
     }
 }
 
@@ -2772,11 +2772,11 @@ pub async fn v1_memories_update(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     let Some(existing) = workspace.workspace.memory.get(&id).await.ok().flatten() else {
-        return crate::error::ApiError::not_found("Memory not found").into_ok_response();
+        return crate::error::ApiError::not_found("Memory not found").into_response();
     };
 
     let content = if let Some(text) = payload.text {
@@ -2848,8 +2848,8 @@ pub async fn v1_memories_update(
             "id": updated_id,
         }))
         .into_response(),
-        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_ok_response(),
+        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
     }
 }
 
