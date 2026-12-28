@@ -214,58 +214,24 @@ describe("ApiClient unit tests", () => {
   });
 
   it("performs memory search and memory addition", async () => {
-    const mockV1SearchResponse = {
-      status: "ok",
-      results: [
-        {
-          id: "1",
-          memory: "test memory",
-          user_id: "notes/1",
-          metadata: {
-            kind: "document",
-            priority: "medium",
-            source: "panel-ui",
-            created_at: "2026-08-28T00:00:00Z",
-            lifecycle_state: "active",
-            revision: 2,
-          },
-        },
-      ],
-    };
-    const mockAdded = { id: "1", content: "new content", kind: "note" };
+    const mockMemories = [{ id: "1", content: "test memory", kind: "note" }];
     global.fetch = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(mockV1SearchResponse) })
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(mockAdded) });
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(mockMemories) })
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(mockMemories[0]) });
 
     const client = new ApiClient("test-token");
-    const searchRes = await client.searchMemories("query", "note", 10, "ws-1", ["active"]);
-    expect(searchRes).toEqual([
-      expect.objectContaining({
-        id: "1",
-        content: "test memory",
-        kind: "note",
-        lifecycle_state: "active",
-        revision: 2,
-      }),
-    ]);
+    const searchRes = await client.searchMemories("query", "note", 10);
+    expect(searchRes).toEqual(mockMemories);
     expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/memories/search"),
+      expect.stringContaining("/memory/search"),
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({
-          query: "query",
-          limit: 10,
-          filters: {
-            kinds: ["note"],
-            workspace_id: "ws-1",
-            lifecycle_states: ["active"],
-          },
-        }),
+        body: JSON.stringify({ query: "query", limit: 10 }),
       })
     );
 
     const addRes = await client.addMemory("new content");
-    expect(addRes).toEqual(mockAdded);
+    expect(addRes).toEqual(mockMemories[0]);
     expect(global.fetch).toHaveBeenCalledWith(
       expect.stringContaining("/memory/add"),
       expect.objectContaining({
@@ -276,31 +242,6 @@ describe("ApiClient unit tests", () => {
         })
       })
     );
-  });
-
-  it("supports memory delete, bulk lifecycle, bulk import, and revision endpoints", async () => {
-    global.fetch = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue({ status: "ok" }) })
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue({ status: "ok", action: "delete", succeeded: ["m1", "m2"], failed: [], total: 2 }) })
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue({ status: "ok", action: "archive", succeeded: ["m1"], failed: [], total: 1 }) })
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue({ status: "ok", imported: 1, failed_count: 0, created_ids: ["m3"], failures: [] }) })
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue({ status: "ok", id: "m1", current_revision: 2, revisions: [] }) })
-      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue({ status: "ok", id: "m1", restored_from_revision: 1, revision: 3, content: "old" }) });
-
-    const client = new ApiClient("test-token");
-    await client.deleteMemory("m1");
-    await client.bulkDeleteMemories(["m1", "m2"]);
-    await client.bulkLifecycleMemories(["m1"], "archive");
-    await client.bulkImportMemories([{ content: "imported note", kind: "fact" }]);
-    await client.getMemoryRevisions("m1");
-    await client.restoreMemoryRevision("m1", 1);
-
-    expect(global.fetch).toHaveBeenNthCalledWith(1, expect.stringContaining("/v1/memories/m1"), expect.objectContaining({ method: "DELETE" }));
-    expect(global.fetch).toHaveBeenNthCalledWith(2, expect.stringContaining("/v1/memories/bulk/delete"), expect.objectContaining({ method: "POST", body: JSON.stringify({ ids: ["m1", "m2"] }) }));
-    expect(global.fetch).toHaveBeenNthCalledWith(3, expect.stringContaining("/v1/memories/bulk/lifecycle"), expect.objectContaining({ method: "POST", body: JSON.stringify({ ids: ["m1"], action: "archive" }) }));
-    expect(global.fetch).toHaveBeenNthCalledWith(4, expect.stringContaining("/v1/memories/bulk/import"), expect.objectContaining({ method: "POST", body: JSON.stringify({ items: [{ content: "imported note", kind: "fact" }] }) }));
-    expect(global.fetch).toHaveBeenNthCalledWith(5, expect.stringContaining("/v1/memories/m1/revisions"), expect.any(Object));
-    expect(global.fetch).toHaveBeenNthCalledWith(6, expect.stringContaining("/v1/memories/m1/revisions/1/restore"), expect.objectContaining({ method: "POST" }));
   });
 
   it("fetches agents, cloud node, updates cloud node, and data commons", async () => {

@@ -1,14 +1,7 @@
 import type {
   Agent,
-  BulkActionResponse,
-  BulkImportItem,
-  BulkImportResponse,
-  BulkLifecycleAction,
   ClearanceLevel,
   MemoryEntry,
-  MemoryLifecycleState,
-  MemoryRestoreResponse,
-  MemoryRevisionsResponse,
   MeshRole,
   MeshStatus,
   PairingCodeResponse,
@@ -855,86 +848,12 @@ export class ApiClient {
   }
 
   // Memory
-  async searchMemories(
-    query: string,
-    kind?: string,
-    limit = 20,
-    workspaceId?: string,
-    lifecycleStates?: MemoryLifecycleState[],
-    offset?: number,
-  ): Promise<MemoryEntry[]> {
-    const filters: Record<string, unknown> = {};
-    if (kind && kind.trim().length > 0) {
-      filters.kinds = [kind.trim()];
-    }
-    if (workspaceId && workspaceId.trim().length > 0) {
-      filters.workspace_id = workspaceId.trim();
-    }
-    if (lifecycleStates && lifecycleStates.length > 0) {
-      filters.lifecycle_states = lifecycleStates;
-    }
-
-    const payload: Record<string, unknown> = {
-      query,
-      limit,
-    };
-    if (typeof offset === "number" && offset > 0) {
-      payload.offset = offset;
-    }
-    if (Object.keys(filters).length > 0) {
-      payload.filters = filters;
-    }
-
-    const response = await this.fetch<
-      | {
-          status?: string;
-          results?: Array<{
-            id: string;
-            memory?: string;
-            content?: string;
-            user_id?: string | null;
-            metadata?: Record<string, unknown>;
-          }>;
-        }
-      | MemoryEntry[]
-    >("/v1/memories/search", {
+  async searchMemories(query: string, kind?: string, limit = 20, workspaceId?: string) {
+    // The server only accepts `query` and `limit` in SearchPayload.
+    // We drop kind and workspaceId which are not supported by the server's payload.
+    return this.fetch<MemoryEntry[]>("/memory/search", {
       method: "POST",
-      body: JSON.stringify(payload),
-    });
-
-    if (Array.isArray(response)) {
-      return response;
-    }
-
-    const results = response?.results ?? [];
-    return results.map((item) => {
-      const meta = (item.metadata ?? {}) as Record<string, unknown>;
-      const rawKind = typeof meta.kind === "string" ? meta.kind : "note";
-      const displayKind = rawKind === "document" ? "note" : rawKind;
-      const rawLifecycle =
-        typeof meta.lifecycle_state === "string" ? meta.lifecycle_state : "active";
-      const lifecycle_state: MemoryLifecycleState =
-        rawLifecycle === "archived" || rawLifecycle === "paused"
-          ? rawLifecycle
-          : "active";
-
-      return {
-        id: item.id,
-        content: item.memory ?? item.content ?? "",
-        kind: displayKind,
-        priority: typeof meta.priority === "string" ? meta.priority : "medium",
-        source: typeof meta.source === "string" ? meta.source : "panel-ui",
-        created_at:
-          typeof meta.created_at === "string"
-            ? meta.created_at
-            : typeof meta.recorded_at === "string"
-              ? meta.recorded_at
-              : new Date().toISOString(),
-        updated_at: typeof meta.updated_at === "string" ? meta.updated_at : undefined,
-        lifecycle_state,
-        revision: typeof meta.revision === "number" ? meta.revision : undefined,
-        metadata: meta,
-      };
+      body: JSON.stringify({ query, limit }),
     });
   }
 
@@ -962,51 +881,8 @@ export class ApiClient {
   ) {
     return this.fetch<{ status: string; id: string }>(`/v1/memories/${id}`, {
       method: "PUT",
-      body: JSON.stringify({ text: content, metadata }),
+      body: JSON.stringify({ content, metadata }),
     });
-  }
-
-  async deleteMemory(id: string) {
-    return this.fetch<{ status: string; message?: string }>(
-      `/v1/memories/${id}`,
-      {
-        method: "DELETE",
-      },
-    );
-  }
-
-  async bulkDeleteMemories(ids: string[]) {
-    return this.fetch<BulkActionResponse>("/v1/memories/bulk/delete", {
-      method: "POST",
-      body: JSON.stringify({ ids }),
-    });
-  }
-
-  async bulkLifecycleMemories(ids: string[], action: BulkLifecycleAction) {
-    return this.fetch<BulkActionResponse>("/v1/memories/bulk/lifecycle", {
-      method: "POST",
-      body: JSON.stringify({ ids, action }),
-    });
-  }
-
-  async bulkImportMemories(items: BulkImportItem[]) {
-    return this.fetch<BulkImportResponse>("/v1/memories/bulk/import", {
-      method: "POST",
-      body: JSON.stringify({ items }),
-    });
-  }
-
-  async getMemoryRevisions(id: string) {
-    return this.fetch<MemoryRevisionsResponse>(`/v1/memories/${id}/revisions`);
-  }
-
-  async restoreMemoryRevision(id: string, revision: number) {
-    return this.fetch<MemoryRestoreResponse>(
-      `/v1/memories/${id}/revisions/${revision}/restore`,
-      {
-        method: "POST",
-      },
-    );
   }
 
   async exportMarkdown(publicOnly = false) {

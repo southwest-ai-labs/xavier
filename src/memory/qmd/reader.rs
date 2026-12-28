@@ -330,52 +330,6 @@ pub async fn get(memory: &QmdMemory, path_or_id: &str) -> Result<Option<MemoryDo
     Ok(None)
 }
 
-/// Get revision history for a memory by id or path.
-pub async fn get_revisions(
-    memory: &QmdMemory,
-    path_or_id: &str,
-) -> Result<Option<Vec<crate::memory::store::MemoryRevision>>> {
-    if let Some(store) = memory.store().await {
-        if let Some(record) = store.get(&memory.workspace_id, path_or_id).await? {
-            let mut revisions = record.revisions;
-            if revisions.is_empty() {
-                revisions.push(crate::memory::store::MemoryRevision {
-                    revision: record.revision.max(1),
-                    recorded_at: record.updated_at,
-                    path: record.path,
-                    content: record.content,
-                    metadata: record.metadata,
-                });
-            }
-            return Ok(Some(revisions));
-        }
-    }
-
-    if let Some(doc) = get(memory, path_or_id).await? {
-        let rev = doc
-            .metadata
-            .get("revision")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1);
-        let recorded_at = doc
-            .metadata
-            .get("updated_at")
-            .or_else(|| doc.metadata.get("created_at"))
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-            .unwrap_or_else(jiff::Timestamp::now);
-        return Ok(Some(vec![crate::memory::store::MemoryRevision {
-            revision: rev,
-            recorded_at,
-            path: doc.path,
-            content: doc.content,
-            metadata: doc.metadata,
-        }]));
-    }
-
-    Ok(None)
-}
-
 /// Usage.
 pub async fn usage(memory: &QmdMemory) -> MemoryUsage {
     let docs = memory.docs.read().await;

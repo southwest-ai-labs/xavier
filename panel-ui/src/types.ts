@@ -119,10 +119,6 @@ export interface CanvasWidget {
   position: { x: number; y: number };
 }
 
-export type MemoryLifecycleState = "active" | "archived" | "paused";
-
-export type BulkLifecycleAction = "archive" | "pause" | "resume";
-
 export interface MemoryEntry {
   id: string;
   content: string;
@@ -130,68 +126,6 @@ export interface MemoryEntry {
   priority: string;
   source: string;
   created_at: string;
-  updated_at?: string;
-  lifecycle_state?: MemoryLifecycleState;
-  revision?: number;
-  metadata?: Record<string, unknown>;
-}
-
-export interface MemoryRevisionEntry {
-  revision: number;
-  recorded_at: string;
-  path: string;
-  content: string;
-  metadata: Record<string, unknown>;
-}
-
-export interface MemoryRevisionsResponse {
-  status: string;
-  id: string;
-  current_revision: number;
-  revisions: MemoryRevisionEntry[];
-}
-
-export interface MemoryRestoreResponse {
-  status: string;
-  id: string;
-  restored_from_revision: number;
-  revision: number;
-  content: string;
-}
-
-export interface BulkItemError {
-  id: string;
-  error: string;
-}
-
-export interface BulkActionResponse {
-  status: string;
-  action: string;
-  succeeded: string[];
-  failed: BulkItemError[];
-  total: number;
-}
-
-export interface BulkImportItem {
-  content: string;
-  kind?: string;
-  path?: string;
-  priority?: string;
-  source?: string;
-  metadata?: Record<string, unknown>;
-}
-
-export interface BulkImportError {
-  index: number;
-  error: string;
-}
-
-export interface BulkImportResponse {
-  status: string;
-  imported: number;
-  failed_count: number;
-  created_ids: string[];
-  failures: BulkImportError[];
 }
 
 export interface User {
