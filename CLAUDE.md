@@ -110,9 +110,14 @@ tocar `features.json`.
 
 ## Reglas de Flujo Ágil y Control de Cuota (Obligatorias)
 
+- **Flujo híbrido de 3 carriles (sin micro-PRs en cascada contra `main`):**
+  1. **Inner loop local (<90 s):** durante la iteración usar solo `scripts/cargo-agent.sh check` + `scripts/cargo-agent.sh test <módulo>`. Reservar `clippy --all-targets` y la suite completa para **una sola pasada al cierre del lote**.
+  2. **Lotes de sprint (`integration/v1.x`):** agrupar 3–6 cambios cohesivos en PRs hacia `integration/<version>` (aprovecha el *fast lane* de `.github/workflows/ci.yml` y evita pagar MSRV/E2E/full-ledger en cada fix).
+  3. **Cierre de hito (`integration/v1.x → main`):** 1 solo PR consolidado con etiqueta `full-ci` por hito/versión; hotfixes urgentes de producción o seguridad sí van directo a `main`.
+- **Porcentajes reales por hito:** no actualizar porcentajes PR por PR; recalcular la auditoría interna únicamente al cerrar cada `integration/v1.x → main`.
 - **Cero watchers de CI** (`Watching pull request` o polling): al abrir un PR, activar `gh pr merge <PR> --auto --squash` y terminar la sesión.
 - **Autorización por política**: si el PR pasa checks locales y no toca `apps/xavier/data/`, `release/0.2.x` ni secretos, activar `--auto --squash` sin pedir confirmación manual por cada PR.
-- **1 sesión = 1 PR (<60k tokens)**: no mezclar auditorías, refactors y fases nuevas en un mismo hilo; cerrar con resumen de máximo 8 líneas.
+- **Sesiones acotadas (<60k tokens)**: no mezclar auditorías, refactors y fases nuevas en un mismo hilo; cerrar con resumen de máximo 8 líneas.
 - **Compilación siempre en WSL ext4** con `CARGO_TARGET_DIR=$HOME/.cache/xavier-target` (nunca compilar `target/` en `/mnt/e`).
-- **Sin ping-pong humano**: tareas de 1 PR (≤500 líneas) las resuelve completas un solo agente con terminal; las decisiones de alcance viven en `docs/adr/ADR-056-core-scope.md`.
+- **Sin ping-pong humano**: tareas acotadas (≤500 líneas) las resuelve completas un solo agente con terminal; las decisiones de alcance viven en `docs/adr/ADR-056-core-scope.md`.
 - **GitCore en modo cero-fricción**: nunca leer `.gitcore/features.json` (296 KB) ni `.gitcore/skill-registry.json` (100 KB) completos en contexto (usar `jq`/`rg` puntual solo si se toca un feature). Omitir specs SDD, chronicles y ceremonia de waves en fixes, refactors y PRs de 1 sesión.

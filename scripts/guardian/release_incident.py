@@ -1,7 +1,7 @@
 import json
 import sys
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 def classify(event: dict, decision: dict, incident: dict | None = None) -> dict:
     kind = "source_revert"
@@ -19,7 +19,7 @@ def classify(event: dict, decision: dict, incident: dict | None = None) -> dict:
         "tag_moved": False,
         "source_revert": None,
         "state": "escalated",
-        "opened_at": event.get("opened_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        "opened_at": event.get("opened_at") or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     }
 
     evidence = (incident.get("evidence", {}) if incident else {}) or decision.get("evidence", {}) or event.get("evidence", {})
