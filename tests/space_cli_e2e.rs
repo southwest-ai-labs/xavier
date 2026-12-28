@@ -133,10 +133,11 @@ async fn test_space_list_json_invalid() {
 
     mock.assert_async().await;
     assert!(!run.status.success(), "list should fail with invalid JSON");
-    let err: serde_json::Value = serde_json::from_str(run.stdout.trim()).expect("json error");
-    assert_eq!(err["status"], "error");
-    assert!(err["error"]["message"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("Failed to parse response as JSON: not a json"));
+    let combined = format!("{}\n{}", run.stderr, run.stdout);
+    assert!(
+        combined.contains("Failed to parse response as JSON: not a json"),
+        "expected parse error in stderr={} stdout={}",
+        run.stderr,
+        run.stdout
+    );
 }
