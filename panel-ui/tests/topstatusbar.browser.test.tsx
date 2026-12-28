@@ -172,12 +172,12 @@ describe("TopStatusBar Slim Header & Live Telemetry", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Node Connection Settings" }),
+        screen.getByRole("button", { name: /Local Node.*open node connection settings/i }),
       ).toBeInTheDocument();
     });
 
     const nodeButton = screen.getByRole("button", {
-      name: "Node Connection Settings",
+      name: /Local Node.*open node connection settings/i,
     });
     await act(async () => {
       nodeButton.click();

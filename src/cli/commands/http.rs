@@ -246,8 +246,13 @@ pub async fn recall_memories(
 }
 
 /// Fetch and display server statistics.
-pub async fn show_stats(offline_ok: bool) -> Result<()> {
-    println!("Xavier CLI version: {}", env!("CARGO_PKG_VERSION"));
+pub async fn show_stats(offline_ok: bool, json: bool) -> Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
+
+    let started = std::time::Instant::now();
+    if !json {
+        println!("Xavier CLI version: {}", env!("CARGO_PKG_VERSION"));
+    }
 
     let token = xavier_token();
     let base_url = resolve_base_url();
@@ -261,11 +266,45 @@ pub async fn show_stats(offline_ok: bool) -> Result<()> {
         .send()
         .await;
 
+    let emit_offline_stats = |memory: std::sync::Arc<xavier::memory::qmd_memory::QmdMemory>| async move {
+        let usage = memory.usage().await;
+        if json {
+            print_ok_envelope(
+                "stats",
+                started,
+                serde_json::json!({
+                    "cli_version": env!("CARGO_PKG_VERSION"),
+                    "offline": true,
+                    "workspace_id": memory.workspace_id(),
+                    "document_count": usage.document_count,
+                    "storage_bytes": usage.storage_bytes,
+                }),
+            )?;
+        } else {
+            println!("\nXavier Offline Statistics:");
+            println!("  Workspace: {}", memory.workspace_id());
+            println!("  Document Count: {}", usage.document_count);
+            println!("  Storage (Estimated Bytes): {}", usage.storage_bytes);
+        }
+        Ok(())
+    };
+
     match response {
         Ok(resp) if resp.status().is_success() => {
-            let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            println!("\nXavier Server Statistics:");
-            println!("{}", serde_json::to_string_pretty(&body)?);
+            let mut body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if json {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert(
+                        "cli_version".to_string(),
+                        serde_json::json!(env!("CARGO_PKG_VERSION")),
+                    );
+                    obj.insert("offline".to_string(), serde_json::json!(false));
+                }
+                print_ok_envelope("stats", started, body)?;
+            } else {
+                println!("\nXavier Server Statistics:");
+                println!("{}", serde_json::to_string_pretty(&body)?);
+            }
             // No health gate here: `/memory/stats` answers `"status": "ok"` by
             // construction, so checking it for `unhealthy` was dead code. `xavier health`
             // is the command that carries the real health signal.
@@ -274,54 +313,26 @@ pub async fn show_stats(offline_ok: bool) -> Result<()> {
         Ok(resp) => {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            handle_offline_or_fail(
+            handle_offline_or_fail_inner(
                 classify_error_response(status, body),
                 offline_ok,
                 "stats",
-                |memory| async move {
-                    let usage = memory.usage().await;
-                    println!("\nXavier Offline Statistics:");
-                    println!("  Workspace: {}", memory.workspace_id());
-                    println!("  Document Count: {}", usage.document_count);
-                    println!("  Storage (Estimated Bytes): {}", usage.storage_bytes);
-                    // Semantic/entity counters are workspace-layer state and are not
-                    // reachable from this local store handle, so they are omitted rather
-                    // than asserted: a guessed `unpopulated` is a claim nobody measured.
-                    Ok(())
-                },
+                json,
+                emit_offline_stats,
             )
             .await
         }
         Err(e) => {
-            handle_offline_or_fail(
+            handle_offline_or_fail_inner(
                 classify_transport_error(&e),
                 offline_ok,
                 "stats",
-                |memory| async move {
-                    let usage = memory.usage().await;
-                    println!("\nXavier Offline Statistics:");
-                    println!("  Workspace: {}", memory.workspace_id());
-                    println!("  Document Count: {}", usage.document_count);
-                    println!("  Storage (Estimated Bytes): {}", usage.storage_bytes);
-                    Ok(())
-                },
+                json,
+                emit_offline_stats,
             )
             .await
         }
     }
-}
-
-async fn handle_offline_or_fail<F, Fut>(
-    outcome: CliHttpOutcome,
-    offline_ok: bool,
-    op: &str,
-    offline_fn: F,
-) -> Result<()>
-where
-    F: FnOnce(std::sync::Arc<xavier::memory::qmd_memory::QmdMemory>) -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
-{
-    handle_offline_or_fail_inner(outcome, offline_ok, op, false, offline_fn).await
 }
 
 async fn handle_offline_or_fail_inner<F, Fut>(
