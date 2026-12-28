@@ -46,8 +46,8 @@ test.describe("Wallet Light Theme", () => {
 
     await page.goto("/#/wallet");
 
-    // Wait for the modal container
-    const modal = page.getByRole("dialog").or(page.locator(".fixed.inset-0.z-50").first());
+    // Wait for the accessible dialog container
+    const modal = page.getByRole("dialog");
     await expect(modal).toBeVisible();
 
     // The root HTML should have data-theme="studio-bone"
