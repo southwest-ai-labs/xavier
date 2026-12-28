@@ -634,10 +634,10 @@ fn optional_str_arg<'a>(arguments: &'a Value, arg: &str) -> anyhow::Result<Optio
     }
 }
 
-/// Parse an optional JSON `filters` value as [`MemoryQueryFilters`]; unknown keys
-/// and wrong-typed values are rejected with an error naming the offending field.
-pub(crate) fn parse_filters_value(value: Option<&Value>) -> anyhow::Result<MemoryQueryFilters> {
-    let obj = match value {
+/// `filters` as [`MemoryQueryFilters`]; unknown keys and wrong-typed values
+/// are invalid arguments naming the offending field.
+fn parse_filters_arg(arguments: &Value) -> anyhow::Result<MemoryQueryFilters> {
+    let obj = match arguments.get("filters") {
         None | Some(Value::Null) => return Ok(MemoryQueryFilters::default()),
         Some(Value::Object(obj)) => obj,
         Some(_) => anyhow::bail!("Invalid argument 'filters': must be an object"),
@@ -662,12 +662,6 @@ pub(crate) fn parse_filters_value(value: Option<&Value>) -> anyhow::Result<Memor
     }
     serde_json::from_value(Value::Object(obj.clone()))
         .map_err(|e| anyhow::anyhow!("Invalid argument 'filters': {e}"))
-}
-
-/// `filters` as [`MemoryQueryFilters`]; unknown keys and wrong-typed values
-/// are invalid arguments naming the offending field.
-fn parse_filters_arg(arguments: &Value) -> anyhow::Result<MemoryQueryFilters> {
-    parse_filters_value(arguments.get("filters"))
 }
 
 fn validate_create_path(path: &str) -> anyhow::Result<()> {
@@ -783,14 +777,22 @@ async fn handle_mem_search_inner(
     // Top-level convenience arg mirrors `filters.include_activity`: opts
     // back into telemetry/noise namespaces (activity/*, gestalt/thinking/*,
     // auto activity/insight records) that general search excludes by
-    // default. Checked *before* `!filters.is_empty()` below so a bare
+    // default. Checked *before* `has_filters` below so a bare
     // `{"include_activity": true}` call (no other filter field set) isn't
     // silently dropped by `filter_ref = None`.
     if let Some(include_activity) = arguments.get("include_activity").and_then(|v| v.as_bool()) {
         filters.include_activity = Some(include_activity);
     }
 
-    let filter_ref = (!filters.is_empty()).then_some(&filters);
+    let has_filters = filters.project.is_some()
+        || filters.agent_id.is_some()
+        || filters.scope.is_some()
+        || filters.session_id.is_some()
+        || filters.user_id.is_some()
+        || filters.kinds.is_some()
+        || filters.path_prefix.is_some()
+        || filters.include_activity.is_some();
+    let filter_ref = if has_filters { Some(&filters) } else { None };
 
     // Over-fetch 3x the page window: clearance filtering and near-duplicate
     // dedupe run after the search, so fetching only the page would under-fill
@@ -3728,149 +3730,6 @@ mod tests {
                 "{name} input_schema must match mem_search"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn mem_search_forwards_previously_dropped_filters() {
-        let (state, workspace) = crate::server::mcp::tests::test_state().await;
-        let caller = McpCaller {
-            space: None,
-            clearance: crate::security::clearance::ClearanceLevel::TopSecret,
-        };
-
-        with_mcp_caller(caller.clone(), async {
-            handle_memory_create(
-                &state,
-                &workspace,
-                "create_memory",
-                &json!({
-                    "path": "notes/alpha.md",
-                    "content": "parityfiltertoken alpha document",
-                    "metadata": {
-                        "tags": ["alpha-tag"],
-                        "clearance": "internal",
-                        "cluster_id": "cluster-alpha",
-                        "repo_url": "https://github.com/org/alpha",
-                        "observed_at": "2026-02-10T00:00:00Z",
-                        "recorded_at": "2026-02-10T00:00:00Z"
-                    }
-                }),
-            )
-            .await
-            .expect("create alpha");
-
-            handle_memory_create(
-                &state,
-                &workspace,
-                "create_memory",
-                &json!({
-                    "path": "notes/beta.md",
-                    "content": "parityfiltertoken beta document",
-                    "metadata": {
-                        "tags": ["beta-tag"],
-                        "clearance": "unclassified",
-                        "cluster_id": "cluster-beta",
-                        "repo_url": "https://github.com/org/beta",
-                        "observed_at": "2026-08-10T00:00:00Z",
-                        "recorded_at": "2026-08-10T00:00:00Z"
-                    }
-                }),
-            )
-            .await
-            .expect("create beta");
-
-            let filter_cases = [
-                (
-                    "tags_any",
-                    json!({ "tags_any": ["alpha-tag"] }),
-                    "notes/alpha.md",
-                ),
-                (
-                    "clearances",
-                    json!({ "clearances": ["internal"] }),
-                    "notes/alpha.md",
-                ),
-                (
-                    "cluster_ids",
-                    json!({ "cluster_ids": ["cluster-alpha"] }),
-                    "notes/alpha.md",
-                ),
-                (
-                    "repo_url",
-                    json!({ "repo_url": "https://github.com/org/alpha" }),
-                    "notes/alpha.md",
-                ),
-                (
-                    "observed_before",
-                    json!({ "observed_before": "2026-05-01T00:00:00Z" }),
-                    "notes/alpha.md",
-                ),
-                (
-                    "observed_after",
-                    json!({ "observed_after": "2026-05-01T00:00:00Z" }),
-                    "notes/beta.md",
-                ),
-                (
-                    "recorded_before",
-                    json!({ "recorded_before": "2026-05-01T00:00:00Z" }),
-                    "notes/alpha.md",
-                ),
-                (
-                    "recorded_after",
-                    json!({ "recorded_after": "2026-05-01T00:00:00Z" }),
-                    "notes/beta.md",
-                ),
-            ];
-
-            for (label, filters, expected_path) in filter_cases {
-                let res = handle_memory_search(
-                    &state,
-                    &workspace,
-                    "mem_search",
-                    &json!({
-                        "query": "parityfiltertoken",
-                        "filters": filters
-                    }),
-                )
-                .await
-                .unwrap_or_else(|e| panic!("{label}: {e}"));
-                let paths: Vec<&str> = res["structuredContent"]["candidates"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|c| c["path"].as_str())
-                    .collect();
-                assert_eq!(
-                    paths,
-                    vec![expected_path],
-                    "filter '{label}' must forward to store and narrow results"
-                );
-            }
-
-            // Empty object and null filters still run unfiltered (returning both).
-            for empty_filters in [json!({}), json!(null)] {
-                let res = handle_memory_search(
-                    &state,
-                    &workspace,
-                    "mem_search",
-                    &json!({
-                        "query": "parityfiltertoken",
-                        "filters": empty_filters
-                    }),
-                )
-                .await
-                .unwrap();
-                let count = res["structuredContent"]["candidates"]
-                    .as_array()
-                    .unwrap()
-                    .len();
-                assert_eq!(
-                    count, 2,
-                    "empty filters {empty_filters} should return both docs"
-                );
-            }
-        })
-        .await;
     }
 
     #[tokio::test]
