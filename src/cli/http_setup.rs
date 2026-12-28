@@ -2561,6 +2561,62 @@ name = "demo"
         );
     }
 
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn v1_memories_import_production_router() {
+        use xavier::security::auth::{generate_jwt, User, UserRole};
+        use xavier::workspace::{WorkspaceConfig, WorkspaceContext, WorkspaceState};
+        xavier::isolate_test_process!();
+        let _secret = EnvRestore::set("XAVIER_JWT_SECRET", "v1-import-prod-secret");
+        let _token = EnvRestore::set("XAVIER_TOKEN", "v1-import-prod-root-token");
+        let (state, _tmp) = test_state().await;
+        let cfg = WorkspaceConfig {
+            id: state.workspace_id.clone(),
+            memory_backend: xavier::memory::store::MemoryBackend::Memory,
+            ..WorkspaceConfig::from_env()
+        };
+        let ws = WorkspaceState::new(cfg, Default::default(), &state.workspace_dir)
+            .await
+            .unwrap();
+        let ctx = WorkspaceContext {
+            workspace_id: state.workspace_id.clone(),
+            workspace: Arc::new(ws),
+        };
+        let app = crate::cli::server::memory_large_body_routes()
+            .layer(axum::Extension(ctx))
+            .layer(axum::middleware::from_fn(
+                xavier::adapters::inbound::http::middleware::clearance::clearance_session_middleware,
+            ))
+            .layer(from_fn_with_state(state.clone(), auth_middleware))
+            .with_state(state);
+        let tok = |role| {
+            generate_jwt(
+                &User::new("u@example.invalid".into(), "U".into(), role),
+                b"v1-import-prod-secret",
+            )
+            .unwrap()
+        };
+        let req = |jwt: String| {
+            Request::builder()
+                .method("POST")
+                .uri("/v1/memories/import")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {jwt}"))
+                .body(Body::from(
+                    r#"{"format":"mem0","records":[{"id":"m1","memory":"ok"}]}"#,
+                ))
+                .unwrap()
+        };
+        let r1 = app
+            .clone()
+            .oneshot(req(tok(UserRole::Readonly)))
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::FORBIDDEN);
+        let r2 = app.oneshot(req(tok(UserRole::User))).await.unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+    }
+
     async fn production_memory_write(
         app: &Router,
         endpoint: &str,
