@@ -466,8 +466,9 @@ Index a long document (PDF, markdown, text, legal) as a table-of-contents tree a
 ```bash
 xavier http [PORT] [--mcp-port MCP_PORT]         # Start HTTP REST and MCP SSE servers (port is positional)
 xavier mcp                                        # Start stdio MCP JSON-RPC transport
+xavier hook session-start --client <claude|codex> # Emit repository session context for agent hooks
 xavier search <QUERY> [-n MAX]                    # Search memory store
-xavier recall <QUERY> [--limit N]                 # Recall memories with score details
+xavier recall <QUERY> [--limit N] [--json]        # Recall memories with score details or JSON
 xavier add <CONTENT> [TITLE]                      # Add memory fragment
 xavier chat [--prompt P] [--agent A]              # Interactive or single-shot agent chat
 xavier ask <PROMPT>                               # Quick question alias for chat
@@ -494,7 +495,7 @@ xavier regen benchmark                            # Measure recall@k metrics
 |---|---|---|
 | `XAVIER_TOKEN` | *Required* | Master authentication token for HTTP REST API requests. **Note:** In `.env` files, place comments on their own lines — inline comments (e.g. `XAVIER_TOKEN=foo # comment`) become part of the literal token. Inspect active process environment via `tr '\0' '\n' < /proc/$(pgrep xavier)/environ | grep XAVIER_TOKEN`. |
 | `XAVIER_PORT` | `8006` | Main HTTP REST server bind port |
-| `XAVIER_HOST` | `0.0.0.0` | Network bind interface for HTTP server |
+| `XAVIER_HOST` | `127.0.0.1` | Network bind interface for HTTP server |
 | `XAVIER_WORKSPACE_DIR` | `.` | Root directory path for indexing and local database operations |
 | `XAVIER_EMBEDDING_CACHE_ENABLED` | `true` | Enables persistent SQLite LRU cache for vector embeddings |
 | `XAVIER_EMBEDDING_CACHE_CAPACITY` | `10000` | Maximum in-memory LRU cache capacity |
@@ -545,7 +546,7 @@ PRAGMA foreign_keys = ON;
 - [Agent Rules (AGENTS.md)](AGENTS.md) — Mandatory guidelines for memory formatting and agent behavior.
 - [Agent Integration Guide](docs/guides/agent-integration.md) — Connect autonomous agents (Hermes, Gestalt, Jules) to Xavier.
 - [Feature Status](docs/FEATURE_STATUS.md) — Comprehensive surface verification checklist.
-- [CLI Reference Guide](docs/guides/CLI_REFERENCE.md) — Extended CLI command arguments and usage examples.
+- [CLI Reference Guide](docs/CLI.md) — Extended CLI command arguments and usage examples.
 - [MCP Integration Guide](docs/guides/MCP_INTEGRATION.md) — Cursor and Claude Desktop MCP setup guide.
 - [Quickstart Guide](docs/guides/QUICKSTART.md) — Quick start walkthrough.
 - [System Architecture](docs/ARCHITECTURE.md) — Domain layout and hexagonal design documentation.
