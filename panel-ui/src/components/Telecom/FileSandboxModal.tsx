@@ -19,6 +19,7 @@ import {
 	X,
 } from "lucide-react";
 import React, { useEffect, useState } from "react";
+import { IconButton } from "../ui/IconButton";
 import type { ChatAttachment, ClearanceLevel } from "./DirectChatView";
 
 export interface FileSandboxModalProps {
@@ -200,32 +201,32 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 						)}
 
 						{isContext && (
-							<button
-								type="button"
+							<IconButton
+								aria-label={copied ? "Payload copied" : "Copy payload"}
+								title={copied ? "Payload copied" : "Copy payload"}
 								onClick={handleCopy}
 								className="p-2 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 transition-colors"
-								title="Copy payload"
 							>
 								{copied ? (
-									<Check className="w-4 h-4 text-emerald-400" />
+									<Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
 								) : (
-									<Copy className="w-4 h-4" />
+									<Copy className="w-4 h-4" aria-hidden="true" />
 								)}
-							</button>
+							</IconButton>
 						)}
 
-						<button
-							type="button"
+						<IconButton
+							aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+							title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
 							onClick={() => setIsFullscreen(!isFullscreen)}
 							className="p-2 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 transition-colors"
-							title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
 						>
 							{isFullscreen ? (
-								<Minimize2 className="w-4 h-4" />
+								<Minimize2 className="w-4 h-4" aria-hidden="true" />
 							) : (
-								<Maximize2 className="w-4 h-4" />
+								<Maximize2 className="w-4 h-4" aria-hidden="true" />
 							)}
-						</button>
+						</IconButton>
 
 						<button
 							type="button"
@@ -279,6 +280,7 @@ export const FileSandboxModal: React.FC<FileSandboxModalProps> = ({
 								{safeUrl && (
 									<source src={safeUrl} type={attachment.type || "video/mp4"} />
 								)}
+								<track kind="captions" />
 								Tu navegador no soporta reproducción de video en sandbox.
 							</video>
 						</div>

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
+import { IconButton } from "./ui/IconButton";
 import { StatusIndicator } from "./ui/StatusIndicator";
 
 interface MeshConfigProps {
@@ -190,15 +191,15 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                         <code className="flex-1 bg-black/40 p-2 rounded text-[10px] text-white/80 font-mono break-all line-clamp-2">
                           {generatedCode.code}
                         </code>
-                        <button
-                          type="button"
+                        <IconButton
+                          aria-label="Copy pairing code"
                           onClick={() =>
                             navigator.clipboard.writeText(generatedCode.code)
                           }
                           className="p-2 text-white/40 hover:text-white transition-colors"
                         >
-                          <Copy className="w-4 h-4" />
-                        </button>
+                          <Copy className="w-4 h-4" aria-hidden="true" />
+                        </IconButton>
                       </div>
                     </div>
                     <div>
@@ -345,13 +346,13 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <option value="admin">Admin</option>
                     </select>
                   </div>
-                  <button
-                    type="button"
+                  <IconButton
+                    aria-label="Remove peer"
                     onClick={() => handleRemovePeer(peer.node_id)}
-                    className="p-2 text-white/10 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all opacity-0 group-hover:opacity-100"
+                    className="p-2 text-white/10 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  </IconButton>
                 </div>
               </div>
 

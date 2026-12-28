@@ -259,6 +259,7 @@ export default function AppSidebar({
 											isMobileDrawer ? `mobile-${item.testId}` : item.testId
 										}
 										aria-current={isActive ? "page" : undefined}
+										aria-label={isCompact ? item.label : undefined}
 										title={isCompact ? item.label : undefined}
 										onClick={() => handleItemClick(item)}
 										className={`flex items-center ${
