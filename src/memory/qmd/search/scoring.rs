@@ -138,17 +138,11 @@ impl<'a> LexicalQuery<'a> {
     }
 }
 
-/// Maps UTF-8 trailing byte `(b2 - 0x80)` for 2-byte `0xC3` sequences (U+00C0..=U+00FF)
-/// to the ASCII lowercase base letter under `to_lowercase().nfd()` with combining marks
-/// stripped, or `0xFF` if the folded character remains non-ASCII.
+/// UTF-8 `0xC3` trailing-byte `(b2 - 0x80)` fold table (U+00C0..=U+00FF -> ASCII base or `0xFF`).
 const LATIN1_C3_FOLD: [u8; 64] = [
-    // 0xC0..=0xCF: À Á Â Ã Ä Å Æ Ç È É Ê Ë Ì Í Î Ï
     b'a', b'a', b'a', b'a', b'a', b'a', 0xFF, b'c', b'e', b'e', b'e', b'e', b'i', b'i', b'i', b'i',
-    // 0xD0..=0xDF: Ð Ñ Ò Ó Ô Õ Ö × Ø Ù Ú Û Ü Ý Þ ß
     0xFF, b'n', b'o', b'o', b'o', b'o', b'o', 0xFF, 0xFF, b'u', b'u', b'u', b'u', b'y', 0xFF, 0xFF,
-    // 0xE0..=0xEF: à á â ã ä å æ ç è é ê ë ì í î ï
     b'a', b'a', b'a', b'a', b'a', b'a', 0xFF, b'c', b'e', b'e', b'e', b'e', b'i', b'i', b'i', b'i',
-    // 0xF0..=0xFF: ð ñ ò ó ô õ ö ÷ ø ù ú û ü ý þ ÿ
     0xFF, b'n', b'o', b'o', b'o', b'o', b'o', 0xFF, 0xFF, b'u', b'u', b'u', b'u', b'y', 0xFF, b'y',
 ];
 
@@ -160,8 +154,7 @@ fn find_non_ascii(bytes: &[u8]) -> Option<usize> {
     let mut i = 0usize;
     let (chunks, rem) = bytes.as_chunks::<8>();
     for &chunk in chunks {
-        let word = u64::from_ne_bytes(chunk);
-        let masked = word & 0x8080_8080_8080_8080;
+        let masked = u64::from_ne_bytes(chunk) & 0x8080_8080_8080_8080;
         if masked != 0 {
             #[cfg(target_endian = "little")]
             let offset = (masked.trailing_zeros() >> 3) as usize;
@@ -171,17 +164,28 @@ fn find_non_ascii(bytes: &[u8]) -> Option<usize> {
         }
         i += 8;
     }
-    for (j, &b) in rem.iter().enumerate() {
-        if b >= 0x80 {
-            return Some(i + j);
-        }
-    }
-    None
+    rem.iter().position(|&b| b >= 0x80).map(|j| i + j)
 }
 
-/// Returns `true` iff `ac` (whose patterns are all pure ASCII, matched ASCII
-/// case-insensitively) has provably no match in `fold_diacritics_lowercase(content)`,
-/// without performing any heap allocations.
+#[inline]
+fn flush_reject_buf(
+    ac: &aho_corasick::AhoCorasick,
+    buf: &mut [u8; REJECT_BUF_LEN],
+    written: &mut usize,
+    overlap: usize,
+) -> bool {
+    if ac.find(&buf[..*written]).is_some() {
+        return false;
+    }
+    if overlap > 0 {
+        buf.copy_within(*written - overlap..*written, 0);
+    }
+    *written = overlap;
+    true
+}
+
+/// Returns `true` iff `ac` (ASCII patterns, ASCII case-insensitive) has provably no match in
+/// `fold_diacritics_lowercase(content)`, without heap allocations.
 fn reject_content_matches_none(
     ac: &aho_corasick::AhoCorasick,
     max_pat_len: usize,
@@ -191,78 +195,59 @@ fn reject_content_matches_none(
     let Some(first_non_ascii) = find_non_ascii(bytes) else {
         return ac.find(bytes).is_none();
     };
-
     if max_pat_len == 0 || max_pat_len >= REJECT_FLUSH_THRESHOLD {
         return false;
     }
     let overlap = max_pat_len - 1;
-
     let mut buf = [0u8; REJECT_BUF_LEN];
-    let mut written = 0usize;
-    let mut pos = 0usize;
-    let mut next_non_ascii = first_non_ascii;
+    let (mut written, mut pos, mut next_non_ascii) = (0usize, 0usize, first_non_ascii);
 
     loop {
         while pos < next_non_ascii {
-            let avail = REJECT_FLUSH_THRESHOLD - written;
-            let to_copy = (next_non_ascii - pos).min(avail);
+            let to_copy = (next_non_ascii - pos).min(REJECT_FLUSH_THRESHOLD - written);
             buf[written..written + to_copy].copy_from_slice(&bytes[pos..pos + to_copy]);
             written += to_copy;
             pos += to_copy;
-            if written >= REJECT_FLUSH_THRESHOLD {
-                if ac.find(&buf[..written]).is_some() {
-                    return false;
-                }
-                if overlap > 0 {
-                    buf.copy_within(written - overlap..written, 0);
-                }
-                written = overlap;
+            if written >= REJECT_FLUSH_THRESHOLD
+                && !flush_reject_buf(ac, &mut buf, &mut written, overlap)
+            {
+                return false;
             }
         }
-
         if pos >= bytes.len() {
             break;
         }
-
-        let b0 = bytes[pos];
-        if b0 == 0xC3 {
-            let b1 = bytes[pos + 1];
-            buf[written] = LATIN1_C3_FOLD[(b1 - 0x80) as usize];
-            written += 1;
-            pos += 2;
-        } else if b0 == 0xC2 {
-            buf[written] = 0xFF;
-            written += 1;
-            pos += 2;
-        } else {
-            let ch = content[pos..].chars().next().unwrap();
-            pos += ch.len_utf8();
-            for lower in ch.to_lowercase() {
-                unicode_normalization::char::decompose_canonical(lower, |d| {
-                    if !unicode_normalization::char::is_combining_mark(d) {
-                        buf[written] = if d.is_ascii() { d as u8 } else { 0xFF };
-                        written += 1;
-                    }
-                });
+        match bytes[pos] {
+            0xC3 => {
+                buf[written] = LATIN1_C3_FOLD[(bytes[pos + 1] - 0x80) as usize];
+                written += 1;
+                pos += 2;
+            }
+            0xC2 => {
+                buf[written] = 0xFF;
+                written += 1;
+                pos += 2;
+            }
+            _ => {
+                let ch = content[pos..].chars().next().unwrap();
+                pos += ch.len_utf8();
+                for lower in ch.to_lowercase() {
+                    unicode_normalization::char::decompose_canonical(lower, |d| {
+                        if !unicode_normalization::char::is_combining_mark(d) {
+                            buf[written] = if d.is_ascii() { d as u8 } else { 0xFF };
+                            written += 1;
+                        }
+                    });
+                }
             }
         }
-
-        if written >= REJECT_FLUSH_THRESHOLD {
-            if ac.find(&buf[..written]).is_some() {
-                return false;
-            }
-            if overlap > 0 {
-                buf.copy_within(written - overlap..written, 0);
-            }
-            written = overlap;
+        if written >= REJECT_FLUSH_THRESHOLD
+            && !flush_reject_buf(ac, &mut buf, &mut written, overlap)
+        {
+            return false;
         }
-
-        next_non_ascii = match find_non_ascii(&bytes[pos..]) {
-            Some(rel) => pos + rel,
-            None => bytes.len(),
-        };
+        next_non_ascii = find_non_ascii(&bytes[pos..]).map_or(bytes.len(), |rel| pos + rel);
     }
-
     ac.find(&buf[..written]).is_none()
 }
 
@@ -1497,256 +1482,151 @@ mod tests {
         assert!(half_life_mult < fresh_mult);
     }
 
+    fn doc(path: &str, content: &str) -> MemoryDocument {
+        MemoryDocument {
+            path: path.into(),
+            content: content.into(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn unaccented_query_matches_accented_spanish_doc_without_fast_reject() {
-        let doc = MemoryDocument {
-            path: "memory/arquitectura.md".to_string(),
-            content: "Configuración de Decisión: optimización rápida para búsqueda.".to_string(),
-            ..Default::default()
-        };
-        let normalized =
-            crate::memory::qmd_memory::query_builder::normalize_query("configuracion de decision");
-        assert_eq!(normalized, "configuracion decision");
-
-        let evaluated_at = fixed_evaluation_timestamp();
-        let lq = LexicalQuery::with_context(&normalized, 30.0, evaluated_at);
-        // Query terms are pure ASCII, so reject_ac is built; non-ASCII doc must not be skipped.
-        assert!(lq.reject_ac.is_some());
-
-        let score = lexical_score_with_query(&doc, &lq);
-        let ref_score = reference_lexical_score_with(&doc, &normalized, 30.0, evaluated_at);
-        assert_eq!(score.to_bits(), ref_score.to_bits());
-        assert!(
-            score > 4.0,
-            "expected unaccented query to match accented Spanish document, got {score}"
+        let d = doc(
+            "memory/arquitectura.md",
+            "Configuración de Decisión: optimización rápida para búsqueda.",
         );
+        let q =
+            crate::memory::qmd_memory::query_builder::normalize_query("configuracion de decision");
+        assert_eq!(q, "configuracion decision");
+        let ts = fixed_evaluation_timestamp();
+        let lq = LexicalQuery::with_context(&q, 30.0, ts);
+        assert!(lq.reject_ac.is_some());
+        let score = lexical_score_with_query(&d, &lq);
+        assert_eq!(
+            score.to_bits(),
+            reference_lexical_score_with(&d, &q, 30.0, ts).to_bits()
+        );
+        assert!(score > 4.0, "got {score}");
     }
 
     #[test]
     fn contextual_boost_matches_uppercase_accented_spanish_characters() {
-        let mut metadata = serde_json::Map::new();
-        metadata.insert(
-            "title".to_string(),
-            serde_json::Value::String("DECISIÓN DE CONFIGURACIÓN".to_string()),
+        let mut d = doc(
+            "notas/ÁRBOL_ÑANDÚ.md",
+            "ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ",
         );
-        let doc = MemoryDocument {
-            path: "notas/ÁRBOL_ÑANDÚ.md".to_string(),
-            content: "ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ".to_string(),
-            metadata: serde_json::Value::Object(metadata),
-            ..Default::default()
-        };
-
+        d.metadata = serde_json::json!({ "title": "DECISIÓN DE CONFIGURACIÓN" });
         let boost = contextual_boost(
             "decision de configuracion arbol epico indice optimo util nandu",
-            &doc,
+            &d,
             1.0,
         );
-        assert!(
-            boost >= 0.20 + 6.0 * 0.12 - 1e-4,
-            "expected contextual_boost to match uppercase accented title and tokens, got {boost}"
-        );
+        assert!(boost >= 0.20 + 6.0 * 0.12 - 1e-4, "got {boost}");
     }
 
     #[test]
     fn stopword_heavy_spanish_query_ranks_spanish_doc_above_english_substring_noise() {
-        let spanish_doc = MemoryDocument {
-            path: "notes/runtime_es.md".to_string(),
-            content: "Guía para configurar el runtime de memoria en Rust.".to_string(),
-            ..Default::default()
-        };
-        let english_noise = MemoryDocument {
-            path: "notes/code_model.md".to_string(),
-            content: "The code model checks when code runs inside the model.".to_string(),
-            ..Default::default()
-        };
-
-        let empty_doc = MemoryDocument {
-            path: "notes/code_model.md".to_string(),
-            content: String::new(),
-            ..Default::default()
-        };
-
-        let normalized = crate::memory::qmd_memory::query_builder::normalize_query(
+        let es = doc(
+            "notes/runtime_es.md",
+            "Guía para configurar el runtime de memoria en Rust.",
+        );
+        let noise = doc(
+            "notes/code_model.md",
+            "The code model checks when code runs inside the model.",
+        );
+        let empty = doc("notes/code_model.md", "");
+        let q = crate::memory::qmd_memory::query_builder::normalize_query(
             "como configurar el runtime de memoria en rust",
         );
-        let evaluated_at = fixed_evaluation_timestamp();
-        let lq = LexicalQuery::with_context(&normalized, 30.0, evaluated_at);
-
-        let spanish_score = lexical_score_with_query(&spanish_doc, &lq);
-        let noise_score = lexical_score_with_query(&english_noise, &lq);
-        let empty_score = lexical_score_with_query(&empty_doc, &lq);
-        assert!(
-            spanish_score > noise_score && (noise_score - empty_score).abs() < f32::EPSILON,
-            "Spanish doc ({spanish_score}) should outrank English noise ({noise_score}), which must have zero lexical contribution (empty={empty_score})"
+        let lq = LexicalQuery::with_context(&q, 30.0, fixed_evaluation_timestamp());
+        let (es_s, noise_s, empty_s) = (
+            lexical_score_with_query(&es, &lq),
+            lexical_score_with_query(&noise, &lq),
+            lexical_score_with_query(&empty, &lq),
         );
+        assert!(es_s > noise_s && (noise_s - empty_s).abs() < f32::EPSILON);
     }
 
     #[test]
     fn locomo_pricing_query_matches_normalized_cual_and_cuales() {
-        let doc = MemoryDocument {
-            path: "locomo/pricing.md".to_string(),
-            content: "El plan Pro cuesta $29/mes con soporte prioritario.".to_string(),
-            ..Default::default()
-        };
-        let score_cual = locomo_lexical_score(&doc, "cual plan pro");
-        let score_cuales = locomo_lexical_score(&doc, "cuales plan pro");
-        let score_plain = locomo_lexical_score(&doc, "plan pro");
-        assert!(
-            score_cual > score_plain && score_cuales > score_plain,
-            "expected pricing boost for cual ({score_cual}) and cuales ({score_cuales}) over plain ({score_plain})"
+        let d = doc(
+            "locomo/pricing.md",
+            "El plan Pro cuesta $29/mes con soporte prioritario.",
         );
+        let plain = locomo_lexical_score(&d, "plan pro");
+        assert!(locomo_lexical_score(&d, "cual plan pro") > plain);
+        assert!(locomo_lexical_score(&d, "cuales plan pro") > plain);
     }
 
     #[test]
     fn fast_reject_table_and_stream_match_fold_diacritics_for_all_unicode_chars() {
         let mut s = String::with_capacity(4);
-        for cp in 0x80u32..=0x10FFFF {
-            let Some(ch) = char::from_u32(cp) else {
-                continue;
-            };
+        for ch in (0x80u32..=0x10FFFF).filter_map(char::from_u32) {
             s.clear();
             s.push(ch);
-
-            // Reference ASCII projection of fold_diacritics_lowercase(&s)
             let expected: Vec<u8> = fold_diacritics_lowercase(&s)
                 .chars()
                 .map(|c| if c.is_ascii() { c as u8 } else { 0xFF })
                 .collect();
-
-            // Stream projection used by reject_content_matches_none
-            let bytes = s.as_bytes();
+            let b = s.as_bytes();
             let mut actual = Vec::new();
-            if bytes[0] == 0xC3 {
-                actual.push(LATIN1_C3_FOLD[(bytes[1] - 0x80) as usize]);
-            } else if bytes[0] == 0xC2 {
-                actual.push(0xFF);
-            } else {
-                for lower in ch.to_lowercase() {
-                    unicode_normalization::char::decompose_canonical(lower, |d| {
-                        if !unicode_normalization::char::is_combining_mark(d) {
-                            actual.push(if d.is_ascii() { d as u8 } else { 0xFF });
-                        }
-                    });
+            match b[0] {
+                0xC3 => actual.push(LATIN1_C3_FOLD[(b[1] - 0x80) as usize]),
+                0xC2 => actual.push(0xFF),
+                _ => {
+                    for lower in ch.to_lowercase() {
+                        unicode_normalization::char::decompose_canonical(lower, |d| {
+                            if !unicode_normalization::char::is_combining_mark(d) {
+                                actual.push(if d.is_ascii() { d as u8 } else { 0xFF });
+                            }
+                        });
+                    }
                 }
             }
-
-            assert_eq!(
-                actual, expected,
-                "mismatch for U+{cp:04X} ({ch:?}): actual={actual:?} vs expected={expected:?}"
-            );
+            assert_eq!(actual, expected, "mismatch for U+{:04X}", ch as u32);
         }
     }
 
     #[test]
     fn non_ascii_fast_reject_handles_non_matches_nfd_and_chunk_boundaries() {
-        let evaluated_at = fixed_evaluation_timestamp();
-        let normalized =
-            crate::memory::qmd_memory::query_builder::normalize_query("configuracion decision");
-        let lq = LexicalQuery::with_context(&normalized, 30.0, evaluated_at);
+        let ts = fixed_evaluation_timestamp();
+        let q = crate::memory::qmd_memory::query_builder::normalize_query("configuracion decision");
+        let lq = LexicalQuery::with_context(&q, 30.0, ts);
         let ac = lq.reject_ac.as_ref().expect("ASCII query builds reject_ac");
 
-        // 1. Unrelated Spanish non-ASCII doc is rejected without full folding.
-        let unrelated = MemoryDocument {
-            path: "notas/diario.md".to_string(),
-            content: "Reunión técnica sobre métricas de compilación rápida y caché en disco."
-                .to_string(),
-            ..Default::default()
-        };
-        assert!(reject_content_matches_none(
-            ac,
-            lq.reject_max_pattern_len,
-            &unrelated.content
-        ));
-        assert_eq!(
-            lexical_score_with_query(&unrelated, &lq).to_bits(),
-            reference_lexical_score_with(&unrelated, &normalized, 30.0, evaluated_at).to_bits()
-        );
-
-        // 2. Decomposed NFD combining mark inside a matching term is NOT rejected.
-        let nfd_doc = MemoryDocument {
-            path: "notas/nfd.md".to_string(),
-            content: "Detalle de configuracio\u{0301}n para el servidor.".to_string(),
-            ..Default::default()
-        };
-        assert!(!reject_content_matches_none(
-            ac,
-            lq.reject_max_pattern_len,
-            &nfd_doc.content
-        ));
-        assert_eq!(
-            lexical_score_with_query(&nfd_doc, &lq).to_bits(),
-            reference_lexical_score_with(&nfd_doc, &normalized, 30.0, evaluated_at).to_bits()
-        );
-
-        // 3. Matching accented term straddling the 4080-byte chunk boundary is NOT rejected.
         let mut long_content = "Texto técnico español con acentos áéíóúñ. ".repeat(90);
-        // Pad so "Configuración" straddles REJECT_FLUSH_THRESHOLD (4080)
         while long_content.len() < REJECT_FLUSH_THRESHOLD - 5 {
             long_content.push('x');
         }
         long_content.push_str("Configuración final de prueba.");
-        let long_doc = MemoryDocument {
-            path: "notas/largo.md".to_string(),
-            content: long_content,
-            ..Default::default()
-        };
-        assert!(!reject_content_matches_none(
-            ac,
-            lq.reject_max_pattern_len,
-            &long_doc.content
-        ));
-        assert_eq!(
-            lexical_score_with_query(&long_doc, &lq).to_bits(),
-            reference_lexical_score_with(&long_doc, &normalized, 30.0, evaluated_at).to_bits()
-        );
-    }
 
-    #[test]
-    #[ignore = "manual benchmark for non-ASCII fast reject over 10,000 2KB documents"]
-    fn bench_lexical_score_non_ascii_10k_reject() {
-        let paragraph = "La arquitectura del sistema distribuye información técnica y métricas de \
-            rendimiento con validación automática en producción. Además, cada módulo registra \
-            observaciones sobre latencia, compilación incremental, gestión de caché y ejecución \
-            determinista para garantizar estabilidad operativa.\n";
-        let mut content = String::with_capacity(2048);
-        while content.len() < 2000 {
-            content.push_str(paragraph);
+        let cases = [
+            (
+                doc(
+                    "notas/diario.md",
+                    "Reunión técnica sobre métricas de compilación rápida y caché en disco.",
+                ),
+                true,
+            ),
+            (
+                doc(
+                    "notas/nfd.md",
+                    "Detalle de configuracio\u{0301}n para el servidor.",
+                ),
+                false,
+            ),
+            (doc("notas/largo.md", &long_content), false),
+        ];
+        for (d, expect_reject) in cases {
+            assert_eq!(
+                reject_content_matches_none(ac, lq.reject_max_pattern_len, &d.content),
+                expect_reject
+            );
+            assert_eq!(
+                lexical_score_with_query(&d, &lq).to_bits(),
+                reference_lexical_score_with(&d, &q, 30.0, ts).to_bits()
+            );
         }
-        let docs: Vec<MemoryDocument> = (0..10_000)
-            .map(|i| MemoryDocument {
-                path: format!("notas/documento_{i:05}.md"),
-                content: content.clone(),
-                ..Default::default()
-            })
-            .collect();
-
-        let normalized = "configuracion decision despliegue";
-        let evaluated_at = fixed_evaluation_timestamp();
-        let lq = LexicalQuery::with_context(normalized, 30.0, evaluated_at);
-
-        let mut sink = 0.0f32;
-        for doc in &docs[..500] {
-            sink += lexical_score_with_query(doc, &lq);
-        }
-
-        let runs = 5;
-        let mut durations_ms = Vec::with_capacity(runs);
-        for _ in 0..runs {
-            let start = std::time::Instant::now();
-            for doc in &docs {
-                sink += std::hint::black_box(lexical_score_with_query(doc, &lq));
-            }
-            durations_ms.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        durations_ms.sort_by(|a, b| a.total_cmp(b));
-        let median_ms = durations_ms[runs / 2];
-        println!(
-            "10,000 non-ASCII ~{}B docs (0 matches): median={median_ms:.2} ms (all={:?}, sink={sink})",
-            content.len(),
-            durations_ms
-                .iter()
-                .map(|v| format!("{v:.2}ms"))
-                .collect::<Vec<_>>()
-        );
     }
 }

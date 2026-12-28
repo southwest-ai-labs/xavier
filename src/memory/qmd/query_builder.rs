@@ -7,11 +7,24 @@ use crate::memory::qmd_memory::types::{MemoryDocument, QueryBundle};
 use crate::memory::qmd_memory::utils::fold_diacritics_lowercase;
 use std::collections::HashMap;
 
-/// Words that carry no signal in a query (English and diacritic-folded Spanish).
+/// Diacritic-folded Spanish stopwords (sorted for binary search; avoids English
+/// content words and short technical identifiers).
+#[rustfmt::skip]
+const SPANISH_STOP_WORDS: &[&str] = &[
+    "ahora", "al", "algun", "alguna", "algunas", "algunos", "alli", "antes", "aqui", "aunque",
+    "cada", "como", "con", "cual", "cuales", "cualquier", "cuando", "cuanta", "cuantas", "cuanto",
+    "cuantos", "cuya", "cuyo", "de", "del", "desde", "despues", "donde", "el", "en", "entre", "es",
+    "esa", "esas", "ese", "eso", "esos", "esta", "estaba", "estan", "estas", "este", "esto",
+    "estos", "fue", "fueron", "hace", "hacer", "hacia", "hasta", "la", "las", "le", "les", "lo",
+    "los", "misma", "mismo", "muy", "nos", "otra", "otras", "otro", "otros", "para", "pero", "por",
+    "porque", "puede", "pueden", "puedo", "que", "quien", "quienes", "se", "sino", "sobre", "sus",
+    "tambien", "tiene", "tienen", "todas", "todo", "todos", "un", "una", "unas", "unos", "y",
+];
+
+/// Words that carry no signal in a query.
 fn is_stop_word(token: &str) -> bool {
     matches!(
         token,
-        // English stopwords
         "when"
             | "what"
             | "where"
@@ -35,98 +48,7 @@ fn is_stop_word(token: &str) -> bool {
             | "your"
             | "have"
             | "had"
-            // Spanish stopwords (diacritic-folded, curated to avoid English
-            // content words and short technical identifiers)
-            | "el"
-            | "la"
-            | "los"
-            | "las"
-            | "un"
-            | "una"
-            | "unos"
-            | "unas"
-            | "del"
-            | "al"
-            | "de"
-            | "en"
-            | "por"
-            | "para"
-            | "con"
-            | "sobre"
-            | "entre"
-            | "desde"
-            | "hasta"
-            | "hacia"
-            | "pero"
-            | "porque"
-            | "sino"
-            | "aunque"
-            | "y"
-            | "que"
-            | "como"
-            | "cual"
-            | "cuales"
-            | "donde"
-            | "cuando"
-            | "quien"
-            | "quienes"
-            | "cuanto"
-            | "cuanta"
-            | "cuantos"
-            | "cuantas"
-            | "es"
-            | "fue"
-            | "fueron"
-            | "esta"
-            | "estan"
-            | "estaba"
-            | "este"
-            | "estos"
-            | "estas"
-            | "ese"
-            | "esa"
-            | "esos"
-            | "esas"
-            | "esto"
-            | "eso"
-            | "tambien"
-            | "muy"
-            | "aqui"
-            | "alli"
-            | "ahora"
-            | "despues"
-            | "antes"
-            | "todo"
-            | "todos"
-            | "todas"
-            | "otro"
-            | "otra"
-            | "otros"
-            | "otras"
-            | "cualquier"
-            | "algun"
-            | "alguna"
-            | "algunos"
-            | "algunas"
-            | "cada"
-            | "mismo"
-            | "misma"
-            | "puedo"
-            | "puede"
-            | "pueden"
-            | "tiene"
-            | "tienen"
-            | "hacer"
-            | "hace"
-            | "se"
-            | "nos"
-            | "les"
-            | "sus"
-            | "lo"
-            | "le"
-            | "cuyo"
-            | "cuya"
-    )
+    ) || SPANISH_STOP_WORDS.binary_search(&token).is_ok()
 }
 
 /// Shortest part of an identifier that is searched on its own.
@@ -177,9 +99,8 @@ fn is_identifier(token: &str) -> bool {
     (has_digit && has_other) || token.contains(['_', '.', ':', '@', '#']) || separators >= 2
 }
 
-/// Identifiers in a query, in diacritic-folded lowercase. Accepts the text as
-/// the caller wrote it or already normalized: the parts of an identifier are
-/// not listed again.
+/// Identifiers in a query, in lowercase. Accepts the text as the caller wrote it
+/// or already normalized: the parts of an identifier are not listed again.
 pub fn query_identifiers(query_text: &str) -> Vec<String> {
     let mut identifiers: Vec<String> = Vec::new();
     for token in query_text.split_whitespace() {
@@ -236,7 +157,7 @@ pub fn promote_identifier_matches<T>(
     });
 }
 
-/// Normalize a query by folding case/diacritics, removing stop words, and cleaning tokens.
+/// Normalize a query by lowercasing, removing stop words, and cleaning tokens.
 /// Identifiers keep their literal form (see [`token_terms`]).
 pub fn normalize_query(query_text: &str) -> String {
     query_text
@@ -247,7 +168,7 @@ pub fn normalize_query(query_text: &str) -> String {
         .join(" ")
 }
 
-/// Clean a single token to diacritic-folded lowercase alphanumeric.
+/// Clean a single token to lowercase alphanumeric.
 pub fn normalize_token(token: &str) -> String {
     fold_diacritics_lowercase(token)
         .chars()
@@ -438,6 +359,7 @@ mod latency_regression {
 
     #[test]
     fn spanish_stopwords_filtered_without_dropping_english_or_identifiers() {
+        assert!(SPANISH_STOP_WORDS.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(
             normalize_query("por para que como cual de la el en rust code when model"),
             "rust code model"
@@ -446,11 +368,10 @@ mod latency_regression {
             normalize_query("sin son era dos ver sol red"),
             "sin son era dos ver sol red"
         );
-        let extracted = extract_candidate_terms_internal(
-            "Como configurar para cual donde memoria cognitiva porque desde rust",
-        );
         assert_eq!(
-            extracted,
+            extract_candidate_terms_internal(
+                "Como configurar para cual donde memoria cognitiva porque desde rust",
+            ),
             vec!["configurar", "memoria", "cognitiva", "rust"]
         );
     }

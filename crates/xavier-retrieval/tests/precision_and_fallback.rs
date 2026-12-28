@@ -157,32 +157,33 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
 
 #[test]
 fn fingerprint_deduplication_folds_uppercase_accented_spanish_characters() {
-    let mut cands = HashMap::new();
-    cands.insert(
-        "doc-upper".to_string(),
-        RetrievalCandidate {
-            id: "doc-upper".to_string(),
-            path: "notes/decision.md".to_string(),
-            kind: "note".to_string(),
-            content: "DECISIÓN DE CONFIGURACIÓN: ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ".to_string(),
-            dedupe_key: None,
-            updated_at_ms: 2000,
-            symbols: vec![],
-        },
-    );
-    cands.insert(
-        "doc-lower".to_string(),
-        RetrievalCandidate {
-            id: "doc-lower".to_string(),
-            path: "notes/decision.md".to_string(),
-            kind: "note".to_string(),
-            content: "decisión de configuración: árbol épico índice óptimo útil ñandú".to_string(),
-            dedupe_key: None,
-            updated_at_ms: 1500,
-            symbols: vec![],
-        },
-    );
-
+    let cand = |id: &str, content: &str, updated_at_ms| RetrievalCandidate {
+        id: id.into(),
+        path: "notes/decision.md".into(),
+        kind: "note".into(),
+        content: content.into(),
+        dedupe_key: None,
+        updated_at_ms,
+        symbols: vec![],
+    };
+    let cands = HashMap::from([
+        (
+            "doc-upper".into(),
+            cand(
+                "doc-upper",
+                "DECISIÓN DE CONFIGURACIÓN: ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ",
+                2000,
+            ),
+        ),
+        (
+            "doc-lower".into(),
+            cand(
+                "doc-lower",
+                "decisión de configuración: árbol épico índice óptimo útil ñandú",
+                1500,
+            ),
+        ),
+    ]);
     let (_, hits) = xavier_retrieval::fuse_three_way_rrf(
         "decision configuracion",
         &cands,
@@ -191,11 +192,6 @@ fn fingerprint_deduplication_folds_uppercase_accented_spanish_characters() {
         &[],
         5,
     );
-
-    assert_eq!(
-        hits.len(),
-        1,
-        "candidates differing only in uppercase accented characters should deduplicate"
-    );
+    assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].candidate.id, "doc-upper");
 }
