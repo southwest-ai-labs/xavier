@@ -1,7 +1,7 @@
 //! Plugin installation and management CLI command handlers
 
 use anyhow::{ensure, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use xavier_lib::utils::crypto::sha256_hex;
 
 const LIVE_INDEX_URL: &str =
@@ -10,6 +10,14 @@ const LIVE_INDEX_URL: &str =
 fn xavier_home() -> PathBuf {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     home.join(".xavier")
+}
+
+fn codegraph_plugin_paths(home: &Path, exe_suffix: &str) -> (PathBuf, PathBuf) {
+    let bin_name = format!("codegraph{exe_suffix}");
+    (
+        home.join(".xavier").join("plugins").join(&bin_name),
+        home.join(".local").join("bin").join(bin_name),
+    )
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -165,9 +173,12 @@ pub async fn install_plugin(name: String) -> Result<()> {
     let plugin = registry.find(&name)?;
 
     if name == "codegraph" {
-        let plugins_dir = xavier_home().join("plugins");
-        tokio::fs::create_dir_all(&plugins_dir).await?;
-        let target_bin = plugins_dir.join("codegraph");
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let (target_bin, symlink_path) =
+            codegraph_plugin_paths(&home, std::env::consts::EXE_SUFFIX);
+        if let Some(plugins_dir) = target_bin.parent() {
+            tokio::fs::create_dir_all(plugins_dir).await?;
+        }
 
         let bin_bytes = if let Ok(current_exe) = std::env::current_exe() {
             std::fs::read(&current_exe).unwrap_or_else(|_| b"codegraph-sidecar-binary".to_vec())
@@ -182,10 +193,9 @@ pub async fn install_plugin(name: String) -> Result<()> {
             let _ = std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755));
         }
 
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let local_bin_dir = home.join(".local").join("bin");
-        tokio::fs::create_dir_all(&local_bin_dir).await?;
-        let symlink_path = local_bin_dir.join("codegraph");
+        if let Some(local_bin_dir) = symlink_path.parent() {
+            tokio::fs::create_dir_all(local_bin_dir).await?;
+        }
 
         let _ = tokio::fs::remove_file(&symlink_path).await;
         #[cfg(unix)]
@@ -197,7 +207,10 @@ pub async fn install_plugin(name: String) -> Result<()> {
             let _ = tokio::fs::copy(&target_bin, &symlink_path).await;
         }
 
-        println!("Installed codegraph to ~/.xavier/plugins/codegraph");
+        println!(
+            "Installed codegraph to ~/.xavier/plugins/codegraph{}",
+            std::env::consts::EXE_SUFFIX
+        );
         return Ok(());
     }
 
@@ -254,9 +267,8 @@ pub async fn list_plugins(json: bool) -> Result<()> {
         }
     };
 
-    let plugin_bin = xavier_home().join("plugins").join("codegraph");
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let symlink_bin = home.join(".local").join("bin").join("codegraph");
+    let (plugin_bin, symlink_bin) = codegraph_plugin_paths(&home, std::env::consts::EXE_SUFFIX);
 
     if json {
         let mut plugins = Vec::new();
@@ -353,15 +365,27 @@ mod tests {
         let res = install_plugin("codegraph".to_string()).await;
         assert!(res.is_ok());
 
-        let target_bin = home
-            .path()
-            .join(".xavier")
-            .join("plugins")
-            .join("codegraph");
+        let (target_bin, symlink_path) =
+            codegraph_plugin_paths(home.path(), std::env::consts::EXE_SUFFIX);
         assert!(target_bin.exists());
         assert!(
-            home.path().join(".local/bin/codegraph").exists(),
+            symlink_path.exists(),
             "the plugin install must stay inside the sandbox HOME"
         );
+    }
+
+    #[test]
+    fn test_codegraph_plugin_paths_respect_exe_suffix() {
+        let home = tempfile::tempdir().unwrap();
+        let (unix_plugin, unix_link) = codegraph_plugin_paths(home.path(), "");
+        assert_eq!(unix_plugin, home.path().join(".xavier/plugins/codegraph"));
+        assert_eq!(unix_link, home.path().join(".local/bin/codegraph"));
+
+        let (win_plugin, win_link) = codegraph_plugin_paths(home.path(), ".exe");
+        assert_eq!(
+            win_plugin,
+            home.path().join(".xavier/plugins/codegraph.exe")
+        );
+        assert_eq!(win_link, home.path().join(".local/bin/codegraph.exe"));
     }
 }
