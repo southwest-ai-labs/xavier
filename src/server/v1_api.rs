@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::info;
 
+use super::memory_service::{self as ms, MemoryServiceError as E};
+use crate::error::ApiError;
 use crate::{
     memory::{
         qmd_memory::query_with_embedding_filtered,
@@ -2668,28 +2670,18 @@ pub async fn v1_memories_outline(
     }
 }
 
-/// Helper to extract the last accessed time for a `MemoryDocument`.
-fn get_doc_last_accessed(doc: &crate::memory::qmd_memory::MemoryDocument) -> jiff::Timestamp {
-    if let Some(last_accessed_val) = doc
-        .metadata
-        .get("last_accessed_at")
-        .and_then(|v| v.as_str())
-    {
-        if let Ok(parsed) = last_accessed_val.parse::<jiff::Timestamp>() {
-            return parsed;
+fn memory_err_response(err: E, prune: bool) -> axum::response::Response {
+    match err {
+        E::Validation(m) if prune => ApiError::validation(m).into_response(),
+        E::Validation(m) => ApiError::bad_request(m).into_response(),
+        E::NotFound(m) if prune => ApiError::not_found(m).into_response(),
+        E::NotFound(_) => ApiError::not_found("Memory not found").into_response(),
+        E::Forbidden(m) if prune => ApiError::forbidden(m).into_response(),
+        E::Forbidden(_) => {
+            ApiError::forbidden("Access denied by classification clearance").into_response()
         }
+        E::Internal(m) => ApiError::internal(m).into_response(),
     }
-    if let Some(updated_at_val) = doc.metadata.get("updated_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = updated_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(created_at_val) = doc.metadata.get("created_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = created_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    jiff::Timestamp::now()
 }
 
 /// V1 memories prune.
@@ -2697,77 +2689,22 @@ pub async fn v1_memories_prune(
     Extension(workspace): Extension<WorkspaceContext>,
     Json(payload): Json<V1PruneRequest>,
 ) -> impl IntoResponse {
-    let kind = payload.kind.filter(|s| !s.trim().is_empty());
-    let path_prefix = payload.path_prefix.filter(|s| !s.trim().is_empty());
-    let older_than_days = payload.older_than_days.unwrap_or(0);
-    let dry_run = payload.dry_run.unwrap_or(true);
-
-    if kind.is_none() && path_prefix.is_none() && older_than_days <= 0 {
-        return crate::error::ApiError::validation("At least one filter required").into_response();
-    }
-
-    // Filter documents under the read lock and collect only matched IDs/paths.
-    let now = jiff::Timestamp::now();
-    let matched_ids: Vec<String> = workspace
-        .workspace
-        .memory
-        .with_documents(|docs| {
-            let mut ids = Vec::new();
-            for doc in docs {
-                // 1. Filter by kind
-                if let Some(ref k) = kind {
-                    let doc_kind = doc
-                        .metadata
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if !doc_kind.eq_ignore_ascii_case(k) {
-                        continue;
-                    }
-                }
-
-                // 2. Filter by path_prefix
-                if let Some(ref prefix) = path_prefix {
-                    if !doc.path.starts_with(prefix) {
-                        continue;
-                    }
-                }
-
-                // 3. Filter by older_than_days
-                if older_than_days > 0 {
-                    let last_accessed = get_doc_last_accessed(doc);
-                    let threshold = now - jiff::Span::new().hours(older_than_days * 24);
-                    if last_accessed >= threshold {
-                        continue;
-                    }
-                }
-
-                ids.push(doc.id.clone().unwrap_or_else(|| doc.path.clone()));
-            }
-            ids
-        })
-        .await;
-
-    let matched = matched_ids.len();
-    let deleted = if !dry_run && !matched_ids.is_empty() {
-        match workspace.workspace.memory.delete_many(&matched_ids).await {
-            Ok(count) => count,
-            Err(err) => {
-                tracing::error!(error = %err, matched, "Failed to batch prune memories");
-                return crate::error::ApiError::internal(err.to_string()).into_response();
-            }
-        }
-    } else {
-        0
+    let req = ms::MemoryPruneRequest {
+        kind: payload.kind,
+        path_prefix: payload.path_prefix,
+        older_than_days: payload.older_than_days.unwrap_or(0),
+        dry_run: payload.dry_run.unwrap_or(true),
     };
-
-    Json(V1PruneResponse {
-        status: "ok".to_string(),
-        matched,
-        deleted,
-        dry_run,
-    })
-    .into_response()
+    match ms::prune_memories(&workspace, None, req).await {
+        Ok(res) => Json(V1PruneResponse {
+            status: "ok".to_string(),
+            matched: res.matched,
+            deleted: res.deleted,
+            dry_run: res.dry_run,
+        })
+        .into_response(),
+        Err(err) => memory_err_response(err, true),
+    }
 }
 
 /// V1 memories update.
@@ -2776,88 +2713,34 @@ pub async fn v1_memories_update(
     Path(id): Path<String>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
-    }
-
-    let Some(existing) = workspace.workspace.memory.get(&id).await.ok().flatten() else {
-        return crate::error::ApiError::not_found("Memory not found").into_response();
+    let content = payload.text.or_else(|| {
+        payload.messages.map(|msgs| {
+            msgs.into_iter()
+                .map(|m| format!("{}: {}", m.role, m.content))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    });
+    let req = ms::MemoryUpdateRequest {
+        id,
+        content,
+        path: payload.path,
+        metadata: payload.metadata,
+        user_id: payload.user_id,
+        kind: payload.kind.as_deref().and_then(MemoryKind::parse),
+        evidence_kind: payload.evidence_kind,
+        namespace: payload.namespace,
+        provenance: payload.provenance,
+        clearance: None,
     };
-
-    let content = if let Some(text) = payload.text {
-        text
-    } else if let Some(messages) = payload.messages {
-        messages
-            .into_iter()
-            .map(|msg| format!("{}: {}", msg.role, msg.content))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        existing.content.clone()
-    };
-
-    let path = payload
-        .path
-        .clone()
-        .or(payload.user_id.clone())
-        .unwrap_or_else(|| existing.path.clone());
-    let mut metadata = existing.metadata.clone();
-    if let Some(extra) = payload.metadata {
-        if let (Some(target), Some(source)) = (metadata.as_object_mut(), extra.as_object()) {
-            for (key, value) in source {
-                target.insert(key.clone(), value.clone());
-            }
-        } else {
-            metadata = extra;
-        }
-    }
-
-    let mut namespace = payload.namespace;
-    if let Some(uid) = payload.user_id {
-        metadata["user_id"] = serde_json::json!(uid);
-        if namespace
-            .as_ref()
-            .and_then(|value| value.user_id.as_ref())
-            .is_none()
-        {
-            let mut value = namespace.unwrap_or_default();
-            value.user_id = metadata
-                .get("user_id")
-                .and_then(|entry| entry.as_str())
-                .map(|entry| entry.to_string());
-            namespace = Some(value);
-        }
-    }
-
-    let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
-    match workspace
-        .workspace
-        .update_primary_memory(
-            &id,
-            path,
-            content,
-            metadata,
-            Some(TypedMemoryPayload {
-                kind: resolved_kind,
-                evidence_kind: payload.evidence_kind,
-                namespace,
-                provenance: payload.provenance,
-                ..Default::default()
-            }),
-        )
-        .await
-    {
-        Ok(Some(updated_id)) => Json(serde_json::json!({
+    match ms::update_memory(&workspace, None, req).await {
+        Ok(res) => Json(serde_json::json!({
             "status": "ok",
             "message": "Memory updated successfully",
-            "id": updated_id,
+            "id": res.id,
         }))
         .into_response(),
-        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+        Err(err) => memory_err_response(err, false),
     }
 }
 
@@ -2867,50 +2750,16 @@ pub async fn v1_memories_delete(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
-    }
-
     let requester_level = requester
         .map(|Extension(level)| level)
         .unwrap_or_else(crate::security::clearance::default_clearance);
-
-    match workspace.workspace.memory.get(&id).await {
-        Ok(Some(doc)) => {
-            if !crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            ) {
-                return crate::error::ApiError::forbidden(
-                    "Access denied by classification clearance",
-                )
-                .into_response();
-            }
-        }
-        Ok(None) => return crate::error::ApiError::not_found("Memory not found").into_response(),
-        Err(error) => {
-            return crate::error::ApiError::internal(error.to_string()).into_response();
-        }
-    }
-
-    match workspace.workspace.memory.delete(&id).await {
-        Ok(Some(doc)) => {
-            if let Some(memory_id) = doc.id.clone().or_else(|| Some(doc.path.clone())) {
-                if let Err(error) = workspace.workspace.remove_memory_entities(&memory_id).await {
-                    tracing::warn!(%error, memory_id = %memory_id, "failed to remove entity graph memory index");
-                }
-            }
-            Json(serde_json::json!({
-                "status": "ok",
-                "message": "Memory deleted successfully"
-            }))
-            .into_response()
-        }
-        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+    match ms::delete_memory(&workspace, Some(requester_level), &id).await {
+        Ok(_) => Json(serde_json::json!({
+            "status": "ok",
+            "message": "Memory deleted successfully"
+        }))
+        .into_response(),
+        Err(err) => memory_err_response(err, false),
     }
 }
 
