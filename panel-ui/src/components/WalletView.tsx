@@ -17,16 +17,16 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { useAuthStore } from "../auth/AuthProvider";
 import { XAVIER_CLOUD_HOSTNAME } from "../config/cloud";
-import { FormField } from "./ui/FormField";
 
 interface WalletViewProps {
   onClose: () => void;
 }
 
 export const WalletView = React.memo(function WalletView({ onClose }: WalletViewProps) {
+  const dailyLimitId = useId();
   const { user } = useAuthStore();
   const [copiedKey, setCopiedKey] = useState(false);
   const [polygonAddress, setPolygonAddress] = useState(() => {
@@ -255,30 +255,26 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
 
             {agentDelegationEnabled && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-white/5">
-                <FormField
-                  label="Tope de Gasto Diario del Agente (SWAL / día)"
-                  labelClassName="block text-xs font-mono text-slate-600 dark:text-white/70 mb-1"
-                >
-                  {(id) => (
-                    <>
-                      <div className="flex items-center gap-2">
-                        <input
-                          id={id}
-                          type="number"
-                          value={dailyLimit}
-                          onChange={(e) => handleUpdateLimit(e.target.value)}
-                          className="bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white font-mono w-32 focus:outline-none focus:border-amber-400/50"
-                          min="1"
-                          max="1000"
-                        />
-                        <span className="text-xs text-slate-500 dark:text-white/50 font-mono">SWAL máx / 24h</span>
-                      </div>
-                      <p className="text-[10px] text-slate-400 dark:text-white/40 mt-1">
-                        Protección estricta: el agente nunca puede exceder este monto.
-                      </p>
-                    </>
-                  )}
-                </FormField>
+                <div>
+                  <label htmlFor={dailyLimitId} className="block text-xs font-mono text-slate-600 dark:text-white/70 mb-1">
+                    Tope de Gasto Diario del Agente (SWAL / día)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id={dailyLimitId}
+                      type="number"
+                      value={dailyLimit}
+                      onChange={(e) => handleUpdateLimit(e.target.value)}
+                      className="bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white font-mono w-32 focus:outline-none focus:border-amber-400/50"
+                      min="1"
+                      max="1000"
+                    />
+                    <span className="text-xs text-slate-500 dark:text-white/50 font-mono">SWAL máx / 24h</span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 dark:text-white/40 mt-1">
+                    Protección estricta: el agente nunca puede exceder este monto.
+                  </p>
+                </div>
 
                 <div className="flex flex-col justify-center space-y-2">
                   <div className="flex items-center gap-2">
@@ -318,30 +314,22 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
             </div>
 
             <form onSubmit={handleSavePolygonAddress} className="space-y-3">
-              <FormField
-                label="Dirección pública de Polygon / EVM"
-                srOnlyLabel
-                className="flex flex-col sm:flex-row gap-2"
-              >
-                {(id) => (
-                  <>
-                    <input
-                      id={id}
-                      type="text"
-                      placeholder="0x... (Dirección pública Polygon / EVM)"
-                      value={polygonAddress}
-                      onChange={(e) => setPolygonAddress(e.target.value)}
-                      className="flex-1 bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-4 py-2 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-indigo-400/50"
-                    />
-                    <button
-                      type="submit"
-                      className="px-4 py-2 bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/30 rounded-lg text-xs font-mono font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      {savedAddress ? "✓ Guardada" : "Guardar Dirección"}
-                    </button>
-                  </>
-                )}
-              </FormField>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  aria-label="Dirección pública de Polygon / EVM"
+                  placeholder="0x... (Dirección pública Polygon / EVM)"
+                  value={polygonAddress}
+                  onChange={(e) => setPolygonAddress(e.target.value)}
+                  className="flex-1 bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 rounded-lg px-4 py-2 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:border-indigo-400/50"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/30 rounded-lg text-xs font-mono font-bold transition-colors cursor-pointer shrink-0"
+                >
+                  {savedAddress ? "✓ Guardada" : "Guardar Dirección"}
+                </button>
+              </div>
             </form>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-white/5">

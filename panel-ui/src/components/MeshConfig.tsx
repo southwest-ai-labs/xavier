@@ -11,7 +11,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
@@ -22,6 +22,7 @@ interface MeshConfigProps {
 }
 
 export default function MeshConfig({ token }: MeshConfigProps) {
+  const pairingCodeId = useId();
   const [localNodeId, setLocalNodeId] = useState<string>("");
   const [peers, setPeers] = useState<MeshPeer[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -127,37 +128,34 @@ export default function MeshConfig({ token }: MeshConfigProps) {
         <section className="space-y-4">
           <h3 className="text-sm font-medium text-white/80">Link New Node</h3>
           <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
-            <FormField
-              className="space-y-2"
-              label="Enter Pairing Code"
-              labelClassName="text-[10px] uppercase tracking-widest text-white/40 block"
-            >
-              {(id) => (
-                <div className="flex gap-2">
-                  <input
-                    id={id}
-                    type="text"
-                    value={pairingCode}
-                    onChange={(e) => setPairingCode(e.target.value)}
-                    placeholder="Paste code from another node"
-                    className="flex-1 bg-black/30 border border-white/10 text-white/80 text-xs px-3 py-2 rounded-lg outline-none focus:border-[#39ff14]/30 transition-all font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={handlePair}
-                    disabled={isPairing || !pairingCode}
-                    className="px-4 py-2 bg-[#39ff14]/10 border border-[#39ff14]/20 text-[#39ff14] text-xs rounded-lg hover:bg-[#39ff14]/20 disabled:opacity-50 transition-all flex items-center gap-2"
-                  >
-                    {isPairing ? (
-                      <RefreshCw className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Link className="w-3 h-3" />
-                    )}
-                    Join
-                  </button>
-                </div>
-              )}
-            </FormField>
+            <div className="space-y-2">
+              <label htmlFor={pairingCodeId} className="text-[10px] uppercase tracking-widest text-white/40 block">
+                Enter Pairing Code
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id={pairingCodeId}
+                  type="text"
+                  value={pairingCode}
+                  onChange={(e) => setPairingCode(e.target.value)}
+                  placeholder="Paste code from another node"
+                  className="flex-1 bg-black/30 border border-white/10 text-white/80 text-xs px-3 py-2 rounded-lg outline-none focus:border-[#39ff14]/30 transition-all font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={handlePair}
+                  disabled={isPairing || !pairingCode}
+                  className="px-4 py-2 bg-[#39ff14]/10 border border-[#39ff14]/20 text-[#39ff14] text-xs rounded-lg hover:bg-[#39ff14]/20 disabled:opacity-50 transition-all flex items-center gap-2"
+                >
+                  {isPairing ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Link className="w-3 h-3" />
+                  )}
+                  Join
+                </button>
+              </div>
+            </div>
 
             <div className="pt-4 border-t border-white/[0.04] space-y-4">
               <div className="flex items-center justify-between">
@@ -303,11 +301,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                 </div>
 
                 <div className="flex items-center gap-4">
-                  <FormField
-                    className="text-right"
-                    label="Clearance Depth"
-                    labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block"
-                  >
+                  <FormField className="text-right" label="Clearance Depth" labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block">
                     <select
                       value={peer.clearance}
                       onChange={(e) =>
@@ -325,11 +319,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <option value="top_secret">Top Secret</option>
                     </select>
                   </FormField>
-                  <FormField
-                    className="text-right"
-                    label="Role"
-                    labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block"
-                  >
+                  <FormField className="text-right" label="Role" labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block">
                     <select
                       value={peer.role}
                       onChange={(e) =>

@@ -577,11 +577,7 @@ export default React.memo(function GraphView({
                 Edit Node Metadata
               </h3>
               <div className="space-y-4">
-                <FormField
-                  id="edit-node-label"
-                  label="Label"
-                  labelClassName="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block"
-                >
+                <FormField id="edit-node-label" label="Label" labelClassName="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block">
                   <input
                     type="text"
                     defaultValue={editNode.label}
@@ -589,11 +585,7 @@ export default React.memo(function GraphView({
                     className="w-full bg-[var(--surface-card)] border border-[var(--border-subtle)] focus:border-[#39ff14] text-[var(--foreground)]/90 text-sm px-4 py-3 rounded-xl outline-none transition-all"
                   />
                 </FormField>
-                <FormField
-                  id="edit-node-desc"
-                  label="Description"
-                  labelClassName="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block"
-                >
+                <FormField id="edit-node-desc" label="Description" labelClassName="text-[10px] uppercase text-[var(--foreground)]/50 tracking-widest mb-2 block">
                   <input
                     type="text"
                     defaultValue={editNode.description}
