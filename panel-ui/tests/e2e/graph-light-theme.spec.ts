@@ -71,7 +71,7 @@ test.describe("GraphView and GraphCanvas Light Theme Contrast", () => {
     await roadmapBtn.click();
 
     // Open Settings modal to verify theme switching
-    const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
+    const brainButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await expect(brainButton).toBeVisible();
     await brainButton.click();
 
