@@ -6,6 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -20,6 +21,8 @@ pub struct CachedResponse {
     pub confidence: f32, // Used to track how good this cached answer was
     pub timestamp: jiff::Timestamp,
     pub expires_at: Option<jiff::Timestamp>,
+    #[serde(default)]
+    pub mutation_epoch: u64,
 }
 
 pub trait QueryEmbedder: Send + Sync {
@@ -54,6 +57,7 @@ pub struct SemanticCache {
     similarity_threshold: f32,
     embedder: Arc<dyn QueryEmbedder>,
     ttl_secs: Option<u64>,
+    mutation_epoch: Arc<AtomicU64>,
 }
 
 impl SemanticCache {
@@ -78,7 +82,19 @@ impl SemanticCache {
             similarity_threshold,
             embedder,
             ttl_secs,
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    /// Attach a shared mutation epoch counter so concurrent mutations invalidate cached entries.
+    pub fn with_mutation_epoch(mut self, mutation_epoch: Arc<AtomicU64>) -> Self {
+        self.mutation_epoch = mutation_epoch;
+        self
+    }
+
+    /// Current mutation epoch observed by this cache.
+    pub fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.load(AtomicOrdering::SeqCst)
     }
 
     #[cfg(test)]
@@ -89,6 +105,7 @@ impl SemanticCache {
             similarity_threshold,
             embedder,
             ttl_secs: None,
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -101,9 +118,13 @@ impl SemanticCache {
 
         let mut entries = self.entries.write().await;
         let now = jiff::Timestamp::now();
+        let current_epoch = self.mutation_epoch();
 
-        // Expire old entries
-        entries.retain(|e| e.expires_at.is_none() || e.expires_at.unwrap() > now);
+        // Expire old or stale-epoch entries
+        entries.retain(|e| {
+            e.mutation_epoch == current_epoch
+                && (e.expires_at.is_none() || e.expires_at.unwrap() > now)
+        });
 
         let mut best_match_idx = None;
         let mut max_similarity = 0.0;
@@ -135,6 +156,25 @@ impl SemanticCache {
 
     /// Put.
     pub async fn put(&self, query: &str, response: &str) -> Result<()> {
+        let expected_epoch = self.mutation_epoch();
+        self.put_if_epoch(query, response, expected_epoch).await
+    }
+
+    /// Put only if the shared mutation epoch still matches `expected_epoch`.
+    pub async fn put_if_epoch(
+        &self,
+        query: &str,
+        response: &str,
+        expected_epoch: u64,
+    ) -> Result<()> {
+        if self.mutation_epoch() != expected_epoch {
+            tracing::debug!(
+                "Skipping SemanticCache insert for query '{}' due to concurrent mutation",
+                query
+            );
+            return Ok(());
+        }
+
         let query_embedding = self.embedder.embed(query).await?;
         if query_embedding.is_empty() {
             return Ok(());
@@ -147,6 +187,14 @@ impl SemanticCache {
         });
 
         let mut entries = self.entries.write().await;
+        if self.mutation_epoch() != expected_epoch {
+            tracing::debug!(
+                "Skipping SemanticCache insert for query '{}' due to concurrent mutation",
+                query
+            );
+            return Ok(());
+        }
+
         entries.push(CachedResponse {
             query: query.to_string(),
             query_embedding,
@@ -154,6 +202,7 @@ impl SemanticCache {
             confidence: 1.0,
             timestamp: now,
             expires_at,
+            mutation_epoch: expected_epoch,
         });
 
         tracing::info!("💾 Stored answer in Semantic Cache for query: '{}'", query);

@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use code_graph::db::CodeGraphDB;
 use code_graph::query::QueryEngine;
 use code_graph::types::{Language, Symbol, SymbolKind};

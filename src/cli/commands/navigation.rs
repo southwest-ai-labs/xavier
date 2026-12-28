@@ -10,17 +10,33 @@ use crate::memory::qmd::types::NavEntry;
 use anyhow::Result;
 
 fn nav_auth_or_fail(status: reqwest::StatusCode, body: &str, op: &str) -> Result<()> {
+    nav_auth_or_fail_inner(status, body, op, false)
+}
+
+fn nav_auth_or_fail_inner(
+    status: reqwest::StatusCode,
+    body: &str,
+    op: &str,
+    log_to_stderr: bool,
+) -> Result<()> {
     if is_auth_failure(status) {
         eprintln!("{}", auth_failed_message(status.as_u16()));
         Err(auth_failed_error(status.as_u16()))
     } else {
-        println!("{op} failed: {body}");
+        if log_to_stderr {
+            eprintln!("{op} failed: {body}");
+        } else {
+            println!("{op} failed: {body}");
+        }
         Err(anyhow::anyhow!("{op} failed with HTTP {}", status.as_u16()))
     }
 }
 
 /// Handle ls.
-pub async fn handle_ls(path: Option<String>) -> Result<()> {
+pub async fn handle_ls(path: Option<String>, json: bool) -> Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
+
+    let started = std::time::Instant::now();
     let token = require_xavier_token()?;
     let base_url = resolve_base_url();
     let client = CLI_HTTP_CLIENT.clone();
@@ -48,20 +64,32 @@ pub async fn handle_ls(path: Option<String>) -> Result<()> {
         let body: serde_json::Value = response.json().await?;
         let entries: Vec<NavEntry> = serde_json::from_value(body["entries"].clone())?;
 
-        println!("Contents of {}:", body["path"]);
-        if entries.is_empty() {
-            println!("  (empty)");
+        if json {
+            print_ok_envelope(
+                "ls",
+                started,
+                serde_json::json!({
+                    "path": body["path"],
+                    "count": entries.len(),
+                    "entries": entries,
+                }),
+            )?;
         } else {
-            for entry in entries {
-                let prefix = if entry.is_dir { "DIR " } else { "DOC " };
-                println!("  {} {}", prefix, entry.name);
+            println!("Contents of {}:", body["path"]);
+            if entries.is_empty() {
+                println!("  (empty)");
+            } else {
+                for entry in entries {
+                    let prefix = if entry.is_dir { "DIR " } else { "DOC " };
+                    println!("  {} {}", prefix, entry.name);
+                }
             }
         }
         Ok(())
     } else {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        nav_auth_or_fail(status, &text, "ls")
+        nav_auth_or_fail_inner(status, &text, "ls", json)
     }
 }
 

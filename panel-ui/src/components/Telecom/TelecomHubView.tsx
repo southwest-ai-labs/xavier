@@ -71,7 +71,7 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
     <button
       type="button"
       onClick={handleClick}
-      aria-selected={isSelected}
+      aria-current={isSelected ? "true" : undefined}
       className={`w-full text-left p-3 rounded-xl transition-all flex items-start gap-3 border ${
         isSelected
           ? "bg-[#39ff14]/10 border-[#39ff14]/40 text-[var(--foreground)] shadow-[0_0_12px_rgba(57,255,20,0.1)]"
@@ -425,7 +425,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
       </header>
 
       {/* Main Multi-Channel Content View */}
-      <main className="flex-1 flex overflow-hidden bg-[var(--background)]/60 p-2 sm:p-4 gap-4">
+      <div className="flex-1 flex overflow-hidden bg-[var(--background)]/60 p-2 sm:p-4 gap-4">
         {/* Left Sidebar: Channel Rooms Navigation */}
         <aside
           id={`panel-${activeTab}`}
@@ -550,7 +550,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsEphemeral(!isEphemeral)}
-                    aria-label="Toggle Ephemeral Mode"
+                    aria-pressed={isEphemeral}
                     className={`px-2.5 py-1 rounded-lg text-[10px] font-mono flex items-center gap-1.5 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
                       isEphemeral
                         ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
@@ -635,7 +635,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
             </div>
           </aside>
         )}
-      </main>
+      </div>
     </div>
   );
 };
