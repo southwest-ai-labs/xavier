@@ -318,14 +318,13 @@ The `v1-audit` opt-in feature bundles Xavier's information audit and remediation
 
 | Cargo Feature Flag | Default | Source Locations | Purpose & Current Status |
 |---|---|---|---|
-| `market-v2` / `chain-bridge` / `byo-remote` | **No** | `crates/xavier-market/`, `crates/xavier-adapter-*` | Persistent marketplace beta (`XAVIER_MARKET_V2=beta`), chain RPC bridge, and BYO remote storage. |
+| `market-v2` / `byo-remote` | **No** | `crates/xavier-market/`, `crates/xavier-adapter-*` | Persistent capability catalog beta (`XAVIER_MARKET_V2=beta`) and BYO remote storage adapters. |
 | `embed-native` / `local-gllm` | **No** | `crates/xavier-embed-ort/`, `gllm` | Local ONNX / GLLM (`wgpu`/`cuda`) embeddings; Ollama remains the production default. |
-| `experimental-tokenomics` | **No** | `src/mesh/tokenomics/`, `src/cli/commands/wallet.rs` | Experimental wallet / reward engine (disabled in `default` and `release-safe`). |
 | `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat and `telecom_*` MCP tools. |
 | `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation and human-in-the-loop challenge scoring. |
 | `experimental-training` | **No** | `crates/xavier-training-studio/`, `src/training/` | Training studio & dataset export pipeline. |
 | `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | GPU VRAM CSR graph traversal prototype. |
-| `post-quantum` / `data-commons` / `dao-evm` | **No** | `crates/xavier-vpack/`, `oqs`, `alloy` | Optional PQ/crypto and EVM adapters; disabled by default. |
+| `post-quantum` / `data-commons` | **No** | `crates/xavier-vpack/`, `oqs` | Optional post-quantum cryptography and verifiable pack adapters; disabled by default. |
 
 ### 4. Compilation Guide
 
@@ -353,13 +352,11 @@ These features are experimental or beta: APIs and on-disk formats may change bet
 |---|---|---|
 | Xavier Mesh P2P Network & Data Commons | deferred | P2P memory sync between nodes (ledger: `feat-mesh-network`). |
 | SWAL service network (internal telemetry) | deferred | Opt-in service telemetry sharing between nodes (ledger: `feat-mesh-service-network`). |
-| Private mesh per key wallet | deferred | Private mesh scoped to nodes of one key wallet (ledger: `feat-mesh-private-wallet`). |
+| Private mesh per cryptographic key identity | deferred | Private mesh scoped to nodes sharing one key-based cryptographic identity. |
 | `telecom_*` MCP tools | preview | Behind `--features experimental-telecom`. Tool names are registered; requires active telecom backend (`src/server/mcp/telecom_tools.rs`, `src/server/mcp/server.rs`). |
 | Maloca model router (`/v1/maloca/models/*`) | placeholder | Handlers return `501 Not Implemented` (`src/server/maloca/model_routes.rs`). |
 | Maloca alignment routes (`/v1/maloca/alignment*`) | preview | Returns a static checklist and score (`src/server/maloca/alignment_route.rs`). |
-| Mesh tokenomics / wallet | placeholder | Behind `--features experimental-tokenomics`. Module header describes a placeholder XP system pending BELA consensus (`src/mesh/tokenomics/mod.rs`, `src/cli/commands/wallet.rs`). |
-| Mesh governance / DAO | preview | Off-chain proposal store with fixed example entries; on-chain client is behind the optional `dao-evm` build feature (`src/mesh/governance/`, `Cargo.toml`). |
-| Mesh transports (iroh / libp2p) | preview | `mesh` (iroh) is an optional build feature; `libp2p` transport was removed (`Cargo.toml`, `src/mesh/maturity.rs`). |
+| Mesh transports (iroh) | preview | `mesh` (iroh) is an optional build feature; `libp2p` transport was removed (`Cargo.toml`, `src/mesh/maturity.rs`). |
 | Mesh maturity in `/health` | preview | Reports 0/100 projections of checked flags and starts unmeasured (`src/mesh/maturity.rs`, `src/mesh/dashboard.rs`). |
 | Master key export/import over HTTP | not implemented | The endpoint returns `501`; key backup and restore go through the `xavier recovery` CLI (`src/cli/handlers/recovery.rs`). |
 
