@@ -30,8 +30,20 @@ pub enum MemoryKind {
     Meeting,
     ContentProject,
     VideoAsset,
+    #[serde(alias = "note")]
     Document,
+    Preference,
+    Context,
     Harness,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryLifecycleState {
+    #[default]
+    Active,
+    Archived,
+    Paused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -116,6 +128,11 @@ pub struct MemoryQueryFilters {
     /// `tags` metadata array. Narrowing only.
     #[serde(default)]
     pub tags_any: Option<Vec<String>>,
+    /// When `None` (the default), archived and paused memories are excluded from
+    /// active retrieval. When `Some(states)` with non-empty states, only
+    /// memories matching one of the requested lifecycle states are returned.
+    #[serde(default)]
+    pub lifecycle_states: Option<Vec<MemoryLifecycleState>>,
     /// Point-in-time query (RFC 3339): return facts valid at this timestamp.
     #[serde(default)]
     pub as_of: Option<String>,
