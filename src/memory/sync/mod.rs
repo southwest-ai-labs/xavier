@@ -759,317 +759,165 @@ mod tests {
         assert_eq!(store.records.lock().expect("lock").len(), 1);
     }
 
-    fn test_record(
-        id: &str,
-        path: &str,
-        content: &str,
-        embedding: Vec<f32>,
-        parent_id: Option<&str>,
-        ts: Timestamp,
-    ) -> crate::memory::store::MemoryRecord {
-        let mut meta = serde_json::json!({"clearance": "unclassified"});
-        if let Some(pid) = parent_id {
-            meta["parent_id"] = serde_json::json!(pid);
-        }
+    fn mk_rec(id: &str, body: &str, pid: Option<&str>) -> crate::memory::store::MemoryRecord {
+        let ts = Timestamp::now();
+        let ts = ts.checked_sub(jiff::Span::new().seconds(10)).unwrap();
+        let meta = match pid {
+            Some(p) => serde_json::json!({"clearance": "unclassified", "parent_id": p}),
+            None => serde_json::json!({"clearance": "unclassified"}),
+        };
         crate::memory::store::MemoryRecord {
             id: id.into(),
             workspace_id: "default".into(),
-            path: path.into(),
-            content: content.into(),
+            path: format!("n/{id}.md"),
+            content: body.into(),
             metadata: meta,
-            embedding,
+            embedding: vec![0.1, 0.2, 0.3],
             created_at: ts,
             updated_at: ts,
             revision: 1,
-            primary: parent_id.is_none(),
-            parent_id: parent_id.map(str::to_string),
+            primary: pid.is_none(),
+            parent_id: pid.map(str::to_string),
             clearance: ClearanceLevel::Unclassified,
             ..Default::default()
         }
     }
 
-    async fn open_vec_peer(
+    fn mk_diff(action: DiffAction, path: &str, data: Option<Vec<u8>>) -> ChunkDiff {
+        ChunkDiff {
+            chunk_hash: format!("h-{path}"),
+            namespace: "default".into(),
+            action,
+            data,
+            timestamp: SystemTime::now(),
+            record_path: Some(path.into()),
+        }
+    }
+
+    async fn open_peer(
         dir: &tempfile::TempDir,
         name: &str,
     ) -> (
         Arc<crate::memory::sqlite_vec_store::VecSqliteMemoryStore>,
         Arc<crate::memory::qmd_memory::QmdMemory>,
+        PeerMemorySync,
     ) {
-        let store = Arc::new(
-            crate::memory::sqlite_vec_store::VecSqliteMemoryStore::new(
-                crate::memory::sqlite_vec_store::VecSqliteStoreConfig {
-                    path: dir.path().join(name),
-                    embedding_dimensions: 3,
-                },
-            )
-            .await
-            .unwrap(),
-        );
-        let qmd = crate::memory::qmd_memory::QmdMemory::new_lazy("default");
+        use crate::memory::sqlite_vec_store::{VecSqliteMemoryStore, VecSqliteStoreConfig};
+        let path = dir.path().join(name);
+        let cfg = VecSqliteStoreConfig {
+            path,
+            embedding_dimensions: 3,
+        };
+        let store = Arc::new(VecSqliteMemoryStore::new(cfg).await.unwrap());
+        let qmd = Arc::new(crate::memory::qmd_memory::QmdMemory::new_lazy("default"));
         qmd.set_store(store.clone()).await;
         qmd.init().await.unwrap();
-        (store, Arc::new(qmd))
+        let sync = PeerMemorySync::new(store.clone(), name.into())
+            .with_clearance_ceiling(ClearanceLevel::TopSecret)
+            .with_search_index(qmd.clone());
+        (store, qmd, sync)
+    }
+
+    async fn diff_peers(a: &dyn MemoryStore, b: &dyn MemoryStore) -> (Manifest, Manifest) {
+        let ma = manifest::build_manifest(a).await.unwrap();
+        let mb = manifest::build_manifest(b).await.unwrap();
+        diff::diff_manifests(&ma, &mb).unwrap()
     }
 
     #[tokio::test]
     async fn tombstone_delete_propagates_without_resurrection_across_restart() {
-        let legacy = r#"{"chunk_hash":"h1","namespace":"default","revision":1,"updated_at":"2026-01-01T00:00:00Z","size_bytes":10}"#;
-        assert!(
-            !serde_json::from_str::<ManifestEntry>(legacy)
-                .unwrap()
-                .deleted
-        );
+        let j = r#"{"chunk_hash":"h","namespace":"default","revision":1,"updated_at":"2026-01-01T00:00:00Z","size_bytes":1}"#;
+        assert!(!serde_json::from_str::<ManifestEntry>(j).unwrap().deleted);
 
-        let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (store_a, _) = open_vec_peer(&dir_a, "peer_a.sqlite3").await;
-        let (store_b, qmd_b) = open_vec_peer(&dir_b, "peer_b.sqlite3").await;
-        let t0 = Timestamp::now()
-            .checked_sub(jiff::Span::new().seconds(10))
-            .unwrap();
-        let rec = test_record(
-            "jade-1",
-            "notes/jade.md",
-            "Jade obsidian protocol",
-            vec![0.1, 0.2, 0.3],
-            None,
-            t0,
-        );
-        store_a.put_without_embedding(rec.clone()).await.unwrap();
-        store_b.put_without_embedding(rec).await.unwrap();
-        qmd_b.init().await.unwrap();
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (sa, _, _) = open_peer(&da, "a.db").await;
+        let (sb, qb, sync_b) = open_peer(&db, "b.db").await;
+        let r = mk_rec("jade", "Jade obsidian protocol", None);
+        sa.put_without_embedding(r.clone()).await.unwrap();
+        sb.put_without_embedding(r).await.unwrap();
+        qb.init().await.unwrap();
 
-        store_a.delete("default", "notes/jade.md").await.unwrap();
-        let (to_push, to_pull) = diff::diff_manifests(
-            &manifest::build_manifest(&*store_a).await.unwrap(),
-            &manifest::build_manifest(&*store_b).await.unwrap(),
-        )
-        .unwrap();
-        assert!(to_pull.is_empty() && to_push.len() == 1 && to_push[0].deleted);
+        sa.delete("default", "n/jade.md").await.unwrap();
+        let (push, pull) = diff_peers(&*sa, &*sb).await;
+        assert!(pull.is_empty() && push.len() == 1 && push[0].deleted);
 
-        let diffs = push_pull::entries_as_push_diffs(&*store_a, &to_push)
-            .await
-            .unwrap();
-        assert_eq!(diffs.len(), 1);
-        assert_eq!(diffs[0].action, DiffAction::Delete);
+        let diffs = push_pull::entries_as_push_diffs(&*sa, &push).await.unwrap();
+        assert_eq!((diffs.len(), &diffs[0].action), (1, &DiffAction::Delete));
+        sync_b.apply_received_diffs(&diffs, &mut 0).await.unwrap();
+        assert!(sb.get("default", "n/jade.md").await.unwrap().is_none());
+        assert!(qb.search("obsidian", 10).await.unwrap().is_empty());
 
-        let sync_b = PeerMemorySync::new(store_b.clone(), "peer-b".into())
-            .with_clearance_ceiling(ClearanceLevel::TopSecret)
-            .with_search_index(qmd_b.clone());
-        let mut conflicts = 0;
-        sync_b
-            .apply_received_diffs(&diffs, &mut conflicts)
-            .await
-            .unwrap();
-        assert!(store_b
-            .get("default", "notes/jade.md")
-            .await
-            .unwrap()
-            .is_none());
-        assert!(qmd_b.search("obsidian", 10).await.unwrap().is_empty());
-
-        drop((sync_b, store_a, store_b, qmd_b));
-        let (store_a2, _) = open_vec_peer(&dir_a, "peer_a.sqlite3").await;
-        let (store_b2, qmd_b2) = open_vec_peer(&dir_b, "peer_b.sqlite3").await;
-        assert!(qmd_b2.search("obsidian", 10).await.unwrap().is_empty());
-        let (p2, l2) = diff::diff_manifests(
-            &manifest::build_manifest(&*store_a2).await.unwrap(),
-            &manifest::build_manifest(&*store_b2).await.unwrap(),
-        )
-        .unwrap();
+        drop((sync_b, sa, sb, qb));
+        let (sa2, _, _) = open_peer(&da, "a.db").await;
+        let (sb2, qb2, _) = open_peer(&db, "b.db").await;
+        assert!(qb2.search("obsidian", 10).await.unwrap().is_empty());
+        let (p2, l2) = diff_peers(&*sa2, &*sb2).await;
         assert!(p2.is_empty() && l2.is_empty());
     }
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn legacy_push_and_resolve_sync_qmd_and_cascade_delete_across_restart() {
-        use crate::adapters::inbound::http::handlers::sync::{
-            init_memory_sync, legacy_push_handler, reset_memory_sync_for_test,
-            sync_resolve_handler, SyncResolveRequest,
-        };
-        use axum::response::IntoResponse;
+    async fn http_sync_cascade_delete_resolve_and_embedding_persist_across_restart() {
+        use crate::adapters::inbound::http::handlers::sync as h;
+        use axum::{extract::Path, http::StatusCode, response::IntoResponse, Extension, Json};
 
-        let dir = tempfile::tempdir().unwrap();
-        let (store, qmd) = open_vec_peer(&dir, "cascade.sqlite3").await;
-        let now = Timestamp::now();
-        store
-            .put_without_embedding(test_record(
-                "parent-1",
-                "notes/parent.md",
-                "Unique parent quartz beacon",
-                vec![0.1, 0.2, 0.3],
-                None,
-                now,
-            ))
-            .await
-            .unwrap();
-        store
-            .put_without_embedding(test_record(
-                "child-1",
-                "notes/child.md",
-                "Unique child sapphire shard",
-                vec![0.2, 0.3, 0.4],
-                Some("parent-1"),
-                now,
-            ))
-            .await
-            .unwrap();
-        qmd.init().await.unwrap();
-        assert!(!qmd.search("quartz", 10).await.unwrap().is_empty());
-        assert!(!qmd.search("sapphire", 10).await.unwrap().is_empty());
-
-        let sync = Arc::new(
-            PeerMemorySync::new(store.clone(), "node-cascade".into())
-                .with_clearance_ceiling(ClearanceLevel::TopSecret)
-                .with_search_index(qmd.clone()),
-        );
-        init_memory_sync(sync);
-
-        let del = vec![ChunkDiff {
-            chunk_hash: "del-parent".into(),
-            namespace: "default".into(),
-            action: DiffAction::Delete,
-            data: None,
-            timestamp: SystemTime::now(),
-            record_path: Some("notes/parent.md".into()),
-        }];
-        let resp = legacy_push_handler(
-            Some(axum::Extension(ClearanceLevel::TopSecret)),
-            axum::Json(del),
-        )
-        .await
-        .into_response();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
-        assert!(qmd.search("quartz", 10).await.unwrap().is_empty());
-        assert!(qmd.search("sapphire", 10).await.unwrap().is_empty());
-
-        let conn = rusqlite::Connection::open(dir.path().join("cascade.sqlite3")).unwrap();
-        for table in [
-            "memory_records",
-            "memory_fts",
-            "memory_embeddings",
-            "memory_embeddings_768",
-        ] {
-            let n: i64 = conn
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(n, 0, "{table} must be empty after cascaded delete");
-        }
-        drop(conn);
-
-        let resolved = test_record(
-            "res-1",
-            "notes/resolved.md",
-            "Resolved emerald chronicle",
-            vec![],
-            None,
-            now,
-        );
-        let r = sync_resolve_handler(
-            Some(axum::Extension(ClearanceLevel::TopSecret)),
-            axum::extract::Path("c-1".into()),
-            axum::Json(SyncResolveRequest {
-                resolution: "remote".into(),
-                chunk: Some(ChunkDiff {
-                    chunk_hash: "h-res".into(),
-                    namespace: "default".into(),
-                    action: DiffAction::Update,
-                    data: Some(merge::serialise_chunk(&resolved).unwrap()),
-                    timestamp: SystemTime::now(),
-                    record_path: Some("notes/resolved.md".into()),
-                }),
-            }),
-        )
-        .await
-        .into_response();
-        assert_eq!(r.status(), axum::http::StatusCode::OK);
-        assert!(!qmd.search("emerald", 10).await.unwrap().is_empty());
-
-        reset_memory_sync_for_test();
-        drop((store, qmd));
-
-        let (_store2, qmd2) = open_vec_peer(&dir, "cascade.sqlite3").await;
-        assert!(qmd2.get("notes/parent.md").await.unwrap().is_none());
-        assert!(qmd2.get("notes/child.md").await.unwrap().is_none());
-        assert!(qmd2
-            .search("emerald", 10)
-            .await
-            .unwrap()
-            .iter()
-            .any(|d| d.path == "notes/resolved.md"));
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn add_diff_with_empty_embedding_persists_to_sqlite_and_survives_restart() {
-        let _temp_env = crate::settings::tests::TempEnv::new();
-        for k in [
-            "XAVIER_EMBEDDING_PROVIDER_MODE",
-            "XAVIER_EMBEDDING_URL",
-            "OPENAI_API_KEY",
-            "XAVIER_EMBEDDING_MODEL",
-            "XAVIER_EMBEDDER",
-            "XAVIER_EMBEDDING_LOCAL_URL",
-        ] {
-            std::env::remove_var(k);
-        }
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("POST", "/v1/embeddings")
-            .with_status(200)
-            .with_header("content-type", "application/json")
+        let _env = crate::settings::tests::TempEnv::new();
+        let mut srv = mockito::Server::new_async().await;
+        let m = srv.mock("POST", "/v1/embeddings").with_status(200);
+        let m = m.with_header("content-type", "application/json");
+        let _m = m
             .with_body(r#"{"data":[{"embedding":[0.1,0.2,0.3]}]}"#)
             .create_async()
             .await;
-
+        std::env::remove_var("XAVIER_EMBEDDING_URL");
+        std::env::remove_var("OPENAI_API_KEY");
         std::env::set_var("XAVIER_EMBEDDER", "openai");
         std::env::set_var("XAVIER_EMBEDDING_PROVIDER_MODE", "local");
-        std::env::set_var(
-            "XAVIER_EMBEDDING_LOCAL_URL",
-            format!("{}/v1/embeddings", server.url()),
-        );
+        std::env::set_var("XAVIER_EMBEDDING_LOCAL_URL", srv.url());
         std::env::set_var("XAVIER_EMBEDDING_MODEL", "test-model");
 
         let dir = tempfile::tempdir().unwrap();
-        let (store, qmd) = open_vec_peer(&dir, "embed.sqlite3").await;
-        let rec = test_record(
-            "emb-1",
-            "notes/embed.md",
-            "Topaz vector persistence test",
-            vec![],
-            None,
-            Timestamp::now(),
-        );
-        store.put_without_embedding(rec.clone()).await.unwrap();
-        let diff = ChunkDiff {
-            chunk_hash: merge::chunk_hash(&rec),
-            namespace: "default".into(),
-            action: DiffAction::Add,
-            data: Some(merge::serialise_chunk(&rec).unwrap()),
-            timestamp: SystemTime::now(),
-            record_path: Some("notes/embed.md".into()),
+        let (store, qmd, sync) = open_peer(&dir, "sync.db").await;
+        let p = mk_rec("p1", "Parent quartz", None);
+        let c = mk_rec("c1", "Child sapphire", Some("p1"));
+        store.put_without_embedding(p).await.unwrap();
+        store.put_without_embedding(c).await.unwrap();
+        qmd.init().await.unwrap();
+        h::init_memory_sync(Arc::new(sync));
+
+        let top = Some(Extension(ClearanceLevel::TopSecret));
+        let del = vec![mk_diff(DiffAction::Delete, "n/p1.md", None)];
+        let r1 = h::legacy_push_handler(top, Json(del)).await.into_response();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert!(qmd.search("quartz", 10).await.unwrap().is_empty());
+        assert!(qmd.search("sapphire", 10).await.unwrap().is_empty());
+
+        let conn = rusqlite::Connection::open(dir.path().join("sync.db")).unwrap();
+        let sql = "SELECT (SELECT COUNT(*) FROM memory_records)+(SELECT COUNT(*) FROM memory_fts)\
+            +(SELECT COUNT(*) FROM memory_embeddings)+(SELECT COUNT(*) FROM memory_embeddings_768)";
+        assert_eq!(conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        drop(conn);
+
+        let mut res = mk_rec("r1", "Resolved emerald", None);
+        res.embedding.clear();
+        let data = merge::serialise_chunk(&res).ok();
+        let chunk = Some(mk_diff(DiffAction::Update, "n/r1.md", data));
+        let req = h::SyncResolveRequest {
+            resolution: "remote".into(),
+            chunk,
         };
-        index::index_applied_changes(&*store, &qmd, "default", &[diff]).await;
+        let r2 = h::sync_resolve_handler(top, Path("c1".into()), Json(req)).await;
+        assert_eq!(r2.into_response().status(), StatusCode::OK);
+        assert!(!qmd.search("emerald", 10).await.unwrap().is_empty());
+
+        h::reset_memory_sync_for_test();
         drop((store, qmd));
 
-        let (store2, qmd2) = open_vec_peer(&dir, "embed.sqlite3").await;
-        assert_eq!(
-            store2
-                .get("default", "notes/embed.md")
-                .await
-                .unwrap()
-                .unwrap()
-                .embedding
-                .len(),
-            3
-        );
-        assert_eq!(
-            qmd2.get("notes/embed.md")
-                .await
-                .unwrap()
-                .unwrap()
-                .embedding
-                .len(),
-            3
-        );
+        let (s2, q2, _) = open_peer(&dir, "sync.db").await;
+        assert!(q2.get("n/p1.md").await.unwrap().is_none());
+        assert!(q2.get("n/c1.md").await.unwrap().is_none());
+        let saved = s2.get("default", "n/r1.md").await.unwrap().unwrap();
+        let qdoc = q2.get("n/r1.md").await.unwrap().unwrap();
+        assert_eq!((saved.embedding.len(), qdoc.embedding.len()), (3, 3));
     }
 }
