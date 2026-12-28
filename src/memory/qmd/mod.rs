@@ -253,12 +253,12 @@ impl QmdMemory {
                             match event {
                                 StoreMutationEvent::Upserted(record) => {
                                     let doc = record.to_document();
-                                    if let Some(cur) =
-                                        docs.iter_mut().find(|d| doc.id.is_some() && d.id == doc.id)
-                                    {
-                                        *cur = doc;
-                                    } else {
-                                        docs.push(doc);
+                                    match docs.iter_mut().find(|d| {
+                                        (doc.id.is_some() && d.id == doc.id)
+                                            || (d.id.is_none() && d.path == doc.path)
+                                    }) {
+                                        Some(cur) => *cur = doc,
+                                        None => docs.push(doc),
                                     }
                                 }
                                 StoreMutationEvent::EmbeddingUpdated { id, embedding, .. } => {
