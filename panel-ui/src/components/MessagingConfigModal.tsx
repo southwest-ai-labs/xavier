@@ -160,7 +160,7 @@ function StatusDot({ status }: { status: ConnectionStatus }) {
   return (
     <div className="flex items-center gap-1.5">
       <div className={`w-1.5 h-1.5 rounded-full ${cfg.color} ${cfg.glow}`} />
-      <span className="text-[10px] font-mono text-black/50 dark:text-foreground-muted uppercase tracking-widest">
+      <span className="text-[10px] font-mono text-black/50 dark:text-white/40 uppercase tracking-widest">
         {cfg.label}
       </span>
     </div>
@@ -193,7 +193,7 @@ function PermissionsPanel() {
   };
   return (
     <div className="space-y-2">
-      <h4 className="text-[10px] uppercase tracking-widest text-black/40 dark:text-foreground-muted mb-3">
+      <h4 className="text-[10px] uppercase tracking-widest text-black/40 dark:text-white/30 mb-3">
         Channel Permissions
       </h4>
       {Object.entries(perms).map(([key, val]) => (
@@ -203,7 +203,7 @@ function PermissionsPanel() {
         >
           <div>
             <p className="text-xs text-black/70 dark:text-white/70">{labels[key]?.label}</p>
-            <p className="text-[10px] text-black/40 dark:text-foreground-muted mt-0.5">
+            <p className="text-[10px] text-black/40 dark:text-white/30 mt-0.5">
               {labels[key]?.desc}
             </p>
           </div>
@@ -363,7 +363,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
             <p className="text-sm font-semibold text-black/90 dark:text-white/90">
               {platform.label}
             </p>
-            <p className="text-[10px] text-black/50 dark:text-foreground-muted">{platform.description}</p>
+            <p className="text-[10px] text-black/50 dark:text-white/40">{platform.description}</p>
           </div>
         </div>
         <StatusDot status={status} />
@@ -379,7 +379,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
             className={`flex-1 py-1.5 text-[10px] uppercase tracking-widest rounded-md transition-all duration-200 ${
               activeSection === s
                 ? "bg-black/10 dark:bg-white/10 text-black/90 dark:text-white/90"
-                : "text-black/40 dark:text-foreground-muted hover:text-black/60 dark:text-white/60"
+                : "text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60"
             }`}
           >
             {s === "credentials"
@@ -405,7 +405,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                 <div key={field.key}>
                   <label
                     htmlFor={`input-${field.key}`}
-                    className="text-[10px] uppercase tracking-widest text-black/50 dark:text-foreground-muted mb-1.5 block"
+                    className="text-[10px] uppercase tracking-widest text-black/50 dark:text-white/40 mb-1.5 block"
                   >
                     {field.label}
                   </label>
@@ -437,7 +437,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                               [field.key]: !r[field.key],
                             }))
                           }
-                          className="p-1 text-black/40 dark:text-foreground-muted hover:text-black/60 dark:text-white/60 transition-colors"
+                          className="p-1 text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60 transition-colors"
                         >
                           {revealed[field.key] ? (
                             <EyeOff className="w-3.5 h-3.5" />
@@ -451,7 +451,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                           type="button"
                           aria-label={`Copy ${field.label}`}
                           onClick={() => handleCopy(values[field.key])}
-                          className="p-1 text-black/40 dark:text-foreground-muted hover:text-black/60 dark:text-white/60 transition-colors"
+                          className="p-1 text-black/40 dark:text-white/30 hover:text-black/60 dark:text-white/60 transition-colors"
                         >
                           <Copy className="w-3.5 h-3.5" />
                         </button>
@@ -459,7 +459,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                     </div>
                   </div>
                   {field.hint && (
-                    <p className="text-[10px] text-black/40 dark:text-foreground-muted mt-1">
+                    <p className="text-[10px] text-black/40 dark:text-white/25 mt-1">
                       {field.hint}
                     </p>
                   )}
@@ -531,13 +531,13 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
               exit={{ opacity: 0, x: -10 }}
               className="space-y-4"
             >
-              <h4 className="text-[10px] uppercase tracking-widest text-black/40 dark:text-foreground-muted mb-3">
+              <h4 className="text-[10px] uppercase tracking-widest text-black/40 dark:text-white/30 mb-3">
                 Advanced Settings
               </h4>
               <div>
                 <label
                   htmlFor="adv-rate-limit"
-                  className="text-[10px] uppercase tracking-widest text-black/50 dark:text-foreground-muted mb-1.5 block"
+                  className="text-[10px] uppercase tracking-widest text-black/50 dark:text-white/40 mb-1.5 block"
                 >
                   Rate Limit (msg/min)
                 </label>
@@ -551,7 +551,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
               <div>
                 <label
                   htmlFor="adv-msg-prefix"
-                  className="text-[10px] uppercase tracking-widest text-black/50 dark:text-foreground-muted mb-1.5 block"
+                  className="text-[10px] uppercase tracking-widest text-black/50 dark:text-white/40 mb-1.5 block"
                 >
                   Message Prefix
                 </label>
@@ -565,7 +565,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
               <div>
                 <label
                   htmlFor="adv-retry-attempts"
-                  className="text-[10px] uppercase tracking-widest text-black/50 dark:text-foreground-muted mb-1.5 block"
+                  className="text-[10px] uppercase tracking-widest text-black/50 dark:text-white/40 mb-1.5 block"
                 >
                   Retry Attempts
                 </label>
@@ -637,7 +637,7 @@ export default function MessagingConfigModal({
               <h2 className="text-sm font-semibold text-black/90 dark:text-white/90 tracking-wide">
                 Messaging Integrations
               </h2>
-              <p className="text-[10px] text-black/40 dark:text-foreground-muted">
+              <p className="text-[10px] text-black/40 dark:text-white/30">
                 Connect Xavier to external communication channels
               </p>
             </div>
@@ -646,7 +646,7 @@ export default function MessagingConfigModal({
             type="button"
             aria-label="Close modal"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-black/40 dark:text-foreground-muted hover:text-black/70 dark:text-white/70 hover:bg-black/5 dark:bg-white/5 transition-all"
+            className="p-1.5 rounded-lg text-black/40 dark:text-white/30 hover:text-black/70 dark:text-white/70 hover:bg-black/5 dark:bg-white/5 transition-all"
           >
             <X className="w-4 h-4" />
           </button>
@@ -670,12 +670,12 @@ export default function MessagingConfigModal({
                   }`}
                 >
                   <span
-                    className={`${isActive ? p.color : "text-black/40 dark:text-foreground-muted group-hover:text-black/60 dark:group-hover:text-white/50"} transition-colors`}
+                    className={`${isActive ? p.color : "text-black/40 dark:text-white/30 group-hover:text-black/60 dark:group-hover:text-white/50"} transition-colors`}
                   >
                     {p.icon}
                   </span>
                   <span
-                    className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-foreground-muted group-hover:text-black/70 dark:text-white/70"} transition-colors`}
+                    className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
                   >
                     {p.label}
                   </span>
@@ -683,7 +683,7 @@ export default function MessagingConfigModal({
                     <div className="absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-green-400 shadow-[0_0_4px_rgba(74,222,128,0.5)]" />
                   )}
                   {isActive && (
-                    <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-foreground-muted" />
+                    <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-white/20" />
                   )}
                 </button>
               );
@@ -691,11 +691,11 @@ export default function MessagingConfigModal({
 
             {/* Info footer */}
             <div className="mt-auto pt-3 border-t border-black/[0.05] dark:border-white/[0.05]">
-              <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-foreground-muted">
+              <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-white/20">
                 <Shield className="w-2.5 h-2.5" />
                 <span>Tokens encrypted locally</span>
               </div>
-              <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-foreground-muted mt-1">
+              <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-white/20 mt-1">
                 <Bell className="w-2.5 h-2.5" />
                 <span>Mocks — backend pending</span>
               </div>
@@ -751,12 +751,12 @@ export function MessagingConfigInner({
               }`}
             >
               <span
-                className={`${isActive ? p.color : "text-black/40 dark:text-foreground-muted group-hover:text-black/60 dark:group-hover:text-white/50"} transition-colors`}
+                className={`${isActive ? p.color : "text-black/40 dark:text-white/30 group-hover:text-black/60 dark:group-hover:text-white/50"} transition-colors`}
               >
                 {p.icon}
               </span>
               <span
-                className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-foreground-muted group-hover:text-black/70 dark:text-white/70"} transition-colors`}
+                className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
               >
                 {p.label}
               </span>
@@ -764,17 +764,17 @@ export function MessagingConfigInner({
                 <div className="absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-green-400 shadow-[0_0_4px_rgba(74,222,128,0.5)]" />
               )}
               {isActive && (
-                <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-foreground-muted" />
+                <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-white/20" />
               )}
             </button>
           );
         })}
         <div className="mt-auto pt-3 border-t border-black/[0.05] dark:border-white/[0.05]">
-          <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-foreground-muted">
+          <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-white/20">
             <Shield className="w-2.5 h-2.5" />
             <span>Tokens encrypted locally</span>
           </div>
-          <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-foreground-muted mt-1">
+          <div className="flex items-center gap-1.5 text-[9px] text-black/40 dark:text-white/20 mt-1">
             <Bell className="w-2.5 h-2.5" />
             <span>Mocks — backend pending</span>
           </div>

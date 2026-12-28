@@ -92,7 +92,7 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
                 <h3 id={titleId} className="text-sm font-semibold text-gray-900 dark:text-white/95">
                   Provide Feedback
                 </h3>
-                <p className="text-xs text-gray-500 dark:text-foreground-muted">
+                <p className="text-xs text-gray-500 dark:text-white/45">
                   Help us improve the Antigravity experience
                 </p>
               </div>
@@ -143,7 +143,6 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
           ) : (
             <form onSubmit={handleSubmit} className="py-4 space-y-4">
               {/* Category selector */}
-              {/* biome-ignore lint/a11y/useSemanticElements: pre-existing lint in migrated file */}
               <div className="flex gap-2" role="group" aria-label="Feedback category">
                 {(["general", "bug", "feature"] as const).map((cat) => (
                   <button

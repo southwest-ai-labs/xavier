@@ -157,7 +157,7 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
                   Recompensas por tiempo activo (PoA)
                 </p>
               </div>
-              <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-foreground-muted">
+              <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-white/40">
                 <span>Latido cada 5 min</span>
                 <span className="text-emerald-400 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> +1 Karma
@@ -185,7 +185,7 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
                   Asignación canjeable 1:1 on-chain
                 </p>
               </div>
-              <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-foreground-muted">
+              <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-white/40">
                 <span>Merkle Rollup</span>
                 <span className="text-amber-400">Off-chain (En Desarrollo)</span>
               </div>
@@ -206,7 +206,7 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
                   Faro de sincronización edge activo
                 </p>
               </div>
-              <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-foreground-muted">
+              <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-white/40">
                 <span>Cero Gas Local</span>
                 <span className="text-emerald-400">Soberano</span>
               </div>
@@ -255,7 +255,6 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
             {agentDelegationEnabled && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-white/5">
                 <div>
-                  {/* biome-ignore lint/a11y/noLabelWithoutControl: pre-existing lint in migrated file */}
                   <label className="block text-xs font-mono text-slate-600 dark:text-white/70 mb-1">
                     Tope de Gasto Diario del Agente (SWAL / día)
                   </label>
@@ -270,7 +269,7 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
                     />
                     <span className="text-xs text-slate-500 dark:text-white/50 font-mono">SWAL máx / 24h</span>
                   </div>
-                  <p className="text-[10px] text-slate-400 dark:text-foreground-muted mt-1">
+                  <p className="text-[10px] text-slate-400 dark:text-white/40 mt-1">
                     Protección estricta: el agente nunca puede exceder este monto.
                   </p>
                 </div>

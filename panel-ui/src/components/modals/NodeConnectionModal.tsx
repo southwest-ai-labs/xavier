@@ -120,7 +120,7 @@ export function NodeConnectionModal({
                   <h3 className="text-sm font-bold text-[var(--foreground)] uppercase tracking-wider font-mono">
                     Xavier Node Connectivity
                   </h3>
-                  <p className="text-[10px] text-foreground-muted">
+                  <p className="text-[10px] text-[var(--foreground)]/50">
                     Configure active remote node URL & auto-reconnect settings
                   </p>
                 </div>
@@ -128,7 +128,7 @@ export function NodeConnectionModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="text-foreground-muted hover:text-[var(--foreground)] transition-colors"
+                className="text-[var(--foreground)]/40 hover:text-[var(--foreground)] transition-colors"
                 aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
@@ -172,7 +172,7 @@ export function NodeConnectionModal({
                   Remote Node Endpoint (e.g., https://xavier-node.domain.com:8006)
                 </label>
                 <div className="relative">
-                  <Globe className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
+                  <Globe className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--foreground)]/40" />
                   <input
                     id="remote-node-url-input"
                     type="text"
@@ -202,7 +202,7 @@ export function NodeConnectionModal({
                   type="button"
                   onClick={handleTestConnection}
                   disabled={testingConnection}
-                  className="px-3 py-1.5 bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 border border-[var(--border-control)] text-[var(--foreground)]/80 rounded-xl text-xs font-mono font-bold transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                  className="px-3 py-1.5 bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 border border-[var(--border-subtle)] text-[var(--foreground)]/80 rounded-xl text-xs font-mono font-bold transition-colors flex items-center gap-1.5 disabled:opacity-50"
                 >
                   {testingConnection && (
                     <RefreshCw className="w-3 h-3 animate-spin" />

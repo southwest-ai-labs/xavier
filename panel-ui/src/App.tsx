@@ -822,7 +822,7 @@ function AppContent() {
 						</button>
 					</div>
 
-					<div className="text-[10px] text-foreground-muted pt-2 border-t border-white/5">
+					<div className="text-[10px] text-white/40 pt-2 border-t border-white/5">
 						Xavier Cloud Edge Runtime · SWAL Sovereign Mesh
 					</div>
 				</div>

@@ -432,7 +432,6 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 items-start">
         {/* Toggle de filtros para pantallas móviles/pequeñas */}
         <div className="lg:hidden flex items-center justify-between w-full order-1">
-          {/* biome-ignore lint/a11y/useButtonType: pre-existing lint in migrated file */}
           <button
             onClick={() => setShowMobileFilters(!showMobileFilters)}
             className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--foreground)]/80 hover:text-[var(--foreground)] cursor-pointer"
@@ -476,7 +475,7 @@ export const PureRagView: React.FC<PureRagViewProps> = ({
             <span className="text-xs font-mono font-bold text-[var(--foreground)]/80 uppercase tracking-wider">
               Tarjeta de Trazabilidad
             </span>
-            <span className="text-[11px] font-mono text-foreground-muted">
+            <span className="text-[11px] font-mono text-[var(--foreground)]/50">
               Metadatos & Grafo
             </span>
           </div>

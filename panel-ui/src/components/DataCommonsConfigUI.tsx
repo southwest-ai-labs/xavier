@@ -44,7 +44,7 @@ export default function DataCommonsConfigUI({ token }: { token: string }) {
 	};
 
 	if (loading) {
-		return <div className="text-foreground-muted text-sm">Loading Data Commons...</div>;
+		return <div className="text-white/40 text-sm">Loading Data Commons...</div>;
 	}
 
 	return (
@@ -86,7 +86,7 @@ export default function DataCommonsConfigUI({ token }: { token: string }) {
 							<h4 className="text-sm font-medium text-white/90">
 								Enable Data Telemetry
 							</h4>
-							<p className="text-xs text-foreground-muted mt-1">
+							<p className="text-xs text-white/40 mt-1">
 								Allow local embeddings to be sent anonymously.
 							</p>
 						</div>
@@ -115,7 +115,7 @@ export default function DataCommonsConfigUI({ token }: { token: string }) {
 							<h4 className="text-sm font-medium text-white/90">
 								GDPR / Legal Consent
 							</h4>
-							<p className="text-xs text-foreground-muted mt-1">
+							<p className="text-xs text-white/40 mt-1">
 								I agree to the anonymous data collection policy.
 							</p>
 						</div>
@@ -149,7 +149,7 @@ export default function DataCommonsConfigUI({ token }: { token: string }) {
 						</h4>
 						<label
 							htmlFor="wallet-address"
-							className="text-xs text-foreground-muted mb-3 block"
+							className="text-xs text-white/40 mb-3 block"
 						>
 							Link your wallet to receive airdrops for your data contribution.
 						</label>
@@ -167,7 +167,7 @@ export default function DataCommonsConfigUI({ token }: { token: string }) {
 				</div>
 
 				<div className="mt-8 flex items-center justify-between border-t border-white/5 pt-6">
-					<div className="flex items-center gap-2 text-xs text-foreground-muted">
+					<div className="flex items-center gap-2 text-xs text-white/30">
 						<ShieldAlert className="w-4 h-4" />
 						Your data remains encrypted in transit.
 					</div>

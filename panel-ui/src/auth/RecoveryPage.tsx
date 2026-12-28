@@ -147,7 +147,7 @@ export const RecoveryPage: React.FC = () => {
           <button
             type="button"
             onClick={() => (window.location.hash = "#/login")}
-            className="text-[10px] text-foreground-muted hover:text-[#39ff14] transition-colors uppercase tracking-widest"
+            className="text-[10px] text-white/40 hover:text-[#39ff14] transition-colors uppercase tracking-widest"
           >
             Back to login
           </button>

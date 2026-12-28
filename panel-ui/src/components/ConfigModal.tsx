@@ -589,14 +589,14 @@ function CustomizationsPanel({
 				<button
 					type="button"
 					onClick={onOpenShortcuts}
-					className="px-3.5 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-control)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+					className="px-3.5 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
 				>
 					View Keyboard Shortcuts
 				</button>
 				<button
 					type="button"
 					onClick={onOpenFeedback}
-					className="px-3.5 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-control)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+					className="px-3.5 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
 				>
 					Send Feedback
 				</button>

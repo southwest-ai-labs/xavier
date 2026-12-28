@@ -191,7 +191,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 				{/* Filter & Search Bar */}
 				<div className="p-4 bg-slate-950/40 border-b border-white/10 flex flex-col sm:flex-row gap-3">
 					<div className="relative flex-1">
-						<Search className="w-4 h-4 absolute left-3 top-2.5 text-foreground-muted" />
+						<Search className="w-4 h-4 absolute left-3 top-2.5 text-white/40" />
 						<input
 							type="text"
 							placeholder="Buscar memorias, símbolos o especificaciones..."
@@ -253,7 +253,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 				{/* Context List */}
 				<main className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-950/20">
 					{filteredContexts.length === 0 ? (
-						<div className="h-full flex flex-col items-center justify-center text-center p-8 text-foreground-muted text-xs">
+						<div className="h-full flex flex-col items-center justify-center text-center p-8 text-white/40 text-xs">
 							<Layers className="w-8 h-8 mb-2 opacity-30" />
 							<span>No se encontraron contextos que coincidan con la búsqueda.</span>
 						</div>
@@ -303,7 +303,7 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 											<span className="block text-[11px] text-white/60 mt-1 line-clamp-2">
 												{ctx.summary}
 											</span>
-											<span className="flex items-center gap-3 text-[10px] text-foreground-muted font-mono mt-2">
+											<span className="flex items-center gap-3 text-[10px] text-white/40 font-mono mt-2">
 												<span>{ctx.tokens} tokens</span>
 												{ctx.score !== undefined && (
 													<span>· Score: {(ctx.score * 100).toFixed(0)}%</span>

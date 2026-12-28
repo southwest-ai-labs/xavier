@@ -195,7 +195,7 @@ export function ColabAuthButton({
               <button
                 type="button"
                 onClick={handleDisconnect}
-                className="ml-2 text-xs text-foreground-muted hover:text-rose-400 underline transition-colors cursor-pointer"
+                className="ml-2 text-xs text-white/40 hover:text-rose-400 underline transition-colors cursor-pointer"
               >
                 Desconectar
               </button>
@@ -209,7 +209,7 @@ export function ColabAuthButton({
             onMouseEnter={() => setShowTooltip(true)}
             onMouseLeave={() => setShowTooltip(false)}
             onClick={() => setShowTooltip((prev) => !prev)}
-            className="p-1 text-foreground-muted hover:text-white/70 transition-colors focus:outline-none rounded"
+            className="p-1 text-white/40 hover:text-white/70 transition-colors focus:outline-none rounded"
             aria-label="Información de privacidad"
           >
             <Info className="w-3.5 h-3.5" />

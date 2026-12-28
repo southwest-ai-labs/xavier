@@ -22,11 +22,10 @@ export const SeedPhraseDisplay: React.FC<SeedPhraseDisplayProps> = ({
       <div className="grid grid-cols-3 gap-2">
         {words.map((word, i) => (
           <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
             key={i}
             className="bg-white/5 border border-white/10 rounded-lg p-2 flex items-center gap-2"
           >
-            <span className="text-[10px] text-foreground-muted font-mono w-4">
+            <span className="text-[10px] text-white/30 font-mono w-4">
               {i + 1}
             </span>
             <span

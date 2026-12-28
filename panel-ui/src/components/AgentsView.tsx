@@ -6,7 +6,7 @@ import type { Agent } from "../types";
 function StatusBadge({ status }: { status: Agent["status"] }) {
   const colors = {
     running: "text-[#39ff14] bg-[#39ff14]/10 border-[#39ff14]/20",
-    stopped: "text-gray-500 dark:text-foreground-muted bg-black/5 dark:bg-white/5 border-black/10 dark:border-white/10",
+    stopped: "text-gray-500 dark:text-white/40 bg-black/5 dark:bg-white/5 border-black/10 dark:border-white/10",
     error: "text-red-500 dark:text-red-400 bg-red-500/10 dark:bg-red-400/10 border-red-500/20 dark:border-red-400/20",
   };
 
@@ -40,13 +40,13 @@ const AgentItem = React.memo(function AgentItem({ agent }: { agent: Agent }) {
         <h3 className="font-bold text-[var(--foreground,#1c1c1f)] dark:text-white tracking-tight">
           {agent.name}
         </h3>
-        <p className="text-[10px] text-[var(--foreground-muted,#8f919a)] dark:text-foreground-muted font-mono truncate">
+        <p className="text-[10px] text-[var(--foreground-muted,#8f919a)] dark:text-white/30 font-mono truncate">
           {agent.id}
         </p>
       </div>
 
       <div className="pt-6 border-t border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/5 flex items-center justify-between">
-        <div className="text-[10px] uppercase tracking-widest text-[var(--foreground-muted,#8f919a)] dark:text-foreground-muted">
+        <div className="text-[10px] uppercase tracking-widest text-[var(--foreground-muted,#8f919a)] dark:text-white/40">
           Last Active
         </div>
         <div className="text-[11px] font-mono text-black/60 dark:text-white/60">
@@ -92,7 +92,7 @@ export default React.memo(function AgentsView({ token }: { token: string }) {
           <h2 className="text-3xl font-light text-[var(--foreground,#1c1c1f)] dark:text-white tracking-tight">
             Agent Manager
           </h2>
-          <p className="text-sm text-[var(--foreground-muted,#8f919a)] dark:text-foreground-muted mt-1">
+          <p className="text-sm text-[var(--foreground-muted,#8f919a)] dark:text-white/40 mt-1">
             Monitor and control active agents
           </p>
         </div>
@@ -114,9 +114,9 @@ export default React.memo(function AgentsView({ token }: { token: string }) {
       )}
 
       {loading && !agents.length ? (
-        <div className="text-black/40 dark:text-foreground-muted text-sm font-mono">Loading agents...</div>
+        <div className="text-black/40 dark:text-white/20 text-sm font-mono">Loading agents...</div>
       ) : agents.length === 0 ? (
-        <div className="text-center py-20 text-black/40 dark:text-foreground-muted bg-[var(--surface-card,#ffffff)] dark:bg-white/[0.02] border border-dashed border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/10 rounded-[32px]">
+        <div className="text-center py-20 text-black/40 dark:text-white/20 bg-[var(--surface-card,#ffffff)] dark:bg-white/[0.02] border border-dashed border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/10 rounded-[32px]">
           No active agents detected in the current workspace.
         </div>
       ) : (

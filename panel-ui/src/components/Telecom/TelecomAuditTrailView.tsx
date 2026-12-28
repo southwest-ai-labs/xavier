@@ -271,7 +271,7 @@ export const AuditEventItem = React.memo(function AuditEventItem({
 						</code>
 					</div>
 
-					<div className="flex items-center gap-1.5 text-xs text-foreground-muted font-mono">
+					<div className="flex items-center gap-1.5 text-xs text-[var(--foreground)]/40 font-mono">
 						<Clock className="w-3.5 h-3.5" aria-hidden="true" />
 						<span>{formattedTime}</span>
 					</div>
@@ -281,7 +281,7 @@ export const AuditEventItem = React.memo(function AuditEventItem({
 					{event.details}
 				</p>
 
-				<div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] font-mono text-foreground-muted">
+				<div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] font-mono text-[var(--foreground)]/50">
 					<div className="flex items-center gap-3">
 						<span>Participant: <code className="text-[var(--foreground)]/80">{event.participantId}</code></span>
 						<span>Channel: <code className="text-cyan-400">{event.channelId}</code></span>
@@ -408,7 +408,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 							<h1 className="text-sm font-semibold tracking-wide text-[var(--foreground)]">
 								Telecom Clearance & Security Audit Trail
 							</h1>
-							<p className="text-[10px] text-foreground-muted font-mono">
+							<p className="text-[10px] text-[var(--foreground)]/50 font-mono">
 								Real-time Security Verification & Wallet Signature Log
 							</p>
 						</div>
@@ -420,7 +420,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 						type="button"
 						onClick={handleRefresh}
 						aria-label="Refresh audit timeline"
-						className="p-2 rounded-xl bg-[var(--foreground)]/5 border border-[var(--border-control)] hover:bg-[var(--foreground)]/10 text-[var(--foreground)]/80 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
+						className="p-2 rounded-xl bg-[var(--foreground)]/5 border border-[var(--border-subtle)] hover:bg-[var(--foreground)]/10 text-[var(--foreground)]/80 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
 					>
 						<RefreshCw
 							className={`w-4 h-4 ${isRefreshing ? "animate-spin text-[#39ff14]" : ""}`}
@@ -432,7 +432,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 						type="button"
 						onClick={handleExportLogs}
 						aria-label="Export security audit log JSON"
-						className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--foreground)]/5 border border-[var(--border-control)] rounded-xl text-xs font-medium text-[var(--foreground)]/80 hover:bg-[var(--foreground)]/10 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
+						className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--foreground)]/5 border border-[var(--border-subtle)] rounded-xl text-xs font-medium text-[var(--foreground)]/80 hover:bg-[var(--foreground)]/10 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
 					>
 						<Download className="w-3.5 h-3.5" aria-hidden="true" />
 						<span>Export Log</span>
@@ -451,19 +451,19 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 				aria-label="Security Metrics Summary"
 			>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-foreground-muted block">Total Events</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Total Events</span>
 					<span className="text-lg font-mono font-bold text-[var(--foreground)]">{stats.total}</span>
 				</div>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-foreground-muted block">Clearance Checks</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Clearance Checks</span>
 					<span className="text-lg font-mono font-bold text-emerald-400">{stats.clearances}</span>
 				</div>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-foreground-muted block">Signature Validations</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Signature Validations</span>
 					<span className="text-lg font-mono font-bold text-cyan-400">{stats.signatures}</span>
 				</div>
 				<div className="p-3 rounded-xl bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)]">
-					<span className="text-[10px] uppercase font-mono text-foreground-muted block">Blocked Attempts</span>
+					<span className="text-[10px] uppercase font-mono text-[var(--foreground)]/40 block">Blocked Attempts</span>
 					<span className="text-lg font-mono font-bold text-rose-400">{stats.blocked}</span>
 				</div>
 			</section>
@@ -473,7 +473,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 				{/* Search Input */}
 				<div className="relative flex-1 max-w-md">
 					<Search
-						className="w-4 h-4 absolute left-3 top-2.5 text-foreground-muted"
+						className="w-4 h-4 absolute left-3 top-2.5 text-[var(--foreground)]/40"
 						aria-hidden="true"
 					/>
 					<input
@@ -486,7 +486,6 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 				</div>
 
 				{/* Category Filter Pills */}
-				{/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: pre-existing lint in migrated file */}
 				<div
 					className="flex flex-wrap items-center gap-1.5 bg-[var(--surface-card)] p-1 rounded-xl border border-[var(--border-subtle)]"
 					aria-label="Filter events by category"
@@ -553,8 +552,8 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 					aria-label="Security verification timeline log"
 				>
 					{filteredEvents.length === 0 ? (
-						<div className="p-8 text-center text-foreground-muted space-y-2">
-							<ShieldAlert className="w-8 h-8 mx-auto text-foreground-muted" aria-hidden="true" />
+						<div className="p-8 text-center text-[var(--foreground)]/40 space-y-2">
+							<ShieldAlert className="w-8 h-8 mx-auto text-[var(--foreground)]/20" aria-hidden="true" />
 							<p className="text-xs">
 								{events.length === 0
 									? "No telecom audit events have been recorded yet."
@@ -590,7 +589,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 								type="button"
 								onClick={() => setSelectedEvent(null)}
 								aria-label="Close event inspector"
-								className="text-xs text-foreground-muted hover:text-[var(--foreground)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] rounded px-1"
+								className="text-xs text-[var(--foreground)]/40 hover:text-[var(--foreground)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] rounded px-1"
 							>
 								Close ✕
 							</button>
@@ -598,33 +597,33 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 
 						<div className="space-y-3 text-xs font-mono">
 							<div>
-								<span className="text-foreground-muted block text-[10px] uppercase">Timestamp</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Timestamp</span>
 								<span className="text-[var(--foreground)]/90">{selectedEvent.timestamp}</span>
 							</div>
 
 							<div>
-								<span className="text-foreground-muted block text-[10px] uppercase">Action</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Action</span>
 								<span className="text-[#39ff14] font-bold">{selectedEvent.action}</span>
 							</div>
 
 							<div>
-								<span className="text-foreground-muted block text-[10px] uppercase">Participant Identity</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Participant Identity</span>
 								<span className="text-cyan-300">{selectedEvent.participantId}</span>
 							</div>
 
 							<div>
-								<span className="text-foreground-muted block text-[10px] uppercase">Channel Target</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Channel Target</span>
 								<span className="text-cyan-300">{selectedEvent.channelId}</span>
 							</div>
 
 							<div>
-								<span className="text-foreground-muted block text-[10px] uppercase">Clearance Level</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Clearance Level</span>
 								<span className="text-purple-300">{selectedEvent.clearanceLevel}</span>
 							</div>
 
 							{selectedEvent.signaturePreview && (
 								<div>
-									<span className="text-foreground-muted block text-[10px] uppercase">
+									<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">
 										Ed25519 Wallet Signature
 									</span>
 									<code className="block p-2 rounded bg-[var(--foreground)]/5 border border-[var(--border-subtle)] text-[10px] text-emerald-300 break-all">
@@ -634,7 +633,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 							)}
 
 							<div>
-								<span className="text-foreground-muted block text-[10px] uppercase">Event Details</span>
+								<span className="text-[var(--foreground)]/40 block text-[10px] uppercase">Event Details</span>
 								<p className="p-2.5 rounded bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)] text-[var(--foreground)]/80 font-sans text-xs leading-relaxed">
 									{selectedEvent.details}
 								</p>
@@ -642,7 +641,7 @@ export const TelecomAuditTrailView: React.FC<TelecomAuditTrailViewProps> = ({
 
 							{selectedEvent.metadata && (
 								<div>
-									<span className="text-foreground-muted block text-[10px] uppercase mb-1">
+									<span className="text-[var(--foreground)]/40 block text-[10px] uppercase mb-1">
 										Metadata Context
 									</span>
 									<pre className="p-2.5 rounded bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[10px] text-[var(--foreground)]/70 overflow-x-auto">

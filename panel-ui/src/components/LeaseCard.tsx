@@ -39,13 +39,13 @@ export default function LeaseCard({ lease, onRevoke }: LeaseCardProps) {
               {lease.secret_name}
             </h4>
             <div className="flex items-center gap-2 mt-1">
-              <span className="flex items-center gap-1 text-[10px] text-foreground-muted">
+              <span className="flex items-center gap-1 text-[10px] text-white/40">
                 <User className="w-3 h-3" />
                 {lease.agent_id}
               </span>
-              <span className="text-foreground-muted">|</span>
+              <span className="text-white/20">|</span>
               <code
-                className="text-[10px] font-mono text-foreground-muted truncate max-w-[120px]"
+                className="text-[10px] font-mono text-white/30 truncate max-w-[120px]"
                 title={lease.lease_id}
               >
                 {lease.lease_id.slice(0, 8)}...
@@ -53,10 +53,9 @@ export default function LeaseCard({ lease, onRevoke }: LeaseCardProps) {
             </div>
           </div>
         </div>
-        {/* biome-ignore lint/a11y/useButtonType: pre-existing lint in migrated file */}
         <button
           onClick={() => onRevoke(lease.lease_id)}
-          className="p-2 text-foreground-muted hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
+          className="p-2 text-white/20 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
           title="Revoke Lease"
         >
           <Trash2 className="w-4 h-4" />
@@ -66,7 +65,7 @@ export default function LeaseCard({ lease, onRevoke }: LeaseCardProps) {
       <div className="mt-4 flex items-center justify-between">
         <div className="flex items-center gap-4">
           <div className="flex flex-col">
-            <span className="text-[9px] uppercase tracking-widest text-foreground-muted">
+            <span className="text-[9px] uppercase tracking-widest text-white/20">
               Time Left
             </span>
             <span
@@ -76,7 +75,7 @@ export default function LeaseCard({ lease, onRevoke }: LeaseCardProps) {
             </span>
           </div>
           <div className="flex flex-col">
-            <span className="text-[9px] uppercase tracking-widest text-foreground-muted">
+            <span className="text-[9px] uppercase tracking-widest text-white/20">
               Created
             </span>
             <span className="text-xs text-white/60 mt-0.5 font-mono">
@@ -86,7 +85,7 @@ export default function LeaseCard({ lease, onRevoke }: LeaseCardProps) {
         </div>
         <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-black/40 border border-white/5">
           <Shield className="w-3 h-3 text-[#39ff14]/50" />
-          <span className="text-[10px] text-foreground-muted uppercase tracking-tighter">
+          <span className="text-[10px] text-white/40 uppercase tracking-tighter">
             Verified
           </span>
         </div>

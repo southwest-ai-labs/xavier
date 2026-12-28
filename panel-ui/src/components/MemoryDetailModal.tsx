@@ -83,7 +83,7 @@ export default function MemoryDetailModal({
             <span className="px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-[#39ff14] border border-emerald-500/20">
               {memory.kind}
             </span>
-            <span className="text-xs font-mono text-slate-500 dark:text-foreground-muted">
+            <span className="text-xs font-mono text-slate-500 dark:text-white/40">
               ID: {memory.id.slice(0, 8)}...
             </span>
           </div>
@@ -111,7 +111,7 @@ export default function MemoryDetailModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:text-foreground-muted dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:text-white/40 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
               aria-label="Close note preview"
             >
               <X size={18} aria-hidden="true" />
@@ -149,7 +149,7 @@ export default function MemoryDetailModal({
         </div>
 
         {/* Footer Obsidian-style tip */}
-        <div className="px-6 py-3 border-t border-slate-200 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.01] flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-foreground-muted">
+        <div className="px-6 py-3 border-t border-slate-200 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.01] flex items-center justify-between text-[11px] font-mono text-slate-400 dark:text-white/30">
           <span>Obsidian-compatible Wikilinks: [[Note Name]]</span>
           <span>Markdown + YAML Frontmatter supported</span>
         </div>

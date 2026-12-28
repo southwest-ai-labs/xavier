@@ -574,7 +574,7 @@ export default memo(function ChatHistory({
 						type="button"
 						onClick={handleJumpToLatest}
 						data-testid="jump-to-latest-btn"
-						className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--surface-card)]/95 border border-[var(--border-control)] text-xs font-mono text-[var(--foreground)] shadow-lg backdrop-blur-md hover:bg-[var(--surface-hover)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+						className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--surface-card)]/95 border border-[var(--border-subtle)] text-xs font-mono text-[var(--foreground)] shadow-lg backdrop-blur-md hover:bg-[var(--surface-hover)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
 					>
 						<ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
 						<span>Jump to latest</span>

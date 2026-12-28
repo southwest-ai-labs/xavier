@@ -78,10 +78,10 @@ export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
 }) => {
   if (items.length === 0) {
     return (
-      <div className="w-full h-64 flex flex-col items-center justify-center rounded-2xl bg-[var(--surface)] border border-dashed border-[var(--border-subtle)] text-foreground-muted font-mono text-sm p-6 text-center">
-        <Sparkles className="w-8 h-8 text-foreground-muted mb-2 opacity-50" />
+      <div className="w-full h-64 flex flex-col items-center justify-center rounded-2xl bg-[var(--surface)] border border-dashed border-[var(--border-subtle)] text-[var(--foreground)]/50 font-mono text-sm p-6 text-center">
+        <Sparkles className="w-8 h-8 text-[var(--foreground)]/30 mb-2 opacity-50" />
         <p>No se encontraron documentos en la memoria RAG para esta consulta o filtros.</p>
-        <span className="text-xs text-foreground-muted mt-1">Prueba con palabras clave o ajusta la similitud mínima.</span>
+        <span className="text-xs text-[var(--foreground)]/40 mt-1">Prueba con palabras clave o ajusta la similitud mínima.</span>
       </div>
     );
   }
@@ -155,7 +155,7 @@ export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
             </span>
 
             {/* Path / Reference (Cleaned location) */}
-            <span className="text-[11px] font-mono text-foreground-muted truncate mb-2 flex items-center gap-1">
+            <span className="text-[11px] font-mono text-[var(--foreground)]/50 truncate mb-2 flex items-center gap-1">
               <span className="opacity-60">📁</span>
               <span className="truncate">{item.path}</span>
             </span>
@@ -166,7 +166,7 @@ export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
             </span>
 
             {/* Footer tags */}
-            <span className="flex items-center gap-2 mt-3 pt-2 border-t border-[var(--border-subtle)] text-[10px] font-mono text-foreground-muted">
+            <span className="flex items-center gap-2 mt-3 pt-2 border-t border-[var(--border-subtle)] text-[10px] font-mono text-[var(--foreground)]/50">
               {item.kind && (
                 <span className="px-1.5 py-0.5 rounded bg-white/5 border border-[var(--border-subtle)] text-[var(--foreground)]/70">
                   {item.kind}

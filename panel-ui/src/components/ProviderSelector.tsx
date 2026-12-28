@@ -54,7 +54,7 @@ export function ProviderSelector({
           </span>
         </div>
         <ChevronDown
-          className={`w-4 h-4 text-foreground-muted transition-transform ${isOpen ? "rotate-180" : ""}`}
+          className={`w-4 h-4 text-white/30 transition-transform ${isOpen ? "rotate-180" : ""}`}
         />
       </button>
 

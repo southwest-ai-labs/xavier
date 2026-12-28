@@ -48,7 +48,6 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
   const [adding, setAdding] = useState(false);
   const debouncedQuery = useDebounce(query, 300);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   const doSearch = useCallback(
     (q: string, k: string, p: number) => {
       setLoading(true);
@@ -131,7 +130,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl sm:text-3xl font-light tracking-tight">Memory Browser</h2>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-foreground-muted mt-1">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-white/40 mt-1">
             Search and browse the shared memory store
           </p>
         </div>
@@ -173,7 +172,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
             >
               <X
                 size={16}
-                className="text-slate-400 dark:text-foreground-muted hover:text-slate-900 dark:hover:text-white"
+                className="text-slate-400 dark:text-white/40 hover:text-slate-900 dark:hover:text-white"
                 aria-hidden="true"
               />
             </button>
@@ -215,7 +214,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
         <div className="relative flex-1">
           <Search
             size={16}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-foreground-muted"
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-white/40"
             aria-hidden="true"
           />
           <input
@@ -231,7 +230,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
           />
         </div>
         <div className="flex items-center gap-2">
-          <Filter size={16} className="text-slate-400 dark:text-foreground-muted" aria-hidden="true" />
+          <Filter size={16} className="text-slate-400 dark:text-white/40" aria-hidden="true" />
           <select
             value={kind}
             onChange={(e) => {
@@ -257,13 +256,13 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
       {error && <div className="text-red-500 text-sm">Error: {error}</div>}
 
       {/* Loading */}
-      {loading && <div className="text-slate-500 dark:text-foreground-muted text-sm">Searching...</div>}
+      {loading && <div className="text-slate-500 dark:text-white/40 text-sm">Searching...</div>}
 
       {/* Results */}
       {!loading && (
         <>
           {memories.length === 0 ? (
-            <div className="text-center py-12 text-slate-400 dark:text-foreground-muted">
+            <div className="text-center py-12 text-slate-400 dark:text-white/20">
               No memories found
             </div>
           ) : (
@@ -290,7 +289,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
               >
                 <ChevronLeft size={16} aria-hidden="true" />
               </button>
-              <span className="text-sm text-slate-500 dark:text-foreground-muted font-mono">
+              <span className="text-sm text-slate-500 dark:text-white/40 font-mono">
                 Page {page}
               </span>
               <button
@@ -365,16 +364,16 @@ const MemoryCard = memo(function MemoryCard({
           >
             <span className="flex items-center gap-2 mb-2 flex-wrap">
               <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${kindColor[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-foreground-muted border-slate-200 dark:border-white/10"}`}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${kindColor[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-white/40 border-slate-200 dark:border-white/10"}`}
               >
                 {memory.kind}
               </span>
               {memory.source && (
-                <span className="text-[10px] text-slate-400 dark:text-foreground-muted uppercase font-mono">
+                <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase font-mono">
                   {memory.source}
                 </span>
               )}
-              <span className="text-[10px] text-slate-400 dark:text-foreground-muted ml-auto font-mono">
+              <span className="text-[10px] text-slate-400 dark:text-white/30 ml-auto font-mono">
                 {new Date(memory.created_at).toLocaleDateString()}
               </span>
             </span>

@@ -27,11 +27,10 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
     <div className="flex gap-2 justify-center flex-wrap">
       {Array.from({ length }).map((_, i) => (
         <div
-          // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
           key={i}
           className={`w-10 h-12 border ${
-            value.length === i ? "border-[var(--border-focus)]" : "border-[var(--border-control)]"
-          } bg-[var(--surface)] rounded-lg flex items-center justify-center text-lg font-bold text-[var(--accent-text)]`}
+            value.length === i ? "border-[var(--border-focus)]" : "border-[var(--border-subtle)]"
+          } bg-[var(--surface)] rounded-lg flex items-center justify-center text-lg font-bold text-[var(--accent)]`}
         >
           {value[i] || ""}
         </div>
@@ -41,7 +40,6 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
         value={value}
         onChange={handleChange}
         className="absolute opacity-0 w-0 h-0"
-        // biome-ignore lint/a11y/noAutofocus: pre-existing lint in migrated file
         autoFocus
         maxLength={length}
       />

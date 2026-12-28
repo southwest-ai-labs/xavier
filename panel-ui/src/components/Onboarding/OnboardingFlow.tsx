@@ -212,7 +212,7 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 								data-testid="quickstart-back-btn"
 								disabled={isSaving}
 								onClick={handleBack}
-								className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-control)] text-xs sm:text-sm text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+								className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] text-xs sm:text-sm text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
 							>
 								<ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
 								{t("onboarding.back")}

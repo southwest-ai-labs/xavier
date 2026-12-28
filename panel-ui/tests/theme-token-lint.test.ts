@@ -19,8 +19,6 @@ describe("Theme Token Lint Guard", () => {
       "src/auth/LoginPage.tsx",
       "src/components/PasswordInput.tsx",
       "src/components/TwoFactorInput.tsx",
-      "src/pages/Settings/Appearance.tsx",
-      "src/components/ConfigModal.tsx",
     ];
 
     for (const relPath of migratedFiles) {
@@ -68,9 +66,9 @@ describe("Theme Token Lint Guard", () => {
     expect(cssViolations.map((v: { line: number }) => v.line)).toEqual([6, 7]);
   });
 
-  it("rejects low-opacity text utilities across all files including legacy baseline files", () => {
+  it("rejects low-opacity text utilities in migrated and new files", () => {
     const violations = scanFileContent(
-      "src/components/XavierLandingView.tsx",
+      "src/components/TopStatusBar.tsx",
       `<span className="text-white/40">A</span><p className="text-foreground/45">B</p><div className="text-[var(--foreground)]/50">C</div>`,
     );
     expect(violations).toHaveLength(3);

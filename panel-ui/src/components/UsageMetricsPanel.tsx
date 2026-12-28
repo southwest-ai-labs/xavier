@@ -93,7 +93,7 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 				<tr>
 					<td
 						colSpan={6}
-						className="px-6 py-8 text-center text-sm text-foreground-muted dark:text-foreground-muted"
+						className="px-6 py-8 text-center text-sm text-[var(--foreground)]/50 dark:text-white/30"
 					>
 						No active provider traffic logs recorded yet.
 					</td>
@@ -174,7 +174,7 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 					<h2 className="text-3xl font-light tracking-tight">
 						Usage & Telemetry
 					</h2>
-					<p className="text-sm text-[var(--foreground)]/60 dark:text-foreground-muted mt-1">
+					<p className="text-sm text-[var(--foreground)]/60 dark:text-white/40 mt-1">
 						Real-time local vs cloud traffic audit logs and cost estimation.
 					</p>
 				</div>
@@ -240,8 +240,8 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 					{/* Providers Table */}
 					<div className="space-y-4">
 						<div className="flex items-center gap-2 px-2">
-							<TrendingUp className="w-4 h-4 text-[var(--foreground)]/60 dark:text-foreground-muted" />
-							<h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/60 dark:text-foreground-muted">
+							<TrendingUp className="w-4 h-4 text-[var(--foreground)]/60 dark:text-white/40" />
+							<h3 className="text-xs uppercase tracking-[0.2em] font-bold text-[var(--foreground)]/60 dark:text-white/40">
 								Provider-Specific Telemetry
 							</h3>
 						</div>
@@ -250,22 +250,22 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 							<table className="w-full text-left border-collapse">
 								<thead>
 									<tr className="bg-[var(--border-subtle)] dark:bg-white/5 border-b border-[var(--border-subtle)] dark:border-white/5">
-										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-foreground-muted font-bold">
+										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-white/40 font-bold">
 											Provider
 										</th>
-										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-foreground-muted font-bold">
+										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-white/40 font-bold">
 											Requests
 										</th>
-										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-foreground-muted font-bold">
+										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-white/40 font-bold">
 											Tokens Used
 										</th>
-										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-foreground-muted font-bold">
+										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-white/40 font-bold">
 											Errors
 										</th>
-										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-foreground-muted font-bold">
+										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-white/40 font-bold">
 											Estimated Cost
 										</th>
-										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-foreground-muted font-bold text-center">
+										<th className="px-6 py-4 text-[10px] uppercase tracking-widest text-[var(--foreground)]/60 dark:text-white/40 font-bold text-center">
 											Mode
 										</th>
 									</tr>
@@ -312,7 +312,7 @@ function MetricCard({
 			className={`p-5 bg-[var(--surface-card)]/40 dark:bg-[#050505]/40 backdrop-blur-md rounded-2xl border ${borderStyle} ${glowStyle} flex flex-col justify-between h-28 hover:border-[var(--border-subtle)] dark:hover:border-white/10 transition-colors`}
 		>
 			<div className="flex items-center justify-between gap-2">
-				<span className="text-[9px] uppercase tracking-wider text-[var(--foreground)]/60 dark:text-foreground-muted font-bold whitespace-nowrap">
+				<span className="text-[9px] uppercase tracking-wider text-[var(--foreground)]/60 dark:text-white/40 font-bold whitespace-nowrap">
 					{title}
 				</span>
 				<div className="p-1.5 bg-[var(--border-subtle)] dark:bg-white/5 rounded-lg shrink-0">{icon}</div>

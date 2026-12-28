@@ -129,7 +129,7 @@ const MasterNodeCard = React.memo(function MasterNodeCard({ node }: { node: Topo
 					{node.alias}
 					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
 				</div>
-				<code className="text-[10px] text-foreground-muted font-mono block">
+				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
 				</code>
 			</div>
@@ -167,7 +167,7 @@ const StorageNodeCard = React.memo(function StorageNodeCard({ node }: { node: To
 					{node.alias}
 					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
 				</div>
-				<code className="text-[10px] text-foreground-muted font-mono block">
+				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
 				</code>
 			</div>
@@ -211,7 +211,7 @@ const EmployeeNodeCard = React.memo(function EmployeeNodeCard({
 					{node.alias}
 					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
 				</div>
-				<code className="text-[10px] text-foreground-muted font-mono block">
+				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
 				</code>
 			</div>
@@ -357,7 +357,7 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 						</div>
 						<div className="flex justify-center flex-wrap gap-6">
 							{storageNodes.length === 0 ? (
-								<p className="text-xs text-foreground-muted italic">
+								<p className="text-xs text-white/30 italic">
 									No storage sub-nodes attached
 								</p>
 							) : (
@@ -376,7 +376,7 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 						<div className="flex justify-center flex-wrap gap-6">
 							{employeeNodes.length === 0 ? (
 								<div className="p-6 rounded-xl border border-dashed border-white/10 text-center">
-									<p className="text-xs text-foreground-muted">
+									<p className="text-xs text-white/40">
 										No employee nodes currently connected in mesh.
 									</p>
 								</div>
@@ -401,7 +401,7 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 								type="button"
 								onClick={handleCloseRevokeModal}
 								aria-label="Close modal"
-								className="absolute top-4 right-4 text-foreground-muted hover:text-white transition-colors"
+								className="absolute top-4 right-4 text-white/40 hover:text-white transition-colors"
 							>
 								<X className="w-5 h-5" aria-hidden="true" />
 							</button>

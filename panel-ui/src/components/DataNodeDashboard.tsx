@@ -352,7 +352,7 @@ export function DataNodeDashboard({
 
 			{/* Action Footer */}
 			<div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4">
-				<div className="flex items-center gap-2 text-xs text-foreground-muted">
+				<div className="flex items-center gap-2 text-xs text-white/40">
 					<ShieldCheck
 						className="w-4 h-4 text-emerald-400/80"
 						aria-hidden="true"

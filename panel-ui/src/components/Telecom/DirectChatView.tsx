@@ -180,7 +180,7 @@ export const MessageItem = React.memo(function MessageItem({
 			case "sending":
 				return (
 					<span title="Sending...">
-						<Clock className="w-3 h-3 text-foreground-muted animate-spin" />
+						<Clock className="w-3 h-3 text-[var(--foreground)]/50 animate-spin" />
 					</span>
 				);
 			case "sent":
@@ -197,7 +197,6 @@ export const MessageItem = React.memo(function MessageItem({
 				);
 			case "read":
 				return (
-					// biome-ignore lint/a11y/useAriaPropsSupportedByRole: pre-existing lint in migrated file
 					<span title="Read" aria-label="Read receipt confirmed">
 						<CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
 					</span>
@@ -254,7 +253,7 @@ export const MessageItem = React.memo(function MessageItem({
 					</span>
 				)}
 
-				<span className="text-foreground-muted">{msg.timestamp}</span>
+				<span className="text-[var(--foreground)]/50">{msg.timestamp}</span>
 			</div>
 
 			{/* Message Bubble Container */}
@@ -519,7 +518,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 						</div>
 						<p className="text-[10px] text-[var(--foreground)]/70 flex items-center gap-1 mt-0.5">
 							<span
-								className={peer.online ? "text-emerald-400" : "text-foreground-muted"}
+								className={peer.online ? "text-emerald-400" : "text-[var(--foreground)]/50"}
 							>
 								{peer.online
 									? "Online · Direct Link Active"
@@ -566,7 +565,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 			{isSearchOpen && (
 				<div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--surface-card)]">
 					<div className="relative flex items-center">
-						<Search className="w-3.5 h-3.5 absolute left-3 text-foreground-muted" />
+						<Search className="w-3.5 h-3.5 absolute left-3 text-[var(--foreground)]/50" />
 						<input
 							type="text"
 							placeholder="Search in encrypted chat..."
@@ -579,7 +578,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 								type="button"
 								onClick={() => setSearchQuery("")}
 								aria-label="Clear message search"
-								className="absolute right-2 text-foreground-muted hover:text-[var(--foreground)]/90 p-1"
+								className="absolute right-2 text-[var(--foreground)]/50 hover:text-[var(--foreground)]/90 p-1"
 							>
 								<X className="w-3.5 h-3.5" aria-hidden="true" />
 							</button>
@@ -596,11 +595,11 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 							initial={{ opacity: 0 }}
 							animate={{ opacity: 1 }}
 							exit={{ opacity: 0 }}
-							className="h-full flex flex-col items-center justify-center text-foreground-muted text-xs my-8"
+							className="h-full flex flex-col items-center justify-center text-[var(--foreground)]/50 text-xs my-8"
 						>
-							<Lock className="w-8 h-8 mb-2 text-foreground-muted" />
+							<Lock className="w-8 h-8 mb-2 text-[var(--foreground)]/30" />
 							<p>1-to-1 Encrypted Direct Channel</p>
-							<p className="text-[10px] text-foreground-muted mt-1">
+							<p className="text-[10px] text-[var(--foreground)]/30 mt-1">
 								Messages are end-to-end encrypted with perfect forward secrecy.
 							</p>
 						</motion.div>
@@ -624,7 +623,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 					<div className="flex items-center gap-2 text-[var(--foreground)]/90 truncate">
 						<Paperclip className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
 						<span className="font-mono truncate">{selectedFile.name}</span>
-						<span className="text-[10px] text-foreground-muted font-mono">
+						<span className="text-[10px] text-[var(--foreground)]/50 font-mono">
 							({(selectedFile.size / 1024).toFixed(1)} KB)
 						</span>
 					</div>
@@ -632,7 +631,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 						type="button"
 						onClick={() => setSelectedFile(null)}
 						aria-label="Remove attached file"
-						className="text-foreground-muted hover:text-[var(--foreground)]/90 p-1"
+						className="text-[var(--foreground)]/50 hover:text-[var(--foreground)]/90 p-1"
 					>
 						<X className="w-4 h-4" aria-hidden="true" />
 					</button>
@@ -701,7 +700,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 						</select>
 					</div>
 
-					<span className="hidden sm:flex items-center gap-1 text-[9px] text-foreground-muted font-mono">
+					<span className="hidden sm:flex items-center gap-1 text-[9px] text-[var(--foreground)]/50 font-mono">
 						<Wifi className="w-2.5 h-2.5 text-emerald-400" />
 						<span>P2P Channel Active</span>
 					</span>
@@ -841,7 +840,7 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 
 						<div className="space-y-3 text-xs font-mono">
 							<div className="p-3 rounded-xl bg-slate-950 border border-white/10 space-y-1">
-								<span className="text-foreground-muted block">Archivo SQLite Dedicado:</span>
+								<span className="text-white/40 block">Archivo SQLite Dedicado:</span>
 								<span className="text-emerald-400 font-bold break-all">
 									data/db/spaces/{roomId}/espacio.sqlite
 								</span>
@@ -849,19 +848,19 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 
 							<div className="grid grid-cols-2 gap-2">
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-foreground-muted block text-[10px]">Cifrado Wire:</span>
+									<span className="text-white/40 block text-[10px]">Cifrado Wire:</span>
 									<span className="text-emerald-300 font-semibold">ChaCha20-Poly1305</span>
 								</div>
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-foreground-muted block text-[10px]">Key Exchange:</span>
+									<span className="text-white/40 block text-[10px]">Key Exchange:</span>
 									<span className="text-cyan-300 font-semibold">X25519 Ephemeral</span>
 								</div>
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-foreground-muted block text-[10px]">Rol Bilateral:</span>
+									<span className="text-white/40 block text-[10px]">Rol Bilateral:</span>
 									<span className="text-purple-300 font-semibold">Member (Active)</span>
 								</div>
 								<div className="p-3 rounded-xl bg-slate-950 border border-white/10">
-									<span className="text-foreground-muted block text-[10px]">Clearance Ceiling:</span>
+									<span className="text-white/40 block text-[10px]">Clearance Ceiling:</span>
 									<span className="text-amber-300 font-semibold">{clearanceLevel}</span>
 								</div>
 							</div>

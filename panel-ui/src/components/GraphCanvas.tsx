@@ -188,7 +188,6 @@ export default React.memo(function GraphCanvas({
     setSelectedNodeExtra(null);
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   const paintNode = useCallback(
     (node: any, ctx: CanvasRenderingContext2D, globalScale: number) => {
       const isHovered = hoveredNode?.id === node.id;
@@ -276,7 +275,6 @@ export default React.memo(function GraphCanvas({
     [hoveredNode, selectedNode, linkCounts, maxLinks, isCodeMode],
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   const paintLink = useCallback(
     (link: any, ctx: CanvasRenderingContext2D, globalScale: number) => {
       const s = link.source;
@@ -326,7 +324,7 @@ export default React.memo(function GraphCanvas({
             <h4 className="text-sm font-semibold text-[var(--foreground)] mb-2">
               Failed to load graph
             </h4>
-            <p className="text-xs text-foreground-muted leading-relaxed mb-4">
+            <p className="text-xs text-[var(--foreground)]/50 leading-relaxed mb-4">
               {error}
             </p>
           </div>
@@ -351,9 +349,9 @@ export default React.memo(function GraphCanvas({
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--surface-card)]/60 backdrop-blur-sm pointer-events-none">
           <div className="pointer-events-auto text-center max-w-xs px-6 py-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)]/95 shadow-2xl">
             <div className="w-12 h-12 rounded-full bg-[var(--foreground)]/5 flex items-center justify-center mx-auto mb-4 border border-[var(--border-subtle)]">
-              <Brain className="w-5 h-5 text-foreground-muted" />
+              <Brain className="w-5 h-5 text-[var(--foreground)]/40" />
             </div>
-            <p className="text-xs text-foreground-muted leading-relaxed mb-1">
+            <p className="text-xs text-[var(--foreground)]/40 leading-relaxed mb-1">
               {emptyMessage}
             </p>
           </div>
@@ -403,7 +401,7 @@ export default React.memo(function GraphCanvas({
               {hoveredNode.label || hoveredNode.id}
             </h4>
             {hoveredNode.description && (
-              <p className="text-[10px] text-foreground-muted mt-1 line-clamp-2">
+              <p className="text-[10px] text-[var(--foreground)]/50 mt-1 line-clamp-2">
                 {hoveredNode.description}
               </p>
             )}
@@ -437,7 +435,7 @@ export default React.memo(function GraphCanvas({
                   setSelectedNode(null);
                   setSelectedNodeExtra(null);
                 }}
-                className="p-1.5 text-foreground-muted hover:text-[var(--foreground)] transition-colors bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 rounded-full"
+                className="p-1.5 text-[var(--foreground)]/40 hover:text-[var(--foreground)] transition-colors bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 rounded-full"
                 aria-label="Close details"
               >
                 <X className="w-3.5 h-3.5" />
@@ -448,7 +446,7 @@ export default React.memo(function GraphCanvas({
               {/* Description */}
               {selectedNode.description && (
                 <section className="bg-[var(--foreground)]/[0.02] border border-[var(--border-subtle)] p-3 rounded-xl">
-                  <span className="text-[9px] uppercase text-foreground-muted block mb-1">
+                  <span className="text-[9px] uppercase text-[var(--foreground)]/40 block mb-1">
                     Description
                   </span>
                   <p className="text-[var(--foreground)]/80 leading-relaxed font-mono whitespace-pre-wrap break-all">
@@ -459,19 +457,19 @@ export default React.memo(function GraphCanvas({
 
               {/* Node Metadata & API detail */}
               <section className="space-y-3">
-                <span className="text-[9px] uppercase text-foreground-muted block tracking-wider">
+                <span className="text-[9px] uppercase text-[var(--foreground)]/40 block tracking-wider">
                   Properties
                 </span>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="bg-[var(--foreground)]/5 p-2.5 rounded-lg border border-[var(--border-subtle)]">
-                    <span className="text-[9px] text-foreground-muted block">ID</span>
+                    <span className="text-[9px] text-[var(--foreground)]/40 block">ID</span>
                     <span className="text-[10px] text-[var(--foreground)] font-mono truncate block">
                       {selectedNode.id}
                     </span>
                   </div>
                   {selectedNode.meta?.kind && (
                     <div className="bg-[var(--foreground)]/5 p-2.5 rounded-lg border border-[var(--border-subtle)]">
-                      <span className="text-[9px] text-foreground-muted block">
+                      <span className="text-[9px] text-[var(--foreground)]/40 block">
                         Kind
                       </span>
                       <span className="text-[10px] text-[var(--foreground)] font-mono truncate block">
@@ -481,7 +479,7 @@ export default React.memo(function GraphCanvas({
                   )}
                   {selectedNode.meta?.trust !== undefined && (
                     <div className="bg-[var(--foreground)]/5 p-2.5 rounded-lg border border-[var(--border-subtle)]">
-                      <span className="text-[9px] text-foreground-muted block">
+                      <span className="text-[9px] text-[var(--foreground)]/40 block">
                         Trust Level
                       </span>
                       <span className="text-[10px] text-[var(--foreground)] font-mono block">
@@ -491,7 +489,7 @@ export default React.memo(function GraphCanvas({
                   )}
                   {selectedNode.meta?.memory_count !== undefined && (
                     <div className="bg-[var(--foreground)]/5 p-2.5 rounded-lg border border-[var(--border-subtle)]">
-                      <span className="text-[9px] text-foreground-muted block">
+                      <span className="text-[9px] text-[var(--foreground)]/40 block">
                         Memory Count
                       </span>
                       <span className="text-[10px] text-[#39ff14] font-mono block">
@@ -501,7 +499,7 @@ export default React.memo(function GraphCanvas({
                   )}
                   {selectedNode.meta?.language && (
                     <div className="bg-[var(--foreground)]/5 p-2.5 rounded-lg border border-[var(--border-subtle)]">
-                      <span className="text-[9px] text-foreground-muted block">
+                      <span className="text-[9px] text-[var(--foreground)]/40 block">
                         Language
                       </span>
                       <span className="text-[10px] text-[var(--foreground)] font-mono block">
@@ -511,7 +509,7 @@ export default React.memo(function GraphCanvas({
                   )}
                   {selectedNode.meta?.complexity !== undefined && (
                     <div className="bg-[var(--foreground)]/5 p-2.5 rounded-lg border border-[var(--border-subtle)]">
-                      <span className="text-[9px] text-foreground-muted block">
+                      <span className="text-[9px] text-[var(--foreground)]/40 block">
                         Complexity
                       </span>
                       <span className="text-[10px] text-[var(--foreground)] font-mono block">
@@ -534,7 +532,7 @@ export default React.memo(function GraphCanvas({
                         if (typeof val === "object") return null;
                         return (
                           <div key={key} className="flex justify-between gap-4">
-                            <span className="text-foreground-muted">{key}:</span>
+                            <span className="text-[var(--foreground)]/40">{key}:</span>
                             <span className="text-right truncate max-w-[180px]">
                               {String(val)}
                             </span>

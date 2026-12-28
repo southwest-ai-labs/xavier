@@ -83,7 +83,6 @@ function DepthDots({ score }: { score: number }) {
     <div className="flex gap-1 items-center">
       {Array.from({ length: 5 }).map((_, i) => (
         <div
-          // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
           key={i}
           className={`w-2 h-2 rounded-full transition-colors ${
             i < filled ? "bg-emerald-400" : "bg-white/15"
@@ -210,13 +209,11 @@ function IntrospectionChat({
   }
 
   // Start session on mount
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   useEffect(() => {
     void startSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [turns.length]);
@@ -294,7 +291,7 @@ function IntrospectionChat({
             type="button"
             onClick={completeSession}
             disabled={loading}
-            className="text-xs px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[var(--foreground)] hover:text-[var(--foreground)] border border-[var(--border-control)] transition-all"
+            className="text-xs px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[var(--foreground)] hover:text-[var(--foreground)] border border-[var(--border-subtle)] transition-all"
           >
             Completar
           </button>
@@ -306,7 +303,6 @@ function IntrospectionChat({
         <AnimatePresence initial={false}>
           {turns.map((turn, i) => (
             <motion.div
-              // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
               key={i}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
@@ -362,7 +358,6 @@ function IntrospectionChat({
             </div>
             <ul className="space-y-2">
               {session.insights.map((insight, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
                 <li key={i} className="flex items-start gap-2">
                   <span className="text-emerald-400/50 text-xs mt-0.5 font-mono">{i + 1}.</span>
                   <p className="text-xs text-[var(--foreground)] leading-relaxed">{insight}</p>
@@ -445,7 +440,6 @@ export function IntrospectionTab() {
   const [selectedTechnique, setSelectedTechnique] = useState<Technique | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pre-existing lint in migrated file
   useEffect(() => {
     void fetchAvailable();
   }, []);
@@ -508,7 +502,7 @@ export function IntrospectionTab() {
           type="button"
           onClick={fetchAvailable}
           disabled={loading}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono bg-white/5 hover:bg-white/8 text-[var(--foreground)] hover:text-[var(--foreground)] border border-[var(--border-control)] rounded-lg transition-all disabled:opacity-30"
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono bg-white/5 hover:bg-white/8 text-[var(--foreground)] hover:text-[var(--foreground)] border border-[var(--border-subtle)] rounded-lg transition-all disabled:opacity-30"
         >
           {loading ? <Loader2 size={13} className="animate-spin" /> : "↻"} Actualizar
         </button>

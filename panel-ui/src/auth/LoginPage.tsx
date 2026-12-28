@@ -213,7 +213,7 @@ export const LoginPage: React.FC = () => {
               </label>
               <input
                 id="email-input"
-                className="w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-control,#6f7480)] px-3.5 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#9499a6)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
+                className="w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3.5 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="operator@xavier.local"
@@ -252,7 +252,7 @@ export const LoginPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full rounded-lg bg-[var(--accent,#2563eb)] hover:bg-[#1d4ed8] px-4 py-2.5 text-sm font-medium text-[var(--accent-foreground,#ffffff)] shadow-sm shadow-blue-600/20 transition-all focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/40 focus:ring-offset-2 focus:ring-offset-[var(--surface,#191a1e)] disabled:opacity-50"
+                className="w-full rounded-lg bg-[var(--accent,#3b82f6)] hover:bg-[#2563eb] px-4 py-2.5 text-sm font-medium text-[var(--accent-foreground,#ffffff)] shadow-sm shadow-blue-600/20 transition-all focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/40 focus:ring-offset-2 focus:ring-offset-[var(--surface,#191a1e)] disabled:opacity-50"
               >
                 {isLoading ? "Sending link..." : "Sign in"}
               </button>
@@ -287,7 +287,7 @@ export const LoginPage: React.FC = () => {
               </label>
               <input
                 id="email-input"
-                className="w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-control,#6f7480)] px-3.5 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#9499a6)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
+                className="w-full rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3.5 py-2.5 text-sm text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 transition-colors focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="operator@xavier.local"
@@ -316,7 +316,7 @@ export const LoginPage: React.FC = () => {
                 animate={{ opacity: 1, height: "auto" }}
                 className="flex flex-col gap-2 pt-1"
               >
-                <p className="text-sm font-medium text-[var(--accent-text,#60a5fa)] text-center">
+                <p className="text-sm font-medium text-[var(--accent,#3b82f6)] text-center">
                   Enter 2FA Code
                 </p>
                 <TwoFactorInput
@@ -352,7 +352,7 @@ export const LoginPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full rounded-lg bg-[var(--accent,#2563eb)] hover:bg-[#1d4ed8] px-4 py-2.5 text-sm font-medium text-[var(--accent-foreground,#ffffff)] shadow-sm shadow-blue-600/20 transition-all focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/40 focus:ring-offset-2 focus:ring-offset-[var(--surface,#191a1e)] disabled:opacity-50"
+                className="w-full rounded-lg bg-[var(--accent,#3b82f6)] hover:bg-[#2563eb] px-4 py-2.5 text-sm font-medium text-[var(--accent-foreground,#ffffff)] shadow-sm shadow-blue-600/20 transition-all focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/40 focus:ring-offset-2 focus:ring-offset-[var(--surface,#191a1e)] disabled:opacity-50"
               >
                 {isLoading ? "Signing in..." : "Sign in"}
               </button>
@@ -437,22 +437,22 @@ export const LoginPage: React.FC = () => {
                   onChange={(e) => setServerUrl(e.target.value)}
                   placeholder="https://xavier.example.com"
                   disabled={isLoading}
-                  className="flex-1 min-w-0 rounded-lg bg-[var(--background,#111215)] border border-[var(--border-control,#6f7480)] px-3 py-1.5 text-xs text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#9499a6)]/70 focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
+                  className="flex-1 min-w-0 rounded-lg bg-[var(--background,#111215)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-1.5 text-xs text-[var(--foreground,#e5e7eb)] placeholder-[var(--foreground-muted,#8c909b)]/70 focus:border-[var(--border-focus,#3b82f6)] focus:outline-none focus:ring-2 focus:ring-[var(--border-focus,#3b82f6)]/20"
                 />
                 <button
                   type="button"
                   onClick={handleSaveServerUrl}
                   disabled={isLoading}
-                  className="rounded-lg bg-[var(--surface-hover,rgba(255,255,255,0.05))] hover:bg-[var(--surface-active,rgba(255,255,255,0.09))] border border-[var(--border-control,#6f7480)] px-3 py-1.5 text-xs font-medium text-[var(--foreground,#e5e7eb)] transition-colors disabled:opacity-50"
+                  className="rounded-lg bg-[var(--surface-hover,rgba(255,255,255,0.05))] hover:bg-[var(--surface-active,rgba(255,255,255,0.09))] border border-[var(--border-subtle,rgba(255,255,255,0.08))] px-3 py-1.5 text-xs font-medium text-[var(--foreground,#e5e7eb)] transition-colors disabled:opacity-50"
                 >
                   Save
                 </button>
               </div>
-              <p className="text-[11px] text-[var(--foreground-muted,#9499a6)] break-all">
+              <p className="text-[11px] text-[var(--foreground-muted,#8c909b)] break-all">
                 Active base: {activeApiBase || "same origin"}
               </p>
               {serverMessage && (
-                <p className="text-xs text-[var(--accent-text,#60a5fa)] break-all">
+                <p className="text-xs text-[var(--accent,#3b82f6)] break-all">
                   {serverMessage}
                 </p>
               )}

@@ -159,7 +159,7 @@ export function XavierLandingView() {
 
               {isLangMenuOpen && (
                 <div className="absolute right-0 mt-2 w-56 rounded-xl bg-[var(--surface,#0f172a)] border border-[var(--border-subtle,#1e293b)] shadow-2xl py-2 z-50 backdrop-blur-xl animate-in fade-in slide-in-from-top-2">
-                  <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-foreground-muted border-b border-[var(--border-subtle,#1e293b)] mb-1 flex items-center justify-between">
+                  <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-[var(--foreground)]/50 border-b border-[var(--border-subtle,#1e293b)] mb-1 flex items-center justify-between">
                     <span>Top 10 Languages</span>
                     {isAutoDetected && <span className="text-emerald-400">Auto-detected</span>}
                   </div>
@@ -214,11 +214,7 @@ export function XavierLandingView() {
 
       {/* Hero Section */}
       <section className="relative z-10 pt-16 pb-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto text-center">
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-mono mb-8 shadow-[0_0_20px_rgba(16,185,129,0.2)]">
-          <span
-            aria-hidden="true"
-            className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse motion-reduce:animate-none"
-          />
+        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-mono mb-8 animate-pulse shadow-[0_0_20px_rgba(16,185,129,0.2)]">
           <Sparkles className="w-3.5 h-3.5" />
           <span>{t("hero.badge")}</span>
         </div>
@@ -354,20 +350,14 @@ export function XavierLandingView() {
                       FASE {milestone.phase} · {milestone.version}
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1.5 text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
                         isCompleted
                           ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
                           : isActive
-                          ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/30"
+                          ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 animate-pulse"
                           : "bg-indigo-500/10 text-indigo-400 border border-indigo-500/30"
                       }`}
                     >
-                      {isActive && (
-                        <span
-                          aria-hidden="true"
-                          className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse motion-reduce:animate-none"
-                        />
-                      )}
                       {t(milestone.statusKey)}
                     </span>
                   </div>
@@ -381,11 +371,10 @@ export function XavierLandingView() {
 
                   <div className="space-y-2 mb-6">
                     {milestone.highlights.map((h, i) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
                       <div key={i} className="flex items-start gap-2 text-xs text-[var(--foreground)]/80">
                         <CheckCircle2
                           className={`w-4 h-4 shrink-0 mt-0.5 ${
-                            isCompleted || isActive ? "text-emerald-400" : "text-foreground-muted"
+                            isCompleted || isActive ? "text-emerald-400" : "text-[var(--foreground)]/40"
                           }`}
                         />
                         <span>{h}</span>
@@ -465,7 +454,7 @@ export function XavierLandingView() {
                   <h3 className="text-base font-bold text-[var(--foreground)] mb-1">
                     {feat.name}
                   </h3>
-                  <div className="text-[10px] font-mono text-foreground-muted mb-2">
+                  <div className="text-[10px] font-mono text-[var(--foreground)]/50 mb-2">
                     {feat.id}
                   </div>
                   <p className="text-xs text-[var(--foreground)]/70 leading-relaxed mb-4">
@@ -639,9 +628,7 @@ export function XavierLandingView() {
               {t("tools.restDesc")}
             </div>
 
-            {/* biome-ignore lint/a11y/useSemanticElements: pre-existing lint in migrated file */}
             <div
-              // biome-ignore lint/a11y/noNoninteractiveTabindex: pre-existing lint in migrated file
               tabIndex={0}
               role="region"
               aria-label="REST API Endpoints"
