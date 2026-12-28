@@ -2,6 +2,7 @@ import { GripHorizontal, X } from "lucide-react";
 import { motion, useDragControls } from "motion/react";
 import React, { useRef, useState } from "react";
 import type { CanvasWidget } from "../types";
+import { IconButton } from "./ui/IconButton";
 
 interface DraggableWidgetProps {
   key?: React.Key;
@@ -64,13 +65,14 @@ export default React.memo(function DraggableWidget({
             {widget.artifact.category}
           </span>
         </div>
-        <button
+        <IconButton
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => onRemove(widget.id)}
-          className="text-white/30 hover:text-red-400 p-0.5 pointer-events-auto transition-colors z-50 rounded bg-white/5 hover:bg-red-400/10"
+          aria-label={`Remove ${widget.artifact.title}`}
+          className="text-white/30 hover:text-red-400 pointer-events-auto z-50 rounded bg-white/5 hover:bg-red-400/10"
         >
-          <X className="w-3.5 h-3.5" />
-        </button>
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
+        </IconButton>
       </div>
 
       <div className="p-4 pointer-events-auto">
@@ -95,6 +97,7 @@ export default React.memo(function DraggableWidget({
           )}
           {widget.artifact.type === "Graph" && (
             <svg
+              aria-hidden="true"
               className="w-full h-full opacity-60 text-[#39ff14]"
               viewBox="0 0 100 40"
               preserveAspectRatio="none"
