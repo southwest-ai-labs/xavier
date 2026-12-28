@@ -201,12 +201,12 @@ test.describe("Agent Chat Interactions", () => {
     );
     await page.click('button[title="Send command"]');
 
-    // The user message should still appear (optimistic UI)
-    await expect(page.getByText("Trigger error")).toBeVisible();
+    // The user message should still appear (optimistic UI) with inline error recovery,
+    // and the composer should preserve the draft so the user can edit or retry.
+    await expect(page.getByTestId("user-plain-text")).toHaveText("Trigger error");
+    await expect(page.getByTestId("failed-message-bar")).toBeVisible();
+    await expect(page.getByTestId("command-input")).toHaveValue("Trigger error");
 
-    // Since App.tsx sets error state but doesn't render it yet,
-    // we just verify it doesn't crash and maybe check console if we wanted.
-    // For 100% E2E we verify the UI state.
     await expect(page.getByText("Xavier Agent")).not.toBeVisible();
   });
 });
