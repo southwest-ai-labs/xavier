@@ -12,6 +12,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import React, { useEffect, useMemo, useState } from "react";
 import { useNotificationStream } from "../hooks/useNotificationStream";
+import { IconButton } from "./ui/IconButton";
 import { StatusIndicator, type StatusVariant } from "./ui/StatusIndicator";
 
 export interface Notification {
@@ -174,14 +175,13 @@ const NotificationItem = React.memo(function NotificationItem({
 				</p>
 			</div>
 			{!notif.read && (
-				<button
-					type="button"
+				<IconButton
 					onClick={() => onRead(notif.id)}
 					aria-label="Mark as read"
-					className="flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-0.5 text-[var(--foreground-muted)] hover:text-[var(--foreground)] cursor-pointer"
+					className="flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-[var(--foreground-muted)] hover:text-[var(--foreground)] cursor-pointer"
 				>
 					<X className="w-3 h-3" aria-hidden="true" />
-				</button>
+				</IconButton>
 			)}
 		</motion.div>
 	);
@@ -286,14 +286,13 @@ export default React.memo(function NotificationsDropdown({
 								All read
 							</button>
 						)}
-						<button
-							type="button"
+						<IconButton
 							onClick={onClose}
 							aria-label="Close notifications"
-							className="p-1 text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] rounded-lg transition-all cursor-pointer"
+							className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-hover)] rounded-lg transition-all cursor-pointer"
 						>
 							<X className="w-3.5 h-3.5" aria-hidden="true" />
-						</button>
+						</IconButton>
 					</div>
 				</div>
 
