@@ -1086,29 +1086,27 @@ pub(crate) fn probe_ollama_models() -> Option<Vec<String>> {
 }
 
 fn probe_ollama_uncached(probe_url: &str) -> Option<Vec<String>> {
-    let handle = tokio::runtime::Handle::try_current();
-    match handle {
+    // The probe gets its own thread. A nested `Handle::block_on` would park on the
+    // same per-thread token as an outer `block_on` and swallow a wakeup meant for
+    // another future polled there, which then sleeps until some timer fires.
+    let probe_url = probe_url.to_string();
+    let probe = move || {
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?
+                .block_on(probe_ollama_async(&probe_url))
+        })
+        .join()
+        .ok()
+        .flatten()
+    };
+    match tokio::runtime::Handle::try_current() {
         Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| {
-                h.block_on(async { probe_ollama_async(probe_url).await })
-            })
+            tokio::task::block_in_place(probe)
         }
-        _ => {
-            let probe_url_clone = probe_url.to_string();
-            std::thread::spawn(move || {
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    rt.block_on(async { probe_ollama_async(&probe_url_clone).await })
-                } else {
-                    None
-                }
-            })
-            .join()
-            .ok()
-            .flatten()
-        }
+        _ => probe(),
     }
 }
 
@@ -1361,6 +1359,38 @@ fn embedding_dimension_for_model(model: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_probe_does_not_swallow_the_wakeup_of_a_sibling_future() {
+        use std::time::Duration;
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                // Accepts the probe and holds it open until the sibling is ready.
+                let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/v1/models", server.local_addr().unwrap());
+                let (ready, sibling) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
+                    let _probe = server.accept();
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = ready.send(());
+                    std::thread::sleep(Duration::from_millis(100));
+                });
+                let (woken, _) = tokio::join!(sibling, async { probe_ollama_uncached(&url) });
+                woken.unwrap();
+            });
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the sibling future was never polled again");
+    }
 
     #[test]
     fn test_local_model_and_cloud_model_resolution() {
