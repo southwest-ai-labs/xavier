@@ -245,7 +245,7 @@ function TokensSection() {
 									id="token-label"
 									type="text"
 									placeholder="e.g. Jules Agent v2"
-									className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none"
+									className="w-full bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
 								/>
 							</div>
 							<div>
@@ -285,7 +285,7 @@ function TokensSection() {
 								<input
 									id="expiration-date"
 									type="date"
-									className="bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg outline-none [color-scheme:dark]"
+									className="bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/80 dark:text-white/80 text-xs px-3 py-2 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] [color-scheme:dark]"
 								/>
 							</div>
 							<div className="flex gap-2 pt-1">
@@ -493,7 +493,7 @@ function ApiKeysSection() {
 								disabled
 								placeholder="Managed via env / CLI (xavier config set-key)"
 								title="API key secret is managed by daemon environment variables and not exposed to the browser"
-								className="flex-1 bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/40 dark:text-white/40 text-xs px-3 py-2 rounded-lg outline-none font-mono cursor-not-allowed"
+								className="flex-1 bg-[var(--surface-card)] dark:bg-black/30 border border-[var(--border-subtle)] dark:border-white/10 text-[var(--foreground)]/40 dark:text-white/40 text-xs px-3 py-2 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono cursor-not-allowed"
 							/>
 							<button
 								type="button"
