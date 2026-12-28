@@ -349,10 +349,6 @@ pub fn memory_routes() -> Router<CliState> {
             )),
         )
         .route(
-            "/v1/memories/list",
-            get(xavier::server::v1_api::v1_memories_list),
-        )
-        .route(
             "/v1/memories/search",
             post(xavier::server::v1_api::v1_memories_search),
         )
@@ -405,10 +401,6 @@ pub fn memory_routes() -> Router<CliState> {
         .route(
             "/v1/memories/{id}/outline",
             get(xavier::server::v1_api::v1_memories_outline),
-        )
-        .route(
-            "/v1/memories/{id}/history",
-            get(xavier::server::v1_api::v1_memories_history),
         )
         .route(
             "/v1/memories/graph",

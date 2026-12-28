@@ -21,7 +21,6 @@ pub mod benchmark_runner;
 pub mod cleanup;
 pub mod code;
 pub mod config;
-pub mod crud;
 pub mod data_commons;
 pub mod encrypt_private;
 pub mod encrypt_records;
@@ -597,74 +596,6 @@ Run `xavier code scan .` in the repository root."
                 }
                 Ok(())
             }
-            Command::Import {
-                file,
-                format,
-                dry_run,
-                json,
-            } => crud::handle_import(file.clone(), format.clone(), *dry_run, *json).await,
-            Command::List {
-                limit,
-                offset,
-                workspace,
-                path,
-                json,
-                offline_ok,
-            } => {
-                crud::handle_list(
-                    *limit,
-                    *offset,
-                    workspace.clone(),
-                    path.clone(),
-                    *json,
-                    *offline_ok,
-                )
-                .await
-            }
-            Command::Get {
-                id,
-                sections,
-                range,
-                json,
-                offline_ok,
-            } => {
-                crud::handle_get(
-                    id.clone(),
-                    sections.clone(),
-                    range.clone(),
-                    *json,
-                    *offline_ok,
-                )
-                .await
-            }
-            Command::Update {
-                id,
-                content,
-                content_flag,
-                path,
-                kind,
-                metadata,
-                json,
-            } => {
-                crud::handle_update(
-                    id.clone(),
-                    content.clone(),
-                    content_flag.clone(),
-                    path.clone(),
-                    kind.clone(),
-                    metadata.clone(),
-                    *json,
-                )
-                .await
-            }
-            Command::Delete { id, yes, json } => {
-                crud::handle_delete(id.clone(), *yes, *json).await
-            }
-            Command::History {
-                id,
-                json,
-                offline_ok,
-            } => crud::handle_history(id.clone(), *json, *offline_ok).await,
             Command::Maturity { cmd } => {
                 xavier::maturity::cli::handle_maturity_command(cmd.clone()).await
             }

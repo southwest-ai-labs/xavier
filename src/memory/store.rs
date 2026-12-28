@@ -1272,19 +1272,7 @@ impl MemoryStore for InMemoryMemoryStore {
     }
 
     async fn update(&self, record: MemoryRecord) -> Result<()> {
-        let workspace_id = record.workspace_id.clone();
-        let mut state = self.state.write().await;
-        let workspace = state.workspaces.entry(workspace_id).or_default();
-        if let Some(existing) = workspace
-            .memories
-            .iter_mut()
-            .find(|item| item.id == record.id || item.path == record.path)
-        {
-            *existing = revisioned_record(existing.clone(), record);
-        } else {
-            workspace.memories.push(record);
-        }
-        Ok(())
+        self.put(record).await
     }
 
     async fn delete(&self, workspace_id: &str, id_or_path: &str) -> Result<Option<MemoryRecord>> {
