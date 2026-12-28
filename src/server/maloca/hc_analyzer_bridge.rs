@@ -44,30 +44,7 @@ impl HcAnalyzerBridge {
 
     /// Compute cosine similarity between two f32 embedding vectors.
     pub fn cosine_similarity(v1: &[f32], v2: &[f32]) -> f32 {
-        if v1.is_empty() || v2.is_empty() || v1.len() != v2.len() {
-            return 0.0;
-        }
-
-        let mut dot = 0.0f32;
-        let mut norm1 = 0.0f32;
-        let mut norm2 = 0.0f32;
-
-        for (a, b) in v1.iter().zip(v2.iter()) {
-            dot += a * b;
-            norm1 += a * a;
-            norm2 += b * b;
-        }
-
-        if norm1 <= 0.0 || norm2 <= 0.0 {
-            return 0.0;
-        }
-
-        let sim = dot / (norm1.sqrt() * norm2.sqrt());
-        if sim.is_nan() || sim.is_infinite() {
-            0.0
-        } else {
-            sim.clamp(-1.0, 1.0)
-        }
+        xavier_core_logic::cosine_similarity(v1, v2)
     }
 
     /// Calculate fallback similarity heuristic based on Jaccard token overlap

@@ -417,9 +417,30 @@ pub async fn run_nightly_tgd() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Run nightly TGD utility pruning against a synchronized [`MemoryStore`].
+pub async fn run_nightly_tgd_with_store(
+    store: &dyn crate::memory::store::MemoryStore,
+    workspace_id: &str,
+) -> anyhow::Result<()> {
+    let summary = crate::memory::tgd::TgdUtilityPruner::with_defaults()
+        .prune_memories(store, workspace_id)
+        .await?;
+    info!(
+        workspace = workspace_id,
+        pruned = summary.pruned_count,
+        blocked = ?summary.gate_block_reason,
+        "Nightly TGD utility prune finished"
+    );
+    Ok(())
+}
+
 impl NightlyTgd for crate::memory::manager::MemoryManager {
     async fn run_nightly_tgd(&self) -> anyhow::Result<()> {
-        run_nightly_tgd().await
+        if let Some(store) = self.memory().coordinated_store().await {
+            run_nightly_tgd_with_store(&*store, self.memory().workspace_id()).await
+        } else {
+            Ok(())
+        }
     }
 }
 
