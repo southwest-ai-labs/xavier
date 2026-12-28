@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 # Simulated fault onset to detection latency used by the offline drills.
 DETECTION_DELAY_SECONDS = 5
@@ -8,13 +8,13 @@ def _utc_z(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def run_drill(target: dict, scenario: str, adapters: dict | None = None, now: datetime | None = None) -> dict:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
     if adapters is None:
         adapters = {}

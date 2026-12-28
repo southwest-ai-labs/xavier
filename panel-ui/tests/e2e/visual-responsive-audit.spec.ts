@@ -417,7 +417,7 @@ for (const vp of VIEWPORTS) {
       }
 
       // 6. Test Node Connection Modal
-      const nodeBtn = page.locator('button[aria-label="Node Connection Settings"]');
+      const nodeBtn = page.getByTestId("header-node-badge");
       if (await nodeBtn.isVisible().catch(() => false)) {
         await nodeBtn.click();
         await page.waitForTimeout(300);

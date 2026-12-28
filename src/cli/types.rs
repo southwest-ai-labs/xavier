@@ -203,7 +203,7 @@ pub struct MemoryQueryPayload {
     pub query: String,
     pub limit: Option<usize>,
     #[serde(default, rename = "filters")]
-    pub _filters: Option<serde_json::Value>,
+    pub filters: Option<MemoryQueryFilters>,
     #[serde(default)]
     pub federated: Option<FederatedSearchRequest>,
 }

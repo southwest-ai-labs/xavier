@@ -10,17 +10,12 @@ use tower::ServiceExt;
 
 use xavier::cli::commands::Command;
 use xavier::cli::handlers::memory::{add_handler, add_memory_hierarchical};
+use xavier::cli::state::Cli;
 use xavier::memory::agent_indexer::AgentIndexer;
 use xavier::memory::file_indexer::{FileIndexer, FileIndexerConfig};
 use xavier::server::mcp::server::handle_tool_call;
 use xavier::server::mcp::tools_memory::{with_mcp_caller, McpCaller};
 use xavier::server::mcp::types::{McpToolError, XAVIER_ERROR_VALIDATION};
-
-#[derive(Parser)]
-struct CliHarness {
-    #[command(subcommand)]
-    command: Command,
-}
 
 async fn post_json(app: &Router, uri: &str, body: Value) -> (axum::http::StatusCode, Value) {
     let req = Request::builder()
@@ -218,7 +213,7 @@ async fn memory_add_contract_parity_across_http_mcp_and_cli() {
         .is_some_and(|s| !s.is_empty()));
 
     // 3. CLI: real clap parser accepts --json and --path; HTTP 4xx fails non-zero without SQLite fallback.
-    let parsed = CliHarness::try_parse_from([
+    let parsed = Cli::try_parse_from([
         "xavier",
         "add",
         "CLI parity memory",
@@ -230,6 +225,8 @@ async fn memory_add_contract_parity_across_http_mcp_and_cli() {
         "--json",
     ])
     .expect("CLI should parse xavier add --json");
+    let json_flag = parsed.json_output();
+    assert!(json_flag);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -238,7 +235,7 @@ async fn memory_add_contract_parity_across_http_mcp_and_cli() {
     let prev_url = std::env::var("XAVIER_URL").ok();
     std::env::set_var("XAVIER_URL", format!("http://{addr}"));
 
-    if let Command::Add {
+    if let Some(Command::Add {
         content,
         title,
         kind,
@@ -246,10 +243,9 @@ async fn memory_add_contract_parity_across_http_mcp_and_cli() {
         level,
         relation,
         path,
-        json,
-    } = parsed.command
+        agent_mode: _,
+    }) = parsed.cmd
     {
-        assert!(json);
         add_memory_hierarchical(
             &content,
             title.as_deref(),
@@ -258,7 +254,7 @@ async fn memory_add_contract_parity_across_http_mcp_and_cli() {
             level.as_deref(),
             relation.as_deref(),
             path.as_deref(),
-            json,
+            json_flag,
         )
         .await
         .expect("CLI add should succeed over HTTP");
