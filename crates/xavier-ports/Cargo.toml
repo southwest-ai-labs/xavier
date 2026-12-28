@@ -11,3 +11,4 @@ thiserror = "2"
 
 [dev-dependencies]
 serde_json = "1"
+xavier-test-sandbox = { path = "../xavier-test-sandbox" }

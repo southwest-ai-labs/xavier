@@ -92,7 +92,7 @@ export default function AppearancePage({ onClose }: AppearancePageProps) {
               aria-checked={preferences.verboseChat}
               aria-label="Verbose Agent Chat"
               onClick={() => updatePreferences({ verboseChat: !preferences.verboseChat })}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none ${
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] ${
                 preferences.verboseChat ? "bg-blue-600" : "bg-[var(--foreground)]/15 dark:bg-white/15"
               }`}
             >
@@ -210,7 +210,7 @@ export default function AppearancePage({ onClose }: AppearancePageProps) {
                   setLightPreset(e.target.value);
                   setTheme("studio-bone");
                 }}
-                className="bg-[var(--surface-card)] hover:bg-[var(--surface-card)]/80 text-foreground/80 text-xs px-3 py-1 pr-6 rounded-md border border-[var(--border-subtle)] outline-none cursor-pointer appearance-none transition-colors"
+                className="bg-[var(--surface-card)] hover:bg-[var(--surface-card)]/80 text-foreground/80 text-xs px-3 py-1 pr-6 rounded-md border border-[var(--border-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] cursor-pointer appearance-none transition-colors"
               >
                 <option value="Default Light" className="bg-[var(--surface)] text-foreground">Default Light</option>
                 <option value="studio-bone" className="bg-[var(--surface)] text-foreground">Default Light (studio-bone)</option>
@@ -279,7 +279,7 @@ export default function AppearancePage({ onClose }: AppearancePageProps) {
                     setTheme("studio-dark");
                   }
                 }}
-                className="bg-[var(--surface-card)] hover:bg-[var(--surface-card)]/80 text-foreground/80 text-xs px-3 py-1 pr-6 rounded-md border border-[var(--border-subtle)] outline-none cursor-pointer appearance-none transition-colors"
+                className="bg-[var(--surface-card)] hover:bg-[var(--surface-card)]/80 text-foreground/80 text-xs px-3 py-1 pr-6 rounded-md border border-[var(--border-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] cursor-pointer appearance-none transition-colors"
               >
                 <option value="Default Dark" className="bg-[var(--surface)] text-foreground">Default Dark</option>
                 <option value="studio-dark" className="bg-[var(--surface)] text-foreground">Default Dark (studio-dark)</option>

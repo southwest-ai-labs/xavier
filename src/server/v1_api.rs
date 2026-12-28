@@ -93,7 +93,11 @@ pub struct V1AddMemoryRequest {
 pub struct V1MemoryResponse {
     pub id: String,
     pub memory: String,
+    #[serde(default)]
+    pub path: String,
     pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
     pub metadata: serde_json::Value,
     /// Vector index state: `indexed` when the doc carries an embedding
     /// (hybrid search can rank it), `pending` when only lexical match applies.
@@ -142,6 +146,7 @@ pub struct V1SearchRequest {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct V1MemorySearchResponse {
     pub status: String,
+    pub count: usize,
     pub results: Vec<V1MemoryResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
@@ -1924,14 +1929,16 @@ pub async fn v1_memories_search(
         );
         axum::response::IntoResponse::into_response(Json(response))
     } else {
-        // mode="full" (default / backward compatible)
+        // mode="full" / mode="hybrid" (default / backward compatible)
         let results = documents
             .into_iter()
             .map(|doc| V1MemoryResponse {
                 embedding_status: embedding_status_of(&doc).to_string(),
                 id: doc.id.unwrap_or_default(),
                 memory: doc.content,
+                path: doc.path.clone(),
                 user_id: Some(doc.path),
+                score: Some(doc.score),
                 metadata: doc.metadata,
             })
             .collect::<Vec<_>>();
@@ -1948,12 +1955,17 @@ pub async fn v1_memories_search(
             apply_hard_cap_and_truncate(
                 response,
                 |r: &V1MemorySearchResponse| r.results.len(),
-                |r, len| r.results.truncate(len),
+                |r, len| {
+                    r.results.truncate(len);
+                    r.count = len;
+                },
                 |r, t| r.truncated = Some(t),
             )
         };
+        let count = results.len();
         let mut response = cap(V1MemorySearchResponse {
             status: "ok".to_string(),
+            count,
             results,
             truncated: None,
             degraded: Some(degraded),
@@ -1961,6 +1973,7 @@ pub async fn v1_memories_search(
         // A best match larger than the cap must not read as "nothing found".
         if response.results.is_empty() {
             response.results.extend(best);
+            response.count = response.results.len();
             response = cap(response);
         }
         axum::response::IntoResponse::into_response(Json(response))
@@ -2006,10 +2019,10 @@ pub async fn v1_context_assemble(
 ) -> impl IntoResponse {
     let caller_clearance = requester
         .map(|Extension(c)| c)
-        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
+        .unwrap_or_else(crate::security::clearance::default_clearance);
     let task = payload.task.trim();
     if task.is_empty() {
-        return crate::error::ApiError::validation("task is required").into_ok_response();
+        return crate::error::ApiError::validation("task is required").into_response();
     }
 
     let limit = payload.limit.clamp(1, 20);
@@ -2126,11 +2139,12 @@ pub async fn v1_context_package(
 ) -> impl IntoResponse {
     let query = payload.query.trim();
     if query.is_empty() {
-        return crate::error::ApiError::validation("query is required").into_ok_response();
+        return crate::error::ApiError::validation("query is required").into_response();
     }
 
     let limit = payload.limit.unwrap_or(10).clamp(1, 50);
-    let token_budget = payload.max_tokens_budget.unwrap_or(2048);
+    let token_budget =
+        crate::server::context_contract::clamp_package_token_budget(payload.max_tokens_budget);
     // Char budget via 4 chars per token heuristic
     let char_budget = token_budget.saturating_mul(4);
 
@@ -2415,7 +2429,9 @@ pub async fn v1_memories_list(
                         embedding_status: embedding_status_of(doc).to_string(),
                         id: doc.id.clone().unwrap_or_default(),
                         memory: doc.content.clone(),
+                        path: doc.path.clone(),
                         user_id: Some(doc.path.clone()),
+                        score: None,
                         metadata: doc.metadata.clone(),
                     });
                 }
@@ -2581,7 +2597,9 @@ pub async fn v1_memories_get(
                     embedding_status: embedding_status_of(&doc).to_string(),
                     id: doc.id.unwrap_or_default(),
                     memory: final_content,
+                    path: doc.path.clone(),
                     user_id: Some(doc.path),
+                    score: None,
                     metadata: doc.metadata,
                 }
             }))
@@ -2969,6 +2987,108 @@ pub async fn v1_mesh_data_commons_opt_in(
     Json(serde_json::json!({ "status": "ok" })).into_response()
 }
 
+/// Indexed wikilink target resolver for `build_memory_graph`.
+///
+/// Preserves exact first-match ordering across `accessible_docs`:
+/// - `title` and `path` match ASCII case-insensitively (`to_ascii_lowercase`).
+/// - `content` matches case-sensitively by prefix (`starts_with`).
+/// - When multiple predicates match different documents, the smallest index in
+///   `accessible_docs` wins.
+struct WikilinkIndex<'a> {
+    /// ASCII-lowercased `title` or `path` -> earliest index in `accessible_docs`.
+    exact_by_lower: std::collections::HashMap<String, usize>,
+    /// `(doc.content.as_str(), idx)` sorted by content, then index.
+    content_sorted: Vec<(&'a str, usize)>,
+    /// Iterative bottom-up min-segment tree over the indices in `content_sorted`.
+    seg_tree: Vec<usize>,
+}
+
+impl<'a> WikilinkIndex<'a> {
+    fn new(accessible_docs: &[&'a crate::memory::qmd_memory::MemoryDocument]) -> Self {
+        let n = accessible_docs.len();
+        let mut exact_by_lower = std::collections::HashMap::with_capacity(n * 2);
+        let mut content_sorted = Vec::with_capacity(n);
+
+        for (idx, doc) in accessible_docs.iter().enumerate() {
+            if let Some(title) = doc.metadata.get("title").and_then(|v| v.as_str()) {
+                exact_by_lower
+                    .entry(title.to_ascii_lowercase())
+                    .or_insert(idx);
+            }
+            exact_by_lower
+                .entry(doc.path.to_ascii_lowercase())
+                .or_insert(idx);
+            content_sorted.push((doc.content.as_str(), idx));
+        }
+
+        content_sorted.sort_unstable();
+
+        let seg_tree = if n == 0 {
+            Vec::new()
+        } else {
+            let mut tree = vec![usize::MAX; 2 * n];
+            for (i, &(_, idx)) in content_sorted.iter().enumerate() {
+                tree[n + i] = idx;
+            }
+            for i in (1..n).rev() {
+                tree[i] = tree[i << 1].min(tree[(i << 1) | 1]);
+            }
+            tree
+        };
+
+        Self {
+            exact_by_lower,
+            content_sorted,
+            seg_tree,
+        }
+    }
+
+    fn resolve_index(&self, link_target: &str) -> Option<usize> {
+        let exact_idx = if link_target.bytes().all(|b| !b.is_ascii_uppercase()) {
+            self.exact_by_lower.get(link_target).copied()
+        } else {
+            self.exact_by_lower
+                .get(&link_target.to_ascii_lowercase())
+                .copied()
+        };
+        let prefix_idx = self.prefix_min_index(link_target);
+        match (exact_idx, prefix_idx) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    fn prefix_min_index(&self, prefix: &str) -> Option<usize> {
+        let n = self.content_sorted.len();
+        if n == 0 {
+            return None;
+        }
+        let lo = self.content_sorted.partition_point(|(c, _)| *c < prefix);
+        let hi = lo + self.content_sorted[lo..].partition_point(|(c, _)| c.starts_with(prefix));
+        if lo >= hi {
+            return None;
+        }
+
+        let mut l = lo + n;
+        let mut r = hi + n;
+        let mut best = usize::MAX;
+        while l < r {
+            if l & 1 == 1 {
+                best = best.min(self.seg_tree[l]);
+                l += 1;
+            }
+            if r & 1 == 1 {
+                r -= 1;
+                best = best.min(self.seg_tree[r]);
+            }
+            l >>= 1;
+            r >>= 1;
+        }
+        (best != usize::MAX).then_some(best)
+    }
+}
+
 /// Helper function to build nodes, links, and stats from workspace memories
 async fn build_memory_graph(
     workspace: &WorkspaceContext,
@@ -2990,6 +3110,7 @@ async fn build_memory_graph(
             let mut nodes = Vec::new();
             let mut links = Vec::new();
             let mut seen_nodes = std::collections::HashSet::new();
+            let mut wikilink_index: Option<WikilinkIndex<'_>> = None;
 
             for doc in &accessible_docs {
                 let node_id = doc.id.clone().unwrap_or_else(|| doc.path.clone());
@@ -3053,20 +3174,14 @@ async fn build_memory_graph(
                         let raw_link = &content[actual_open..actual_open + close_idx];
                         let link_target = raw_link.split('|').next().unwrap_or("").trim();
                         if !link_target.is_empty() {
-                            // Find node with matching title, path, or label
-                            let matched_id = accessible_docs
-                                .iter()
-                                .find_map(|d| {
-                                    let id = d.id.clone().unwrap_or_else(|| d.path.clone());
-                                    let title = d.metadata.get("title").and_then(|v| v.as_str());
-                                    if title.is_some_and(|t| t.eq_ignore_ascii_case(link_target))
-                                        || d.path.eq_ignore_ascii_case(link_target)
-                                        || d.content.starts_with(link_target)
-                                    {
-                                        Some(id)
-                                    } else {
-                                        None
-                                    }
+                            // Find earliest accessible doc matching title, path, or content prefix
+                            let index = wikilink_index
+                                .get_or_insert_with(|| WikilinkIndex::new(&accessible_docs));
+                            let matched_id = index
+                                .resolve_index(link_target)
+                                .map(|idx| {
+                                    let d = accessible_docs[idx];
+                                    d.id.as_deref().unwrap_or(&d.path).to_string()
                                 })
                                 .unwrap_or_else(|| link_target.to_string());
 
@@ -5273,6 +5388,205 @@ mod tests {
         assert!(results_large.len() < 7);
     }
 
+    #[tokio::test]
+    async fn test_v1_memories_search_hybrid_and_full_include_count_path_score_and_metadata() {
+        let (state, workspace) = test_state().await;
+        let app = test_router_with_clearance(
+            state,
+            workspace,
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        );
+
+        let decision_metadata = serde_json::json!({
+            "topic": "search-contract",
+            "status": "Active",
+            "tags": ["xavier", "gestalt"]
+        });
+        let add_req = Request::builder()
+            .method("POST")
+            .uri("/v1/memories")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "text": "Decision: return count, path, and score in hybrid search responses.",
+                    "path": "gestalt/decision/search-contract",
+                    "metadata": decision_metadata
+                })
+                .to_string(),
+            ))
+            .expect("failed to build add request");
+        let resp = app.clone().oneshot(add_req).await.expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 1. Verify mode="hybrid" returns count, path, score, metadata, user_id, and memory
+        for mode in ["hybrid", "full"] {
+            let search_req = Request::builder()
+                .method("POST")
+                .uri("/v1/memories/search")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "query": "hybrid search responses",
+                        "limit": 10,
+                        "mode": mode
+                    })
+                    .to_string(),
+                ))
+                .expect("search request");
+            let resp = app
+                .clone()
+                .oneshot(search_req)
+                .await
+                .expect("execute request");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .expect("read body");
+            let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+            let results = val["results"].as_array().expect("results array");
+            assert_eq!(results.len(), 1, "expected 1 result for mode={mode}");
+            assert_eq!(
+                val["count"].as_u64(),
+                Some(results.len() as u64),
+                "top-level count must equal results.len() for mode={mode}"
+            );
+            let first = &results[0];
+            assert_eq!(
+                first["path"].as_str(),
+                Some("gestalt/decision/search-contract"),
+                "path must be populated for mode={mode}"
+            );
+            assert_eq!(
+                first["user_id"].as_str(),
+                Some("gestalt/decision/search-contract"),
+                "user_id must remain populated for backward compatibility"
+            );
+            assert!(
+                first["score"].as_f64().is_some(),
+                "score must be a finite number for mode={mode}"
+            );
+            assert!(
+                first["memory"]
+                    .as_str()
+                    .expect("memory string")
+                    .contains("hybrid search responses"),
+                "memory content must remain intact for mode={mode}"
+            );
+            assert_eq!(first["metadata"]["topic"], "search-contract");
+            assert_eq!(first["metadata"]["status"], "Active");
+        }
+
+        // 2. Verify hard-cap truncation updates count to match truncated results.len(),
+        //    including when a single oversized best match triggers the fallback path.
+        let oversized_content = format!("OversizedUniqueDecisionToken {}", "Z".repeat(10_000));
+        let add_oversized = Request::builder()
+            .method("POST")
+            .uri("/v1/memories")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "text": oversized_content,
+                    "path": "gestalt/decision/oversized-record",
+                    "metadata": {"topic": "oversized"}
+                })
+                .to_string(),
+            ))
+            .expect("failed to build add oversized request");
+        let resp = app
+            .clone()
+            .oneshot(add_oversized)
+            .await
+            .expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let search_oversized = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/search")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "query": "OversizedUniqueDecisionToken",
+                    "limit": 10,
+                    "mode": "hybrid"
+                })
+                .to_string(),
+            ))
+            .expect("search oversized request");
+        let resp = app
+            .clone()
+            .oneshot(search_oversized)
+            .await
+            .expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        assert!(body.len() <= 8192);
+        let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+        assert_eq!(val["truncated"], true);
+        let results = val["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            val["count"].as_u64(),
+            Some(results.len() as u64),
+            "count must equal results.len() after oversized best-match fallback"
+        );
+        assert_eq!(
+            results[0]["path"].as_str(),
+            Some("gestalt/decision/oversized-record")
+        );
+        assert!(results[0]["score"].as_f64().is_some());
+
+        // 3. Verify multi-result hard-cap truncation updates count to match truncated results.len().
+        let medium_content = "M".repeat(2000);
+        for i in 0..6 {
+            let add_med = Request::builder()
+                .method("POST")
+                .uri("/v1/memories")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "text": format!("MultiCapToken #{i} {medium_content}"),
+                        "path": format!("gestalt/decision/multi-cap-{i}"),
+                        "metadata": {"index": i}
+                    })
+                    .to_string(),
+                ))
+                .expect("failed to build add medium request");
+            let resp = app.clone().oneshot(add_med).await.expect("execute request");
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        let search_multi = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/search")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "query": "MultiCapToken",
+                    "limit": 10,
+                    "mode": "hybrid"
+                })
+                .to_string(),
+            ))
+            .expect("search multi request");
+        let resp = app.oneshot(search_multi).await.expect("execute request");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        assert!(body.len() <= 8192);
+        let val: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
+        assert_eq!(val["truncated"], true);
+        let results = val["results"].as_array().expect("results array");
+        assert!(!results.is_empty() && results.len() < 6);
+        assert_eq!(
+            val["count"].as_u64(),
+            Some(results.len() as u64),
+            "count must equal truncated results.len() after multi-result hard-cap truncation"
+        );
+    }
+
     /// #4237 review M2b: the exact path `xavier mesh join` uses — a signed
     /// `/v1/mesh/handshake` carrying the secret `mesh pairing-code` minted — must
     /// redeem that secret.
@@ -6113,6 +6427,260 @@ mod tests {
         let cyto_json: serde_json::Value = serde_json::from_slice(&body).expect("parse cyto json");
         assert!(cyto_json.get("elements").is_some());
         assert!(cyto_json["elements"].get("nodes").is_some());
+    }
+
+    #[test]
+    fn test_wikilink_index_parity_with_legacy_scan() {
+        use crate::memory::qmd_memory::MemoryDocument;
+
+        fn legacy_resolve(docs: &[&MemoryDocument], link_target: &str) -> Option<String> {
+            docs.iter().find_map(|d| {
+                let id = d.id.clone().unwrap_or_else(|| d.path.clone());
+                let title = d.metadata.get("title").and_then(|v| v.as_str());
+                if title.is_some_and(|t| t.eq_ignore_ascii_case(link_target))
+                    || d.path.eq_ignore_ascii_case(link_target)
+                    || d.content.starts_with(link_target)
+                {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+        }
+
+        // Empty collection must return None without panicking.
+        let empty_refs: Vec<&MemoryDocument> = Vec::new();
+        let empty_index = WikilinkIndex::new(&empty_refs);
+        assert_eq!(empty_index.resolve_index("anything"), None);
+
+        let docs = vec![
+            // idx 0: matches "SharedKey" by case-sensitive content prefix
+            MemoryDocument {
+                id: Some("doc-0-prefix".to_string()),
+                path: "notes/zero.md".to_string(),
+                content: "SharedKey content prefix comes first".to_string(),
+                metadata: serde_json::json!({ "title": "Zero" }),
+                ..Default::default()
+            },
+            // idx 1: matches path case-insensitively, id=None falls back to path
+            MemoryDocument {
+                id: None,
+                path: "Notes/PathFirst.md".to_string(),
+                content: "Body one".to_string(),
+                metadata: serde_json::json!({ "title": "One" }),
+                ..Default::default()
+            },
+            // idx 2: first duplicate title
+            MemoryDocument {
+                id: Some("doc-2-dup-first".to_string()),
+                path: "notes/dup-a.md".to_string(),
+                content: "First duplicate".to_string(),
+                metadata: serde_json::json!({ "title": "Duplicate Title" }),
+                ..Default::default()
+            },
+            // idx 3: matches "SharedKey" by title (later than idx 0 prefix)
+            MemoryDocument {
+                id: Some("doc-3-title".to_string()),
+                path: "notes/three.md".to_string(),
+                content: "Body three".to_string(),
+                metadata: serde_json::json!({ "title": "SharedKey" }),
+                ..Default::default()
+            },
+            // idx 4: matches "Notes/PathFirst.md" by title (later than idx 1 path)
+            MemoryDocument {
+                id: Some("doc-4-later-title".to_string()),
+                path: "notes/four.md".to_string(),
+                content: "Body four".to_string(),
+                metadata: serde_json::json!({ "title": "notes/pathfirst.md" }),
+                ..Default::default()
+            },
+            // idx 5: second duplicate title
+            MemoryDocument {
+                id: Some("doc-5-dup-second".to_string()),
+                path: "notes/dup-b.md".to_string(),
+                content: "Second duplicate".to_string(),
+                metadata: serde_json::json!({ "title": "DUPLICATE TITLE" }),
+                ..Default::default()
+            },
+            // idx 6: empty Some("") ID with non-empty path
+            MemoryDocument {
+                id: Some(String::new()),
+                path: "notes/empty-some-id.md".to_string(),
+                content: "EmptySomeIdPrefix body".to_string(),
+                metadata: serde_json::json!({ "title": "EmptySomeId" }),
+                ..Default::default()
+            },
+            // idx 7: None ID with empty path
+            MemoryDocument {
+                id: None,
+                path: String::new(),
+                content: "EmptyNoneIdPrefix body".to_string(),
+                metadata: serde_json::json!({ "title": "EmptyNoneId" }),
+                ..Default::default()
+            },
+            // idx 8: non-ASCII UTF-8 title and content prefix
+            MemoryDocument {
+                id: Some("doc-8-utf8".to_string()),
+                path: "notes/café.md".to_string(),
+                content: "Café notes".to_string(),
+                metadata: serde_json::json!({ "title": "Éclair" }),
+                ..Default::default()
+            },
+        ];
+
+        let doc_refs: Vec<&MemoryDocument> = docs.iter().collect();
+        let index = WikilinkIndex::new(&doc_refs);
+
+        let cases: &[(&str, Option<&str>)] = &[
+            // Cross-predicate tie-breaking: earlier content prefix beats later title
+            ("SharedKey", Some("doc-0-prefix")),
+            // Case sensitivity: lowercase does not match content prefix, falls through to title
+            ("sharedkey", Some("doc-3-title")),
+            // Earlier path match beats later title match; id=None returns path
+            ("NOTES/PATHFIRST.MD", Some("Notes/PathFirst.md")),
+            // Duplicate titles: earliest doc wins
+            ("duplicate title", Some("doc-2-dup-first")),
+            // Empty IDs stay matchable and preserve exact id/path fallback semantics
+            ("emptysomeid", Some("")),
+            ("EmptySomeIdPrefix", Some("")),
+            ("emptynoneid", Some("")),
+            ("EmptyNoneIdPrefix", Some("")),
+            // Case-sensitive content prefix vs non-ASCII UTF-8
+            ("Café", Some("doc-8-utf8")),
+            ("café", None),
+            ("Éclair", Some("doc-8-utf8")),
+            ("éclair", None),
+            // Unmatched target
+            ("NonExistentTarget", None),
+        ];
+
+        for &(target, expected) in cases {
+            let legacy = legacy_resolve(&doc_refs, target);
+            let indexed = index.resolve_index(target).map(|idx| {
+                let d = doc_refs[idx];
+                d.id.as_deref().unwrap_or(&d.path).to_string()
+            });
+            assert_eq!(
+                indexed, legacy,
+                "indexed resolution diverged from legacy scan for target {:?}",
+                target
+            );
+            assert_eq!(
+                indexed.as_deref(),
+                expected,
+                "unexpected resolution for target {:?}",
+                target
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_build_memory_graph_clearance_isolation_for_wikilinks() {
+        let (_state, workspace) = test_state().await;
+
+        let secret_id = workspace
+            .workspace
+            .memory
+            .add_document(
+                "secret/target.md".to_string(),
+                "ClassifiedPrefix secret body".to_string(),
+                serde_json::json!({
+                    "title": "ClassifiedTarget",
+                    "clearance": "SECRET"
+                }),
+            )
+            .await
+            .expect("add secret doc");
+
+        let _internal_id = workspace
+            .workspace
+            .memory
+            .add_document(
+                "internal/source.md".to_string(),
+                "Refs [[ClassifiedTarget]], [[SECRET/TARGET.MD]], and [[ClassifiedPrefix]]."
+                    .to_string(),
+                serde_json::json!({
+                    "title": "InternalSource",
+                    "clearance": "INTERNAL"
+                }),
+            )
+            .await
+            .expect("add internal doc");
+
+        // Internal caller must not see or resolve the Secret document as a wikilink target.
+        let (internal_nodes, internal_links, _) = build_memory_graph(
+            &workspace,
+            crate::security::clearance::ClearanceLevel::Internal,
+        )
+        .await;
+        assert_eq!(internal_nodes.len(), 1);
+        assert!(internal_nodes.iter().all(|n| n.id != secret_id));
+        let internal_targets: Vec<&str> = internal_links
+            .iter()
+            .filter(|l| l.relation == "wikilink")
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(
+            internal_targets,
+            vec!["ClassifiedTarget", "SECRET/TARGET.MD", "ClassifiedPrefix"]
+        );
+
+        // Secret caller sees both documents and resolves all three wikilinks to the Secret doc.
+        let (secret_nodes, secret_links, _) = build_memory_graph(
+            &workspace,
+            crate::security::clearance::ClearanceLevel::Secret,
+        )
+        .await;
+        assert_eq!(secret_nodes.len(), 2);
+        let secret_targets: Vec<&str> = secret_links
+            .iter()
+            .filter(|l| l.relation == "wikilink")
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(
+            secret_targets,
+            vec![secret_id.as_str(), secret_id.as_str(), secret_id.as_str()]
+        );
+    }
+
+    #[test]
+    fn test_wikilink_index_shared_prefix_scaling() {
+        use crate::memory::qmd_memory::MemoryDocument;
+
+        let n = 4_000usize;
+        let mut docs = Vec::with_capacity(n);
+        for i in 0..n {
+            // Interleave shared prefixes in reverse-like lexicographical order so the
+            // earliest accessible_docs index is not at the start of the sorted prefix range.
+            let content = if i < 5 {
+                format!("Unrelated {}", i)
+            } else if i % 2 == 0 {
+                format!("# Shared {:06}", n - i)
+            } else {
+                format!("Note {:06}", n - i)
+            };
+            docs.push(MemoryDocument {
+                id: Some(format!("doc-{}", i)),
+                path: format!("notes/{}.md", i),
+                content,
+                metadata: serde_json::json!({ "title": format!("Title {}", i) }),
+                ..Default::default()
+            });
+        }
+        let doc_refs: Vec<&MemoryDocument> = docs.iter().collect();
+
+        let started = std::time::Instant::now();
+        let index = WikilinkIndex::new(&doc_refs);
+        for _ in 0..2_000 {
+            assert_eq!(index.resolve_index("# Shared "), Some(6));
+            assert_eq!(index.resolve_index("Note "), Some(5));
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "shared-prefix wikilink resolution took too long ({:?}), expected O((N + M) log N)",
+            elapsed
+        );
     }
 
     /// Phase 1 access instrumentation, end-to-end through the HTTP handler.

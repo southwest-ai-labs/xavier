@@ -298,7 +298,7 @@
       </div>
     {/if}
     
-    <div bind:this={container} class="w-full h-full cursor-move outline-none"></div>
+    <div bind:this={container} class="w-full h-full cursor-move focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--swal-accent,#06b6d4)]"></div>
 
     <!-- Tooltip -->
     {#if tooltipNode}

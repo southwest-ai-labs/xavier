@@ -5,83 +5,16 @@ description: Command line interface for Xavier
 
 # CLI Reference
 
-This reference describes the CLI that is currently present in the repository.
+The canonical Xavier CLI reference is maintained in **[`docs/CLI.md`](https://github.com/southwest-ai-labs/xavier/blob/main/docs/CLI.md)**.
 
 ## Command Model
 
-The current CLI is split into two modes:
+Xavier combines server, HTTP client, and local/offline commands in a single binary:
 
-- server commands: start Xavier services
-- client commands: call the running HTTP service
+- **Server & service commands** (`xavier http`, `xavier mcp`, `xavier service`) run or manage local Xavier services. `xavier http` binds to `XAVIER_HOST` (default `127.0.0.1`) and `XAVIER_PORT` (default `8006`).
+- **HTTP client commands with local fallback** use `XAVIER_URL` (falling back to `XAVIER_HOST` + `XAVIER_PORT` or settings default `http://127.0.0.1:8006`) and `XAVIER_TOKEN`. Memory commands such as `xavier search`, `xavier recall` (including `--json`), and `xavier stats` fall back to the local SQLite store when the daemon is unreachable and accept `--offline-ok` to permit local fallback on HTTP `401`/`403`.
+- **Additional CLI workflows** — including `xavier add --path`, `xavier hook session-start --client <claude|codex>`, `xavier code` subcommands, `xavier doctor`, `xavier config`, and `xavier backup` — are documented in full in [`docs/CLI.md`](https://github.com/southwest-ai-labs/xavier/blob/main/docs/CLI.md).
 
-That means `add`, `search`, and `stats` are not purely embedded local-memory commands today. They require a running Xavier HTTP server and a valid `XAVIER_TOKEN`.
+## Full Reference
 
-## Commands
-
-### `xavier http`
-
-Starts the HTTP server.
-
-```bash
-xavier http
-xavier http 8006
-```
-
-### `xavier mcp`
-
-Starts the MCP stdio server.
-
-```bash
-xavier mcp
-```
-
-### `xavier search <QUERY> [LIMIT]`
-
-Searches memories through the running HTTP service.
-
-```bash
-xavier search "design decisions"
-xavier search "release readiness" 10
-```
-
-### `xavier add <CONTENT> [TITLE]`
-
-Adds a memory through the running HTTP service.
-
-```bash
-xavier add "Remember to review PRs on Fridays" "PR reminder"
-xavier add "Architecture decision: use SQLite-vec" "adr-001"
-```
-
-### `xavier stats`
-
-Fetches current memory statistics through the running HTTP service.
-
-```bash
-xavier stats
-```
-
-### `xavier session-save`
-
-Saves current session context to Xavier.
-
-### `xavier spawn`
-
-Spawns multiple agents with provider routing.
-
-## Environment Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `XAVIER_URL` | derived from `config/xavier.config.json` | Canonical client base URL for `add`, `search`, `stats`, and session save operations |
-| `XAVIER_PORT` | `8006` | HTTP bind port for `xavier http`; also used to derive the client URL when `XAVIER_URL` is unset |
-| `XAVIER_HOST` | `0.0.0.0` | Bind address for `xavier http` |
-| `XAVIER_TOKEN` | required for client commands | Auth token |
-| `XAVIER_DEV_MODE` | `false` | Development-only mode that permits an auto-generated token when starting `xavier http` without `XAVIER_TOKEN` |
-| `XAVIER_LOG_LEVEL` | `info` | Log level |
-
-## Current Gaps
-
-- CLI docs from older revisions referenced flags like `--title`, `--path`, and `code` subcommands that are not part of the current help output.
-- The current CLI still behaves like an HTTP client for memory operations.
-- The runtime still contains older environment-based compatibility paths internally while the JSON config rollout is completed.
+- [Xavier CLI Reference (`docs/CLI.md`)](https://github.com/southwest-ai-labs/xavier/blob/main/docs/CLI.md)

@@ -173,6 +173,26 @@ const siteConfig = {
     @keyframes flowDash {
       to { stroke-dashoffset: -500; }
     }
+
+    /* Global keyboard focus indicator (WCAG 2.2 SC 2.4.7 / G195 / C15) */
+    :focus-visible {
+      outline: 2px solid var(--sl-color-accent-high, #818cf8);
+      outline-offset: 2px;
+    }
+
+    @supports not selector(:focus-visible) {
+      :focus {
+        outline: 2px solid var(--sl-color-accent-high, #818cf8);
+        outline-offset: 2px;
+      }
+    }
+
+    @media (forced-colors: active) {
+      :focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+      }
+    }
   </style>
 
   <script is:inline src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -182,6 +202,14 @@ const siteConfig = {
   <!-- Interactive WebGL Neural Graph & Ambient Grid Background -->
   <div class="fixed inset-0 z-[-2] pointer-events-none opacity-85" id="bg-canvas-container"></div>
   <div class="fixed inset-0 bg-grid z-[-1] pointer-events-none"></div>
+
+  <!-- Skip Navigation Link -->
+  <a
+    href="#main-content"
+    class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-primary focus:text-white focus:font-semibold focus:text-sm focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-white"
+  >
+    Skip to main content
+  </a>
 
   <!-- Top Navigation Bar -->
   <nav class="bg-surface/75 backdrop-blur-xl border-b border-glass-stroke shadow-2xl fixed top-0 w-full z-50 transition-all duration-300">
@@ -215,7 +243,7 @@ const siteConfig = {
     </div>
   </nav>
 
-  <main class="flex-grow pt-28 w-full flex flex-col items-center">
+  <main id="main-content" tabindex="-1" class="flex-grow pt-28 scroll-mt-28 outline-none w-full flex flex-col items-center">
     <!-- SECTION 1: HERO -->
     <section class="reveal w-full max-w-container-max px-4 sm:px-6 mb-section-gap pt-6 sm:pt-10 flex flex-col lg:flex-row items-center gap-8 sm:gap-12 min-h-[580px] sm:min-h-[640px]">
       <div class="w-full lg:w-1/2 flex flex-col gap-4 sm:gap-6">
