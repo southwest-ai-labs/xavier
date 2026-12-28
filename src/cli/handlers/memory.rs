@@ -1518,7 +1518,21 @@ pub async fn memory_manifest_handler(
             let mut filtered = Vec::new();
             for entry in manifest {
                 if let Some(ref record_path) = entry.record_path {
-                    if let Ok(Some(rec)) = state.store.get(&entry.namespace, record_path).await {
+                    if entry.deleted {
+                        let rec_level = xavier::memory::schema::normalize_metadata(
+                            record_path,
+                            serde_json::Value::Object(serde_json::Map::new()),
+                            &entry.namespace,
+                            None,
+                        )
+                        .map(|m| xavier::security::clearance::level_from_metadata(&m))
+                        .unwrap_or(xavier::security::clearance::ClearanceLevel::TopSecret);
+                        if xavier::security::clearance::can_access(caller_clearance, rec_level) {
+                            filtered.push(entry);
+                        }
+                    } else if let Ok(Some(rec)) =
+                        state.store.get(&entry.namespace, record_path).await
+                    {
                         let rec_level =
                             rec.clearance
                                 .max(xavier::security::clearance::level_from_metadata(

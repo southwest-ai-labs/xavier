@@ -366,16 +366,16 @@ pub async fn sync_resolve_handler(
         if let Some(sync) = current_sync() {
             if let Some(chunk) = req.chunk.as_ref() {
                 if let Some(data) = chunk.data.as_ref() {
-                    let synthetic = crate::memory::sync::ChunkDiff {
+                    let mut synthetic = crate::memory::sync::ChunkDiff {
                         chunk_hash: chunk.chunk_hash.clone(),
                         namespace: chunk.namespace.clone(),
                         action: crate::memory::sync::DiffAction::Update,
                         data: Some(data.clone()),
                         timestamp: std::time::SystemTime::now(),
-                        record_path: None,
+                        record_path: chunk.record_path.clone(),
                     };
                     if let Err(_e) = crate::memory::sync::merge::validate_changes_received(
-                        &[synthetic],
+                        std::slice::from_ref(&synthetic),
                         caller_clearance,
                     ) {
                         return (
@@ -388,22 +388,44 @@ pub async fn sync_resolve_handler(
                         )
                             .into_response();
                     }
-                    match deserialise_chunk(data) {
-                        Ok(record) => match sync.store().put(record).await {
-                            Ok(()) => applied = true,
-                            Err(e) => {
-                                tracing::warn!(
+                    if let Ok(mut record) = deserialise_chunk(data) {
+                        if let Ok(Some(local)) =
+                            sync.store().get(&record.workspace_id, &record.path).await
+                        {
+                            if record.updated_at <= local.updated_at {
+                                record.updated_at = local
+                                    .updated_at
+                                    .checked_add(jiff::Span::new().nanoseconds(1))
+                                    .unwrap_or_else(|_| jiff::Timestamp::now());
+                            }
+                            record.revision = record.revision.max(local.revision.saturating_add(1));
+                        }
+                        synthetic.record_path = Some(record.path.clone());
+                        if let Ok(forced_data) =
+                            crate::memory::sync::merge::serialise_chunk(&record)
+                        {
+                            synthetic.data = Some(forced_data);
+                            let mut conflicts = 0u64;
+                            match sync
+                                .apply_received_diffs_with_clearance(
+                                    &[synthetic],
+                                    &mut conflicts,
+                                    caller_clearance,
+                                )
+                                .await
+                            {
+                                Ok(()) => applied = true,
+                                Err(e) => tracing::warn!(
                                     "sync resolve {}: failed to apply remote chunk: {e}",
                                     conflict_id
-                                );
+                                ),
                             }
-                        },
-                        Err(e) => {
-                            tracing::warn!(
-                                "sync resolve {}: cannot deserialise remote chunk: {e}",
-                                conflict_id
-                            );
                         }
+                    } else {
+                        tracing::warn!(
+                            "sync resolve {}: cannot deserialise remote chunk",
+                            conflict_id
+                        );
                     }
                 }
             }
@@ -568,7 +590,21 @@ pub async fn legacy_manifest_handler(
             let mut filtered = Vec::new();
             for entry in manifest {
                 if let Some(ref record_path) = entry.record_path {
-                    if let Ok(Some(rec)) = sync.store().get(&entry.namespace, record_path).await {
+                    if entry.deleted {
+                        let level = crate::memory::schema::normalize_metadata(
+                            record_path,
+                            serde_json::Value::Object(serde_json::Map::new()),
+                            &entry.namespace,
+                            None,
+                        )
+                        .map(|m| crate::security::clearance::level_from_metadata(&m))
+                        .unwrap_or(crate::security::clearance::ClearanceLevel::TopSecret);
+                        if crate::security::clearance::can_access(caller_clearance, level) {
+                            filtered.push(entry);
+                        }
+                    } else if let Ok(Some(rec)) =
+                        sync.store().get(&entry.namespace, record_path).await
+                    {
                         let level =
                             rec.clearance
                                 .max(crate::security::clearance::level_from_metadata(
@@ -605,22 +641,10 @@ pub async fn legacy_push_handler(
         return legacy_uninitialized_response().into_response();
     };
 
-    if let Err(e) = crate::memory::sync::merge::validate_changes_received(&diffs, caller_clearance)
-    {
-        return error_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("Invalid or unauthorized chunk diffs: {}", e),
-        )
-        .into_response();
-    }
-
     let mut conflicts = 0u64;
-    match crate::memory::sync::merge::apply_changes_received(
-        sync.store().as_ref(),
-        &diffs,
-        &mut conflicts,
-    )
-    .await
+    match sync
+        .apply_received_diffs_with_clearance(&diffs, &mut conflicts, caller_clearance)
+        .await
     {
         Ok(()) => (
             StatusCode::OK,
@@ -631,9 +655,13 @@ pub async fn legacy_push_handler(
             })),
         )
             .into_response(),
+        Err("failed to apply changes") => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "Failed to apply changes")
+                .into_response()
+        }
         Err(e) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to apply changes: {}", e),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Invalid or unauthorized chunk diffs: {}", e),
         )
         .into_response(),
     }

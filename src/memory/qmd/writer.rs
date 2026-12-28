@@ -520,8 +520,12 @@ pub async fn index_remove_deleted(memory: &QmdMemory, ids: &[String]) -> Result<
         let mut docs = memory.docs.write().await;
         let before = docs.len();
         docs.retain(|doc| {
-            let parent = doc.metadata.get("parent_id").and_then(Value::as_str);
+            let parent = doc
+                .parent_id
+                .as_deref()
+                .or_else(|| doc.metadata.get("parent_id").and_then(Value::as_str));
             !doc.id.as_deref().is_some_and(|id| ids.contains(id))
+                && !ids.contains(doc.path.as_str())
                 && !parent.is_some_and(|id| ids.contains(id))
         });
         before - docs.len()
