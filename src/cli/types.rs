@@ -86,6 +86,8 @@ pub struct CodeSearchPayload {
     pub mode: String,
     #[serde(default = "default_limit")]
     pub limit: usize,
+    #[serde(default)]
+    pub repo: Option<RepoIdentityPayload>,
 }
 
 pub fn default_search_mode() -> String {
@@ -362,6 +364,11 @@ pub struct CreateTokenPayload {
     pub scopes: Vec<String>,
     #[serde(default)]
     pub expires_at: Option<jiff::Timestamp>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateTokenPausePayload {
+    pub paused: bool,
 }
 
 #[derive(Debug, Deserialize)]

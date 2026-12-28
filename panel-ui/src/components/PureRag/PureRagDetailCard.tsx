@@ -18,6 +18,7 @@ import {
   User,
 } from "lucide-react";
 import React, { useState } from "react";
+import { IconButton } from "../ui/IconButton";
 import { formatTimeMs } from "./contentParser";
 import type { PureRagItem } from "./types";
 
@@ -38,19 +39,22 @@ function highlightMatch(text: string, query?: string): React.ReactNode {
 
   const regex = new RegExp(`(${terms.join("|")})`, "gi");
   const parts = text.split(regex);
+  let offset = 0;
 
-  return parts.map((part, i) =>
-    regex.test(part) ? (
+  return parts.map((part) => {
+    const start = offset;
+    offset += part.length;
+    return regex.test(part) ? (
       <mark
-        key={i}
+        key={`${start}-${part}`}
         className="bg-emerald-500/30 text-emerald-200 px-0.5 rounded font-bold"
       >
         {part}
       </mark>
     ) : (
       part
-    )
-  );
+    );
+  });
 }
 
 export const PureRagDetailCard: React.FC<PureRagDetailCardProps> = ({
@@ -106,17 +110,23 @@ export const PureRagDetailCard: React.FC<PureRagDetailCardProps> = ({
           </span>
         </div>
 
-        <button
+        <IconButton
+          aria-label={copied ? "Contenido copiado" : "Copiar contenido"}
+          title={copied ? "Contenido copiado" : "Copiar contenido"}
           onClick={handleCopy}
           className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-[var(--border-subtle)] text-[var(--foreground)]/70 hover:text-[var(--foreground)] transition-all shrink-0"
-          title="Copiar contenido"
         >
-          {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-        </button>
+          {copied ? (
+            <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+          ) : (
+            <Copy className="w-4 h-4" aria-hidden="true" />
+          )}
+        </IconButton>
       </div>
 
       {/* Navegación al Grafo de Información (CTA principal estilo Maloca Node Attestation) */}
       <button
+        type="button"
         onClick={() => onNavigateToGraph(item.id, item.title || item.path)}
         className="w-full py-2.5 px-4 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 hover:border-emerald-500/50 text-emerald-400 font-mono text-xs flex items-center justify-center gap-2.5 transition-all shadow-sm group cursor-pointer"
       >
@@ -264,6 +274,7 @@ export const PureRagDetailCard: React.FC<PureRagDetailCardProps> = ({
               <span>Ubicación / Ruta:</span>
             </span>
             <button
+              type="button"
               onClick={handleCopyPath}
               className="text-[10px] text-[var(--foreground)]/50 hover:text-emerald-400 flex items-center gap-1 transition-colors cursor-pointer"
               title="Copiar ruta al portapapeles"
@@ -400,6 +411,7 @@ export const PureRagDetailCard: React.FC<PureRagDetailCardProps> = ({
           </span>
           <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg border border-[var(--border-subtle)] text-[10px] font-mono">
             <button
+              type="button"
               onClick={() => setViewMode("clean")}
               className={`px-2 py-0.5 rounded transition-all cursor-pointer ${
                 viewMode === "clean"
@@ -410,6 +422,7 @@ export const PureRagDetailCard: React.FC<PureRagDetailCardProps> = ({
               Vista Limpia
             </button>
             <button
+              type="button"
               onClick={() => setViewMode("raw")}
               className={`px-2 py-0.5 rounded transition-all cursor-pointer ${
                 viewMode === "raw"

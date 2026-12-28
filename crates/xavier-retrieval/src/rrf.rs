@@ -173,7 +173,7 @@ pub fn fuse_three_way_rrf(
 fn normalize_fingerprint(text: &str) -> String {
     text.split_whitespace()
         .take(24)
-        .map(|w| w.to_ascii_lowercase())
+        .map(str::to_lowercase)
         .collect::<Vec<_>>()
         .join(" ")
 }

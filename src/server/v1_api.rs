@@ -138,6 +138,8 @@ pub struct V1MemoryListResponse {
 pub struct V1SearchRequest {
     pub query: String,
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
     pub filters: Option<MemoryQueryFilters>,
     pub active_zones: Option<Vec<ContextZone>>,
     pub mode: Option<String>,
@@ -1743,7 +1745,9 @@ pub async fn v1_memories_search(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<V1SearchRequest>,
 ) -> impl IntoResponse {
-    let limit = payload.limit.unwrap_or(10);
+    let limit = payload.limit.unwrap_or(10).clamp(1, 100);
+    let offset = payload.offset.unwrap_or(0);
+    let fetch_limit = limit.saturating_add(offset);
 
     let mut filters = payload.filters.clone().unwrap_or_default();
     // Filtered inside the search: dropping derived documents from an already
@@ -1757,6 +1761,7 @@ pub async fn v1_memories_search(
         docs_before_search = search_docs,
         query_len = payload.query.len(),
         limit = limit,
+        offset = offset,
         "v1 search start"
     );
 
@@ -1771,7 +1776,7 @@ pub async fn v1_memories_search(
     let search_result = match query_with_embedding_filtered(
         &workspace.workspace.memory,
         &payload.query,
-        limit,
+        fetch_limit,
         Some(&filters),
     )
     .await
@@ -1833,6 +1838,8 @@ pub async fn v1_memories_search(
                 crate::security::clearance::level_from_metadata(&doc.metadata),
             )
         })
+        .skip(offset)
+        .take(limit)
         .collect::<Vec<_>>();
 
     // Phase 1 access instrumentation (D6): only documents the requester can
@@ -2542,7 +2549,7 @@ pub async fn v1_memories_get(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     let requester_level = requester
@@ -2558,7 +2565,7 @@ pub async fn v1_memories_get(
                 return crate::error::ApiError::forbidden(
                     "Access denied by classification clearance",
                 )
-                .into_ok_response();
+                .into_response();
             }
             let mut final_content = doc.content.clone();
             if let Some(ref s) = params.sections {
@@ -2605,7 +2612,8 @@ pub async fn v1_memories_get(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
     }
 }
 
@@ -2856,13 +2864,36 @@ pub async fn v1_memories_update(
 /// V1 memories delete.
 pub async fn v1_memories_delete(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
+    }
+
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+
+    match workspace.workspace.memory.get(&id).await {
+        Ok(Some(doc)) => {
+            if !crate::security::clearance::can_access(
+                requester_level,
+                crate::security::clearance::level_from_metadata(&doc.metadata),
+            ) {
+                return crate::error::ApiError::forbidden(
+                    "Access denied by classification clearance",
+                )
+                .into_response();
+            }
+        }
+        Ok(None) => return crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => {
+            return crate::error::ApiError::internal(error.to_string()).into_response();
+        }
     }
 
     match workspace.workspace.memory.delete(&id).await {
@@ -2878,7 +2909,8 @@ pub async fn v1_memories_delete(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
     }
 }
 
@@ -7334,5 +7366,168 @@ mod tests {
         assert_eq!(lazy_live_json, pop_live_json);
         assert_eq!(lazy_live_json["matched"], 2);
         assert_eq!(lazy_live_json["deleted"], 2);
+    }
+
+    #[tokio::test]
+    async fn test_v1_memories_search_filters_lifecycle_kinds_and_offset() {
+        let (state, workspace) = test_state().await;
+        let app = test_router(state, workspace.clone());
+
+        let fixtures = [
+            (
+                "Active preference memory for dark theme",
+                serde_json::json!({ "kind": "preference" }),
+            ),
+            (
+                "Active context memory for dark theme",
+                serde_json::json!({ "kind": "context" }),
+            ),
+            (
+                "Active document note memory for dark theme",
+                serde_json::json!({ "kind": "note" }),
+            ),
+            (
+                "Archived preference memory for dark theme",
+                serde_json::json!({ "kind": "preference", "lifecycle_state": "archived" }),
+            ),
+            (
+                "Paused context memory for dark theme",
+                serde_json::json!({ "kind": "context", "lifecycle_state": "paused" }),
+            ),
+        ];
+
+        for (text, metadata) in fixtures {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/memories")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "text": text, "metadata": metadata }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+
+        // Default search excludes archived and paused memories
+        let default_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/search")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "query": "dark theme", "limit": 10 }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_res.status(), StatusCode::OK);
+        let default_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(default_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let default_results = default_json["results"].as_array().unwrap();
+        assert_eq!(default_results.len(), 3);
+        assert!(default_results.iter().all(|r| {
+            let text = r["content"].as_str().unwrap_or("");
+            !text.starts_with("Archived") && !text.starts_with("Paused")
+        }));
+
+        // Explicit lifecycle_states returns archived/paused memories
+        let archived_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/search")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "query": "dark theme",
+                            "limit": 10,
+                            "filters": { "lifecycle_states": ["archived", "paused"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(archived_res.status(), StatusCode::OK);
+        let archived_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(archived_res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(archived_json["results"].as_array().unwrap().len(), 2);
+
+        // Kind filter supports preference, context, and note alias
+        let kind_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/search")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "query": "dark theme",
+                            "limit": 10,
+                            "filters": { "kinds": ["preference", "note"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(kind_res.status(), StatusCode::OK);
+        let kind_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(kind_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(kind_json["results"].as_array().unwrap().len(), 2);
+
+        // Offset pagination skips earlier active results
+        let page2_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/memories/search")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "query": "dark theme",
+                            "limit": 2,
+                            "offset": 1
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page2_res.status(), StatusCode::OK);
+        let page2_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(page2_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let page2_ids: Vec<&str> = page2_json["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        let default_ids: Vec<&str> = default_results
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert_eq!(page2_ids, &default_ids[1..3]);
     }
 }

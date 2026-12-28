@@ -97,6 +97,7 @@ fn bench_v1_api(c: &mut Criterion) {
                 let payload = V1SearchRequest {
                     query: "benchmark document content".to_string(),
                     limit: Some(5),
+                    offset: None,
                     filters: None,
                     active_zones: None,
                     mode: None,

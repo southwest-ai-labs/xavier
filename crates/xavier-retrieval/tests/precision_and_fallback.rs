@@ -157,3 +157,45 @@ fn pipeline_deduplicates_boosts_ast_and_fails_over_reranker_observably() {
         Some("lexical-window-deterministic")
     );
 }
+
+#[test]
+fn fingerprint_deduplication_folds_uppercase_accented_spanish_characters() {
+    let cand = |id: &str, content: &str, updated_at_ms| RetrievalCandidate {
+        id: id.into(),
+        path: "notes/decision.md".into(),
+        kind: "note".into(),
+        content: content.into(),
+        dedupe_key: None,
+        updated_at_ms,
+        symbols: vec![],
+        lifecycle_multiplier: 1.0,
+    };
+    let cands = HashMap::from([
+        (
+            "doc-upper".into(),
+            cand(
+                "doc-upper",
+                "DECISIÓN DE CONFIGURACIÓN: ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ",
+                2000,
+            ),
+        ),
+        (
+            "doc-lower".into(),
+            cand(
+                "doc-lower",
+                "decisión de configuración: árbol épico índice óptimo útil ñandú",
+                1500,
+            ),
+        ),
+    ]);
+    let (_, hits) = xavier_retrieval::fuse_three_way_rrf(
+        "decision configuracion",
+        &cands,
+        &["doc-upper".into(), "doc-lower".into()],
+        &[],
+        &[],
+        5,
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].candidate.id, "doc-upper");
+}
