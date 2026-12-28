@@ -35,18 +35,11 @@ export const TwoFactorInput: React.FC<TwoFactorInputProps> = ({
     onChange(val);
   };
 
-  const slots = Array.from({ length }, (_, pos) => ({
-    slotKey: `otp-slot-${pos}`,
-    pos,
-  }));
+  const slots = Array.from({ length }, (_, pos) => ({ slotKey: `otp-slot-${pos}`, pos }));
 
   return (
     <div className="relative flex gap-2 justify-center flex-wrap">
-      {label && (
-        <label htmlFor={inputId} className="sr-only">
-          {label}
-        </label>
-      )}
+      {label && <label htmlFor={inputId} className="sr-only">{label}</label>}
       {slots.map(({ slotKey, pos }) => (
         <div
           key={slotKey}

@@ -373,11 +373,7 @@ export default function RoadmapGraphView({
 									<X className="w-3.5 h-3.5" aria-hidden="true" />
 								</button>
 							)}
-							<FormField
-								className="flex flex-col"
-								label="Start Date"
-								labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
-							>
+							<FormField className="flex flex-col" label="Start Date" labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 								<input
 									type="date"
 									value={startDate}
@@ -385,11 +381,7 @@ export default function RoadmapGraphView({
 									className="h-7 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-emerald-500 transition-colors"
 								/>
 							</FormField>
-							<FormField
-								className="flex flex-col"
-								label="End Date"
-								labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
-							>
+							<FormField className="flex flex-col" label="End Date" labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 								<input
 									type="date"
 									value={endDate}
@@ -397,11 +389,7 @@ export default function RoadmapGraphView({
 									className="h-7 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-emerald-500 transition-colors"
 								/>
 							</FormField>
-							<FormField
-								className="flex flex-col"
-								label="Milestone"
-								labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
-							>
+							<FormField className="flex flex-col" label="Milestone" labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 								<select
 									value={selectedMilestone}
 									onChange={(e) => setSelectedMilestone(e.target.value)}

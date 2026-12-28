@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { FormField } from "../../components/ui/FormField";
 import {
   malocaApi,
@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 
 export function MarketplaceView() {
+  const consentNodeFieldId = useId();
+  const fieldLabelClass = "block text-xs font-mono text-[var(--foreground)] mb-1";
   const [subView, setSubView] = useState<"catalogue" | "seller" | "consent">("catalogue");
 
   // Catalogue State
@@ -371,10 +373,7 @@ export function MarketplaceView() {
             </p>
 
             <form onSubmit={handleCreateListing} className="space-y-4 max-w-xl">
-              <FormField
-                label="Seller Identity / Node ID"
-                labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-              >
+              <FormField label="Seller Identity / Node ID" labelClassName={fieldLabelClass}>
                 <input
                   type="text"
                   required
@@ -384,10 +383,7 @@ export function MarketplaceView() {
                 />
               </FormField>
 
-              <FormField
-                label="Listing Title"
-                labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-              >
+              <FormField label="Listing Title" labelClassName={fieldLabelClass}>
                 <input
                   type="text"
                   required
@@ -398,10 +394,7 @@ export function MarketplaceView() {
                 />
               </FormField>
 
-              <FormField
-                label="Description"
-                labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-              >
+              <FormField label="Description" labelClassName={fieldLabelClass}>
                 <textarea
                   rows={3}
                   placeholder="Package contents, schema information, provenance details..."
@@ -412,10 +405,7 @@ export function MarketplaceView() {
               </FormField>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <FormField
-                  label="Price (Credits)"
-                  labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-                >
+                <FormField label="Price (Credits)" labelClassName={fieldLabelClass}>
                   <input
                     type="number"
                     min={0}
@@ -426,10 +416,7 @@ export function MarketplaceView() {
                   />
                 </FormField>
 
-                <FormField
-                  label="License"
-                  labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-                >
+                <FormField label="License" labelClassName={fieldLabelClass}>
                   <select
                     value={newLicense}
                     onChange={(e) => setNewLicense(e.target.value)}
@@ -443,10 +430,7 @@ export function MarketplaceView() {
                   </select>
                 </FormField>
 
-                <FormField
-                  label="Terms Version"
-                  labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-                >
+                <FormField label="Terms Version" labelClassName={fieldLabelClass}>
                   <input
                     type="text"
                     value={newTermsVersion}
@@ -535,43 +519,37 @@ export function MarketplaceView() {
             </p>
 
             <form onSubmit={handleSaveConsent} className="space-y-5 max-w-xl">
-              <FormField
-                label="Target Node ID"
-                labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-              >
-                {(id) => (
-                  <div className="flex gap-2">
-                    <input
-                      id={id}
-                      type="text"
-                      required
-                      value={consentNodeId}
-                      onChange={(e) => setConsentNodeId(e.target.value)}
-                      onBlur={() => setActiveConsentNodeId(consentNodeId.trim())}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                          setActiveConsentNodeId(consentNodeId.trim());
-                        }
-                      }}
-                      className="flex-1 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setActiveConsentNodeId(consentNodeId.trim())}
-                      className="px-3 py-2 bg-white/10 hover:bg-white/20 text-[var(--foreground)] rounded-xl text-xs font-mono transition-colors"
-                    >
-                      Load Node
-                    </button>
-                  </div>
-                )}
-              </FormField>
+              <div>
+                <label htmlFor={consentNodeFieldId} className={fieldLabelClass}>Target Node ID</label>
+                <div className="flex gap-2">
+                  <input
+                    id={consentNodeFieldId}
+                    type="text"
+                    required
+                    value={consentNodeId}
+                    onChange={(e) => setConsentNodeId(e.target.value)}
+                    onBlur={() => setActiveConsentNodeId(consentNodeId.trim())}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        setActiveConsentNodeId(consentNodeId.trim());
+                      }
+                    }}
+                    className="flex-1 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setActiveConsentNodeId(consentNodeId.trim())}
+                    className="px-3 py-2 bg-white/10 hover:bg-white/20 text-[var(--foreground)] rounded-xl text-xs font-mono transition-colors"
+                  >
+                    Load Node
+                  </button>
+                </div>
+              </div>
 
               <fieldset className="border-0 p-0 m-0">
-                <legend className="block text-xs font-mono text-[var(--foreground)] mb-2">
-                  Consent Tier
-                </legend>
+                <legend className="block text-xs font-mono text-[var(--foreground)] mb-2">Consent Tier</legend>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {[
                     { id: "off", label: "Off", desc: "No telemetry or data leaves node." },
@@ -599,10 +577,7 @@ export function MarketplaceView() {
               </fieldset>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <FormField
-                  label="Terms Version"
-                  labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-                >
+                <FormField label="Terms Version" labelClassName={fieldLabelClass}>
                   <input
                     type="text"
                     required
@@ -612,10 +587,7 @@ export function MarketplaceView() {
                   />
                 </FormField>
 
-                <FormField
-                  label="Consent Version"
-                  labelClassName="block text-xs font-mono text-[var(--foreground)] mb-1"
-                >
+                <FormField label="Consent Version" labelClassName={fieldLabelClass}>
                   <input
                     type="text"
                     required
