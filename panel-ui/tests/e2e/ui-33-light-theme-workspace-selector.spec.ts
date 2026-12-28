@@ -129,7 +129,7 @@ test.describe("WorkspaceSelector Light Theme Compliance", () => {
     expect(bgLuminance).toBeGreaterThan(0.7); // Light background
 
     // Open Config Modal to switch theme
-    const settingsButton = page.locator('button[aria-label="Open Control Node"], button[title="Control Node"]');
+    const settingsButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"], button[title="Control Node"]');
     await expect(settingsButton.first()).toBeVisible();
     await settingsButton.first().click();
 

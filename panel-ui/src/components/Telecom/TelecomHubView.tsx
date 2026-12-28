@@ -552,7 +552,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsEphemeral(!isEphemeral)}
-                    aria-label="Toggle Ephemeral Mode"
+                    aria-pressed={isEphemeral}
                     className={`px-2.5 py-1 rounded-lg text-[10px] font-mono flex items-center gap-1.5 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
                       isEphemeral
                         ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"

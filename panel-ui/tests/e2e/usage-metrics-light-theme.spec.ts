@@ -164,7 +164,7 @@ test.describe("Usage Metrics Light Theme E2E", () => {
     expect(headingLuminance).toBeLessThan(0.5);
 
     // 6. Switch to Dark Mode via Settings modal and verify
-    const settingsBtn = page.locator('button[aria-label="Open Control Node"]').first();
+    const settingsBtn = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await settingsBtn.click();
 
     const appearanceSidebarBtn = page.getByTestId("settings-tab-appearance");
