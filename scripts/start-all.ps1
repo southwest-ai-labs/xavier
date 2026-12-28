@@ -38,10 +38,10 @@ $xavierBin = if (Test-Path $releaseBin) {
     "xavier"
 }
 
-$gestaltDir = if (Test-Path "$PSScriptRootResolved\..\..\gestalt") {
+$gestaltDir = if ($env:GESTALT_DIR -and (Test-Path $env:GESTALT_DIR)) {
+    $env:GESTALT_DIR
+} elseif (Test-Path "$PSScriptRootResolved\..\..\gestalt") {
     (Resolve-Path "$PSScriptRootResolved\..\..\gestalt").Path
-} elseif (Test-Path "e:\proyectosSWAL\gestalt") {
-    "e:\proyectosSWAL\gestalt"
 } else {
     "$HOME/gestalt"
 }

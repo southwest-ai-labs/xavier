@@ -51,9 +51,8 @@ if (Test-Path (Join-Path $root ".gitcore\planning\TASK.md")) { $protocolScore +=
 if (Test-Path (Join-Path $root ".gitcore\features.json")) { $protocolScore += 10 } else { $protocolNotes += "features.json missing" }
 if (Test-Path (Join-Path $root ".gitcore\scripts\implementation-score.ps1")) { $protocolScore += 5 } else { $protocolNotes += "consumer scripts not installed" }
 if (Test-Path (Join-Path $root ".gitcore\MANIFEST.json")) { $protocolScore += 5 } else { $protocolNotes += "MANIFEST.json missing" }
-$hasEra = Test-Path (Join-Path $root ".gitcore\docs\SWAL_PRIVATE_ERA.md")
 $hasPref = Test-Path (Join-Path $root ".gitcore\PROTOCOL_REFERENCE.md")
-if ($hasEra -or $hasPref) {
+if ($hasPref) {
     $protocolScore += 5
 } else { $protocolNotes += "protocol docs missing" }
 
