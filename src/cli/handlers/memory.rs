@@ -2285,6 +2285,8 @@ pub async fn memory_query_handler(
         }
     }
 
+    search_results.truncate(limit);
+
     axum::Json(serde_json::json!({
         "status": "ok",
         "query": payload.query,

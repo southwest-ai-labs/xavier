@@ -4349,6 +4349,140 @@ name = "demo"
     }
 
     #[tokio::test]
+    async fn cross_surface_search_limits_and_json_parity() {
+        use axum::{routing::post, Extension};
+        use clap::Parser;
+        use serde_json::{json, Value};
+        use xavier::cli::{
+            commands::enums::Command, handlers::memory::memory_query_handler, state::Cli,
+        };
+        use xavier::memory::{
+            qmd_memory::MemoryDocument,
+            store::{MemoryRecord, MemoryStore},
+        };
+        use xavier::security::{
+            auth::{Claims, UserRole},
+            clearance::ClearanceLevel,
+        };
+        use xavier::server::mcp::{
+            server::handle_tool_call,
+            tools_memory::{with_mcp_caller, McpCaller},
+        };
+
+        let (cli, _tmp) = test_state().await;
+        let (app_st, ws) = crate::server::mcp::tests::test_state().await;
+        let q = "signed mesh manifest";
+        let mem = &ws.workspace.memory;
+        for (p, c, s) in [
+            ("notes/a", "Parity: signed mesh manifest alpha", "s-p"),
+            ("notes/b", "Parity: signed mesh manifest beta", "s-p"),
+        ] {
+            let m = json!({"kind": "decision", "session_id": s});
+            mem.add_document(p.into(), c.into(), m.clone())
+                .await
+                .unwrap();
+            let d = MemoryDocument {
+                path: p.into(),
+                content: c.into(),
+                metadata: m,
+                ..Default::default()
+            };
+            let rec = MemoryRecord::from_document(&cli.workspace_id, &d, true, None);
+            cli.store.put(rec).await.unwrap();
+        }
+
+        let clr = ClearanceLevel::TopSecret;
+        let app = crate::cli::server::memory_routes()
+            .route("/memory/query", post(memory_query_handler))
+            .layer(Extension(ws.clone()))
+            .layer(Extension(clr))
+            .with_state(cli);
+        let post_j = |u: &str, b: Value| {
+            let (app, u) = (app.clone(), u.to_string());
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(&u)
+                    .header("content-type", "application/json")
+                    .body(Body::from(b.to_string()))
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                (
+                    st,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+
+        // v1 search clamps limit 0 -> 1 and allows 500 -> 100
+        let (st, v0) = post_j("/v1/memories/search", json!({"query": q, "limit": 0})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v0["results"].as_array().unwrap().len(), 1);
+        assert!(v0["results"][0].get("content").is_none());
+        let (st, v500) = post_j("/v1/memories/search", json!({"query": q, "limit": 500})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v500["results"].as_array().unwrap().len(), 2);
+
+        // POST /memory/query truncates merged results to limit
+        let (st, mq) = post_j("/memory/query", json!({"query": q, "limit": 1})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(mq["count"], 1);
+        assert_eq!(mq["results"].as_array().unwrap().len(), 1);
+
+        // CLI --json flag on both search and recall
+        let s = Cli::try_parse_from(["xavier", "search", q, "-n", "500", "--json"]).unwrap();
+        let s_json = s.json_output();
+        let Some(Command::Search { max_results, .. }) = s.cmd else {
+            panic!()
+        };
+        assert_eq!((max_results, s_json), (Some(500), true));
+        let r = Cli::try_parse_from(["xavier", "recall", q, "--limit", "500", "--json"]).unwrap();
+        let Some(Command::Recall { limit, json, .. }) = r.cmd else {
+            panic!()
+        };
+        assert_eq!((limit, json), (500, true));
+
+        let sp = jiff::Span::new().hours(1);
+        let cl = Claims::new("u".into(), "u@x".into(), UserRole::Admin, sp);
+        let ca = McpCaller {
+            space: None,
+            clearance: clr,
+        };
+        let mcp = |t: &str, a: Value| {
+            let (s, w, c, m) = (app_st.clone(), ws.clone(), cl.clone(), ca.clone());
+            let n = t.to_string();
+            async move {
+                with_mcp_caller(m, handle_tool_call(s, w, Some(&c), &n, a))
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // MCP mem_search clamps limit to 100 and keeps candidates without duplicating results
+        let m_arg = json!({"query": q, "limit": 200});
+        let ms = &mcp("mem_search", m_arg).await["structuredContent"];
+        assert_eq!(ms["limit"], 100);
+        assert!(ms["candidates"].is_array());
+        assert!(ms.get("results").is_none());
+
+        // MCP xavier_context_search accepts limit 100, rejects 101, and returns structured snippet + id without full content
+        let c_arg = json!({"query": q, "session_id": "s-p", "limit": 100});
+        let c = mcp("xavier_context_search", c_arg).await;
+        assert_eq!(c["isError"], false);
+        let first = &c["structuredContent"]["results"][0];
+        assert!(first["id"].is_string());
+        assert!(first["snippet"].as_str().is_some_and(|s| s.contains(q)));
+        assert!(first.get("content").is_none());
+        assert!(first["score"].is_number());
+        let bad = mcp("xavier_context_search", json!({"query": q, "limit": 101})).await;
+        assert_eq!(bad["isError"], true);
+    }
+
+    #[tokio::test]
     #[serial_test::serial]
     async fn mesh_and_f12_admin_routes_enforce_rbac_on_production_router() {
         use crate::cli::server::{build_app, AppDeps};
