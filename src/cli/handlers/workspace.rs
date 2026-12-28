@@ -201,7 +201,6 @@ pub async fn mcp_tools_handler() -> impl axum::response::IntoResponse {
                 {"name": "memory_stats", "description": "Get memory statistics and counts"},
                 {"name": "memory_export", "description": "Export all memories as JSON"},
                 {"name": "code_scan", "description": "Scan a codebase and index symbols into the code graph"},
-                {"name": "code_find", "description": "Find code symbols by name, kind, or file path"},
                 {"name": "code_context", "description": "Get surrounding context for a code symbol"},
                 {"name": "code_stats", "description": "Get code graph statistics"},
                 {"name": "agent_register", "description": "Register a new AI agent"},
