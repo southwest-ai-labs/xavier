@@ -442,32 +442,59 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
     Ok(doc.id)
 }
 
+fn effective_embedding(doc: &MemoryDocument) -> &[f32] {
+    if let Some(vec) = doc.content_vector.as_deref() {
+        if !vec.is_empty() {
+            return vec;
+        }
+    }
+    &doc.embedding
+}
+
 /// Update.
 pub async fn update(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<()> {
     let check = validate_write(&doc.content)
         .map_err(|reason| anyhow::anyhow!("Content validation failed: {reason}"))?;
     stamp_integrity(&mut doc.metadata, &check);
 
+    memory.ensure_loaded().await?;
     emit_operation_event(memory, "update", &doc.path, &doc.metadata).await;
-    let persisted = doc.clone();
-    let mut docs = memory.docs.write().await;
-    if let Some(existing) = docs
-        .iter_mut()
-        .find(|d| d.id == doc.id || d.path == doc.path)
-    {
-        *existing = doc;
-    } else {
-        docs.push(doc);
-    }
-    drop(docs);
+
+    let mut invalidated_embedding = false;
+    let persisted = {
+        let mut docs = memory.docs.write().await;
+        if let Some(existing) = docs
+            .iter_mut()
+            .find(|d| (doc.id.is_some() && d.id == doc.id) || d.path == doc.path)
+        {
+            let content_changed = existing.content != doc.content;
+            let incoming_emb = effective_embedding(&doc);
+            let existing_emb = effective_embedding(existing);
+            let caller_supplied_new_embedding =
+                !incoming_emb.is_empty() && incoming_emb != existing_emb;
+            if content_changed && !caller_supplied_new_embedding {
+                doc.embedding.clear();
+                doc.content_vector = None;
+                invalidated_embedding = true;
+            }
+            let persisted = doc.clone();
+            *existing = doc;
+            persisted
+        } else {
+            let persisted = doc.clone();
+            docs.push(doc);
+            persisted
+        }
+    };
     memory.invalidate_cache().await;
     if let Some(store) = memory.store().await {
-        store
-            .update(memory_record_from_document(
-                &memory.workspace_id,
-                &persisted,
-            ))
-            .await?;
+        let mut record = memory_record_from_document(&memory.workspace_id, &persisted);
+        if invalidated_embedding {
+            record.embedding.clear();
+            record.embedding_status = "pending".to_string();
+            record.embedding_attempts = 0;
+        }
+        store.update(record).await?;
     }
     Ok(())
 }

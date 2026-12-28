@@ -19,6 +19,7 @@ pub mod hash;
 pub mod query_builder;
 pub mod reader;
 pub mod search;
+pub mod store_adapter;
 pub mod types;
 pub mod utils;
 pub mod writer;
@@ -29,6 +30,7 @@ pub use hash::*;
 pub use query_builder::*;
 pub use reader::*;
 pub use search::*;
+pub use store_adapter::CoordinatedMemoryStore;
 pub use types::*;
 pub use utils::*;
 pub use writer::*;
@@ -204,6 +206,15 @@ impl QmdMemory {
     /// Store.
     pub async fn store(&self) -> Option<Arc<dyn MemoryStore>> {
         self.store.read().await.clone()
+    }
+
+    /// Synchronized `MemoryStore` facade that delegates reads to the backing
+    /// store and mirrors every write/delete into this `QmdMemory`'s in-memory
+    /// document pool and search cache.
+    pub async fn coordinated_store(&self) -> Option<Arc<dyn MemoryStore>> {
+        self.store().await.map(|inner| {
+            Arc::new(CoordinatedMemoryStore::new(self.clone(), inner)) as Arc<dyn MemoryStore>
+        })
     }
 
     /// Load workspace state from persistent store on startup.

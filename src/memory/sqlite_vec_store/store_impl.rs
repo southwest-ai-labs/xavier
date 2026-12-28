@@ -2021,7 +2021,16 @@ impl VecSqliteMemoryStore {
             params![record.id, record.path, fts_content, code_tokens],
         )?;
 
-        if !record.embedding.is_empty() {
+        if record.embedding.is_empty() {
+            conn.execute(
+                "DELETE FROM memory_embeddings WHERE id = ? AND workspace_id = ?",
+                params![record.id, record.workspace_id],
+            )?;
+            conn.execute(
+                "DELETE FROM memory_embeddings_768 WHERE id = ? AND workspace_id = ?",
+                params![record.id, record.workspace_id],
+            )?;
+        } else {
             let embedding_json = serde_json::to_string(&record.embedding).unwrap_or_default();
             let table_name = if record.embedding.len() == 768 {
                 "memory_embeddings_768"
