@@ -152,8 +152,8 @@ def index_codebase():
     for full_path, rel_path, project in files:
         try:
             stat = full_path.stat()
-            mtime_iso = datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.timezone.utc).isoformat()
-            ctime_iso = datetime.datetime.fromtimestamp(stat.st_ctime, tz=datetime.timezone.utc).isoformat()
+            mtime_iso = datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.UTC).isoformat()
+            ctime_iso = datetime.datetime.fromtimestamp(stat.st_ctime, tz=datetime.UTC).isoformat()
             
             with open(full_path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
