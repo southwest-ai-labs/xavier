@@ -11,18 +11,18 @@ import {
   UserPlus,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
 import { FormField } from "./ui/FormField";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 interface MeshConfigProps {
   token: string;
 }
 
 export default function MeshConfig({ token }: MeshConfigProps) {
-  const pairingCodeId = useId();
   const [localNodeId, setLocalNodeId] = useState<string>("");
   const [peers, setPeers] = useState<MeshPeer[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -34,12 +34,12 @@ export default function MeshConfig({ token }: MeshConfigProps) {
     secret: string;
   } | null>(null);
 
-  const client = new ApiClient(token);
+  const client = useMemo(() => new ApiClient(token), [token]);
 
   const loadData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const status = await new ApiClient(token).getMeshStatus();
+      const status = await client.getMeshStatus();
       setPeers(status?.peers ?? []);
       setLocalNodeId(status.local_node_id);
       setError(null);
@@ -49,7 +49,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [token]);
+  }, [client]);
 
   useEffect(() => {
     loadData();
@@ -129,12 +129,15 @@ export default function MeshConfig({ token }: MeshConfigProps) {
           <h3 className="text-sm font-medium text-white/80">Link New Node</h3>
           <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
             <div className="space-y-2">
-              <label htmlFor={pairingCodeId} className="text-[10px] uppercase tracking-widest text-white/40 block">
+              <label
+                htmlFor="mesh-pairing-code"
+                className="text-[10px] uppercase tracking-widest text-white/40 block"
+              >
                 Enter Pairing Code
               </label>
               <div className="flex gap-2">
                 <input
-                  id={pairingCodeId}
+                  id="mesh-pairing-code"
                   type="text"
                   value={pairingCode}
                   onChange={(e) => setPairingCode(e.target.value)}
@@ -181,9 +184,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                     className="p-4 rounded-xl bg-[#39ff14]/[0.03] border border-[#39ff14]/10 space-y-3"
                   >
                     <div>
-                      <p className="text-[9px] uppercase tracking-widest text-[#39ff14]/60 block mb-1">
+                      <span className="text-[9px] uppercase tracking-widest text-[#39ff14]/60 block mb-1">
                         Pairing Code (Share with peer)
-                      </p>
+                      </span>
                       <div className="flex gap-2">
                         <code className="flex-1 bg-black/40 p-2 rounded text-[10px] text-white/80 font-mono break-all line-clamp-2">
                           {generatedCode.code}
@@ -200,9 +203,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       </div>
                     </div>
                     <div>
-                      <p className="text-[9px] uppercase tracking-widest text-amber-400/60 block mb-1">
+                      <span className="text-[9px] uppercase tracking-widest text-amber-400/60 block mb-1">
                         Verification Secret (Share separately)
-                      </p>
+                      </span>
                       <code className="text-xs text-amber-200/70 font-mono">
                         {generatedCode.secret}
                       </code>
@@ -290,8 +293,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <p className="text-sm font-medium text-white/90">
                         {peer.alias || "Xavier Node"}
                       </p>
-                      <span
-                        className={`w-2 h-2 rounded-full ${peer.last_seen_at ? "bg-[#39ff14] shadow-[0_0_8px_#39ff14]" : "bg-white/10"}`}
+                      <StatusIndicator
+                        status={peer.last_seen_at ? "online" : "offline"}
+                        size="xs"
                       />
                     </div>
                     <code className="text-[10px] text-white/30 font-mono">

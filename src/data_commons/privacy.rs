@@ -556,10 +556,10 @@ mod tests {
     fn test_p3_comprehensive_scrubbing() {
         let pipeline = PrivacyPipeline::new();
         let input = serde_json::json!({
-            "instruction": "Deploy smart contract from C:\\Users\\belal\\project\\main.rs with wallet 0x71C84918370533a26017b3738b7156da7014EA52",
-            "author": "belal",
+            "instruction": "Deploy smart contract from C:\\Users\\alice\\project\\main.rs with wallet 0x71C84918370533a26017b3738b7156da7014EA52",
+            "author": "alice",
             "wallet": "xv1_test_wallet_node_77",
-            "file_path": "/home/belal/proyectosSWAL/apps/xavier/src/lib.rs",
+            "file_path": "/home/alice/projects/xavier/src/lib.rs",
             "confidence": 0.99,
             "count": 100.0
         });
@@ -571,7 +571,7 @@ mod tests {
         assert!(!record["instruction"]
             .as_str()
             .unwrap()
-            .contains("C:\\Users\\belal"));
+            .contains("C:\\Users\\alice"));
         assert_eq!(record["file_path"], "[PATH]");
         assert!(record["instruction"].as_str().unwrap().contains("[PATH]"));
 
@@ -585,7 +585,7 @@ mod tests {
 
         // 3. Entity pseudonymization
         assert_eq!(record["author"], "[PERSON_A]");
-        assert!(!record["instruction"].as_str().unwrap().contains("belal"));
+        assert!(!record["instruction"].as_str().unwrap().contains("alice"));
 
         // 4. Laplace noise applied
         assert_ne!(record["confidence"].as_f64().unwrap(), 0.99);
