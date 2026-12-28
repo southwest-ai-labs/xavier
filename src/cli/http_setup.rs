@@ -4347,4 +4347,134 @@ name = "demo"
             assert_eq!(st, StatusCode::OK, "{method} {path} must stay public");
         }
     }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn mesh_and_f12_admin_routes_enforce_rbac_on_production_router() {
+        use crate::cli::server::{build_app, AppDeps};
+        use xavier::security::auth::UserRole;
+        use xavier::workspace::{WorkspaceContext, WorkspaceState};
+
+        xavier::isolate_test_process!();
+        const SECRET: &str = "mesh-f12-rbac-production-jwt-secret";
+        const ROOT: &str = "mesh-f12-rbac-production-root-token";
+        let _secret = EnvRestore::set("XAVIER_JWT_SECRET", SECRET);
+        let _token = EnvRestore::set("XAVIER_TOKEN", ROOT);
+
+        let (state, _tmp) = test_state().await;
+        let ws = WorkspaceState::new_minimal(
+            state.workspace_id.clone(),
+            state.workspace_dir.clone(),
+            Arc::clone(&state.qmd_memory),
+            Arc::clone(&state.store),
+        )
+        .await;
+        let app = build_app(
+            state.clone(),
+            AppDeps {
+                workspace_ctx: WorkspaceContext {
+                    workspace_id: state.workspace_id.clone(),
+                    workspace: Arc::new(ws),
+                },
+                space_manager: None,
+                maloca_router: Router::new(),
+                event_bus_for_ws: state.event_bus.clone(),
+                no_ui: true,
+            },
+        );
+
+        use StatusCode as S;
+        let ro = format!("Bearer {}", jwt_for(UserRole::Readonly, SECRET));
+        let user = format!("Bearer {}", jwt_for(UserRole::User, SECRET));
+        let admin = format!("Bearer {}", jwt_for(UserRole::Admin, SECRET));
+
+        async fn req(
+            app: &Router,
+            m: &str,
+            uri: &str,
+            tok: Option<&str>,
+            body: Option<&str>,
+        ) -> (StatusCode, serde_json::Value) {
+            let mut b = Request::builder().method(m).uri(uri);
+            if let Some(t) = tok {
+                let h = if t.starts_with("Bearer ") {
+                    "authorization"
+                } else {
+                    "x-xavier-token"
+                };
+                b = b.header(h, t);
+            }
+            let r = match body {
+                Some(s) => b
+                    .header("content-type", "application/json")
+                    .body(Body::from(s.to_string())),
+                None => b.body(Body::empty()),
+            };
+            let resp = app.clone().oneshot(r.unwrap()).await.unwrap();
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (st, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+
+        let sm = r#"{"id":"net-seed-1","name":"Seed Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
+        let rm = r#"{"id":"net-root-1","name":"Root Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
+        let sf = r#"{"id":"f1","name":"Seed F12","owner_node":"node-owner"}"#;
+        let m1 = r#"{"node_id":"node-marker-1"}"#;
+        let g1 = r#"{"resource_id":"res-1","target_node":"node-marker-1","permission":"manage"}"#;
+        let p1 = r#"{"title":"marker-proposal","description":"verification marker","category":"policy","required_endorsement":"core"}"#;
+        let e1 = r#"{"node_id":"node-marker-1","badge":"core"}"#;
+
+        let mut grant_id = String::new();
+        for (m, p, b, ok) in [
+            ("POST", "/v1/mesh/networks", Some(sm), S::CREATED),
+            ("GET", "/v1/mesh/networks/net-seed-1/invite", None, S::OK),
+            ("POST", "/v1/f12/networks", Some(sf), S::CREATED),
+            ("POST", "/v1/f12/networks/f1/members", Some(m1), S::OK),
+            ("POST", "/v1/f12/networks/f1/grants", Some(g1), S::CREATED),
+            ("POST", "/v1/mesh/dao/proposals", Some(p1), S::CREATED),
+            ("POST", "/v1/mesh/dao/endorsements", Some(e1), S::CREATED),
+        ] {
+            assert_eq!(req(&app, m, p, None, b).await.0, S::UNAUTHORIZED, "{m} {p}");
+            for tok in [&ro, &user] {
+                let st = req(&app, m, p, Some(tok), b).await.0;
+                assert_eq!(st, S::FORBIDDEN, "{m} {p}");
+            }
+            let (st, json) = req(&app, m, p, Some(&admin), b).await;
+            assert_eq!(st, ok, "{m} {p} admin");
+            if p.ends_with("/grants") {
+                grant_id = json["id"].as_str().expect("grant id").to_string();
+            }
+        }
+
+        // Root token succeeds on admin route
+        let st = req(&app, "POST", "/v1/mesh/networks", Some(ROOT), Some(rm))
+            .await
+            .0;
+        assert_eq!(st, S::CREATED);
+
+        // DELETE /v1/f12/networks/{id}/grants/{grant_id}
+        let rev = format!("/v1/f12/networks/f1/grants/{grant_id}");
+        let st = req(&app, "DELETE", &rev, None, None).await.0;
+        assert_eq!(st, S::UNAUTHORIZED);
+        for tok in [&ro, &user] {
+            let st = req(&app, "DELETE", &rev, Some(tok), None).await.0;
+            assert_eq!(st, S::FORBIDDEN);
+        }
+        assert_eq!(req(&app, "DELETE", &rev, Some(&admin), None).await.0, S::OK);
+
+        // Read-only listing routes remain accessible to Readonly and User JWTs
+        for tok in [&ro, &user] {
+            for p in [
+                "/v1/mesh/networks",
+                "/v1/f12/networks",
+                "/v1/mesh/dao/proposals",
+                "/v1/mesh/dao/endorsements",
+            ] {
+                let st = req(&app, "GET", p, Some(tok), None).await.0;
+                assert_eq!(st, S::OK, "GET {p}");
+            }
+        }
+    }
 }
