@@ -132,11 +132,11 @@ export default function MalocaView({ onClose }: Props) {
           </nav>
 
           {/* Main Content Area */}
-          <main className="flex-1 min-w-0 bg-[var(--surface)] rounded-2xl border border-[var(--border-subtle)] p-4 sm:p-6 lg:p-8 overflow-y-auto custom-scrollbar relative">
+          <div className="flex-1 min-w-0 bg-[var(--surface)] rounded-2xl border border-[var(--border-subtle)] p-4 sm:p-6 lg:p-8 overflow-y-auto custom-scrollbar relative">
             <div className="max-w-5xl mx-auto">
               {renderActiveTab()}
             </div>
-          </main>
+          </div>
         </div>
       </div>
       <MalocaAuthPrompt />
