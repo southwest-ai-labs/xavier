@@ -1193,7 +1193,7 @@ pub async fn update_handler(
             "Update blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
+        return forbidden_json(serde_json::json!({
             "status": "blocked",
             "reason": "security_policy_violation",
             "detection": {
@@ -1201,8 +1201,7 @@ pub async fn update_handler(
                 "confidence": sec_result.detection_confidence,
                 "attack_type": sec_result.attack_type,
             }
-        }))
-        .into_response();
+        }));
     }
 
     let effective_content = sec_result
@@ -2053,11 +2052,15 @@ pub async fn stats_handler(
     axum::Json(stats)
 }
 
+fn forbidden_json(body: serde_json::Value) -> axum::response::Response {
+    (axum::http::StatusCode::FORBIDDEN, axum::Json(body)).into_response()
+}
+
 /// Memory query handler.
 pub async fn memory_query_handler(
     State(state): State<CliState>,
     axum::Json(payload): axum::Json<MemoryQueryPayload>,
-) -> impl axum::response::IntoResponse {
+) -> axum::response::Response {
     let sec_result = state
         .security
         .process_input(&payload.query)
@@ -2072,7 +2075,7 @@ pub async fn memory_query_handler(
         });
 
     if !sec_result.allowed {
-        return axum::Json(serde_json::json!({
+        return forbidden_json(serde_json::json!({
             "status": "blocked",
             "reason": "security_policy_violation",
             "detection": {
@@ -2248,6 +2251,7 @@ pub async fn memory_query_handler(
         "results": search_results,
         "workspace_id": state.workspace_id,
     }))
+    .into_response()
 }
 
 /// Search memories filtered.
