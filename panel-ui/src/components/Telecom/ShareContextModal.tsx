@@ -264,17 +264,18 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 							const isSelected = selectedContext?.id === ctx.id;
 							return (
 								<button
-									type="button"
 									key={ctx.id}
+									type="button"
+									aria-pressed={isSelected}
 									onClick={() => setSelectedContext(ctx)}
-									className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
+									className={`w-full text-left font-normal p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 ${
 										isSelected
 											? "bg-emerald-500/10 border-emerald-500/40 shadow-lg shadow-emerald-950/40"
 											: "bg-slate-900/60 border-white/5 hover:border-white/20 hover:bg-slate-900/90"
 									}`}
 								>
-									<div className="flex items-start gap-3 min-w-0">
-										<div
+									<span className="flex items-start gap-3 min-w-0">
+										<span
 											className={`p-2 rounded-lg flex-shrink-0 ${
 												ctx.kind === "rag"
 													? "bg-emerald-500/20 text-emerald-400"
@@ -290,32 +291,32 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 											) : (
 												<Layers className="w-4 h-4" />
 											)}
-										</div>
+										</span>
 
-										<div className="min-w-0">
-											<div className="flex items-center gap-2">
-												<h4 className="text-xs font-semibold text-white truncate">
+										<span className="block min-w-0">
+											<span className="flex items-center gap-2">
+												<span className="text-xs font-semibold text-white truncate">
 													{ctx.title}
-												</h4>
+												</span>
 												<span className="px-1.5 py-0.5 rounded text-[9px] uppercase font-mono font-bold bg-white/5 border border-white/10 text-white/60">
 													{ctx.kind}
 												</span>
-											</div>
-											<p className="text-[11px] text-white/60 mt-1 line-clamp-2">
+											</span>
+											<span className="block text-[11px] text-white/60 mt-1 line-clamp-2">
 												{ctx.summary}
-											</p>
-											<div className="flex items-center gap-3 text-[10px] text-white/40 font-mono mt-2">
+											</span>
+											<span className="flex items-center gap-3 text-[10px] text-white/40 font-mono mt-2">
 												<span>{ctx.tokens} tokens</span>
 												{ctx.score !== undefined && (
 													<span>· Score: {(ctx.score * 100).toFixed(0)}%</span>
 												)}
 												<span>· Nivel base: {ctx.clearance}</span>
-											</div>
-										</div>
-									</div>
+											</span>
+										</span>
+									</span>
 
-									<div className="flex-shrink-0 flex items-center">
-										<div
+									<span className="flex-shrink-0 flex items-center" aria-hidden="true">
+										<span
 											className={`w-5 h-5 rounded-full border flex items-center justify-center transition-colors ${
 												isSelected
 													? "bg-emerald-500 border-emerald-400 text-slate-950"
@@ -323,8 +324,8 @@ export const ShareContextModal: React.FC<ShareContextModalProps> = ({
 											}`}
 										>
 											{isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
-										</div>
-									</div>
+										</span>
+									</span>
 								</button>
 							);
 						})

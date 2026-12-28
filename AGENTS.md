@@ -111,7 +111,11 @@ Prior to pushing changes or opening PRs, all changes must pass the standard pre-
 
 ## 9. Pull requests
 
-- 1 PR = 1 feature (or a bounded part of it), referencing its feature id.
+- **3-lane sprint workflow** (avoid piling micro-PRs directly onto `main`):
+  - **Inner loop (local):** iterate with `scripts/cargo-agent.sh check` and `scripts/cargo-agent.sh test <module>` (uses `cargo-nextest` automatically when installed); run `clippy --all-targets` and full `--lib` once at batch close.
+  - **Sprint batches (`integration/v1.x`):** group cohesive fixes/features into PRs targeting `integration/<version>` so `.github/workflows/ci.yml` runs the fast lane and skips heavy suites until milestone close.
+  - **Milestone merge (`integration/v1.x → main`):** one consolidated PR with the `full-ci` label per release/sprint milestone; urgent security or broken-`main` hotfixes still target `main` directly.
+  - **Feature `%` cadence:** never hand-promote `status` in `.gitcore/features.json`, and recalculate internal maturity `%` once per milestone merge rather than per PR.
 - **PR lane**: `bash scripts/ci-fast.sh --static` (includes `python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0`), `cargo fmt --all -- --check`, `cargo check --package xavier --all-targets --features ci-safe`, `cargo clippy --package xavier --all-targets --features ci-safe -- -D warnings`, `cargo test --package xavier --lib --features ci-safe -- --test-threads=1`, `cargo nextest run --profile ci --no-tests=fail -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite`, `cargo clippy -p code-graph -p xavier-pageindex -p xavier-core-logic -p xavier-remediation -p xavier-wasm -p xavier-audit-bridge -p xavier-audit --features xavier-remediation/sqlite,xavier-audit-bridge/sqlite --all-targets -- -D warnings`, plus the secret scan.
 - Never commit: session state, output artifacts, `.env`, logs, databases.
 
@@ -155,6 +159,7 @@ cargo test --features ci-safe > /tmp/check.log 2>&1
 - `PKG_CONFIG_PATH=$HOME/.nix-profile/lib/pkgconfig` is needed on NixOS.
 - Fast inner loop: `scripts/cargo-agent.sh test <module_or_test>`.
   Single integration target: `source scripts/xavier-test-target.sh; xavier_cargo_test ci-safe <name>`, or nextest `-E 'test(/^<name>::/)'`. Never run a `suite_NN` unfiltered with default threads. Never `--release`.
+  Segmented E2E wave reproduction: `source scripts/e2e-wave-target.sh && run_wave_target <target> 240 ci-safe` (defaults to `cargo test` for local debugging). To execute against prebuilt nextest archives matching CI (`e2e-segmented.yml`), set `E2E_ARCHIVE_FILE=<path.tar.zst>` (and, for feature-gated targets, `E2E_ARCHIVE_EXPERIMENTAL_TELECOM`, `E2E_ARCHIVE_EXPERIMENTAL_HUMANCHALLENGE`, or `E2E_ARCHIVE_POSTGRES`).
 - Integration tests are grouped into `tests/suite_NN.rs` roots (`autotests = false`); a new `tests/*.rs` file must be added as a `#[path]` module of a suite root.
 - `scripts/check-test-suites.sh` (CI hygiene step) fails on unincluded or doubly-included test files and on `name::` collisions inside a suite.
 - Runs over ~30s: launch in background with completion notification, keep
