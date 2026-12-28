@@ -3,7 +3,7 @@ import json
 import argparse
 import urllib.request
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 # Shared interface contracts (PLAN.md §Interface contracts):
 #   ProbeRecord     {target_id, kind, deployment_id, vantage, observed_at, status,
@@ -16,10 +16,10 @@ PROBE_STATUSES = ("healthy", "unhealthy", "unknown")
 
 def _utc_z(dt: datetime | None = None) -> str:
     if dt is None:
-        dt = datetime.now(timezone.utc)
+        dt = datetime.now(UTC)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def _default_fetch(url: str, timeout: float = 5.0) -> tuple[int, str]:
     # The URL is used only for the request; it is never echoed back.
@@ -168,7 +168,7 @@ def main():
         records = probe_targets(inventory, args.vantage)
 
         if args.correlate:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             results = correlate(records, now)
             if args.json:
                 print(json.dumps(results, indent=2))

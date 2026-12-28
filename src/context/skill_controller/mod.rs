@@ -9,4 +9,5 @@ pub mod policy;
 pub mod projector;
 pub mod rollback;
 pub mod state;
+mod symlink;
 pub mod telemetry;
