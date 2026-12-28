@@ -1,7 +1,7 @@
 import unittest
 import importlib.util
 import os
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, UTC
 
 spec_drill = importlib.util.spec_from_file_location(
     "drill", os.path.join(os.path.dirname(__file__), "..", "guardian", "drill.py")
@@ -17,7 +17,7 @@ spec_metrics.loader.exec_module(metrics)
 
 class TestGuardianDrill(unittest.TestCase):
     def setUp(self):
-        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=timezone.utc)
+        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=UTC)
         self.target = {"id": "target1"}
 
     def test_failed_smoke(self):

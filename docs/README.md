@@ -5,7 +5,7 @@ Welcome to the Xavier documentation!
 ## Getting Started
 
 - [Quick Start Guide](./guides/QUICKSTART.md) - Install and run Xavier in 5 minutes
-- [CLI Reference](./guides/CLI_REFERENCE.md) - Complete CLI command reference
+- [CLI Reference](./CLI.md) - Complete CLI command reference
 
 ## Integration
 

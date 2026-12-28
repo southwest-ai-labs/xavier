@@ -2,7 +2,7 @@ import unittest
 import importlib.util
 import os
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 spec = importlib.util.spec_from_file_location(
     "probe", os.path.join(os.path.dirname(__file__), "..", "guardian", "probe.py")
@@ -17,7 +17,7 @@ EVIDENCE_KEYS = {"target_id", "kind", "deployment_id", "detected_at", "failed_pr
 
 class TestGuardianProbe(unittest.TestCase):
     def setUp(self):
-        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=timezone.utc)
+        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=UTC)
         self.inventory = {
             "targets": [
                 {
