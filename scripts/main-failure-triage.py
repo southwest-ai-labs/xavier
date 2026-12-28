@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import sys
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 
 FORBIDDEN_PATH_PATTERNS = [
     "src/storage/migrations.rs",
@@ -18,7 +18,7 @@ FORBIDDEN_PATH_PATTERNS = [
 ]
 
 
-def default_runner(cmd: List[str]) -> Tuple[int, str, str]:
+def default_runner(cmd: list[str]) -> tuple[int, str, str]:
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     return r.returncode, r.stdout, r.stderr
 
@@ -29,8 +29,8 @@ def matches_forbidden_pattern(path: str) -> bool:
 
 
 def get_last_green_sha(
-    workflow: str, sha: str, runner: Callable[[List[str]], Tuple[int, str, str]]
-) -> Optional[str]:
+    workflow: str, sha: str, runner: Callable[[list[str]], tuple[int, str, str]]
+) -> str | None:
     c, out, _ = runner([
         "gh", "run", "list", "--workflow", workflow, "--branch", "main",
         "--status", "success", "--event", "push", "--limit", "20", "--json", "headSha"
@@ -48,8 +48,8 @@ def get_last_green_sha(
 
 
 def get_incident_issue(
-    sha: str, workflow: str, runner: Callable[[List[str]], Tuple[int, str, str]]
-) -> Optional[int]:
+    sha: str, workflow: str, runner: Callable[[list[str]], tuple[int, str, str]]
+) -> int | None:
     c, out, _ = runner([
         "gh", "issue", "list", "--label", "tbd-incident", "--state", "open",
         "--limit", "200", "--json", "number,body"
@@ -67,7 +67,7 @@ def get_incident_issue(
     return None
 
 
-def is_revert_pr_open(branch: str, runner: Callable[[List[str]], Tuple[int, str, str]]) -> bool:
+def is_revert_pr_open(branch: str, runner: Callable[[list[str]], tuple[int, str, str]]) -> bool:
     c, out, _ = runner(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number"])
     if c != 0 or not out.strip():
         return False
@@ -80,11 +80,11 @@ def is_revert_pr_open(branch: str, runner: Callable[[List[str]], Tuple[int, str,
 def triage_failure(
     failing_sha: str,
     workflow_name: str,
-    incident_issue: Optional[int],
+    incident_issue: int | None,
     dry_run: bool,
-    last_green: Optional[str] = None,
-    runner: Callable[[List[str]], Tuple[int, str, str]] = default_runner,
-) -> Tuple[bool, str]:
+    last_green: str | None = None,
+    runner: Callable[[list[str]], tuple[int, str, str]] = default_runner,
+) -> tuple[bool, str]:
     if not last_green:
         last_green = get_last_green_sha(workflow_name, failing_sha, runner)
     if not last_green:
