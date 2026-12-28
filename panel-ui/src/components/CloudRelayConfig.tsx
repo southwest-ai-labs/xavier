@@ -2,6 +2,7 @@ import { Cloud } from "lucide-react";
 import type React from "react";
 import { useEffect, useState, useId } from "react";
 import { ApiClient, type CloudNodeConfig } from "../api/client";
+import { Switch } from "./ui/Switch";
 
 export function CloudRelayConfig({ token }: { token: string }) {
   const [client] = useState(() => new ApiClient(token));
@@ -147,31 +148,25 @@ export function CloudRelayConfig({ token }: { token: string }) {
                 Keep cloud connection alive
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={cloudSettings.auto_heartbeat}
-              aria-label="Toggle Auto Heartbeat"
-              onClick={() =>
+            <Switch
+              checked={Boolean(cloudSettings.auto_heartbeat)}
+              onCheckedChange={(checked) =>
                 setCloudSettings({
                   ...cloudSettings,
-                  auto_heartbeat: !cloudSettings.auto_heartbeat,
+                  auto_heartbeat: checked,
                 })
               }
-              className={`relative w-10 h-5 rounded-full transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 ${
+              aria-label="Toggle Auto Heartbeat"
+              className="focus-visible:ring-[#39ff14]/50"
+              trackClassName={
                 cloudSettings.auto_heartbeat
                   ? "bg-[#39ff14] shadow-[0_0_10px_rgba(57,255,20,0.3)]"
                   : "bg-white/10"
-              }`}
-            >
-              <div
-                className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${
-                  cloudSettings.auto_heartbeat
-                    ? "translate-x-5"
-                    : "translate-x-0 opacity-60"
-                }`}
-              />
-            </button>
+              }
+              thumbClassName={
+                cloudSettings.auto_heartbeat ? "bg-white" : "bg-white opacity-60"
+              }
+            />
           </div>
         </div>
         <div className="flex items-center gap-3 pt-2">
