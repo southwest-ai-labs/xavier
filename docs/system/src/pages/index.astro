@@ -12,12 +12,13 @@ import Sidebar from "../components/Sidebar.svelte";
     <link rel="stylesheet" href="/styles/global.css" />
   </head>
   <body>
+    <a href="#main-content" class="skip-link">Skip to main content</a>
     <div class="app">
-      <aside class="sidebar">
+      <aside class="sidebar" aria-label="Documentation navigation">
         <Search client:load />
         <Sidebar client:load />
       </aside>
-      <main class="content">
+      <main id="main-content" tabindex="-1" class="content">
         <slot />
       </main>
       <aside class="graph-panel">
@@ -40,6 +41,25 @@ import Sidebar from "../components/Sidebar.svelte";
     color: #eee;
   }
 
+  .skip-link {
+    position: fixed;
+    top: -100%;
+    left: 8px;
+    z-index: 100;
+    background: #38bdf8;
+    color: #0b1326;
+    padding: 8px 16px;
+    border-radius: 4px;
+    text-decoration: none;
+    font-weight: 600;
+  }
+
+  .skip-link:focus {
+    top: 8px;
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+  }
+
   .app {
     display: grid;
     grid-template-columns: 250px 1fr 300px;
@@ -58,6 +78,10 @@ import Sidebar from "../components/Sidebar.svelte";
     padding: 2rem;
     overflow-y: auto;
     background: #1a1a2e;
+  }
+
+  .content:focus {
+    outline: none;
   }
 
   .graph-panel {

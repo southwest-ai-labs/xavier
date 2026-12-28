@@ -190,6 +190,10 @@ impl System3Actor {
         let mut llm_used = false;
         let response = if self.config.use_llm {
             if let Some(cache) = &self.config.semantic_cache {
+                let expected_epoch = self
+                    .config
+                    .expected_mutation_epoch
+                    .unwrap_or_else(|| cache.mutation_epoch());
                 match cache.get(query).await {
                     Ok(Some(cached_response)) => {
                         info!(query_fingerprint = %query_fingerprint, "[CACHE HIT][SYSTEM3]");
@@ -215,7 +219,9 @@ impl System3Actor {
                         {
                             Ok(response) => {
                                 llm_used = true;
-                                if let Err(error) = cache.put(query, &response).await {
+                                if let Err(error) =
+                                    cache.put_if_epoch(query, &response, expected_epoch).await
+                                {
                                     warn!("System3 cache store failed: {}", error);
                                 }
                                 response
