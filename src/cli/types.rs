@@ -86,6 +86,8 @@ pub struct CodeSearchPayload {
     pub mode: String,
     #[serde(default = "default_limit")]
     pub limit: usize,
+    #[serde(default)]
+    pub repo: Option<RepoIdentityPayload>,
 }
 
 pub fn default_search_mode() -> String {

@@ -300,11 +300,13 @@ pub async fn handle_code_command(cmd: CodeCommand) -> Result<()> {
 
     let body = super::response::json_or_fail(response, "code graph request").await?;
     let remote_status = body.get("status").and_then(|v| v.as_str()).unwrap_or("ok");
-    if remote_status == "error" {
+    if remote_status == "error" || remote_status == "blocked" {
         eprintln!("{}", serde_json::to_string_pretty(&body)?);
         bail!(
-            "Code graph request returned status=error: {}",
+            "Code graph request returned status={}: {}",
+            remote_status,
             body.get("message")
+                .or_else(|| body.get("reason"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown")
         );
