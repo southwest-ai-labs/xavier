@@ -99,7 +99,7 @@ test.describe("Providers Light Theme E2E Verification", () => {
     await page.waitForLoadState("domcontentloaded");
 
     // 2. Open Config Modal to inspect Settings
-    const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
+    const brainButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await expect(brainButton).toBeVisible();
     await brainButton.click();
 

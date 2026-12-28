@@ -75,7 +75,7 @@ test.describe("AgentsView Theme Compliance", () => {
     await page.waitForLoadState("domcontentloaded");
 
     // Instead of sleep, wait for something concrete on the page
-    const settingsButton = page.locator('button[aria-label="Open Control Node"], button[title="Control Node"]');
+    const settingsButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"], button[title="Control Node"]');
 
     // If login is shown, log in (auto-waiting handles the timing)
     const loginButton = page.locator('button:has-text("Sign in")');
