@@ -161,7 +161,7 @@ Returns server status, version, and per-component health (unauthenticated). `sta
 ```json
 {
   "status": "healthy",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "degraded_reasons": [],
   "system": { "uptime_secs": 3600 }
 }
