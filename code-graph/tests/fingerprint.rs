@@ -1,5 +1,7 @@
 //! Integration tests for `code-graph fingerprint` (ksm-sfp/1).
 
+xavier_test_sandbox::isolate_test_process!();
+
 use code_graph::fingerprint::{
     fingerprint_source, kgram_key, last_ident, parse_ranges, resolve_language, to_json_sorted,
 };
