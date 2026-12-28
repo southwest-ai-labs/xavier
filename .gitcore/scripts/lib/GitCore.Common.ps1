@@ -36,8 +36,7 @@ function Get-GitCoreSource {
 
     # Common SWAL monorepo path
     $defaults = @(
-        "E:\proyectosSWAL\GitCore",
-        "E:\scripts-python\GitCore",
+        (Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) "GitCore"),
         (Join-Path $env:USERPROFILE "proyectosSWAL\GitCore")
     )
     foreach ($d in $defaults) {

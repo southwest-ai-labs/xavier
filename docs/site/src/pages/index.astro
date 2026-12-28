@@ -173,6 +173,26 @@ const siteConfig = {
     @keyframes flowDash {
       to { stroke-dashoffset: -500; }
     }
+
+    /* Global keyboard focus indicator (WCAG 2.2 SC 2.4.7 / G195 / C15) */
+    :focus-visible {
+      outline: 2px solid var(--sl-color-accent-high, #818cf8);
+      outline-offset: 2px;
+    }
+
+    @supports not selector(:focus-visible) {
+      :focus {
+        outline: 2px solid var(--sl-color-accent-high, #818cf8);
+        outline-offset: 2px;
+      }
+    }
+
+    @media (forced-colors: active) {
+      :focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+      }
+    }
   </style>
 
   <script is:inline src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
