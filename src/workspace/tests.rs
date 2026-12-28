@@ -340,8 +340,8 @@ async fn test_entity_graph_persists_and_restores_on_reload() {
         .await
         .expect("test assertion");
 
-    // Wait a tiny bit for async tasks/persistence to settle
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    // What a graceful shutdown does.
+    workspace.flush_entity_graph().await;
 
     // Verify entities are indeed in the graph
     let entities_before = workspace.entity_graph.all_entities().await;
