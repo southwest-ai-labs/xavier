@@ -10,7 +10,7 @@
 #   - Watchdog timer (restart if no health ping within 60s)
 #
 # Requirements:
-#   - Xavier binary at: E:\scripts-python\xavier\target\release\xavier.exe
+#   - Xavier binary at: <XAVIER_ROOT>\target\release\xavier.exe
 #   - Config: XAVIER_PORT env var (default: 8040)
 #   - Admin not required for basic operation
 
@@ -24,7 +24,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$PROJECT_ROOT = 'E:\scripts-python\xavier'
+$PROJECT_ROOT = if ($env:XAVIER_ROOT) { $env:XAVIER_ROOT } else { Split-Path -Parent $PSScriptRoot }
 $env:XAVIER_PORT = '8006'
 $env:XAVIER_DEV_MODE = 'true'
 $env:XAVIER_TOKEN = if ($env:XAVIER_TOKEN) { $env:XAVIER_TOKEN } else {
