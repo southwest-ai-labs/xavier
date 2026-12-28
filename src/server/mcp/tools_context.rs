@@ -626,12 +626,12 @@ pub async fn handle_context_tool(
                 .await;
             }
 
-            let requester_clearance = crate::security::clearance::resolve_requester_clearance(
-                super::tools_memory::caller_clearance_opt(),
-            );
-            let request =
-                crate::context::ContextRestoreRequest::new(session_id, depth, requester_clearance)
-                    .with_skill_fusion(true);
+            let request = crate::context::ContextRestoreRequest {
+                session_id: session_id.to_string(),
+                depth,
+                requester_clearance: super::tools_memory::caller_clearance(),
+                enable_skill_fusion: true,
+            };
 
             let restored =
                 match crate::context::ContextRestoreService::restore(&workspace, request).await {
@@ -640,16 +640,13 @@ pub async fn handle_context_tool(
                         err @ (crate::context::RestoreError::InvalidSessionId(_)
                         | crate::context::RestoreError::InvalidDepth(_)),
                     ) => return invalid_argument(err),
-                    Err(crate::context::RestoreError::SessionNotFound { session_id }) => {
+                    Err(crate::context::RestoreError::SessionNotFound(sid)) => {
                         return super::server::mcp_text_result(
-                            format!("no saved context for session {session_id}"),
+                            format!("no saved context for session {sid}"),
                             true,
                         );
                     }
-                    Err(err @ crate::context::RestoreError::SessionLookupTimeout { .. }) => {
-                        return super::server::mcp_text_result(format!("Error: {err}"), true);
-                    }
-                    Err(err @ crate::context::RestoreError::StoreUnavailable { .. }) => {
+                    Err(err) => {
                         return super::server::mcp_text_result(format!("Error: {err}"), true);
                     }
                 };

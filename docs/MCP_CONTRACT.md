@@ -510,20 +510,7 @@ Clients that treat only a top-level JSON-RPC `error` as a failure will read not-
 
 ## Context Restoration Contract (`xavier_context_restore` & `POST /v1/context/regenerate`)
 
-Both MCP `xavier_context_restore` and HTTP `POST /v1/context/regenerate` delegate to the shared `ContextRestoreService` (`src/context/restore_service.rs`) so both surfaces enforce identical budgets, token accounting, validation, deep-mode skill fusion, and requester clearance propagation.
-
-### Canonical Depth-to-Budget Table
-
-| `depth` | `ContextLevel` | Token Budget | Max Docs | Skill Fusion |
-|---------|----------------|--------------|----------|--------------|
-| `shallow` | `Minimal` | `150` | `2` | Disabled |
-| `medium` (MCP default) | `Medium` | `800` | `5` | Disabled |
-| `deep` | `Maximum` | `2400` | `10` | Enabled (`SkillDispatcher`, confidence >= `0.50`, non-trivial prompts) |
-
-- **Token counting**: Both surfaces measure restored output with `crate::context::estimate_tokens`.
-- **Validation**: Unknown `depth` values are rejected (`400 Bad Request` over HTTP, `invalid argument` tool error over MCP). Unknown `session_id` values fail fast via a bounded `session_has_context` check (`SESSION_LOOKUP_TIMEOUT = 5s`) with `404 Not Found` over HTTP and `no saved context for session <id>` over MCP.
-- **Snapshots**: When `checkpoint_id` is supplied to `xavier_context_restore` with `XAVIER_CONTEXT_SNAPSHOTS=1`, the sealed snapshot is restored and clipped to the same canonical depth token budget (`4` chars/token).
-- **Clearance**: Missing requester clearance fails closed to `ClearanceLevel::Unclassified` across `v1_context_regenerate`, `v1_context_assemble`, `v1_context_package`, and `xavier_context_restore` unless `XAVIER_CONTEXT_MISSING_CLEARANCE_USE_DEFAULT` is explicitly enabled (`1`/`true`/`yes`).
+Both MCP `xavier_context_restore` and HTTP `POST /v1/context/regenerate` delegate to `ContextRestoreService` (`src/context/restore_service.rs`): `shallow` (`Minimal`, `150` tokens / `2` docs), `medium` (`Medium`, `800` / `5`), and `deep` (`Maximum`, `2400` / `10`, with `SkillDispatcher` fusion at confidence >= `0.50` using requester clearance). Output tokens use `crate::context::estimate_tokens`; unknown `depth` returns `400` / `invalid argument`, unknown `session_id` fails fast (`SESSION_LOOKUP_TIMEOUT = 5s`) with `404` / `no saved context`, and `checkpoint_id` snapshots clip to the same depth token budget (`4` chars/token).
 
 ## Migration Guide: Deprecated `/mcp/tools` REST Endpoint -> JSON-RPC MCP (:8100)
 

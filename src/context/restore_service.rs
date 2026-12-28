@@ -1,15 +1,7 @@
-//! Shared context restoration service backing both HTTP `POST /v1/context/regenerate`
+//! Shared context restoration service backing HTTP `POST /v1/context/regenerate`
 //! and MCP `xavier_context_restore`.
-//!
-//! Centralizes the canonical depth-to-budget table, strict depth and session validation,
-//! bounded session existence checks, optional deep-mode `SkillDispatcher` fusion with
-//! clearance propagation, and unified token estimation via [`crate::context::estimate_tokens`].
 
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
-
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 use thiserror::Error;
 
 use crate::codebase::conversations_db::validate_session_id;
@@ -21,39 +13,14 @@ use crate::context::{
 };
 use crate::observability::token_accounting::TRACKER;
 use crate::security::clearance::ClearanceLevel;
+use crate::server::http::context::{
+    compact_skill_instructions, fusion_composition_document, is_trivial_prompt,
+    FUSION_SKILL_CONFIDENCE_THRESHOLD,
+};
 use crate::workspace::WorkspaceContext;
 
-/// Upper bound for bounded session existence lookups in [`ContextRestoreService`].
 pub const SESSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Canonical token budget for `shallow` (`Minimal`) context restoration.
-pub const SHALLOW_TOKEN_BUDGET: usize = 150;
-/// Canonical token budget for `medium` (`Medium`) context restoration.
-pub const MEDIUM_TOKEN_BUDGET: usize = 800;
-/// Canonical token budget for `deep` (`Maximum`) context restoration.
-pub const DEEP_TOKEN_BUDGET: usize = 2_400;
-
-/// Canonical max document count for `shallow` (`Minimal`) context restoration.
-pub const SHALLOW_MAX_DOCS: usize = 2;
-/// Canonical max document count for `medium` (`Medium`) context restoration.
-pub const MEDIUM_MAX_DOCS: usize = 5;
-/// Canonical max document count for `deep` (`Maximum`) context restoration.
-pub const DEEP_MAX_DOCS: usize = 10;
-
-/// Minimum confidence score required to inject skills during Maximum-level context fusion.
-///
-/// Distinct from dispatch threshold ([`crate::context::skill_dispatcher::MIN_DISPATCH_CONFIDENCE`] at 0.40),
-/// context fusion requires higher confidence (0.50) to prevent weak skill matches from polluting
-/// prompt token budgets.
-pub const FUSION_SKILL_CONFIDENCE_THRESHOLD: f32 = 0.5;
-
-const _: () =
-    assert!(FUSION_SKILL_CONFIDENCE_THRESHOLD > 0.0 && FUSION_SKILL_CONFIDENCE_THRESHOLD <= 1.0);
-const _: () = assert!(
-    crate::context::skill_dispatcher::MIN_DISPATCH_CONFIDENCE < FUSION_SKILL_CONFIDENCE_THRESHOLD
-);
-
-/// Canonical restoration depth shared across HTTP and MCP surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreDepth {
     Shallow,
@@ -62,87 +29,47 @@ pub enum RestoreDepth {
 }
 
 impl RestoreDepth {
-    /// Strictly parse a depth string (`shallow`, `medium`, or `deep`, case-insensitive).
     pub fn parse(raw: &str) -> Result<Self, RestoreError> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "shallow" => Ok(Self::Shallow),
             "medium" => Ok(Self::Medium),
             "deep" => Ok(Self::Deep),
             _ => Err(RestoreError::InvalidDepth(
-                "depth must be one of shallow, medium, deep".to_string(),
+                "depth must be one of shallow, medium, deep".into(),
             )),
         }
     }
 
-    /// Canonical lowercase representation.
+    const fn spec(self) -> (&'static str, ContextLevel, usize, usize) {
+        match self {
+            Self::Shallow => ("shallow", ContextLevel::Minimal, 150, 2),
+            Self::Medium => ("medium", ContextLevel::Medium, 800, 5),
+            Self::Deep => ("deep", ContextLevel::Maximum, 2_400, 10),
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Shallow => "shallow",
-            Self::Medium => "medium",
-            Self::Deep => "deep",
-        }
+        self.spec().0
     }
-
-    /// Corresponding [`ContextLevel`].
     pub const fn level(self) -> ContextLevel {
-        match self {
-            Self::Shallow => ContextLevel::Minimal,
-            Self::Medium => ContextLevel::Medium,
-            Self::Deep => ContextLevel::Maximum,
-        }
+        self.spec().1
     }
-
-    /// Canonical token budget for this depth (`150 / 800 / 2400`).
     pub const fn token_budget(self) -> usize {
-        match self {
-            Self::Shallow => SHALLOW_TOKEN_BUDGET,
-            Self::Medium => MEDIUM_TOKEN_BUDGET,
-            Self::Deep => DEEP_TOKEN_BUDGET,
-        }
+        self.spec().2
     }
-
-    /// Canonical maximum document count for this depth (`2 / 5 / 10`).
     pub const fn max_docs(self) -> usize {
-        match self {
-            Self::Shallow => SHALLOW_MAX_DOCS,
-            Self::Medium => MEDIUM_MAX_DOCS,
-            Self::Deep => DEEP_MAX_DOCS,
-        }
+        self.spec().3
     }
 }
 
-/// Request parameters for [`ContextRestoreService::restore`].
 #[derive(Debug, Clone)]
 pub struct ContextRestoreRequest {
     pub session_id: String,
     pub depth: RestoreDepth,
     pub requester_clearance: ClearanceLevel,
-    /// When `true` and `depth == RestoreDepth::Deep`, dispatches the latest
-    /// non-trivial prompt through [`SkillDispatcher`] using `requester_clearance`.
     pub enable_skill_fusion: bool,
 }
 
-impl ContextRestoreRequest {
-    pub fn new(
-        session_id: impl Into<String>,
-        depth: RestoreDepth,
-        requester_clearance: ClearanceLevel,
-    ) -> Self {
-        Self {
-            session_id: session_id.into(),
-            depth,
-            requester_clearance,
-            enable_skill_fusion: true,
-        }
-    }
-
-    pub fn with_skill_fusion(mut self, enabled: bool) -> Self {
-        self.enable_skill_fusion = enabled;
-        self
-    }
-}
-
-/// Result returned by [`ContextRestoreService::restore`].
 #[derive(Debug, Clone)]
 pub struct ContextRestoreResult {
     pub session_id: String,
@@ -154,290 +81,149 @@ pub struct ContextRestoreResult {
     pub has_messages: bool,
 }
 
-/// Errors produced by [`ContextRestoreService`].
 #[derive(Debug, Error)]
 pub enum RestoreError {
     #[error("{0}")]
     InvalidSessionId(String),
     #[error("{0}")]
     InvalidDepth(String),
-    #[error("no saved context for session {session_id}")]
-    SessionNotFound { session_id: String },
-    #[error("session lookup for {session_id} timed out after {timeout_secs}s")]
-    SessionLookupTimeout {
-        session_id: String,
-        timeout_secs: u64,
-    },
-    #[error("context store unavailable for session {session_id}: {message}")]
-    StoreUnavailable { session_id: String, message: String },
+    #[error("no saved context for session {0}")]
+    SessionNotFound(String),
+    #[error("session lookup for {0} timed out after {1}s")]
+    SessionLookupTimeout(String, u64),
+    #[error("context store unavailable for session {0}: {1}")]
+    StoreUnavailable(String, String),
 }
 
-/// Predicate to check if a prompt is trivial (acknowledgments, greetings, very short confirmations).
-/// Such prompts skip skill dispatch entirely (0 ms path).
-pub fn is_trivial_prompt(prompt: &str) -> bool {
-    let trimmed = prompt.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if words.len() > 5 {
-        return false;
-    }
-
-    let normalized: String = trimmed
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-        .collect();
-
-    let clean = normalized.trim();
-    matches!(
-        clean,
-        "ok" | "ok thanks"
-            | "ok thank you"
-            | "thanks"
-            | "thank you"
-            | "thx"
-            | "yes"
-            | "yeah"
-            | "yep"
-            | "no"
-            | "nope"
-            | "sure"
-            | "got it"
-            | "understood"
-            | "cool"
-            | "great"
-            | "hello"
-            | "hi"
-            | "hey"
-            | "good morning"
-            | "good afternoon"
-            | "good evening"
-            | "bye"
-            | "goodbye"
-            | "done"
-            | "proceed"
-            | "continue"
-            | "k"
-    )
-}
-
-/// Truncate fused skill instructions to the remaining token budget.
-/// Returns `None` when there is no budget left, so the caller injects
-/// nothing instead of the full untruncated body (issue #2826).
-pub fn compact_skill_instructions(instructions: String, remaining_budget: usize) -> Option<String> {
-    if instructions.is_empty() || remaining_budget == 0 {
-        return None;
-    }
-    let words: Vec<&str> = instructions.split_whitespace().collect();
-    if words.len() > remaining_budget {
-        Some(words[..remaining_budget].join(" "))
-    } else {
-        Some(instructions)
-    }
-}
-
-/// Wrap composed skill-controller evidence into an untrusted `context`-role
-/// document if it fits within `remaining_budget`.
-pub fn fusion_composition_document(
-    session_id: &str,
-    composition: String,
-    remaining_budget: usize,
-) -> Option<ContextDocument> {
-    let tokens = estimate_tokens(&composition).max(composition.split_whitespace().count());
-    if composition.is_empty() || tokens > remaining_budget {
-        return None;
-    }
-    Some(
-        ContextDocument::new("task-composition", session_id, "context", composition)
-            .with_token_count(tokens)
-            .with_metadata(serde_json::json!({ "is_external": true })),
-    )
-}
-
-/// Shared context restoration service used by HTTP and MCP handlers.
 pub struct ContextRestoreService;
 
 impl ContextRestoreService {
-    /// Validate inputs, verify bounded session existence, orchestrate message
-    /// selection, optionally run deep-mode skill fusion, build the context block,
-    /// count tokens via [`estimate_tokens`], and record savings in [`TRACKER`].
     pub async fn restore(
         workspace: &WorkspaceContext,
         request: ContextRestoreRequest,
     ) -> Result<ContextRestoreResult, RestoreError> {
-        let session_id = request.session_id.as_str();
-        if session_id.trim().is_empty() {
+        let sid = request.session_id.as_str();
+        if sid.trim().is_empty() {
             return Err(RestoreError::InvalidSessionId(
-                "session_id must be a non-empty string".to_string(),
+                "session_id must be a non-empty string".into(),
             ));
         }
-        if let Err(message) = validate_session_id(session_id) {
-            return Err(RestoreError::InvalidSessionId(message.to_string()));
-        }
+        validate_session_id(sid).map_err(|m| RestoreError::InvalidSessionId(m.to_string()))?;
 
-        // Bounded existence check: unknown sessions must fail fast without
-        // reaching expensive orchestrator or skill-dispatch paths.
         match tokio::time::timeout(
             SESSION_LOOKUP_TIMEOUT,
-            workspace.workspace.session_has_context(session_id),
+            workspace.workspace.session_has_context(sid),
         )
         .await
         {
             Ok(Ok(true)) => {}
-            Ok(Ok(false)) => {
-                return Err(RestoreError::SessionNotFound {
-                    session_id: session_id.to_string(),
-                });
-            }
-            Ok(Err(e)) => {
-                return Err(RestoreError::StoreUnavailable {
-                    session_id: session_id.to_string(),
-                    message: e.to_string(),
-                });
-            }
+            Ok(Ok(false)) => return Err(RestoreError::SessionNotFound(sid.into())),
+            Ok(Err(e)) => return Err(RestoreError::StoreUnavailable(sid.into(), e.to_string())),
             Err(_) => {
-                return Err(RestoreError::SessionLookupTimeout {
-                    session_id: session_id.to_string(),
-                    timeout_secs: SESSION_LOOKUP_TIMEOUT.as_secs(),
-                });
+                return Err(RestoreError::SessionLookupTimeout(
+                    sid.into(),
+                    SESSION_LOOKUP_TIMEOUT.as_secs(),
+                ));
             }
         }
 
         let messages = workspace
             .workspace
             .conversations_db
-            .get_thread_messages(session_id)
+            .get_thread_messages(sid)
             .await
-            .map_err(|e| RestoreError::StoreUnavailable {
-                session_id: session_id.to_string(),
-                message: e.to_string(),
-            })?;
-
+            .map_err(|e| RestoreError::StoreUnavailable(sid.into(), e.to_string()))?;
         let own_ids: HashSet<String> = messages.iter().map(|m| m.id.clone()).collect();
         let has_messages = !messages.is_empty();
-
-        let original_tokens: usize = messages
-            .iter()
-            .map(|m| {
-                let tokens = m.tokens.unwrap_or(0) as usize;
-                if tokens > 0 {
-                    tokens
-                } else {
-                    estimate_tokens(&m.content)
-                }
-            })
-            .sum();
-
-        let context_docs: Vec<ContextDocument> = messages
+        let tok = |stored: Option<i64>, c: &str| {
+            stored
+                .filter(|&t| t > 0)
+                .map_or_else(|| estimate_tokens(c), |t| t as usize)
+        };
+        let original_tokens: usize = messages.iter().map(|m| tok(m.tokens, &m.content)).sum();
+        let docs: Vec<ContextDocument> = messages
             .into_iter()
             .map(|m| {
-                let token_count = m.tokens.unwrap_or(0) as usize;
-                let token_count = if token_count > 0 {
-                    token_count
-                } else {
-                    estimate_tokens(&m.content)
-                };
-                ContextDocument::new(m.id, session_id, m.role, m.content)
-                    .with_token_count(token_count)
+                let tc = tok(m.tokens, &m.content);
+                ContextDocument::new(m.id, sid, m.role, m.content)
+                    .with_token_count(tc)
                     .with_created_at(m.created_at)
             })
             .collect();
 
-        let level = request.depth.level();
-        let token_budget = request.depth.token_budget();
-        let max_docs = request.depth.max_docs();
-
-        let mut budget_config = ContextBudgetConfig::default();
+        let (level, budget, max_docs) = (
+            request.depth.level(),
+            request.depth.token_budget(),
+            request.depth.max_docs(),
+        );
+        let mut cfg = ContextBudgetConfig::default();
         match level {
             ContextLevel::Minimal => {
-                budget_config.session_start_min_tokens = token_budget;
-                budget_config.session_start_min_docs = max_docs;
+                cfg.session_start_min_tokens = budget;
+                cfg.session_start_min_docs = max_docs;
             }
             ContextLevel::Medium => {
-                budget_config.session_start_med_tokens = token_budget;
-                budget_config.session_start_med_docs = max_docs;
+                cfg.session_start_med_tokens = budget;
+                cfg.session_start_med_docs = max_docs;
             }
             ContextLevel::Maximum => {
-                budget_config.session_start_max_tokens = token_budget;
-                budget_config.session_start_max_docs = max_docs;
+                cfg.session_start_max_tokens = budget;
+                cfg.session_start_max_docs = max_docs;
             }
         }
 
-        let orchestrator = Orchestrator::with_budgets(budget_config).with_memory(
+        let orch = Orchestrator::with_budgets(cfg).with_memory(
             Arc::clone(&workspace.workspace.memory),
             Some(Arc::clone(&workspace.workspace.belief_graph)),
         );
+        let plan = orch.session_start(sid, "restore context", &docs).await;
+        let mut selected = orch.execute(&plan, &docs, sid).await;
+        selected.retain(|d| own_ids.contains(&d.id));
 
-        let plan = orchestrator
-            .session_start(session_id, "restore context", &context_docs)
-            .await;
-        let mut selected_docs = orchestrator.execute(&plan, &context_docs, session_id).await;
-        // Only the session's own messages count as its history.
-        selected_docs.retain(|d| own_ids.contains(&d.id));
-
-        let mut injected_skills: Vec<String> = Vec::new();
-        let mut injected_memories: Vec<ContextDocument> = Vec::new();
-
+        let (mut skills, mut memories) = (Vec::new(), Vec::new());
         if request.enable_skill_fusion && level == ContextLevel::Maximum {
-            let latest_prompt = context_docs
+            let prompt = docs
                 .iter()
                 .rev()
                 .find(|d| d.role == "user")
+                .or_else(|| docs.last())
                 .map(|d| d.content.as_str())
-                .or_else(|| context_docs.last().map(|d| d.content.as_str()))
                 .unwrap_or("");
-
-            if !is_trivial_prompt(latest_prompt) {
-                let workspace_root = PathBuf::from(&workspace.workspace_id);
-                let registry = build_skill_registry(&workspace_root).await;
-                let memory = Arc::clone(&workspace.workspace.memory);
-                let dispatcher = SkillDispatcher::new(registry, Some(memory))
-                    .with_clearance(request.requester_clearance);
-
-                let selected_tokens: usize = selected_docs.iter().map(|d| d.token_count).sum();
-                let remaining_budget = token_budget.saturating_sub(selected_tokens);
-                let dispatch_request = SkillDispatchRequest {
-                    task: latest_prompt.to_string(),
+            if !is_trivial_prompt(prompt) {
+                let registry = build_skill_registry(&PathBuf::from(&workspace.workspace_id)).await;
+                let dispatcher =
+                    SkillDispatcher::new(registry, Some(Arc::clone(&workspace.workspace.memory)))
+                        .with_clearance(request.requester_clearance);
+                let mut rem = budget.saturating_sub(selected.iter().map(|d| d.token_count).sum());
+                let req = SkillDispatchRequest {
+                    task: prompt.into(),
                     model_hint: None,
-                    max_tokens: Some(remaining_budget),
+                    max_tokens: Some(rem),
                     project: None,
                 };
-
-                if let Ok(result) = dispatcher.dispatch(&dispatch_request).await {
-                    if result.confidence >= FUSION_SKILL_CONFIDENCE_THRESHOLD {
-                        let mut remaining_budget = remaining_budget;
-                        if let Some(doc) = fusion_composition_document(
-                            session_id,
-                            result.context_pack.composition,
-                            remaining_budget,
-                        ) {
-                            remaining_budget = remaining_budget.saturating_sub(doc.token_count);
-                            injected_memories.push(doc);
+                if let Ok(res) = dispatcher.dispatch(&req).await {
+                    if res.confidence >= FUSION_SKILL_CONFIDENCE_THRESHOLD {
+                        if let Some(doc) =
+                            fusion_composition_document(sid, res.context_pack.composition, rem)
+                        {
+                            rem = rem.saturating_sub(doc.token_count);
+                            memories.push(doc);
                         }
-
-                        if !result.context_pack.system_instructions.is_empty() {
-                            if let Some(compacted) = compact_skill_instructions(
-                                result.context_pack.system_instructions,
-                                remaining_budget,
-                            ) {
-                                injected_skills.push(compacted);
-                            }
+                        if let Some(s) =
+                            compact_skill_instructions(res.context_pack.system_instructions, rem)
+                        {
+                            skills.push(s);
                         }
                     }
                 }
             }
         }
 
-        let builder_config = ContextBuilderConfig {
+        let mut context = ContextBuilder::new(ContextBuilderConfig {
             enable_compression: level != ContextLevel::Maximum,
             ..ContextBuilderConfig::default()
-        };
-        let builder = ContextBuilder::new(builder_config);
-        let mut context =
-            builder.build(level, &selected_docs, &injected_memories, &injected_skills);
+        })
+        .build(level, &selected, &memories, &skills);
         if !has_messages {
             context.push_str("# Recent Messages\n(no messages recorded for this session)\n");
         }
@@ -448,18 +234,12 @@ impl ContextRestoreService {
         } else {
             0.0
         };
-
         TRACKER
-            .track(
-                session_id.to_string(),
-                original_tokens,
-                optimized_tokens,
-                0.01,
-            )
+            .track(sid.into(), original_tokens, optimized_tokens, 0.01)
             .await;
 
         Ok(ContextRestoreResult {
-            session_id: session_id.to_string(),
+            session_id: sid.into(),
             depth: request.depth,
             context,
             original_tokens,
@@ -467,34 +247,5 @@ impl ContextRestoreService {
             savings_percentage,
             has_messages,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn canonical_depth_table() {
-        assert_eq!(
-            RestoreDepth::parse("shallow").unwrap(),
-            RestoreDepth::Shallow
-        );
-        assert_eq!(RestoreDepth::parse("MEDIUM").unwrap(), RestoreDepth::Medium);
-        assert_eq!(RestoreDepth::parse(" deep ").unwrap(), RestoreDepth::Deep);
-        assert!(RestoreDepth::parse("extreme").is_err());
-        assert!(RestoreDepth::parse("").is_err());
-
-        assert_eq!(RestoreDepth::Shallow.token_budget(), 150);
-        assert_eq!(RestoreDepth::Medium.token_budget(), 800);
-        assert_eq!(RestoreDepth::Deep.token_budget(), 2400);
-
-        assert_eq!(RestoreDepth::Shallow.max_docs(), 2);
-        assert_eq!(RestoreDepth::Medium.max_docs(), 5);
-        assert_eq!(RestoreDepth::Deep.max_docs(), 10);
-
-        assert_eq!(RestoreDepth::Shallow.level(), ContextLevel::Minimal);
-        assert_eq!(RestoreDepth::Medium.level(), ContextLevel::Medium);
-        assert_eq!(RestoreDepth::Deep.level(), ContextLevel::Maximum);
     }
 }

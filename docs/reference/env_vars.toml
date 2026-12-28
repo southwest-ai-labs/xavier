@@ -1033,14 +1033,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_CONTEXT_MISSING_CLEARANCE_USE_DEFAULT"
-type = "bool"
-default = "false"
-description = "When enabled (1/true/yes), missing requester clearance in context handlers falls back to XAVIER_DEFAULT_CLEARANCE instead of fail-closed Unclassified."
-category = "Security"
-secret = false
-
-[[variables]]
 name = "XAVIER_DEFAULT_CLEARANCE"
 type = "string"
 default = ""

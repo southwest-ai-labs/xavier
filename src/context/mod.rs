@@ -45,7 +45,7 @@ pub use regen_loop::{RegenDecision, RegenerationConfig, RegenerationLoop, Sessio
 pub use reranker::*;
 pub use restore_service::{
     ContextRestoreRequest, ContextRestoreResult, ContextRestoreService, RestoreDepth, RestoreError,
-    FUSION_SKILL_CONFIDENCE_THRESHOLD, SESSION_LOOKUP_TIMEOUT,
+    SESSION_LOOKUP_TIMEOUT,
 };
 pub use skill_controller::manifest::Manifest as SkillManifest;
 pub use skill_controller::plan::{ProjectionPlan, ResolvedRoots as SkillResolvedRoots};

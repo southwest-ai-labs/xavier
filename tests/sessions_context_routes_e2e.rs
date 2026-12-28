@@ -269,50 +269,17 @@ async fn context_regenerate_deepen_and_stats_answer_over_http() {
     let _xdg = isolate_xdg(home.path());
     let tok = Some(ROOT_TOKEN);
 
-    // Unknown session fails fast with 404.
-    let (status, body) = call(
-        &t.app,
-        Method::POST,
-        "/v1/context/regenerate",
-        tok,
-        Some(json!({"session_id": "sess-empty", "depth": "shallow"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-
-    // Unknown depth is rejected with 400.
-    let (status, body) = call(
-        &t.app,
-        Method::POST,
-        "/v1/context/regenerate",
-        tok,
-        Some(json!({"session_id": "sess-empty", "depth": "extreme"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-    // Seed a real session via session event ingest so regenerate succeeds with 200 OK.
-    let (status, body) = call(
-        &t.app,
-        Method::POST,
-        "/xavier/events/session",
-        tok,
-        Some(json!({
-            "session_id": "sess-regen-ok",
-            "event_type": "message",
-            "timestamp": "2026-01-01T00:00:00Z",
-            "content": "Summarize architecture decisions for this workspace",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-
-    let (status, body) = call(
-        &t.app,
-        Method::POST,
-        "/v1/context/regenerate",
-        tok,
-        Some(json!({"session_id": "sess-regen-ok", "depth": "shallow"})),
+    let post = |u, b| call(&t.app, Method::POST, u, tok, Some(b));
+    let r = "/v1/context/regenerate";
+    let (st, _) = post(r, json!({"session_id": "sess-empty", "depth": "shallow"})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = post(r, json!({"session_id": "sess-empty", "depth": "extreme"})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let seed = session_event("message", Some("Summarize architecture decisions"));
+    assert_eq!(post("/xavier/events/session", seed).await.0, StatusCode::OK);
+    let (status, body) = post(
+        r,
+        json!({"session_id": "sess-fixture-1", "depth": "shallow"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

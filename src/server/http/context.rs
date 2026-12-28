@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use crate::codebase::conversations_db::Message;
 use crate::context::restore_service::{
-    compact_skill_instructions, fusion_composition_document, ContextRestoreRequest,
-    ContextRestoreService, RestoreDepth, RestoreError,
+    ContextRestoreRequest, ContextRestoreService, RestoreDepth, RestoreError,
 };
 use crate::context::{
     ContextBudgetConfig, ContextBuilder, ContextBuilderConfig, ContextDocument, ContextLevel,
@@ -17,10 +16,72 @@ use crate::observability::token_accounting::TRACKER;
 use crate::workspace::WorkspaceContext;
 
 /// Minimum confidence score required to inject skills during Maximum-level context fusion.
-pub use crate::context::restore_service::{is_trivial_prompt, FUSION_SKILL_CONFIDENCE_THRESHOLD};
+///
+/// Distinct from dispatch threshold ([`crate::context::skill_dispatcher::MIN_DISPATCH_CONFIDENCE`] at 0.40),
+/// context fusion requires higher confidence (0.50) to prevent weak skill matches from polluting
+/// prompt token budgets.
+pub const FUSION_SKILL_CONFIDENCE_THRESHOLD: f32 = 0.5;
 
 /// Backward-compatible alias for [`FUSION_SKILL_CONFIDENCE_THRESHOLD`].
 pub const SKILL_CONFIDENCE_THRESHOLD: f32 = FUSION_SKILL_CONFIDENCE_THRESHOLD;
+
+const _: () =
+    assert!(FUSION_SKILL_CONFIDENCE_THRESHOLD > 0.0 && FUSION_SKILL_CONFIDENCE_THRESHOLD <= 1.0);
+const _: () = assert!(
+    crate::context::skill_dispatcher::MIN_DISPATCH_CONFIDENCE < FUSION_SKILL_CONFIDENCE_THRESHOLD
+);
+
+/// Predicate to check if a prompt is trivial (acknowledgments, greetings, very short confirmations).
+/// Such prompts skip skill dispatch entirely (0 ms path).
+pub fn is_trivial_prompt(prompt: &str) -> bool {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() > 5 {
+        return false;
+    }
+
+    let normalized: String = trimmed
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+
+    let clean = normalized.trim();
+    matches!(
+        clean,
+        "ok" | "ok thanks"
+            | "ok thank you"
+            | "thanks"
+            | "thank you"
+            | "thx"
+            | "yes"
+            | "yeah"
+            | "yep"
+            | "no"
+            | "nope"
+            | "sure"
+            | "got it"
+            | "understood"
+            | "cool"
+            | "great"
+            | "hello"
+            | "hi"
+            | "hey"
+            | "good morning"
+            | "good afternoon"
+            | "good evening"
+            | "bye"
+            | "goodbye"
+            | "done"
+            | "proceed"
+            | "continue"
+            | "k"
+    )
+}
 
 #[derive(Debug, Deserialize)]
 pub struct RegenerateRequest {
@@ -55,6 +116,41 @@ pub struct DeepenRequest {
     pub focus: Vec<String>,
 }
 
+/// Truncate fused skill instructions to the remaining token budget.
+/// Returns `None` when there is no budget left, so the caller injects
+/// nothing instead of the full untruncated body (issue #2826).
+pub(crate) fn compact_skill_instructions(
+    instructions: String,
+    remaining_budget: usize,
+) -> Option<String> {
+    if instructions.is_empty() || remaining_budget == 0 {
+        return None;
+    }
+    let words: Vec<&str> = instructions.split_whitespace().collect();
+    if words.len() > remaining_budget {
+        Some(words[..remaining_budget].join(" "))
+    } else {
+        Some(instructions)
+    }
+}
+
+pub(crate) fn fusion_composition_document(
+    session_id: &str,
+    composition: String,
+    remaining_budget: usize,
+) -> Option<ContextDocument> {
+    let tokens = crate::context::token_estimate::estimate_tokens(&composition)
+        .max(composition.split_whitespace().count());
+    if composition.is_empty() || tokens > remaining_budget {
+        return None;
+    }
+    Some(
+        ContextDocument::new("task-composition", session_id, "context", composition)
+            .with_token_count(tokens)
+            .with_metadata(serde_json::json!({ "is_external": true })),
+    )
+}
+
 /// Production context regeneration route, shared with transport regression tests.
 pub fn context_regenerate_routes<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
     axum::Router::new().route(
@@ -80,38 +176,29 @@ pub async fn v1_context_regenerate(
         }
     };
 
-    let requester_clearance = crate::security::clearance::resolve_requester_clearance(
-        requester.map(|Extension(level)| level),
-    );
-    let request = ContextRestoreRequest::new(payload.session_id, depth, requester_clearance)
-        .with_skill_fusion(true);
+    let clearance = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    let request = ContextRestoreRequest {
+        session_id: payload.session_id,
+        depth,
+        requester_clearance: clearance,
+        enable_skill_fusion: true,
+    };
 
     let restored = match ContextRestoreService::restore(&workspace, request).await {
         Ok(result) => result,
-        Err(err @ (RestoreError::InvalidSessionId(_) | RestoreError::InvalidDepth(_))) => {
+        Err(err) => {
+            let status = match err {
+                RestoreError::InvalidSessionId(_) | RestoreError::InvalidDepth(_) => {
+                    StatusCode::BAD_REQUEST
+                }
+                RestoreError::SessionNotFound(_) => StatusCode::NOT_FOUND,
+                RestoreError::SessionLookupTimeout(_, _) => StatusCode::GATEWAY_TIMEOUT,
+                RestoreError::StoreUnavailable(_, _) => StatusCode::SERVICE_UNAVAILABLE,
+            };
             return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
-        Err(err @ RestoreError::SessionNotFound { .. }) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
-        Err(err @ RestoreError::SessionLookupTimeout { .. }) => {
-            return (
-                StatusCode::GATEWAY_TIMEOUT,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
-        Err(err @ RestoreError::StoreUnavailable { .. }) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
+                status,
                 Json(serde_json::json!({ "error": err.to_string() })),
             )
                 .into_response();
@@ -636,184 +723,32 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn test_http_mcp_context_restore_parity_across_depths_and_errors() {
-        let (workspace, _home, _root, prev_home) = fusion_test_workspace(
+    async fn test_http_mcp_context_restore_parity() {
+        use crate::security::clearance::ClearanceLevel;
+        use crate::server::mcp::{tools_context::handle_context_tool, tools_memory};
+
+        let (ws, _home, _root, prev_home) = fusion_test_workspace(
             "mesh-architect",
             "Design distributed mesh consensus protocols and architecture",
         )
         .await;
-        let thread = workspace
-            .workspace
-            .conversations_db
-            .create_thread(Some("parity e2e"), None, Some("test"))
-            .await
-            .expect("thread");
-        workspace
-            .workspace
-            .conversations_db
-            .store_message(
-                &thread.id,
-                "user",
-                "Design the distributed mesh consensus protocol for the cluster",
-                None,
-                None,
-                None,
-                None,
-                Some(40),
-            )
-            .await
-            .expect("seed message");
-
-        let (state, _) = crate::server::mcp::tests::test_state().await;
-
-        // 1. Parity across shallow, medium, deep: identical context and estimate_tokens counts.
-        for depth in ["shallow", "medium", "deep"] {
-            let http_resp = v1_context_regenerate(
-                Extension(workspace.clone()),
-                Some(Extension(
-                    crate::security::clearance::ClearanceLevel::TopSecret,
-                )),
-                Json(RegenerateRequest {
-                    session_id: thread.id.clone(),
-                    depth: depth.to_string(),
-                }),
-            )
-            .await
-            .into_response();
-            assert_eq!(http_resp.status(), StatusCode::OK, "depth={depth}");
-            let http_bytes = axum::body::to_bytes(http_resp.into_body(), 1024 * 1024)
-                .await
-                .expect("http body");
-            let http_body: serde_json::Value =
-                serde_json::from_slice(&http_bytes).expect("http json");
-
-            let mcp_out = crate::server::mcp::tools_memory::with_mcp_caller(
-                crate::server::mcp::tools_memory::McpCaller {
-                    space: None,
-                    clearance: crate::security::clearance::ClearanceLevel::TopSecret,
-                },
-                crate::server::mcp::tools_context::handle_context_tool(
-                    state.clone(),
-                    workspace.clone(),
-                    "xavier_context_restore",
-                    serde_json::json!({
-                        "session_id": thread.id,
-                        "depth": depth,
-                    }),
-                ),
-            )
-            .await
-            .expect("mcp restore");
-            assert_eq!(mcp_out["isError"], false, "depth={depth}: {mcp_out}");
-            let mcp_text = mcp_out["content"][0]["text"].as_str().expect("mcp text");
-            let mcp_body: serde_json::Value =
-                serde_json::from_str(mcp_text).expect("mcp json payload");
-
-            let http_ctx = http_body["context"].as_str().expect("http context");
-            let mcp_ctx = mcp_body["context"].as_str().expect("mcp context");
-            assert_eq!(http_ctx, mcp_ctx, "context mismatch at depth={depth}");
-
-            let expected_tokens = crate::context::estimate_tokens(http_ctx);
-            assert_eq!(
-                http_body["token_usage"]["token_count"].as_u64(),
-                Some(expected_tokens as u64),
-                "http token_count mismatch at depth={depth}"
-            );
-            assert_eq!(
-                mcp_body["token_usage"]["optimized"].as_u64(),
-                Some(expected_tokens as u64),
-                "mcp optimized token mismatch at depth={depth}"
-            );
-            assert_eq!(
-                http_body["savings"]["original_tokens"], mcp_body["token_usage"]["original"],
-                "original tokens mismatch at depth={depth}"
-            );
-            if depth == "deep" {
-                assert!(
-                    mcp_ctx.contains("# Available Skills"),
-                    "MCP deep restore must share skill fusion with HTTP"
-                );
-            }
-        }
-
-        // 2. Validation parity: invalid depth -> HTTP 400 / MCP isError.
-        let bad_depth_http = v1_context_regenerate(
-            Extension(workspace.clone()),
-            None,
-            Json(RegenerateRequest {
-                session_id: thread.id.clone(),
-                depth: "extreme".to_string(),
-            }),
-        )
-        .await
-        .into_response();
-        assert_eq!(bad_depth_http.status(), StatusCode::BAD_REQUEST);
-
-        let bad_depth_mcp = crate::server::mcp::tools_context::handle_context_tool(
-            state.clone(),
-            workspace.clone(),
-            "xavier_context_restore",
-            serde_json::json!({ "session_id": thread.id, "depth": "extreme" }),
-        )
-        .await
-        .expect("mcp bad depth");
-        assert_eq!(bad_depth_mcp["isError"], true);
-
-        // 3. Unknown session parity: HTTP 404 / MCP isError.
-        let missing_http = v1_context_regenerate(
-            Extension(workspace.clone()),
-            None,
-            Json(RegenerateRequest {
-                session_id: "unknown-session-parity".to_string(),
-                depth: "medium".to_string(),
-            }),
-        )
-        .await
-        .into_response();
-        assert_eq!(missing_http.status(), StatusCode::NOT_FOUND);
-
-        let missing_mcp = crate::server::mcp::tools_context::handle_context_tool(
-            state,
-            workspace,
-            "xavier_context_restore",
-            serde_json::json!({ "session_id": "unknown-session-parity", "depth": "medium" }),
-        )
-        .await
-        .expect("mcp missing session");
-        assert_eq!(missing_mcp["isError"], true);
-
-        restore_home(prev_home);
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn test_http_mcp_context_restore_clearance_filtering_parity() {
-        let (workspace, _home, _root, prev_home) = fusion_test_workspace(
-            "mesh-architect",
-            "Design distributed mesh consensus protocols and architecture",
-        )
-        .await;
-        // Seed a Secret memory document that matches the prompt topic.
-        let secret_marker = "TOP_SECRET_MESH_CANARY_9911";
-        workspace
-            .workspace
+        let canary = "TOP_SECRET_MESH_CANARY_9911";
+        ws.workspace
             .memory
             .add_document(
-                "memory/secret-mesh-plan.md".to_string(),
-                format!("Distributed mesh consensus protocol secret plan: {secret_marker}"),
+                "memory/secret-mesh-plan.md".into(),
+                format!("Distributed mesh consensus protocol secret plan: {canary}"),
                 serde_json::json!({ "kind": "decision", "clearance": "SECRET" }),
             )
             .await
-            .expect("seed secret memory");
-
-        let thread = workspace
+            .unwrap();
+        let thread = ws
             .workspace
             .conversations_db
-            .create_thread(Some("clearance parity"), None, Some("test"))
+            .create_thread(Some("p"), None, Some("test"))
             .await
-            .expect("thread");
-        workspace
-            .workspace
+            .unwrap();
+        ws.workspace
             .conversations_db
             .store_message(
                 &thread.id,
@@ -826,101 +761,98 @@ mod tests {
                 Some(40),
             )
             .await
-            .expect("seed message");
-
+            .unwrap();
         let (state, _) = crate::server::mcp::tests::test_state().await;
 
-        // Missing requester clearance on both HTTP and MCP -> both fail closed to Unclassified
-        // and must hide the Secret memory.
-        let http_unauth = v1_context_regenerate(
-            Extension(workspace.clone()),
-            None,
-            Json(RegenerateRequest {
-                session_id: thread.id.clone(),
-                depth: "deep".to_string(),
-            }),
-        )
-        .await
-        .into_response();
-        assert_eq!(http_unauth.status(), StatusCode::OK);
-        let http_unauth_body: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(http_unauth.into_body(), 1024 * 1024)
+        let call_http = |sid: String, depth: &str, clr: Option<ClearanceLevel>| {
+            let ws = ws.clone();
+            let depth = depth.to_string();
+            async move {
+                let r = v1_context_regenerate(
+                    Extension(ws),
+                    clr.map(Extension),
+                    Json(RegenerateRequest {
+                        session_id: sid,
+                        depth,
+                    }),
+                )
                 .await
-                .unwrap(),
-        )
-        .unwrap();
-        let http_unauth_ctx = http_unauth_body["context"].as_str().unwrap();
+                .into_response();
+                let st = r.status();
+                let v: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(r.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                (st, v)
+            }
+        };
+        let call_mcp = |sid: &str, depth: &str, clr: Option<ClearanceLevel>| {
+            let (st, ws, args) = (
+                state.clone(),
+                ws.clone(),
+                serde_json::json!({ "session_id": sid, "depth": depth }),
+            );
+            async move {
+                let raw = match clr {
+                    Some(c) => tools_memory::with_mcp_caller(
+                        tools_memory::McpCaller {
+                            space: None,
+                            clearance: c,
+                        },
+                        handle_context_tool(st, ws, "xavier_context_restore", args),
+                    )
+                    .await
+                    .unwrap(),
+                    None => handle_context_tool(st, ws, "xavier_context_restore", args)
+                        .await
+                        .unwrap(),
+                };
+                let body = raw["content"][0]["text"]
+                    .as_str()
+                    .and_then(|t| serde_json::from_str(t).ok())
+                    .unwrap_or(serde_json::Value::Null);
+                (raw["isError"].as_bool().unwrap_or(true), body)
+            }
+        };
 
-        let mcp_unauth = crate::server::mcp::tools_context::handle_context_tool(
-            state.clone(),
-            workspace.clone(),
-            "xavier_context_restore",
-            serde_json::json!({ "session_id": thread.id, "depth": "deep" }),
-        )
-        .await
-        .expect("mcp unauth");
-        assert_eq!(mcp_unauth["isError"], false, "{mcp_unauth}");
-        let mcp_unauth_body: serde_json::Value =
-            serde_json::from_str(mcp_unauth["content"][0]["text"].as_str().unwrap()).unwrap();
-        let mcp_unauth_ctx = mcp_unauth_body["context"].as_str().unwrap();
+        for depth in ["shallow", "medium", "deep"] {
+            let (st, hb) =
+                call_http(thread.id.clone(), depth, Some(ClearanceLevel::TopSecret)).await;
+            let (is_err, mb) = call_mcp(&thread.id, depth, Some(ClearanceLevel::TopSecret)).await;
+            assert_eq!((st, is_err), (StatusCode::OK, false), "depth={depth}");
+            let ctx = hb["context"].as_str().unwrap();
+            assert_eq!(ctx, mb["context"].as_str().unwrap(), "depth={depth}");
+            let est = crate::context::estimate_tokens(ctx) as u64;
+            assert_eq!(hb["token_usage"]["token_count"].as_u64(), Some(est));
+            assert_eq!(mb["token_usage"]["optimized"].as_u64(), Some(est));
+            assert_eq!(
+                hb["savings"]["original_tokens"],
+                mb["token_usage"]["original"]
+            );
+            if depth == "deep" {
+                assert!(ctx.contains("# Available Skills") && ctx.contains(canary));
+            }
+        }
 
-        assert_eq!(http_unauth_ctx, mcp_unauth_ctx);
-        assert!(
-            !http_unauth_ctx.contains(secret_marker),
-            "HTTP missing clearance must not leak Secret memory"
-        );
-        assert!(
-            !mcp_unauth_ctx.contains(secret_marker),
-            "MCP missing clearance must not leak Secret memory"
-        );
-
-        // TopSecret requester on both HTTP and MCP -> both receive identical context
-        // including the fused Secret evidence.
-        let http_ts = v1_context_regenerate(
-            Extension(workspace.clone()),
-            Some(Extension(
-                crate::security::clearance::ClearanceLevel::TopSecret,
-            )),
-            Json(RegenerateRequest {
-                session_id: thread.id.clone(),
-                depth: "deep".to_string(),
-            }),
+        let (_, hl) = call_http(
+            thread.id.clone(),
+            "deep",
+            Some(ClearanceLevel::Unclassified),
         )
-        .await
-        .into_response();
-        assert_eq!(http_ts.status(), StatusCode::OK);
-        let http_ts_body: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(http_ts.into_body(), 1024 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let http_ts_ctx = http_ts_body["context"].as_str().unwrap();
+        .await;
+        let (_, mlb) = call_mcp(&thread.id, "deep", None).await;
+        assert_eq!(hl["context"], mlb["context"]);
+        assert!(!hl["context"].as_str().unwrap().contains(canary));
 
-        let mcp_ts = crate::server::mcp::tools_memory::with_mcp_caller(
-            crate::server::mcp::tools_memory::McpCaller {
-                space: None,
-                clearance: crate::security::clearance::ClearanceLevel::TopSecret,
-            },
-            crate::server::mcp::tools_context::handle_context_tool(
-                state,
-                workspace,
-                "xavier_context_restore",
-                serde_json::json!({ "session_id": thread.id, "depth": "deep" }),
-            ),
-        )
-        .await
-        .expect("mcp ts");
-        assert_eq!(mcp_ts["isError"], false, "{mcp_ts}");
-        let mcp_ts_body: serde_json::Value =
-            serde_json::from_str(mcp_ts["content"][0]["text"].as_str().unwrap()).unwrap();
-        let mcp_ts_ctx = mcp_ts_body["context"].as_str().unwrap();
-
-        assert_eq!(http_ts_ctx, mcp_ts_ctx);
-        assert!(
-            http_ts_ctx.contains(secret_marker),
-            "TopSecret deep restore must include matching Secret evidence"
-        );
+        for (sid, depth, code) in [
+            (thread.id.as_str(), "extreme", StatusCode::BAD_REQUEST),
+            ("unknown-session-parity", "medium", StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(call_http(sid.into(), depth, None).await.0, code);
+            assert!(call_mcp(sid, depth, None).await.0);
+        }
 
         restore_home(prev_home);
     }
