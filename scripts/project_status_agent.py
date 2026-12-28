@@ -17,7 +17,6 @@ import time
 import argparse
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 import requests
 
@@ -234,7 +233,7 @@ def get_github_issues_count(repo: str) -> int:
         return 0
 
 
-def get_github_last_commit(repo: str) -> Optional[str]:
+def get_github_last_commit(repo: str) -> str | None:
     """Get the date of the last commit."""
     try:
         response = requests.get(
