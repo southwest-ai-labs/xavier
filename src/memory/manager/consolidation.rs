@@ -22,7 +22,7 @@ impl MemoryManager {
     pub async fn nightly_consolidate(&self) -> Result<ManagementResult> {
         info!("🌙 Running nightly consolidation with compaction, deduplication, and purge...");
 
-        let store_opt = self.memory.store().await;
+        let store_opt = self.memory.coordinated_store().await;
 
         // 1. Collect "before" metrics
         let before_size = if let Some(ref store) = store_opt {
