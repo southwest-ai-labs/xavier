@@ -323,15 +323,14 @@ async fn restore_snapshot(
 
     // Budget: 4 characters per token, the estimator's own ratio.
     let max_chars = token_budget * 4;
-    let original_tokens = crate::context::estimate_tokens(&loaded.body);
+    let original_tokens = crate::server::context_contract::estimate_context_tokens(&loaded.body);
     let context: String = loaded.body.chars().take(max_chars).collect();
     let truncated = loaded.body.chars().count() > max_chars;
-    let optimized_tokens = crate::context::estimate_tokens(&context);
-    let savings_percentage = if original_tokens > 0 {
-        (original_tokens as f32 - optimized_tokens as f32) / original_tokens as f32 * 100.0
-    } else {
-        0.0
-    };
+    let optimized_tokens = crate::server::context_contract::estimate_context_tokens(&context);
+    let savings_percentage = crate::server::context_contract::compute_savings_percentage(
+        original_tokens,
+        optimized_tokens,
+    );
 
     let result = json!({
         "status": "ok",
@@ -350,7 +349,8 @@ async fn restore_snapshot(
         "token_usage": {
             "original": original_tokens,
             "optimized": optimized_tokens,
-            "savings_percentage": format!("{:.1}%", savings_percentage)
+            "budget": token_budget,
+            "savings_percentage": savings_percentage
         },
         "source": "snapshot",
         "checkpoint_id": checkpoint_id,
@@ -589,19 +589,24 @@ pub async fn handle_context_tool(
             if let Err(message) = validate_session_id(session_id) {
                 return invalid_argument(message);
             }
-            let depth = match arguments.get("depth") {
-                None | Some(Value::Null) => "medium",
-                Some(value) => match value.as_str() {
-                    Some(depth @ ("shallow" | "medium" | "deep")) => depth,
-                    _ => return invalid_argument("depth must be one of shallow, medium, deep"),
-                },
+            let spec = match arguments.get("depth") {
+                None | Some(Value::Null) => {
+                    crate::server::context_contract::parse_context_depth("medium")
+                        .expect("default medium depth")
+                }
+                Some(Value::String(raw)) => {
+                    match crate::server::context_contract::parse_context_depth(raw) {
+                        Ok(spec) => spec,
+                        Err(message) => return invalid_argument(message),
+                    }
+                }
+                Some(_) => {
+                    return invalid_argument(crate::server::context_contract::DEPTH_ERROR_MESSAGE)
+                }
             };
-
-            let (level, token_budget) = match depth {
-                "shallow" => (ContextLevel::Minimal, 150),
-                "deep" => (ContextLevel::Maximum, 2400),
-                _ => (ContextLevel::Medium, 800),
-            };
+            let depth = spec.depth;
+            let level = spec.level;
+            let token_budget = spec.token_budget;
 
             // checkpoint_id: null counts as absent. A present id is served from
             // the sealed snapshot only, and is refused while snapshots are off.
@@ -692,25 +697,14 @@ pub async fn handle_context_tool(
 
             let original_token_count: usize = messages
                 .iter()
-                .map(|m| {
-                    let tokens = m.tokens.unwrap_or(0) as usize;
-                    if tokens > 0 {
-                        tokens
-                    } else {
-                        crate::context::estimate_tokens(&m.content)
-                    }
-                })
+                .map(|m| crate::server::context_contract::message_token_count(m.tokens, &m.content))
                 .sum();
 
             let context_docs: Vec<ContextDocument> = messages
                 .into_iter()
                 .map(|m| {
-                    let token_count = m.tokens.unwrap_or(0) as usize;
-                    let token_count = if token_count > 0 {
-                        token_count
-                    } else {
-                        crate::context::estimate_tokens(&m.content)
-                    };
+                    let token_count =
+                        crate::server::context_contract::message_token_count(m.tokens, &m.content);
                     ContextDocument::new(m.id, session_id, m.role, m.content)
                         .with_token_count(token_count)
                         .with_created_at(m.created_at)
@@ -718,21 +712,7 @@ pub async fn handle_context_tool(
                 .collect();
 
             // Use Orchestrator
-            let mut budget_config = ContextBudgetConfig::default();
-            match level {
-                ContextLevel::Minimal => {
-                    budget_config.session_start_min_tokens = token_budget;
-                    budget_config.session_start_min_docs = 2;
-                }
-                ContextLevel::Medium => {
-                    budget_config.session_start_med_tokens = token_budget;
-                    budget_config.session_start_med_docs = 5;
-                }
-                ContextLevel::Maximum => {
-                    budget_config.session_start_max_tokens = token_budget;
-                    budget_config.session_start_max_docs = 10;
-                }
-            }
+            let budget_config = crate::server::context_contract::budget_config_for(spec);
 
             let orchestrator = Orchestrator::with_budgets(budget_config).with_memory(
                 Arc::clone(&workspace.workspace.memory),
@@ -756,15 +736,13 @@ pub async fn handle_context_tool(
             }
 
             // Use unified honest estimator
-            let optimized_token_count = crate::context::estimate_tokens(&context_string);
+            let optimized_token_count =
+                crate::server::context_contract::estimate_context_tokens(&context_string);
 
-            let savings_percentage = if original_token_count > 0 {
-                (original_token_count as f32 - optimized_token_count as f32)
-                    / original_token_count as f32
-                    * 100.0
-            } else {
-                0.0
-            };
+            let savings_percentage = crate::server::context_contract::compute_savings_percentage(
+                original_token_count,
+                optimized_token_count,
+            );
 
             TRACKER
                 .track(
@@ -792,7 +770,8 @@ pub async fn handle_context_tool(
                 "token_usage": {
                     "original": original_token_count,
                     "optimized": optimized_token_count,
-                    "savings_percentage": format!("{:.1}%", savings_percentage)
+                    "budget": token_budget,
+                    "savings_percentage": savings_percentage
                 }
             });
 

@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import React from "react";
+import { IconButton } from "./ui/IconButton";
 
 interface ApiKeyInputProps {
   label: string;
@@ -59,22 +60,22 @@ export function ApiKeyInput({
             type={show ? "text" : "password"}
             value={value}
             onChange={(e) => onChange(e.target.value)}
-            className="w-full bg-[#050505]/80 border border-white/10 focus:border-[#39ff14]/50 rounded-xl px-4 py-3 text-sm transition-all outline-none"
+            className="w-full bg-[#050505]/80 border border-white/10 focus:border-[#39ff14]/50 rounded-xl pl-4 pr-10 py-3 text-sm transition-all outline-none"
             placeholder="sk-...."
           />
-          <button
-            type="button"
+          <IconButton
             onClick={() => setShow(!show)}
             aria-label={show ? "Hide API key" : "Show API key"}
+            aria-pressed={show}
             title={show ? "Hide API key" : "Show API key"}
-            className="absolute right-4 top-1/2 -translate-y-1/2 text-white/20 hover:text-white/60 transition-colors focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 rounded"
+            className="absolute inset-y-0 right-0 flex items-center justify-center min-w-9 text-white/20 hover:text-white/60 focus-visible:ring-[#39ff14]/50 rounded-r-xl"
           >
             {show ? (
               <EyeOff className="w-4 h-4" aria-hidden="true" />
             ) : (
               <Eye className="w-4 h-4" aria-hidden="true" />
             )}
-          </button>
+          </IconButton>
         </div>
 
         <button

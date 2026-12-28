@@ -713,3 +713,58 @@ async fn test_api_error_ok_response_conformance() {
     assert_eq!(body_json["error"], "Resource not found");
     assert!(body_json["timestamp"].is_number());
 }
+
+#[tokio::test]
+async fn test_v1_api_uncovered_routes_semantic_http_status() {
+    use axum::{body::Body, http::Request, routing, Extension, Router};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    use xavier::memory::{qmd_memory::QmdMemory, store::InMemoryMemoryStore};
+    use xavier::server::v1_api::{v1_memories_outline, v1_memories_update, v1_memory_recall_eval};
+    use xavier::workspace::{WorkspaceContext, WorkspaceState};
+
+    let root = tempfile::tempdir().unwrap();
+    let store: Arc<dyn xavier::memory::store::MemoryStore> =
+        Arc::new(InMemoryMemoryStore::default());
+    let mem = Arc::new(QmdMemory::new_with_workspace(
+        Arc::new(tokio::sync::RwLock::new(Vec::new())),
+        "v1-status",
+    ));
+    mem.set_store(store.clone()).await;
+    let ws = WorkspaceState::new_minimal("v1-status".into(), root.path().into(), mem, store).await;
+    let app = Router::new()
+        .route("/m/{id}", routing::put(v1_memories_update))
+        .route("/m/{id}/o", routing::get(v1_memories_outline))
+        .route("/eval", routing::post(v1_memory_recall_eval))
+        .layer(Extension(WorkspaceContext {
+            workspace_id: "v1-status".into(),
+            workspace: Arc::new(ws),
+        }));
+
+    let upd = r#"{"path":"notes/u","text":"updated"}"#;
+    let cases = [
+        ("GET", "/m/missing/o", "", 404, "NOT_FOUND"),
+        ("PUT", "/m/missing", upd, 404, "NOT_FOUND"),
+        ("GET", "/m/bad!id/o", "", 400, "BAD_REQUEST"),
+        ("PUT", "/m/bad!id", upd, 400, "BAD_REQUEST"),
+        ("POST", "/eval", "{}", 400, "VALIDATION_ERROR"),
+    ];
+    for (m, uri, raw, want_st, want_code) in cases {
+        let mut rb = Request::builder().method(m).uri(uri);
+        if !raw.is_empty() {
+            rb = rb.header("content-type", "application/json");
+        }
+        let resp = app
+            .clone()
+            .oneshot(rb.body(Body::from(raw)).unwrap())
+            .await
+            .unwrap();
+        let st = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            (st, body["status"].as_str(), body["code"].as_str()),
+            (want_st, Some("error"), Some(want_code))
+        );
+    }
+}

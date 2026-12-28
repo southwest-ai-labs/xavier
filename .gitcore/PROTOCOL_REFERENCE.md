@@ -67,7 +67,7 @@
 
 ```powershell
 # From monorepo root
-pwsh .\GitCore\scripts\swal-sync-gitcore.ps1 -ProjectPath "E:\proyectosSWAL\shelf"
-pwsh .\GitCore\scripts\swal-disable-workflows.ps1 -Root "E:\proyectosSWAL"
-pwsh .\GitCore\scripts\swal-ensure-srs-src.ps1 -Root "E:\proyectosSWAL"
+pwsh .\GitCore\scripts\swal-sync-gitcore.ps1 -ProjectPath "<MONOREPO_ROOT>\shelf"
+pwsh .\GitCore\scripts\swal-disable-workflows.ps1 -Root "<MONOREPO_ROOT>"
+pwsh .\GitCore\scripts\swal-ensure-srs-src.ps1 -Root "<MONOREPO_ROOT>"
 ```

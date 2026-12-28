@@ -113,10 +113,10 @@ Write-TestHeader "TEST 3: Gestalt Configuration"
 
 ## 3.1: Gestalt exists
 $candidateGestalt = @(
+    $env:GESTALT_DIR,
     (Join-Path $PSScriptRoot "..\..\gestalt"),
-    "e:\proyectosSWAL\gestalt",
     "$HOME/proyectosSWAL/gestalt"
-)
+) | Where-Object { -not [string]::IsNullOrEmpty($_) }
 $gestaltDir = $candidateGestalt | Where-Object { Test-Path $_ } | Select-Object -First 1
 $gestaltExists = -not [string]::IsNullOrEmpty($gestaltDir)
 Write-TestResult "Gestalt directory exists" $gestaltExists
@@ -159,7 +159,7 @@ if ($gestaltExists) {
 Write-TestHeader "TEST 4: Xavier Gestalt Bridge"
 
 ## 4.1: Bridge script exists
-$bridgeScript = "e:\proyectosSWAL\xavier\scripts\xavier-gestalt-bridge.ps1"
+$bridgeScript = Join-Path $PSScriptRoot "xavier-gestalt-bridge.ps1"
 $bridgeExists = Test-Path $bridgeScript
 Write-TestResult "Bridge script exists" $bridgeExists
 

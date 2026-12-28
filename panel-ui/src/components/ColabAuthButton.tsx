@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, Loader2, Info } from "lucide-react";
 import { authorizedFetch } from "../api/client";
+import { IconButton } from "./ui/IconButton";
 
 export type AuthState = "disconnected" | "connecting" | "connected";
 
@@ -204,16 +205,15 @@ export function ColabAuthButton({
         </AnimatePresence>
 
         <div className="relative inline-block ml-auto">
-          <button
-            type="button"
+          <IconButton
             onMouseEnter={() => setShowTooltip(true)}
             onMouseLeave={() => setShowTooltip(false)}
             onClick={() => setShowTooltip((prev) => !prev)}
-            className="p-1 text-white/40 hover:text-white/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] rounded"
+            className="text-white/40 hover:text-white/70 rounded"
             aria-label="Información de privacidad"
           >
-            <Info className="w-3.5 h-3.5" />
-          </button>
+            <Info className="w-3.5 h-3.5" aria-hidden="true" />
+          </IconButton>
 
           <AnimatePresence>
             {showTooltip && (

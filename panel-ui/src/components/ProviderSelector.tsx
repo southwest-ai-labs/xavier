@@ -1,6 +1,7 @@
 import { Check, ChevronDown, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import React from "react";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 interface Provider {
   name: string;
@@ -48,10 +49,14 @@ export function ProviderSelector({
         className="w-full flex items-center justify-between bg-[#050505]/80 border border-white/10 hover:border-[#39ff14]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/50 p-4 rounded-xl transition-all group"
       >
         <div className="flex items-center gap-3">
-          <StatusIndicator status={active?.status || "error"} />
           <span className="text-sm font-medium capitalize">
             {active?.name || "None"}
           </span>
+          <StatusIndicator
+            status={active?.status || "error"}
+            size="xs"
+            pulse={active?.status === "running"}
+          />
         </div>
         <ChevronDown
           className={`w-4 h-4 text-white/30 transition-transform ${isOpen ? "rotate-180" : ""}`}
@@ -82,12 +87,16 @@ export function ProviderSelector({
                 className="w-full flex items-center justify-between p-4 hover:bg-white/5 focus-visible:outline-none focus-visible:bg-white/10 transition-colors group"
               >
                 <div className="flex items-center gap-3">
-                  <StatusIndicator status={p.status} />
                   <span
                     className={`text-sm capitalize ${activeProvider === p.name ? "text-[#39ff14]" : "text-white/70"}`}
                   >
                     {p.name}
                   </span>
+                  <StatusIndicator
+                    status={p.status}
+                    size="xs"
+                    pulse={p.status === "running"}
+                  />
                 </div>
                 {activeProvider === p.name && (
                   <Check className="w-4 h-4 text-[#39ff14]" />
@@ -97,27 +106,6 @@ export function ProviderSelector({
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
-  );
-}
-
-function StatusIndicator({
-  status,
-}: {
-  status: "running" | "degraded" | "error";
-}) {
-  const colors = {
-    running: "bg-[#39ff14]",
-    degraded: "bg-yellow-400",
-    error: "bg-red-500",
-  };
-
-  return (
-    <div className="relative" title={`Status: ${status}`}>
-      <div className={`w-2 h-2 rounded-full ${colors[status]}`} />
-      {status === "running" && (
-        <div className="absolute inset-0 w-2 h-2 rounded-full bg-[#39ff14] animate-ping opacity-75" />
-      )}
     </div>
   );
 }

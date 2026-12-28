@@ -2071,15 +2071,9 @@ pub async fn join_network(
 
 pub async fn add_network_member(
     State(state): State<F12State>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<AddMemberRequest>,
 ) -> Response {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
-        }
-    }
     if req.node_id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "node_id required").into_response();
     }
@@ -2103,15 +2097,9 @@ pub async fn add_network_member(
 
 pub async fn create_grant(
     State(state): State<F12State>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
     Json(req): Json<CreateGrantRequest>,
 ) -> Response {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (StatusCode::FORBIDDEN, "insufficient permissions").into_response();
-        }
-    }
     if req.resource_id.trim().is_empty() || req.target_node.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -2169,6 +2157,11 @@ pub async fn revoke_grant(
 // ---------- router ----------
 
 pub fn router(state: F12State) -> Router {
+    let edit_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_edit_config()
+        }),
+    );
     Router::new()
         .route("/v1/f12/rag", post(rag_search))
         .route("/v1/f12/groups", get(list_groups))
@@ -2217,14 +2210,23 @@ pub fn router(state: F12State) -> Router {
         .route("/v1/f12/snapshots/{repo}", get(get_snapshot))
         .route("/v1/documents/{id}", get(get_document_handler))
         .route("/v1/f12/documents/{id}", get(get_document_handler))
-        .route("/v1/f12/networks", post(create_network))
+        .route(
+            "/v1/f12/networks",
+            post(create_network).layer(edit_gate.clone()),
+        )
         .route("/v1/f12/networks", get(list_networks))
         .route("/v1/f12/networks/{id}/join", post(join_network))
-        .route("/v1/f12/networks/{id}/members", post(add_network_member))
-        .route("/v1/f12/networks/{id}/grants", post(create_grant))
+        .route(
+            "/v1/f12/networks/{id}/members",
+            post(add_network_member).layer(edit_gate.clone()),
+        )
+        .route(
+            "/v1/f12/networks/{id}/grants",
+            post(create_grant).layer(edit_gate.clone()),
+        )
         .route(
             "/v1/f12/networks/{id}/grants/{grant_id}",
-            delete(revoke_grant),
+            delete(revoke_grant).layer(edit_gate),
         )
         .with_state(state)
 }
@@ -3622,7 +3624,7 @@ mod tests {
             None,
             store,
         );
-        let app = router(served.clone());
+        let app = router(served.clone()).layer(axum::Extension(admin_claims()));
 
         assert_eq!(
             served.data_dir,
@@ -3668,7 +3670,7 @@ mod tests {
     #[tokio::test]
     async fn join_accepts_a_secret_minted_through_the_shared_helper() {
         let state = test_state();
-        let app = router(state.clone());
+        let app = router(state.clone()).layer(axum::Extension(admin_claims()));
 
         let resp = post_json(
             &app,
@@ -3716,7 +3718,7 @@ mod tests {
     #[tokio::test]
     async fn test_join_network_success_and_failures() {
         let state = test_state();
-        let app = router(state.clone());
+        let app = router(state.clone()).layer(axum::Extension(admin_claims()));
 
         // 1. Create a network
         let create_req =
@@ -3845,7 +3847,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_networks_with_visibility_query_filter() {
-        let app = router(test_state());
+        let app = router(test_state()).layer(axum::Extension(admin_claims()));
 
         // Create network
         let create_req = r#"{"id": "net-vis-1", "name": "Vis Net", "owner_node": "node-owner"}"#;
@@ -3930,6 +3932,40 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    fn claims_for(role: crate::security::auth::UserRole) -> Claims {
+        Claims::new(
+            format!("test-{role:?}"),
+            format!("test-{role:?}@example.com"),
+            role,
+            jiff::Span::new().hours(1),
+        )
+    }
+
+    fn admin_claims() -> Claims {
+        claims_for(crate::security::auth::UserRole::Admin)
+    }
+
+    async fn send_with_role(
+        app: &Router,
+        m: &str,
+        uri: &str,
+        body: Option<&str>,
+        role: Option<crate::security::auth::UserRole>,
+    ) -> axum::response::Response {
+        let b = Request::builder().method(m).uri(uri);
+        let mut req = match body {
+            Some(s) => b
+                .header("content-type", "application/json")
+                .body(Body::from(s.to_string())),
+            None => b.body(Body::empty()),
+        }
+        .unwrap();
+        if let Some(role) = role {
+            req.extensions_mut().insert(claims_for(role));
+        }
+        app.clone().oneshot(req).await.unwrap()
     }
 
     async fn error_json(resp: axum::response::Response) -> serde_json::Value {
@@ -4066,7 +4102,7 @@ mod tests {
     #[tokio::test]
     async fn valid_private_mesh_file_still_loads() {
         let state = test_state();
-        let app = router(state.clone());
+        let app = router(state.clone()).layer(axum::Extension(admin_claims()));
         let resp = post_json(
             &app,
             "/v1/f12/networks",
@@ -4121,6 +4157,67 @@ mod tests {
         set_mtime(&path, stamp + std::time::Duration::from_secs(1));
         let resp = get_uri(&app, "/v1/f12/networks").await;
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn f12_network_admin_routes_fail_closed_without_admin_claims() {
+        use crate::security::auth::UserRole as R;
+        use StatusCode as S;
+
+        let app = router(test_state());
+        let net = r#"{"id":"net-rbac-f12","name":"RBAC F12 Net","owner_node":"node-owner"}"#;
+        let mem = r#"{"node_id":"node-member-1"}"#;
+        let grant =
+            r#"{"resource_id":"res-1","target_node":"node-member-1","permission":"manage"}"#;
+
+        let mut grant_id = String::new();
+        for (m, u, b, ok) in [
+            ("POST", "/v1/f12/networks", Some(net), S::CREATED),
+            (
+                "POST",
+                "/v1/f12/networks/net-rbac-f12/members",
+                Some(mem),
+                S::OK,
+            ),
+            (
+                "POST",
+                "/v1/f12/networks/net-rbac-f12/grants",
+                Some(grant),
+                S::CREATED,
+            ),
+        ] {
+            for r in [None, Some(R::Readonly), Some(R::User)] {
+                let st = send_with_role(&app, m, u, b, r).await.status();
+                assert_eq!(st, S::FORBIDDEN, "{m} {u} {r:?}");
+            }
+            let resp = send_with_role(&app, m, u, b, Some(R::Admin)).await;
+            assert_eq!(resp.status(), ok, "{m} {u} Admin");
+            if u.ends_with("/grants") {
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                grant_id = v["id"].as_str().expect("grant id").to_string();
+            }
+        }
+
+        let rev = format!("/v1/f12/networks/net-rbac-f12/grants/{grant_id}");
+        for r in [None, Some(R::Readonly), Some(R::User)] {
+            assert_eq!(
+                send_with_role(&app, "DELETE", &rev, None, r).await.status(),
+                S::FORBIDDEN
+            );
+        }
+        assert_eq!(
+            send_with_role(&app, "DELETE", &rev, None, Some(R::Admin))
+                .await
+                .status(),
+            S::OK
+        );
+        for r in [R::Readonly, R::User] {
+            let st = send_with_role(&app, "GET", "/v1/f12/networks", None, Some(r))
+                .await
+                .status();
+            assert_eq!(st, S::OK);
+        }
     }
 
     #[tokio::test]

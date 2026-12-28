@@ -1199,7 +1199,7 @@ pub async fn update_handler(
             "Update blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
+        return forbidden_json(serde_json::json!({
             "status": "blocked",
             "reason": "security_policy_violation",
             "detection": {
@@ -1207,8 +1207,7 @@ pub async fn update_handler(
                 "confidence": sec_result.detection_confidence,
                 "attack_type": sec_result.attack_type,
             }
-        }))
-        .into_response();
+        }));
     }
 
     let effective_content = sec_result
@@ -1858,30 +1857,19 @@ async fn evict_deleted_from_index(
 /// Delete handler.
 pub async fn delete_handler(
     State(state): State<CliState>,
+    requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
+    space: Option<Extension<SpaceContext>>,
     workspace: Option<Extension<WorkspaceContext>>,
-    headers: HeaderMap,
     axum::extract::Json(payload): axum::extract::Json<DeleteMemoryRequest>,
 ) -> Response {
-    let expected_token = match resolve_http_token() {
-        Ok(token) => token,
-        Err(e) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({"status":"error","message": format!("Token resolution failed: {e}")}),
-            );
-        }
+    let scoped = match scoped_memory(
+        &state,
+        space.as_ref().map(|e| &e.0),
+        workspace.as_ref().map(|e| &e.0),
+    ) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-
-    match presented_token(&headers) {
-        Some(token) if xavier::server::http::api::constant_time_compare(token, &expected_token) => {
-        }
-        _ => {
-            return json_response(
-                StatusCode::UNAUTHORIZED,
-                serde_json::json!({"status":"error","message":"Unauthorized"}),
-            );
-        }
-    }
 
     let id_or_path = payload
         .id
@@ -1894,25 +1882,71 @@ pub async fn delete_handler(
         );
     };
 
-    match state
-        .store
-        .delete(&state.workspace_id, id_or_path_str)
-        .await
-    {
-        Ok(Some(record)) => {
-            evict_deleted_from_index(
-                &state,
-                workspace.as_deref(),
-                std::slice::from_ref(&record.id),
-            )
-            .await;
+    let requester_level = requester
+        .map(|axum::extract::Extension(level)| level)
+        .unwrap_or_else(xavier::security::clearance::default_clearance);
+
+    match scoped.memory.get(id_or_path_str).await {
+        Ok(Some(existing)) => {
+            if !xavier::security::clearance::can_access(
+                requester_level,
+                xavier::security::clearance::level_from_metadata(&existing.metadata),
+            ) {
+                return json_response(
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({"status": "error", "message": "Access denied by classification clearance"}),
+                );
+            }
+        }
+        Ok(None) => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({"status": "not_found", "deleted": false, "id_or_path": id_or_path_str}),
+            );
+        }
+        Err(error) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"status": "error", "message": error.to_string()}),
+            );
+        }
+    }
+
+    let deleted = if scoped.space.is_some() {
+        scoped
+            .qmd
+            .delete(id_or_path_str)
+            .await
+            .map(|opt| opt.map(|doc| (doc.id.unwrap_or_else(|| doc.path.clone()), doc.path)))
+    } else {
+        state
+            .store
+            .delete(&state.workspace_id, id_or_path_str)
+            .await
+            .map(|opt| opt.map(|record| (record.id, record.path)))
+    };
+
+    match deleted {
+        Ok(Some((deleted_id, deleted_path))) => {
+            if scoped.space.is_none() {
+                evict_deleted_from_index(
+                    &state,
+                    workspace.as_deref(),
+                    std::slice::from_ref(&deleted_id),
+                )
+                .await;
+            } else if let Some(Extension(ws)) = workspace {
+                if let Err(error) = ws.workspace.remove_memory_entities(&deleted_id).await {
+                    tracing::warn!(%error, memory_id = %deleted_id, "failed to remove entity graph memory index");
+                }
+            }
             json_response(
                 StatusCode::OK,
                 serde_json::json!({
                     "status": "ok",
                     "deleted": true,
-                    "id": record.id,
-                    "path": record.path,
+                    "id": deleted_id,
+                    "path": deleted_path,
                 }),
             )
         }
@@ -2059,11 +2093,15 @@ pub async fn stats_handler(
     axum::Json(stats)
 }
 
+fn forbidden_json(body: serde_json::Value) -> axum::response::Response {
+    (axum::http::StatusCode::FORBIDDEN, axum::Json(body)).into_response()
+}
+
 /// Memory query handler.
 pub async fn memory_query_handler(
     State(state): State<CliState>,
     axum::Json(payload): axum::Json<MemoryQueryPayload>,
-) -> impl axum::response::IntoResponse {
+) -> axum::response::Response {
     let sec_result = state
         .security
         .process_input(&payload.query)
@@ -2078,7 +2116,7 @@ pub async fn memory_query_handler(
         });
 
     if !sec_result.allowed {
-        return axum::Json(serde_json::json!({
+        return forbidden_json(serde_json::json!({
             "status": "blocked",
             "reason": "security_policy_violation",
             "detection": {
@@ -2254,6 +2292,7 @@ pub async fn memory_query_handler(
         "results": search_results,
         "workspace_id": state.workspace_id,
     }))
+    .into_response()
 }
 
 /// Search memories filtered.

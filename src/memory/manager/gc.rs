@@ -103,7 +103,7 @@ impl MemoryManager {
         }
 
         // Pass 3: Backend specific cleanup (orphaned vectors, low-utility pruning via TGD, compaction)
-        if let Some(store) = self.memory.store().await {
+        if let Some(store) = self.memory.coordinated_store().await {
             if let Ok(orphans) = store.cleanup_orphans().await {
                 stats.orphaned_vectors_cleaned = orphans;
             }
