@@ -109,6 +109,8 @@ jobs:
               - 'benches/**'
               - 'build.rs'
               - '**/build.rs'
+              - 'scripts/check-module-reachability.py'
+              - 'scripts/tests/test_check_module_reachability.py'
               - '.github/workflows/ci.yml'
             frontend:
               - 'panel-ui/**'
@@ -253,6 +255,11 @@ jobs:
 
           print("OK: no crate-wide dead_code/unused_imports allows in src/lib.rs or src/main.rs")
           PY
+
+      - name: Check Rust module reachability
+        run: |
+          python3 scripts/check-module-reachability.py
+          python3 -m unittest scripts/tests/test_check_module_reachability.py
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
