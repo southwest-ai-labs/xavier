@@ -146,9 +146,9 @@ pub fn rerank_with_pipeline(
         .items
         .iter()
         .filter_map(|item| {
-            let mut doc = docs_by_key.get(&item.id)?.clone();
-            doc.score = item.score as f32;
-            Some(doc)
+            let mut d = docs_by_key.get(&item.id)?.clone();
+            d.score = item.score as f32;
+            Some(d)
         })
         .collect::<Vec<_>>();
 
@@ -168,7 +168,7 @@ pub async fn search_pipelined(
     // an empty result set.
     memory.ensure_loaded().await?;
     let (docs, mode) = memory
-        .search_filtered_with_mode_unpenalized(query, limit, filters)
+        .search_filtered_opt(query, limit, filters, false)
         .await?;
     let hybrid_signal = mode == SearchMode::Hybrid;
     let embedder_was_configured = embedder_configured();
@@ -523,42 +523,18 @@ mod tests {
 
     #[test]
     fn issue_4330_rerank_with_pipeline_preserves_lifecycle_penalty() {
-        let mut superseded = doc(
-            "rust-build-ramdisk",
-            "skills/rust-build-ramdisk#Lecciones janitor de targets",
-            "Superseded by rust-build-cache#The one rule\nrust build cache target janitor ramdisk",
+        let p = global_pipeline();
+        let mut sup = doc(
+            "old",
+            "s/old",
+            "Superseded by v2\nrust build cache janitor ramdisk",
         );
-        superseded.metadata = serde_json::json!({"kind": "skill", "status": "SUPERSEDED"});
-        let active = doc(
-            "rust-build-cache",
-            "skills/rust-build-cache#The one rule",
-            "The one rule for rust build cache target directories.",
-        );
-        // Place superseded first with exact phrase match; pipeline must still rank active first.
-        let (ordered, _) = rerank_with_pipeline(
-            global_pipeline(),
-            "rust build cache target",
-            vec![superseded.clone(), active],
-            true,
-        )
-        .expect("pipeline succeeds");
-        assert_eq!(
-            ordered.first().and_then(|d| d.id.as_deref()),
-            Some("rust-build-cache")
-        );
-
-        // Historical lookup with only the superseded doc still returns it.
-        let (hist, _) = rerank_with_pipeline(
-            global_pipeline(),
-            "janitor ramdisk",
-            vec![superseded],
-            false,
-        )
-        .expect("historical pipeline succeeds");
-        assert_eq!(
-            hist.first().and_then(|d| d.id.as_deref()),
-            Some("rust-build-ramdisk")
-        );
+        sup.metadata = serde_json::json!({"kind": "skill", "status": "SUPERSEDED"});
+        let act = doc("new", "s/new", "The one rule for rust build cache.");
+        let (ord, _) = rerank_with_pipeline(p, "rust cache", vec![sup.clone(), act], true).unwrap();
+        assert_eq!(ord[0].id.as_deref(), Some("new"));
+        let (hist, _) = rerank_with_pipeline(p, "janitor ramdisk", vec![sup], false).unwrap();
+        assert_eq!(hist[0].id.as_deref(), Some("old"));
     }
 
     #[tokio::test]
@@ -567,58 +543,20 @@ mod tests {
         std::env::set_var("XAVIER_EMBEDDER", "disabled");
         std::env::remove_var("XAVIER_SUPERSEDED_PENALTY");
         std::env::remove_var("XAVIER_DEPRECATED_PENALTY");
-        let now_str = jiff::Timestamp::now().to_string();
-
-        let make_mem = |status: &str| {
-            let mut d = doc(
-                "doc-1",
-                "skills/rust-build-cache.md",
-                "The one rule for rust build cache target directories.",
-            );
-            d.metadata =
-                serde_json::json!({"kind": "skill", "status": status, "updated_at": now_str});
+        let now = jiff::Timestamp::now().to_string();
+        let mk = |status: &str| {
+            let mut d = doc("d1", "s/c.md", "The one rule for rust build cache target.");
+            d.metadata = serde_json::json!({"status": status, "updated_at": now});
             QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![d])))
         };
-
-        let active_mem = make_mem("active");
-        let sup_mem = make_mem("SUPERSEDED");
-        let dep_mem = make_mem("DEPRECATED");
-
-        // 1. Full pipelined path (`search_pipelined`: QmdMemory -> HybridRetrievalPipeline -> LexicalWindowReranker)
-        let active_pipe = search_pipelined(&active_mem, "rust build cache target", 5, None)
-            .await
-            .expect("active pipelined search");
-        let sup_pipe = search_pipelined(&sup_mem, "rust build cache target", 5, None)
-            .await
-            .expect("superseded pipelined search");
-        let dep_pipe = search_pipelined(&dep_mem, "rust build cache target", 5, None)
-            .await
-            .expect("deprecated pipelined search");
-
-        let ratio_sup = sup_pipe.docs[0].score / active_pipe.docs[0].score;
-        let ratio_dep = dep_pipe.docs[0].score / active_pipe.docs[0].score;
-        assert!(
-            (ratio_sup - crate::retrieval::scoring::DEFAULT_SUPERSEDED_PENALTY).abs() < 1e-5,
-            "search_pipelined must apply 0.35 exactly once, got {ratio_sup}"
-        );
-        assert!(
-            (ratio_dep - crate::retrieval::scoring::DEFAULT_DEPRECATED_PENALTY).abs() < 1e-5,
-            "search_pipelined must apply 0.50 exactly once, got {ratio_dep}"
-        );
-
-        // 2. Direct QmdMemory hybrid path (`search_filtered_with_mode` -> `rank_candidates`)
-        let (active_direct, _) = active_mem
-            .search_filtered_with_mode("rust build cache target", 5, None)
-            .await
-            .expect("active direct search");
-        let (sup_direct, _) = sup_mem
-            .search_filtered_with_mode("rust build cache target", 5, None)
-            .await
-            .expect("superseded direct search");
-        let direct_ratio = sup_direct[0].score / active_direct[0].score;
-        assert!(
-            (direct_ratio - crate::retrieval::scoring::DEFAULT_SUPERSEDED_PENALTY).abs() < 1e-5,
-            "search_filtered_with_mode must apply 0.35 exactly once, got {direct_ratio}"
-        );
+        let (a, s, d) = (mk("active"), mk("SUPERSEDED"), mk("DEPRECATED"));
+        let q = "rust build cache target";
+        let ap = search_pipelined(&a, q, 5, None).await.unwrap().docs[0].score;
+        let sp = search_pipelined(&s, q, 5, None).await.unwrap().docs[0].score;
+        let dp = search_pipelined(&d, q, 5, None).await.unwrap().docs[0].score;
+        assert!((sp / ap - 0.35).abs() < 1e-5 && (dp / ap - 0.50).abs() < 1e-5);
+        let ad = a.search_filtered_with_mode(q, 5, None).await.unwrap().0[0].score;
+        let sd = s.search_filtered_with_mode(q, 5, None).await.unwrap().0[0].score;
+        assert!((sd / ad - 0.35).abs() < 1e-5);
     }
 }

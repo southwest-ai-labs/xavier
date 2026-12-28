@@ -472,15 +472,14 @@ impl AdaptiveGating {
         let now = jiff::Timestamp::now();
         let start_time = std::time::Instant::now();
 
-        // 1. Score each layer independently (may use parallel execution internally).
-        // Lifecycle penalty is deferred until after fusion/reranking so it is applied exactly once.
+        // 1. Score each layer independently (may use parallel execution internally)
         let working_results = self
-            .score_working_layer_at_with_penalties(
+            .score_working_with(
                 working,
                 query,
                 now,
                 user_id.as_deref(),
-                crate::retrieval::scoring::LifecyclePenalties::NONE,
+                LifecyclePenalties::NONE,
             )
             .await;
         let episodic_results = self.score_episodic_layer_at(episodic, query, now).await;
@@ -562,7 +561,7 @@ impl AdaptiveGating {
             None => reciprocal_rank_fusion(layers, self.config.rrf_k),
         };
 
-        // 4. Optional Reranking for precision boost + single lifecycle status penalty
+        // 4. Optional Reranking for precision boost
         if let Some(hook) = crate::search::rerank::RerankHook::from_env() {
             let rerank_limit = crate::retrieval::config::DEFAULT_RERANK_LIMIT;
             if fused.len() > rerank_limit {
@@ -571,20 +570,15 @@ impl AdaptiveGating {
 
             let _ = crate::search::hooks::SearchHook::post_query(&hook, query, &mut fused).await;
         } else {
-            let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
-            let working_meta: std::collections::HashMap<&str, &serde_json::Value> = working
+            let p = LifecyclePenalties::from_env();
+            let it = working
                 .iter()
-                .filter_map(|doc| doc.id.as_deref().map(|id| (id, &doc.metadata)))
-                .collect();
-            for item in fused.iter_mut() {
-                let meta = working_meta.get(item.id.as_str()).copied();
-                item.score *= penalties.penalty_for(&item.content, meta);
+                .filter_map(|d| Some((d.id.as_deref()?, &d.metadata)));
+            let meta: HashMap<_, _> = it.collect();
+            for item in &mut fused {
+                item.score *= p.penalty_for(&item.content, meta.get(item.id.as_str()).copied());
             }
-            fused.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+            fused.sort_by(|a, b| b.score.total_cmp(&a.score));
         }
 
         // 5. Filter by threshold
@@ -806,18 +800,18 @@ impl AdaptiveGating {
         now: jiff::Timestamp,
         user_id: Option<&str>,
     ) -> Vec<ScoredResult> {
-        let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
-        self.score_working_layer_at_with_penalties(working, query, now, user_id, penalties)
+        let p = LifecyclePenalties::from_env();
+        self.score_working_with(working, query, now, user_id, p)
             .await
     }
 
-    async fn score_working_layer_at_with_penalties(
+    async fn score_working_with(
         &self,
         working: &[MemoryDocument],
         query: &str,
         now: jiff::Timestamp,
         user_id: Option<&str>,
-        lifecycle_penalties: crate::retrieval::scoring::LifecyclePenalties,
+        lifecycle_penalties: LifecyclePenalties,
     ) -> Vec<ScoredResult> {
         let query_lower = query.to_lowercase();
         let query_terms_owned: Vec<String> = query_lower
@@ -1531,8 +1525,7 @@ mod tests {
                         now: jiff::Timestamp::now(),
                         recency_weight: 0.3,
                         half_life_hours: 168.0,
-                        lifecycle_penalties: crate::retrieval::scoring::LifecyclePenalties::default(
-                        ),
+                        lifecycle_penalties: LifecyclePenalties::default(),
                     },
                 )
             })

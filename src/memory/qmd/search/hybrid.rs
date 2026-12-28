@@ -79,26 +79,15 @@ pub async fn search_hybrid_optimized_with_mode(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<(Vec<MemoryDocument>, bool)> {
-    search_hybrid_optimized_with_mode_impl(memory, query_text, limit, filters, true).await
+    search_hybrid_opt(memory, query_text, limit, filters, true).await
 }
 
-/// Internal variant used by [`crate::memory::hybrid_retrieval::search_pipelined`], where the
-/// downstream reranker applies the lifecycle penalty once so documents are never penalized twice.
-pub(crate) async fn search_hybrid_optimized_with_mode_unpenalized(
+pub(crate) async fn search_hybrid_opt(
     memory: &QmdMemory,
     query_text: &str,
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
-) -> Result<(Vec<MemoryDocument>, bool)> {
-    search_hybrid_optimized_with_mode_impl(memory, query_text, limit, filters, false).await
-}
-
-async fn search_hybrid_optimized_with_mode_impl(
-    memory: &QmdMemory,
-    query_text: &str,
-    limit: usize,
-    filters: Option<&MemoryQueryFilters>,
-    apply_lifecycle_penalty: bool,
+    apply_lifecycle: bool,
 ) -> Result<(Vec<MemoryDocument>, bool)> {
     let deadline_ms = std::env::var("XAVIER_SEARCH_DEADLINE_MS")
         .ok()
@@ -292,10 +281,8 @@ async fn search_hybrid_optimized_with_mode_impl(
             });
     }
 
-    let penalties =
-        apply_lifecycle_penalty.then(crate::retrieval::scoring::LifecyclePenalties::from_env);
-    let reranked =
-        rank_candidates_with_penalties(candidate_scores.into_values().collect(), limit, penalties);
+    let p = apply_lifecycle.then(crate::retrieval::scoring::LifecyclePenalties::from_env);
+    let reranked = rank_with(candidate_scores.into_values().collect(), limit, p);
 
     Ok((
         reranked
@@ -406,22 +393,19 @@ pub fn compute_dynamic_decay_multiplier(doc: &MemoryDocument, now: jiff::Timesta
 /// document whenever it is not among the first values of a HashMap
 /// iteration.
 pub fn rank_candidates(candidates: Vec<ScoredCandidate>, limit: usize) -> Vec<ScoredCandidate> {
-    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
-    rank_candidates_with_penalties(candidates, limit, Some(penalties))
+    let p = crate::retrieval::scoring::LifecyclePenalties::from_env();
+    rank_with(candidates, limit, Some(p))
 }
 
-fn rank_candidates_with_penalties(
+fn rank_with(
     mut candidates: Vec<ScoredCandidate>,
     limit: usize,
     penalties: Option<crate::retrieval::scoring::LifecyclePenalties>,
 ) -> Vec<ScoredCandidate> {
     let now = jiff::Timestamp::now();
-    for candidate in candidates.iter_mut() {
-        let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        let lifecycle = penalties
-            .map(|p| p.penalty_for_doc(&candidate.doc))
-            .unwrap_or(1.0);
-        candidate.fused *= decay * lifecycle;
+    for c in candidates.iter_mut() {
+        let decay = compute_dynamic_decay_multiplier(&c.doc, now);
+        c.fused *= decay * penalties.map_or(1.0, |p| p.penalty_for_doc(&c.doc));
     }
     candidates.sort_by(|left, right| {
         right
@@ -520,8 +504,7 @@ pub async fn query_with_hybrid_search(
     let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
     for candidate in fused.iter_mut() {
         let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        let lifecycle = penalties.penalty_for_doc(&candidate.doc);
-        candidate.fused *= decay * lifecycle;
+        candidate.fused *= decay * penalties.penalty_for_doc(&candidate.doc);
     }
     fused.sort_by(|left, right| {
         right
@@ -1514,39 +1497,22 @@ mod latency_regression {
     async fn issue_4330_superseded_skill_demoted_in_hybrid_search_and_historical_still_reachable() {
         let _env = crate::settings::tests::TempEnv::new();
         std::env::set_var("XAVIER_EMBEDDER", "disabled");
-        let now_str = jiff::Timestamp::now().to_string();
-        let superseded = MemoryDocument {
-            id: Some("rust-build-ramdisk".into()),
-            path: "skills/rust-build-ramdisk#Lecciones janitor de targets".into(),
-            content: "---\nstatus: SUPERSEDED\nsuperseded_by: rust-build-cache#The one rule\n---\n# rust-build-ramdisk\nRust build cache target janitor ramdisk rust build cache target".into(),
-            metadata: serde_json::json!({"status": "SUPERSEDED", "updated_at": now_str}),
+        let mk = |id: &str, body: &str| MemoryDocument {
+            id: Some(id.into()),
+            path: format!("skills/{id}"),
+            content: body.into(),
             ..Default::default()
         };
-        let active = MemoryDocument {
-            id: Some("rust-build-cache".into()),
-            path: "skills/rust-build-cache#The one rule".into(),
-            content: "# rust-build-cache\nThe one rule for rust build cache target directories."
-                .into(),
-            metadata: serde_json::json!({"status": "active", "updated_at": now_str}),
-            ..Default::default()
-        };
-        let memory = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![superseded, active])));
-        let (hits, _) =
-            search_hybrid_optimized_with_mode(&memory, "rust build cache target", 5, None)
-                .await
-                .expect("hybrid search succeeds");
-        assert_eq!(
-            hits.first().and_then(|d| d.id.as_deref()),
-            Some("rust-build-cache")
-        );
-
-        // Historical query with no active match still returns the superseded document.
-        let (hist, _) = search_hybrid_optimized_with_mode(&memory, "janitor ramdisk", 5, None)
+        let old = mk("old", "---\nstatus: SUPERSEDED\n---\nrust cache janitor");
+        let new = mk("new", "# The one rule\nrust cache");
+        let m = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![old, new])));
+        let h = search_hybrid_opt(&m, "rust cache", 5, None, true)
             .await
-            .expect("historical search succeeds");
-        assert_eq!(
-            hist.first().and_then(|d| d.id.as_deref()),
-            Some("rust-build-ramdisk")
-        );
+            .unwrap();
+        assert_eq!(h.0[0].id.as_deref(), Some("new"));
+        let r = search_hybrid_opt(&m, "janitor", 5, None, true)
+            .await
+            .unwrap();
+        assert_eq!(r.0[0].id.as_deref(), Some("old"));
     }
 }

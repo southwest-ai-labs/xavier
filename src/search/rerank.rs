@@ -106,8 +106,7 @@ impl Reranker for HttpReranker {
         let penalties = xavier_core_logic::scoring::LifecyclePenalties::from_env();
         for (i, result) in results.iter_mut().enumerate() {
             if let Some(score) = index_to_score.get(&i) {
-                let penalty = penalties.penalty_for(&result.content, None);
-                result.score = *score * penalty;
+                result.score = *score * penalties.penalty_for(&result.content, None);
             }
         }
 
@@ -799,44 +798,28 @@ mod tests {
     #[tokio::test]
     async fn test_http_reranker_preserves_lifecycle_penalty() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let _ = socket.read(&mut buf).await;
-            let body = r#"{"results":[{"index":0,"relevance_score":0.95},{"index":1,"relevance_score":0.80}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            socket.write_all(resp.as_bytes()).await.unwrap();
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/rerank", ln.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let (mut s, _) = ln.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let b = r#"{"results":[{"index":0,"relevance_score":0.95},{"index":1,"relevance_score":0.80}]}"#;
+            let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len());
+            s.write_all(r.as_bytes()).await.unwrap();
         });
-
-        let reranker = HttpReranker::new(format!("http://{addr}/v1/rerank"), "test".into(), None);
-        let mut results = vec![
-            ScoredResult {
-                id: "old".into(),
-                content: "---\nstatus: SUPERSEDED\n---\nrust build cache".into(),
-                score: 1.8832,
-                ..Default::default()
-            },
-            ScoredResult {
-                id: "active".into(),
-                content: "# The one rule\nrust build cache".into(),
-                score: 1.8811,
-                ..Default::default()
-            },
+        let rr = HttpReranker::new(url, "t".into(), None);
+        let mk = |id: &str, c: &str, score: f32| ScoredResult {
+            id: id.into(),
+            content: c.into(),
+            score,
+            ..Default::default()
+        };
+        let mut res = vec![
+            mk("old", "---\nstatus: SUPERSEDED\n---\nrust cache", 1.8832),
+            mk("active", "# The one rule\nrust cache", 1.8811),
         ];
-        reranker
-            .rerank("rust build cache", &mut results)
-            .await
-            .unwrap();
-        server.await.unwrap();
-        assert_eq!(results[0].id, "active");
-        assert!(results[0].score > results[1].score);
+        rr.rerank("rust cache", &mut res).await.unwrap();
+        srv.await.unwrap();
+        assert!(res[0].id == "active" && res[0].score > res[1].score);
     }
 }
