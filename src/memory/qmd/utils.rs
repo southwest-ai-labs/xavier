@@ -40,23 +40,7 @@ pub fn is_locomo_document(path: &str, metadata: &Value) -> bool {
 
 /// Cosine similarity.
 pub fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
-    if left.is_empty() || right.is_empty() || left.len() != right.len() {
-        return 0.0;
-    }
-
-    let dot = left
-        .iter()
-        .zip(right.iter())
-        .map(|(a, b)| a * b)
-        .sum::<f32>();
-    let left_magnitude = left.iter().map(|value| value * value).sum::<f32>().sqrt();
-    let right_magnitude = right.iter().map(|value| value * value).sum::<f32>().sqrt();
-
-    if left_magnitude == 0.0 || right_magnitude == 0.0 {
-        return 0.0;
-    }
-
-    dot / (left_magnitude * right_magnitude)
+    xavier_core_logic::cosine_similarity(left, right)
 }
 
 // ── Speaker utilities ────────────────────────────────────────────────

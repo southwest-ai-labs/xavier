@@ -1689,13 +1689,25 @@ impl QueryEngine {
 }
 
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let norm_b: f32 = b.iter().map(|y| y * y).sum::<f32>().sqrt();
-    if norm_a == 0.0 || norm_b == 0.0 {
-        0.0
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f32;
+    let mut norm_a = 0.0_f32;
+    let mut norm_b = 0.0_f32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        norm_a += x * x;
+        norm_b += y * y;
+    }
+    if norm_a <= 0.0 || norm_b <= 0.0 {
+        return 0.0;
+    }
+    let sim = dot / (norm_a.sqrt() * norm_b.sqrt());
+    if sim.is_finite() {
+        sim.clamp(-1.0, 1.0)
     } else {
-        dot / (norm_a * norm_b)
+        0.0
     }
 }
 
@@ -2127,5 +2139,37 @@ mod inline_typed_cycle_tests {
             "must fall back to other kinds if no definition exists"
         );
         assert_eq!(fallback_deps[0].from_symbol, fallback_id);
+    }
+
+    #[test]
+    fn test_cosine_similarity_edge_cases_and_clamping() {
+        // Identity, orthogonal, and opposite vectors within [-1.0, 1.0]
+        assert!((cosine_similarity(&[1.0, 2.0, 3.0], &[1.0, 2.0, 3.0]) - 1.0).abs() < 1e-6);
+        assert!(cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
+        assert!((cosine_similarity(&[1.0, 0.0], &[-1.0, 0.0]) + 1.0).abs() < 1e-6);
+
+        // Clamping guarantee on near-boundary values
+        let sim_identical = cosine_similarity(&[0.3, 0.3, 0.3], &[0.3, 0.3, 0.3]);
+        assert!((-1.0..=1.0).contains(&sim_identical));
+        let sim_opposite = cosine_similarity(&[0.3, 0.3, 0.3], &[-0.3, -0.3, -0.3]);
+        assert!((-1.0..=1.0).contains(&sim_opposite));
+
+        // Empty slices and mismatched lengths
+        assert_eq!(cosine_similarity(&[], &[]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0, 2.0], &[1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0], &[1.0, 2.0]), 0.0);
+
+        // Zero-norm vectors
+        assert_eq!(cosine_similarity(&[0.0, 0.0], &[1.0, 2.0]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0, 2.0], &[0.0, 0.0]), 0.0);
+
+        // Non-finite inputs (NaN and Inf)
+        assert_eq!(cosine_similarity(&[f32::NAN, 1.0], &[1.0, 1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0, 1.0], &[1.0, f32::NAN]), 0.0);
+        assert_eq!(cosine_similarity(&[f32::INFINITY, 1.0], &[1.0, 1.0]), 0.0);
+        assert_eq!(
+            cosine_similarity(&[f32::NEG_INFINITY, 1.0], &[1.0, 1.0]),
+            0.0
+        );
     }
 }
