@@ -243,12 +243,18 @@ CREATE TABLE IF NOT EXISTS relations (
     workspace_id TEXT,
     created_at DATETIME DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
     updated_at DATETIME DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    valid_at TEXT,
+    invalid_at TEXT,
+    expired_at TEXT,
     FOREIGN KEY(source_id) REFERENCES entities(id),
     FOREIGN KEY(target_id) REFERENCES entities(id)
 );
 CREATE INDEX IF NOT EXISTS idx_relations_workspace ON relations (workspace_id);
 CREATE INDEX IF NOT EXISTS idx_relations_source ON relations (source_id);
 CREATE INDEX IF NOT EXISTS idx_relations_target ON relations (target_id);
+CREATE INDEX IF NOT EXISTS idx_relations_valid_at ON relations (valid_at);
+CREATE INDEX IF NOT EXISTS idx_relations_invalid_at ON relations (invalid_at);
+CREATE INDEX IF NOT EXISTS idx_relations_expired_at ON relations (expired_at);
 
 CREATE TABLE IF NOT EXISTS memory_entities (
     id TEXT PRIMARY KEY,
@@ -476,6 +482,9 @@ fn repair_entity_graph_columns(conn: &Connection) -> Result<()> {
                 "updated_at",
                 "DATETIME DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))",
             ),
+            ("valid_at", "TEXT"),
+            ("invalid_at", "TEXT"),
+            ("expired_at", "TEXT"),
         ];
         for (col, def) in relation_columns {
             if !table_has_column(conn, "relations", col)? {
@@ -485,6 +494,15 @@ fn repair_entity_graph_columns(conn: &Connection) -> Result<()> {
                 )?;
             }
         }
+        conn.execute(
+            "UPDATE relations SET valid_at = created_at WHERE valid_at IS NULL",
+            [],
+        )?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_relations_valid_at ON relations (valid_at);
+             CREATE INDEX IF NOT EXISTS idx_relations_invalid_at ON relations (invalid_at);
+             CREATE INDEX IF NOT EXISTS idx_relations_expired_at ON relations (expired_at);",
+        )?;
     }
     Ok(())
 }
@@ -1260,5 +1278,39 @@ mod tests {
             .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(recorded, 6, "the repair must not add a migration row");
+    }
+
+    #[test]
+    fn repair_entity_graph_columns_adds_bitemporal_columns_and_backfills_valid_at() {
+        let conn = mem_conn();
+        conn.execute_batch(
+            "CREATE TABLE entities (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE relations (
+                 id TEXT PRIMARY KEY,
+                 source_id TEXT,
+                 target_id TEXT,
+                 relation_type TEXT,
+                 created_at DATETIME DEFAULT '2026-01-01 00:00:00.000',
+                 updated_at DATETIME DEFAULT '2026-01-01 00:00:00.000'
+             );
+             INSERT INTO relations (id, source_id, target_id, relation_type, created_at)
+             VALUES ('rel-1', 'e1', 'e2', 'uses', '2026-01-01 00:00:00.000');",
+        )
+        .unwrap();
+
+        repair_entity_graph_columns(&conn).unwrap();
+        repair_entity_graph_columns(&conn).unwrap();
+
+        assert!(table_has_column(&conn, "relations", "valid_at").unwrap());
+        assert!(table_has_column(&conn, "relations", "invalid_at").unwrap());
+        assert!(table_has_column(&conn, "relations", "expired_at").unwrap());
+        let valid_at: String = conn
+            .query_row(
+                "SELECT valid_at FROM relations WHERE id = 'rel-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(valid_at, "2026-01-01 00:00:00.000");
     }
 }

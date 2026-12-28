@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use anyhow::Result;
 
 use crate::memory::store::MemoryStore;
+use crate::security::clearance::{can_access, level_from_metadata, ClearanceLevel};
 
 use super::merge::{chunk_hash, serialise_chunk};
 use super::{ChunkDiff, DiffAction};
@@ -22,12 +23,29 @@ pub async fn collect_changes_since(
     workspace_id: &str,
     since: SystemTime,
 ) -> Result<Vec<ChunkDiff>> {
+    collect_changes_since_with_clearance(store, workspace_id, since, ClearanceLevel::TopSecret)
+        .await
+}
+
+/// Collect chunks in a workspace modified since `since` whose effective
+/// clearance (`rec.clearance.max(level_from_metadata(&rec.metadata))`) is
+/// within `max_clearance`.
+pub async fn collect_changes_since_with_clearance(
+    store: &dyn MemoryStore,
+    workspace_id: &str,
+    since: SystemTime,
+    max_clearance: ClearanceLevel,
+) -> Result<Vec<ChunkDiff>> {
     let records = store.list(workspace_id).await?;
     let since_ts = jiff::Timestamp::try_from(since).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
 
     let mut diffs = Vec::new();
     for rec in &records {
         if rec.updated_at > since_ts {
+            let level = rec.clearance.max(level_from_metadata(&rec.metadata));
+            if !can_access(max_clearance, level) {
+                continue;
+            }
             let hash = chunk_hash(rec);
             let data = serialise_chunk(rec)?;
             let timestamp = std::time::SystemTime::try_from(rec.updated_at)?;
@@ -193,5 +211,97 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(diffs.len(), 1, "should find 1 changed chunk");
+    }
+
+    #[tokio::test]
+    async fn test_collect_changes_since_with_clearance_filters_by_field_and_metadata() {
+        let store = Arc::new(TestStore {
+            records: std::sync::Mutex::new(Vec::new()),
+        });
+        let now = Timestamp::now();
+
+        let mut r_unclassified = make_record("unclass", "default", "public info", now, 1);
+        r_unclassified.clearance = ClearanceLevel::Unclassified;
+        r_unclassified.metadata = serde_json::json!({ "clearance": "unclassified" });
+
+        let mut r_internal = make_record("internal", "default", "internal info", now, 1);
+        r_internal.clearance = ClearanceLevel::Internal;
+        r_internal.metadata = serde_json::json!({ "clearance": "internal" });
+
+        let mut r_confidential = make_record("conf", "default", "conf info", now, 1);
+        r_confidential.clearance = ClearanceLevel::Confidential;
+        r_confidential.metadata = serde_json::json!({ "clearance": "confidential" });
+
+        let mut r_secret = make_record("secret", "default", "secret info", now, 1);
+        r_secret.clearance = ClearanceLevel::Secret;
+        r_secret.metadata = serde_json::json!({ "clearance": "secret" });
+
+        let mut r_top_secret = make_record("top", "default", "top secret info", now, 1);
+        r_top_secret.clearance = ClearanceLevel::TopSecret;
+
+        // Metadata elevates effective clearance even when rec.clearance is lower.
+        let mut r_meta_secret = make_record("meta_secret", "default", "meta secret", now, 1);
+        r_meta_secret.clearance = ClearanceLevel::Internal;
+        r_meta_secret.metadata = serde_json::json!({ "clearance": "secret" });
+
+        for rec in [
+            r_unclassified,
+            r_internal,
+            r_confidential,
+            r_secret,
+            r_top_secret,
+            r_meta_secret,
+        ] {
+            store.put(rec).await.unwrap();
+        }
+
+        let since = SystemTime::UNIX_EPOCH;
+
+        // Confidential caller sees Unclassified, Internal, Confidential only.
+        let conf_diffs = collect_changes_since_with_clearance(
+            &*store,
+            "default",
+            since,
+            ClearanceLevel::Confidential,
+        )
+        .await
+        .unwrap();
+        let conf_paths: Vec<_> = conf_diffs
+            .iter()
+            .filter_map(|d| d.record_path.as_deref())
+            .collect();
+        assert_eq!(conf_paths.len(), 3);
+        assert!(conf_paths.contains(&"test/unclass"));
+        assert!(conf_paths.contains(&"test/internal"));
+        assert!(conf_paths.contains(&"test/conf"));
+        assert!(!conf_paths.contains(&"test/secret"));
+        assert!(!conf_paths.contains(&"test/top"));
+        assert!(!conf_paths.contains(&"test/meta_secret"));
+
+        // Unclassified caller sees only explicitly Unclassified records.
+        let unclass_diffs = collect_changes_since_with_clearance(
+            &*store,
+            "default",
+            since,
+            ClearanceLevel::Unclassified,
+        )
+        .await
+        .unwrap();
+        let unclass_paths: Vec<_> = unclass_diffs
+            .iter()
+            .filter_map(|d| d.record_path.as_deref())
+            .collect();
+        assert_eq!(unclass_paths, vec!["test/unclass"]);
+
+        // TopSecret caller sees all 6 records.
+        let admin_diffs = collect_changes_since_with_clearance(
+            &*store,
+            "default",
+            since,
+            ClearanceLevel::TopSecret,
+        )
+        .await
+        .unwrap();
+        assert_eq!(admin_diffs.len(), 6);
     }
 }

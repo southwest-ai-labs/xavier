@@ -458,6 +458,15 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
     Ok(doc.id)
 }
 
+fn effective_embedding(doc: &MemoryDocument) -> &[f32] {
+    if let Some(vec) = doc.content_vector.as_deref() {
+        if !vec.is_empty() {
+            return vec;
+        }
+    }
+    &doc.embedding
+}
+
 /// Update.
 pub async fn update(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<()> {
     let check = validate_write(&doc.content)
@@ -465,21 +474,39 @@ pub async fn update(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<()> {
     stamp_integrity(&mut doc.metadata, &check);
 
     memory.ensure_loaded().await?;
-
     let store = memory.store().await;
     {
         let mut docs = memory.docs.write().await;
-        if let Some(store) = &store {
-            store
-                .update(memory_record_from_document(&memory.workspace_id, &doc))
-                .await?;
+        let existing_idx = docs
+            .iter()
+            .position(|d| (doc.id.is_some() && d.id == doc.id) || d.path == doc.path);
+        let mut invalidated_embedding = false;
+        if let Some(idx) = existing_idx {
+            let existing = &docs[idx];
+            let content_changed = existing.content != doc.content;
+            let incoming_emb = effective_embedding(&doc);
+            let existing_emb = effective_embedding(existing);
+            let caller_supplied_new_embedding =
+                !incoming_emb.is_empty() && incoming_emb != existing_emb;
+            if content_changed && !caller_supplied_new_embedding {
+                doc.embedding.clear();
+                doc.content_vector = None;
+                invalidated_embedding = true;
+            }
         }
 
-        if let Some(existing) = docs
-            .iter_mut()
-            .find(|d| (d.id.is_some() && d.id == doc.id) || d.path == doc.path)
-        {
-            *existing = doc.clone();
+        if let Some(store) = &store {
+            let mut record = memory_record_from_document(&memory.workspace_id, &doc);
+            if invalidated_embedding {
+                record.embedding.clear();
+                record.embedding_status = "pending".to_string();
+                record.embedding_attempts = 0;
+            }
+            store.update(record).await?;
+        }
+
+        if let Some(idx) = existing_idx {
+            docs[idx] = doc.clone();
         } else {
             docs.push(doc.clone());
         }
