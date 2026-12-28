@@ -177,31 +177,43 @@ impl SqliteMemoryStore {
         let mut deleted = 0usize;
 
         for chunk in ids.chunks(crate::memory::store::DELETE_MANY_CHUNK_SIZE) {
-            let placeholders = vec!["?"; chunk.len()].join(",");
-            let in_params = |extra: &[&str]| -> Vec<rusqlite::types::Value> {
-                let mut values = Vec::with_capacity(extra.len() + chunk.len());
-                for value in extra {
-                    values.push(rusqlite::types::Value::Text((*value).to_string()));
-                }
-                for id in chunk {
-                    values.push(rusqlite::types::Value::Text(id.clone()));
-                }
-                values
+            let in_params = |extra: &[&str], items: &[String]| -> Vec<rusqlite::types::Value> {
+                extra
+                    .iter()
+                    .map(|v| rusqlite::types::Value::Text((*v).to_string()))
+                    .chain(items.iter().cloned().map(rusqlite::types::Value::Text))
+                    .collect()
             };
+            let chunk_placeholders = vec!["?"; chunk.len()].join(",");
+            let owned_ids: Vec<String> = tx
+                .prepare(&format!(
+                    "SELECT id FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND id IN ({chunk_placeholders})"
+                ))?
+                .query_map(
+                    rusqlite::params_from_iter(in_params(&[workspace_id], chunk)),
+                    |row| row.get::<_, String>(0),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if owned_ids.is_empty() {
+                continue;
+            }
+
+            let placeholders = vec!["?"; owned_ids.len()].join(",");
+            let owned_params = |extra: &[&str]| in_params(extra, &owned_ids);
 
             // Remove dependent rows for targets and their children first to satisfy foreign keys.
             tx.execute(
                 &format!(
                     "DELETE FROM memory_entities WHERE workspace_id = ? AND memory_id IN ({placeholders})"
                 ),
-                rusqlite::params_from_iter(in_params(&[workspace_id])),
+                rusqlite::params_from_iter(owned_params(&[workspace_id])),
             )?;
             tx.execute(
                 &format!(
                     "DELETE FROM memory_entities WHERE workspace_id = ? AND memory_id IN \
                      (SELECT id FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders}))"
                 ),
-                rusqlite::params_from_iter(in_params(&[workspace_id, workspace_id])),
+                rusqlite::params_from_iter(owned_params(&[workspace_id, workspace_id])),
             )?;
 
             for table in ["memory_embeddings", "memory_embeddings_768"] {
@@ -212,27 +224,27 @@ impl SqliteMemoryStore {
                     &format!(
                         "DELETE FROM {table} WHERE workspace_id = ? AND id IN ({placeholders})"
                     ),
-                    rusqlite::params_from_iter(in_params(&[workspace_id])),
+                    rusqlite::params_from_iter(owned_params(&[workspace_id])),
                 )?;
                 tx.execute(
                     &format!(
                         "DELETE FROM {table} WHERE workspace_id = ? AND id IN \
                          (SELECT id FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders}))"
                     ),
-                    rusqlite::params_from_iter(in_params(&[workspace_id, workspace_id])),
+                    rusqlite::params_from_iter(owned_params(&[workspace_id, workspace_id])),
                 )?;
             }
 
             tx.execute(
                 &format!("DELETE FROM memory_fts WHERE id IN ({placeholders})"),
-                rusqlite::params_from_iter(in_params(&[])),
+                rusqlite::params_from_iter(owned_params(&[])),
             )?;
             tx.execute(
                 &format!(
                     "DELETE FROM memory_fts WHERE id IN \
                      (SELECT id FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders}))"
                 ),
-                rusqlite::params_from_iter(in_params(&[workspace_id])),
+                rusqlite::params_from_iter(owned_params(&[workspace_id])),
             )?;
 
             // Remove child memories before parent rows.
@@ -240,13 +252,13 @@ impl SqliteMemoryStore {
                 &format!(
                     "DELETE FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND parent_id IN ({placeholders})"
                 ),
-                rusqlite::params_from_iter(in_params(&[workspace_id])),
+                rusqlite::params_from_iter(owned_params(&[workspace_id])),
             )?;
             deleted += tx.execute(
                 &format!(
                     "DELETE FROM {TABLE_MEMORIES} WHERE workspace_id = ? AND id IN ({placeholders})"
                 ),
-                rusqlite::params_from_iter(in_params(&[workspace_id])),
+                rusqlite::params_from_iter(owned_params(&[workspace_id])),
             )?;
         }
 
@@ -1516,30 +1528,35 @@ mod tests {
             .unwrap();
     }
 
-    fn test_record(
-        ws: &str,
-        id: &str,
-        path: &str,
-        content: &str,
-        parent: Option<&str>,
-    ) -> MemoryRecord {
-        MemoryRecord {
-            id: id.into(),
-            workspace_id: ws.into(),
-            path: path.into(),
-            content: content.into(),
-            parent_id: parent.map(str::to_string),
-            ..Default::default()
-        }
+    async fn open_test_store(path: &std::path::Path) -> SqliteMemoryStore {
+        let cfg = SqliteStoreConfig {
+            path: path.to_path_buf(),
+        };
+        SqliteMemoryStore::new_in_memory(cfg).await.unwrap()
     }
 
-    async fn seed_index_rows(
+    async fn seed_memories(
         store: &SqliteMemoryStore,
         ws: &str,
-        rows: Vec<(&'static str, &'static str, &'static str)>,
+        rows: &[(&str, &str, &str, Option<&str>)],
         with_768: bool,
     ) {
+        for &(id, path, content, parent) in rows {
+            let rec = MemoryRecord {
+                id: id.into(),
+                workspace_id: ws.into(),
+                path: path.into(),
+                content: content.into(),
+                parent_id: parent.map(str::to_string),
+                ..Default::default()
+            };
+            store.put(rec).await.unwrap();
+        }
         let ws = ws.to_string();
+        let owned: Vec<(String, String, String)> = rows
+            .iter()
+            .map(|&(id, p, c, _)| (id.into(), p.into(), c.into()))
+            .collect();
         store
             .conn_provider
             .with_conn(&store.project_id, move |conn| {
@@ -1549,28 +1566,29 @@ mod tests {
                          (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, embedding BLOB NOT NULL);",
                     )?;
                 }
+                let ent_id = format!("ent_{ws}");
                 conn.execute(
-                    "INSERT INTO entities (id, name, entity_type, workspace_id) VALUES ('ent_1', 'E', 'concept', ?1)",
-                    [&ws],
+                    "INSERT INTO entities (id, name, entity_type, workspace_id) VALUES (?1, 'E', 'concept', ?2)",
+                    params![&ent_id, &ws],
                 )?;
-                for (id, path, content) in rows {
+                for (id, path, content) in owned {
                     conn.execute(
-                        "INSERT INTO memory_entities (id, workspace_id, memory_id, entity_id, relation_type) VALUES (?1, ?2, ?3, 'ent_1', 'mentions')",
-                        params![format!("me_{id}"), &ws, id],
+                        "INSERT INTO memory_entities (id, workspace_id, memory_id, entity_id, relation_type) VALUES (?1, ?2, ?3, ?4, 'mentions')",
+                        params![format!("me_{ws}_{id}"), &ws, &id, &ent_id],
                     )?;
                     conn.execute(
                         "INSERT INTO memory_embeddings (id, workspace_id, embedding) VALUES (?1, ?2, X'0000803F')",
-                        params![id, &ws],
+                        params![&id, &ws],
                     )?;
                     if with_768 {
                         conn.execute(
                             "INSERT INTO memory_embeddings_768 (id, workspace_id, embedding) VALUES (?1, ?2, X'0000803F')",
-                            params![id, &ws],
+                            params![&id, &ws],
                         )?;
                     }
                     conn.execute(
                         "INSERT INTO memory_fts (id, path, content, code_tokens) VALUES (?1, ?2, ?3, '')",
-                        params![id, path, content],
+                        params![&id, &path, &content],
                     )?;
                 }
                 Ok(())
@@ -1579,18 +1597,12 @@ mod tests {
             .unwrap();
     }
 
-    async fn index_counts(
-        store: &SqliteMemoryStore,
-        ws: &str,
-        with_768: bool,
-    ) -> (i64, i64, i64, i64) {
+    async fn index_counts(s: &SqliteMemoryStore, ws: &str, with_768: bool) -> (i64, i64, i64, i64) {
         let ws = ws.to_string();
-        store
-            .conn_provider
-            .with_conn(&store.project_id, move |conn| {
-                let q = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<i64> {
-                    conn.query_row(sql, p, |r| r.get(0))
-                };
+        s.conn_provider
+            .with_conn(&s.project_id, move |conn| {
+                let q =
+                    |sql: &str, p: &[&dyn rusqlite::ToSql]| conn.query_row(sql, p, |r| r.get(0));
                 let e = q(
                     "SELECT COUNT(*) FROM memory_entities WHERE workspace_id = ?1",
                     &[&ws],
@@ -1607,8 +1619,24 @@ mod tests {
                 } else {
                     0
                 };
-                let f = q("SELECT COUNT(*) FROM memory_fts", &[])?;
-                Ok((e, v, v768, f))
+                Ok((e, v, v768, q("SELECT COUNT(*) FROM memory_fts", &[])?))
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn fts_search_ids(store: &SqliteMemoryStore, ws: &str, term: &str) -> Vec<String> {
+        let (ws, term) = (ws.to_string(), term.to_string());
+        store
+            .conn_provider
+            .with_conn(&store.project_id, move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT f.id FROM memory_fts f \
+                     JOIN memory_records m ON m.id = f.id \
+                     WHERE f.memory_fts MATCH ?1 AND m.workspace_id = ?2",
+                )?;
+                let rows = stmt.query_map(params![term, ws], |r| r.get::<_, String>(0))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .await
             .unwrap()
@@ -1626,32 +1654,30 @@ mod tests {
         ids
     }
 
+    async fn get_id(store: &SqliteMemoryStore, ws: &str, key: &str) -> Option<String> {
+        store.get(ws, key).await.unwrap().map(|r| r.id)
+    }
+
     #[tokio::test]
     async fn test_sqlite_store_get_and_transactional_delete_persists_across_reopen() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("sqlite_store_reopen.db");
         let ws = "ws_repro";
-        let store = SqliteMemoryStore::new_in_memory(SqliteStoreConfig {
-            path: db_path.clone(),
-        })
-        .await
-        .unwrap();
+        let store = open_test_store(&db_path).await;
 
-        for rec in [
-            test_record(ws, "p_path", "notes/p_path.md", "alpha_token", None),
-            test_record(
-                ws,
-                "c_path",
-                "notes/c_path.md",
-                "alpha_child",
-                Some("p_path"),
-            ),
-            test_record(ws, "p_id", "notes/p_id.md", "beta_token", None),
-            test_record(ws, "c_id", "notes/c_id.md", "beta_child", Some("p_id")),
-            test_record(ws, "keep", "notes/keep.md", "gamma_token", None),
-        ] {
-            store.put(rec).await.unwrap();
-        }
+        seed_memories(
+            &store,
+            ws,
+            &[
+                ("p_path", "notes/p_path.md", "alpha_token", None),
+                ("c_path", "notes/c_path.md", "alpha_child", Some("p_path")),
+                ("p_id", "notes/p_id.md", "beta_token", None),
+                ("c_id", "notes/c_id.md", "beta_child", Some("p_id")),
+                ("keep", "notes/keep.md", "gamma_token", None),
+            ],
+            false,
+        )
+        .await;
 
         // Seed a legacy hashed row (read-only fallback, never auto-migrated).
         let legacy_key = SqliteMemoryStore::row_key(ws, "legacy_logical_id");
@@ -1669,33 +1695,14 @@ mod tests {
             .await
             .unwrap();
 
-        seed_index_rows(
-            &store,
-            ws,
-            vec![
-                ("p_path", "notes/p_path.md", "alpha_token"),
-                ("c_path", "notes/c_path.md", "alpha_child"),
-                ("p_id", "notes/p_id.md", "beta_token"),
-                ("c_id", "notes/c_id.md", "beta_child"),
-                ("keep", "notes/keep.md", "gamma_token"),
-            ],
-            false,
-        )
-        .await;
-
-        assert_eq!(store.get(ws, "p_id").await.unwrap().unwrap().id, "p_id");
+        assert_eq!(get_id(&store, ws, "p_id").await.as_deref(), Some("p_id"));
         assert_eq!(
-            store.get(ws, "notes/p_path.md").await.unwrap().unwrap().id,
-            "p_path"
+            get_id(&store, ws, "notes/p_path.md").await.as_deref(),
+            Some("p_path")
         );
         assert_eq!(
-            store
-                .get(ws, "legacy_logical_id")
-                .await
-                .unwrap()
-                .unwrap()
-                .id,
-            legacy_key
+            get_id(&store, ws, "legacy_logical_id").await.as_deref(),
+            Some(legacy_key.as_str())
         );
         assert!(store.delete(ws, "missing").await.unwrap().is_none());
 
@@ -1715,61 +1722,26 @@ mod tests {
 
         let mut expected = vec!["keep".to_string(), legacy_key.clone()];
         expected.sort();
-        assert_eq!(sorted_ids(&store, ws).await, expected);
-        assert!(store
-            .search(ws, "alpha_token", None)
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(store
-            .search(ws, "beta_token", None)
-            .await
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            store.search(ws, "gamma_token", None).await.unwrap().len(),
-            1
-        );
-        assert_eq!(index_counts(&store, ws, false).await, (1, 1, 0, 1));
-
-        drop(store);
-
-        let reopened = SqliteMemoryStore::new_in_memory(SqliteStoreConfig { path: db_path })
-            .await
-            .unwrap();
-        for gone in ["p_path", "c_path", "p_id", "c_id"] {
-            assert!(reopened.get(ws, gone).await.unwrap().is_none());
+        let mut initial = Some(store);
+        for _ in 0..2 {
+            let s = match initial.take() {
+                Some(s) => s,
+                None => open_test_store(&db_path).await,
+            };
+            for gone in ["p_path", "c_path", "p_id", "c_id"] {
+                assert!(get_id(&s, ws, gone).await.is_none());
+            }
+            assert_eq!(get_id(&s, ws, "keep").await.as_deref(), Some("keep"));
+            assert_eq!(
+                get_id(&s, ws, "legacy_logical_id").await.as_deref(),
+                Some(legacy_key.as_str())
+            );
+            assert_eq!(sorted_ids(&s, ws).await, expected);
+            assert!(s.search(ws, "alpha_token", None).await.unwrap().is_empty());
+            assert!(s.search(ws, "beta_token", None).await.unwrap().is_empty());
+            assert_eq!(s.search(ws, "gamma_token", None).await.unwrap().len(), 1);
+            assert_eq!(index_counts(&s, ws, false).await, (1, 1, 0, 1));
         }
-        assert!(reopened.get(ws, "keep").await.unwrap().is_some());
-        assert_eq!(
-            reopened
-                .get(ws, "legacy_logical_id")
-                .await
-                .unwrap()
-                .unwrap()
-                .id,
-            legacy_key
-        );
-        assert_eq!(sorted_ids(&reopened, ws).await, expected);
-        assert!(reopened
-            .search(ws, "alpha_token", None)
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(reopened
-            .search(ws, "beta_token", None)
-            .await
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            reopened
-                .search(ws, "gamma_token", None)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(index_counts(&reopened, ws, false).await, (1, 1, 0, 1));
     }
 
     #[tokio::test]
@@ -1777,28 +1749,16 @@ mod tests {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("sqlite_store_delete_many.db");
         let ws = "ws_bulk";
-        let store = SqliteMemoryStore::new_in_memory(SqliteStoreConfig {
-            path: db_path.clone(),
-        })
-        .await
-        .unwrap();
+        let store = open_test_store(&db_path).await;
 
-        for rec in [
-            test_record(ws, "p1", "bulk/p1.md", "bulk parent one", None),
-            test_record(ws, "c1", "bulk/c1.md", "bulk child one", Some("p1")),
-            test_record(ws, "p2", "bulk/p2.md", "bulk parent two", None),
-            test_record(ws, "keep", "bulk/keep.md", "bulk survivor", None),
-        ] {
-            store.put(rec).await.unwrap();
-        }
-        seed_index_rows(
+        seed_memories(
             &store,
             ws,
-            vec![
-                ("p1", "bulk/p1.md", "bulk parent one"),
-                ("c1", "bulk/c1.md", "bulk child one"),
-                ("p2", "bulk/p2.md", "bulk parent two"),
-                ("keep", "bulk/keep.md", "bulk survivor"),
+            &[
+                ("p1", "bulk/p1.md", "bulk parent one", None),
+                ("c1", "bulk/c1.md", "bulk child one", Some("p1")),
+                ("p2", "bulk/p2.md", "bulk parent two", None),
+                ("keep", "bulk/keep.md", "bulk survivor", None),
             ],
             true,
         )
@@ -1807,13 +1767,63 @@ mod tests {
         assert_eq!(store.delete_many(ws, &[]).await.unwrap(), 0);
         let ids = vec!["p1".into(), "p2".into(), "missing".into()];
         assert_eq!(store.delete_many(ws, &ids).await.unwrap(), 2);
-
         drop(store);
 
-        let reopened = SqliteMemoryStore::new_in_memory(SqliteStoreConfig { path: db_path })
-            .await
-            .unwrap();
+        let reopened = open_test_store(&db_path).await;
         assert_eq!(sorted_ids(&reopened, ws).await, vec!["keep".to_string()]);
         assert_eq!(index_counts(&reopened, ws, true).await, (1, 1, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn test_sqlite_store_delete_many_preserves_other_workspace_fts_and_search() {
+        let dir = tempdir().unwrap();
+        let store = open_test_store(&dir.path().join("sqlite_store_cross_ws.db")).await;
+
+        seed_memories(
+            &store,
+            "ws_a",
+            &[("a_id", "a/doc.md", "alpha_only_token", None)],
+            false,
+        )
+        .await;
+        seed_memories(
+            &store,
+            "ws_b",
+            &[("b_id", "b/doc.md", "bravo_only_token", None)],
+            false,
+        )
+        .await;
+
+        assert_eq!(
+            store.delete_many("ws_a", &["b_id".into()]).await.unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .delete_many("ws_a", &["a_id".into(), "b_id".into()])
+                .await
+                .unwrap(),
+            1
+        );
+
+        assert!(store.get("ws_a", "a_id").await.unwrap().is_none());
+        assert!(fts_search_ids(&store, "ws_a", "alpha_only_token")
+            .await
+            .is_empty());
+
+        assert_eq!(store.get("ws_b", "b_id").await.unwrap().unwrap().id, "b_id");
+        assert_eq!(
+            store
+                .search("ws_b", "bravo_only_token", None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            fts_search_ids(&store, "ws_b", "bravo_only_token").await,
+            vec!["b_id".to_string()]
+        );
+        assert_eq!(index_counts(&store, "ws_b", false).await, (1, 1, 0, 1));
     }
 }
