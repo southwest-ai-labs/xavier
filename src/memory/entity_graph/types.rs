@@ -123,3 +123,45 @@ pub struct RawRelation {
     pub relation_type: String,
     pub score: f32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entity_relation_validity_window_and_serde_defaults() {
+        let t1: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let t2: Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
+        let t3: Timestamp = "2026-09-01T00:00:00Z".parse().unwrap();
+
+        let rel = EntityRelationRecord {
+            id: "r1".into(),
+            source: "e1".into(),
+            target: "e2".into(),
+            relation_type: "uses".into(),
+            weight: 1.0,
+            co_occurrence_score: 0.5,
+            support_count: 1,
+            provenance: vec![],
+            confidence_score: 0.9,
+            contradicts_edge_id: None,
+            created_at: t1,
+            updated_at: t1,
+            valid_at: Some(t1),
+            invalid_at: Some(t3),
+            expired_at: None,
+        };
+        assert_eq!(rel.effective_valid_at(), t1);
+        assert!(rel.is_valid_at(t2));
+        assert!(!rel.is_valid_at(t3));
+        assert!(rel.is_invalidated_at(t3));
+
+        let mut legacy = serde_json::to_value(&rel).unwrap();
+        legacy.as_object_mut().unwrap().remove("valid_at");
+        legacy.as_object_mut().unwrap().remove("invalid_at");
+        legacy.as_object_mut().unwrap().remove("expired_at");
+        let parsed: EntityRelationRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.effective_valid_at(), t1);
+        assert!(parsed.is_active());
+    }
+}

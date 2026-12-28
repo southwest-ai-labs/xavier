@@ -140,7 +140,7 @@ impl BeliefGraph {
         let _ = self.add_relation(from, to, relation, None, None).await;
     }
 
-    /// Add relation with default validity (`valid_at = now`, `invalid_at = None`).
+    /// Add relation.
     pub async fn add_relation(
         &self,
         source: String,
@@ -148,34 +148,6 @@ impl BeliefGraph {
         relation_type: String,
         provenance_id: Option<String>,
         source_type: Option<&str>,
-    ) -> Result<()> {
-        self.add_relation_with_validity(
-            source,
-            target,
-            relation_type,
-            provenance_id,
-            source_type,
-            None,
-            None,
-        )
-        .await
-    }
-
-    /// Add relation with explicit bi-temporal validity window (`valid_at`, `invalid_at`).
-    ///
-    /// When a contradiction with an active edge is detected, the superseded edge is
-    /// invalidated in place (`invalid_at = new_edge.valid_at`, `expired_at = now`)
-    /// without deleting the historical row, and `new_edge.contradicts_edge_id` is linked.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn add_relation_with_validity(
-        &self,
-        source: String,
-        target: String,
-        relation_type: String,
-        provenance_id: Option<String>,
-        source_type: Option<&str>,
-        valid_at: Option<Timestamp>,
-        invalid_at: Option<Timestamp>,
     ) -> Result<()> {
         use crate::memory::qmd::NormalizedId;
         use std::str::FromStr;
@@ -201,15 +173,13 @@ impl BeliefGraph {
             self.add_node(target_norm.clone(), 0.5, lang_family.clone());
         }
 
-        let now = Timestamp::now();
         let mut new_edge = BeliefEdge::new(
             source_norm.clone(),
             target_norm.clone(),
             relation_type,
             confidence_score,
             provenance_id,
-        )
-        .with_validity_window(Some(valid_at.unwrap_or(now)), invalid_at);
+        );
 
         if source_type == Some("inference") {
             new_edge.is_inferred = true;
@@ -222,27 +192,32 @@ impl BeliefGraph {
             new_edge.target_language = tgt_node.language_family;
         }
 
-        let new_valid_at = new_edge.effective_valid_at();
+        let existing_edges = self.get_edges_async().await;
+        if let Some(contradicts_id) = self
+            .evaluator
+            .find_contradiction(&new_edge, &existing_edges)
         {
-            let mut edges = self
-                .edges
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(contradicts_id) = self.evaluator.find_contradiction(&new_edge, &edges) {
-                if let Some(superseded) = edges.iter_mut().find(|e| e.id == contradicts_id) {
-                    superseded.invalid_at = Some(new_valid_at);
-                    superseded.expired_at = Some(now);
-                    superseded.updated_at = now;
-                }
-                new_edge.contradicts_edge_id = Some(contradicts_id);
-                info!(
-                    "Contradiction detected for {} -> {} ({}). Invalidated superseded edge and added competing belief.",
-                    source_norm, target_norm, new_edge.relation_type
-                );
-            }
-            edges.push(new_edge.clone());
-            self.rebuild_active_adjacency_locked(&edges, now);
+            new_edge.contradicts_edge_id = Some(contradicts_id);
+            info!(
+                "Contradiction detected for {} -> {} ({}). Adding competing belief.",
+                source_norm, target_norm, new_edge.relation_type
+            );
         }
+
+        self.edges
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(new_edge.clone());
+
+        let mut adjacency = self
+            .adjacency
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        adjacency
+            .entry(source_norm.clone())
+            .or_default()
+            .insert(target_norm.clone());
+        adjacency.entry(target_norm.clone()).or_default();
 
         info!(
             "Added relation: {} -> {} ({}) [confidence: {}]",
@@ -250,25 +225,6 @@ impl BeliefGraph {
         );
 
         Ok(())
-    }
-
-    fn rebuild_active_adjacency_locked(&self, edges: &[BeliefEdge], now: Timestamp) {
-        let mut adjacency = self
-            .adjacency
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for neighbors in adjacency.values_mut() {
-            neighbors.clear();
-        }
-        for edge in edges {
-            if !edge.is_invalidated_at(now) {
-                adjacency
-                    .entry(edge.source.clone())
-                    .or_default()
-                    .insert(edge.target.clone());
-                adjacency.entry(edge.target.clone()).or_default();
-            }
-        }
     }
 
     /// Get related.
@@ -321,50 +277,12 @@ impl BeliefGraph {
             .collect()
     }
 
-    /// Get edges (all stored edges including invalidated history).
+    /// Get edges.
     pub fn get_edges(&self) -> Vec<BeliefEdge> {
         self.edges
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
-    }
-
-    /// Get currently active edges (excluding `invalid_at <= now` or `expired_at IS NOT NULL`).
-    pub fn get_active_edges(&self) -> Vec<BeliefEdge> {
-        let now = Timestamp::now();
-        self.edges
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|e| !e.is_invalidated_at(now))
-            .cloned()
-            .collect()
-    }
-
-    /// Get edges whose valid-time window `[valid_at, invalid_at)` covers `as_of`.
-    pub fn get_edges_at(&self, as_of: Timestamp) -> Vec<BeliefEdge> {
-        self.edges
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|e| e.is_valid_at(as_of))
-            .cloned()
-            .collect()
-    }
-
-    /// Get edges with explicit bi-temporal filtering options.
-    pub fn get_edges_with_options(
-        &self,
-        as_of: Option<Timestamp>,
-        include_invalidated: bool,
-    ) -> Vec<BeliefEdge> {
-        if let Some(at) = as_of {
-            self.get_edges_at(at)
-        } else if include_invalidated {
-            self.get_edges()
-        } else {
-            self.get_active_edges()
-        }
     }
 
     /// Get edges async.
@@ -382,7 +300,6 @@ impl BeliefGraph {
         use crate::memory::qmd::NormalizedId;
         use std::str::FromStr;
 
-        let now = Timestamp::now();
         let mut nodes = HashMap::new();
         let mut adjacency = HashMap::<String, HashSet<String>>::new();
         let mut normalized_edges = Vec::new();
@@ -413,12 +330,10 @@ impl BeliefGraph {
                 created_at: edge.created_at,
             });
 
-            if !edge.is_invalidated_at(now) {
-                adjacency
-                    .entry(source_norm)
-                    .or_default()
-                    .insert(target_norm);
-            }
+            adjacency
+                .entry(source_norm)
+                .or_default()
+                .insert(target_norm);
             adjacency.entry(edge.target.clone()).or_default();
 
             normalized_edges.push(edge);
@@ -467,18 +382,8 @@ impl BeliefGraph {
         .await
     }
 
-    /// Returns the highest-confidence active beliefs matching `query` (excludes invalidated edges).
+    /// Returns the highest-confidence paths or multiple beliefs if ambiguity exists.
     pub async fn search(&self, query: &str) -> Vec<BeliefEdge> {
-        self.search_with_options(query, None, false).await
-    }
-
-    /// Searches beliefs with explicit bi-temporal filtering options (`as_of`, `include_invalidated`).
-    pub async fn search_with_options(
-        &self,
-        query: &str,
-        as_of: Option<Timestamp>,
-        include_invalidated: bool,
-    ) -> Vec<BeliefEdge> {
         let query_lower = query.to_lowercase();
         let words: Vec<_> = query_lower
             .split(|c: char| !c.is_alphanumeric())
@@ -490,7 +395,7 @@ impl BeliefGraph {
         }
 
         let mut results = self
-            .get_edges_with_options(as_of, include_invalidated)
+            .get_edges()
             .into_iter()
             .filter(|edge| {
                 let s = edge.source.to_lowercase();
@@ -560,7 +465,7 @@ impl BeliefGraph {
             .unwrap_or_else(|_| NormalizedId::from_str_unchecked(end))
             .to_string();
 
-        let edges = self.get_active_edges();
+        let edges = self.get_edges();
         let mut distances = HashMap::new();
         let mut previous = HashMap::new();
         let mut queue = HashSet::new();
@@ -607,9 +512,9 @@ impl BeliefGraph {
         path
     }
 
-    /// Has supporting beliefs (checks active edges only).
+    /// Has supporting beliefs.
     pub async fn has_supporting_beliefs(&self, memory_id: &str) -> bool {
-        self.get_active_edges()
+        self.get_edges()
             .iter()
             .any(|e| e.provenance_id == memory_id)
     }
@@ -622,7 +527,7 @@ impl BeliefGraph {
         min_confidence: f32,
     ) -> Vec<(String, bool, String)> {
         let mut results = Vec::new();
-        let edges = self.get_active_edges();
+        let edges = self.get_edges();
         let nodes = self.list_nodes();
 
         // Performance Optimization: Filter eligible nodes and build Aho-Corasick automaton
@@ -825,138 +730,5 @@ mod o1_backfill_tests {
         let list = graph.list_nodes();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].confidence, 0.85);
-    }
-}
-
-#[cfg(test)]
-mod bitemporal_tests {
-    use super::*;
-    use crate::memory::graph_traversal::Pathfinder;
-
-    #[tokio::test]
-    async fn test_contradiction_invalidates_superseded_edge_and_preserves_history() {
-        let graph = BeliefGraph::new();
-        let t1: Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
-        let t_mid: Timestamp = "2025-03-15T00:00:00Z".parse().unwrap();
-        let t2: Timestamp = "2025-06-01T00:00:00Z".parse().unwrap();
-        let t_after: Timestamp = "2025-07-01T00:00:00Z".parse().unwrap();
-
-        graph
-            .add_relation_with_validity(
-                "auth_service".to_string(),
-                "jwt".to_string(),
-                "uses_auth".to_string(),
-                Some("mem-jwt".to_string()),
-                Some("verified_fact"),
-                Some(t1),
-                None,
-            )
-            .await
-            .unwrap();
-
-        graph
-            .add_relation_with_validity(
-                "auth_service".to_string(),
-                "oauth".to_string(),
-                "uses_auth".to_string(),
-                Some("mem-oauth".to_string()),
-                Some("verified_fact"),
-                Some(t2),
-                None,
-            )
-            .await
-            .unwrap();
-
-        // Both historical and active rows are retained.
-        let all_edges = graph.get_edges();
-        assert_eq!(all_edges.len(), 2);
-
-        let jwt_edge = all_edges.iter().find(|e| e.target == "jwt").unwrap();
-        let oauth_edge = all_edges.iter().find(|e| e.target == "oauth").unwrap();
-
-        assert_eq!(jwt_edge.valid_at, Some(t1));
-        assert_eq!(jwt_edge.invalid_at, Some(t2));
-        assert!(jwt_edge.expired_at.is_some());
-
-        assert_eq!(oauth_edge.valid_at, Some(t2));
-        assert_eq!(oauth_edge.invalid_at, None);
-        assert_eq!(oauth_edge.expired_at, None);
-        assert_eq!(
-            oauth_edge.contradicts_edge_id.as_deref(),
-            Some(jwt_edge.id.as_str())
-        );
-
-        // Default retrieval & traversal exclude invalidated edges.
-        let active = graph.get_active_edges();
-        assert_eq!(active.len(), 1);
-        assert_eq!(active[0].target, "oauth");
-
-        let default_search = graph.search("auth_service").await;
-        assert_eq!(default_search.len(), 1);
-        assert_eq!(default_search[0].target, "oauth");
-
-        let related = graph.get_related("auth_service");
-        assert_eq!(related, vec!["oauth".to_string()]);
-
-        let pathfinder = Pathfinder::new(&graph);
-        assert!(pathfinder.shortest_path("auth_service", "jwt").is_empty());
-        assert_eq!(pathfinder.shortest_path("auth_service", "oauth").len(), 1);
-
-        // Point-in-time query at t_mid returns the historical JWT decision.
-        let hist_search = graph
-            .search_with_options("auth_service", Some(t_mid), false)
-            .await;
-        assert_eq!(hist_search.len(), 1);
-        assert_eq!(hist_search[0].target, "jwt");
-
-        let hist_pathfinder = Pathfinder::new_with_options(&graph, Some(t_mid), false);
-        assert_eq!(
-            hist_pathfinder.shortest_path("auth_service", "jwt").len(),
-            1
-        );
-
-        // Point-in-time query at t_after returns OAuth.
-        let after_search = graph
-            .search_with_options("auth_service", Some(t_after), false)
-            .await;
-        assert_eq!(after_search.len(), 1);
-        assert_eq!(after_search[0].target, "oauth");
-
-        // include_invalidated=true returns full contradiction history.
-        let full_history = graph.search_with_options("auth_service", None, true).await;
-        assert_eq!(full_history.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_multivalued_relation_does_not_invalidate_sibling_edges() {
-        let graph = BeliefGraph::new();
-
-        graph
-            .add_relation(
-                "api_service".to_string(),
-                "postgres".to_string(),
-                "depends_on".to_string(),
-                Some("mem-1".to_string()),
-                Some("verified_fact"),
-            )
-            .await
-            .unwrap();
-
-        graph
-            .add_relation(
-                "api_service".to_string(),
-                "redis".to_string(),
-                "depends_on".to_string(),
-                Some("mem-2".to_string()),
-                Some("verified_fact"),
-            )
-            .await
-            .unwrap();
-
-        let active = graph.get_active_edges();
-        assert_eq!(active.len(), 2);
-        assert!(active.iter().all(|e| e.invalid_at.is_none()));
-        assert!(active.iter().all(|e| e.expired_at.is_none()));
-        assert!(active.iter().all(|e| e.contradicts_edge_id.is_none()));
     }
 }

@@ -63,17 +63,12 @@ impl SqliteGraphStore {
                 relation_type TEXT NOT NULL,
                 weight REAL NOT NULL DEFAULT 0.5,
                 confirmation_count INTEGER NOT NULL DEFAULT 1,
-                provenance_id TEXT NOT NULL DEFAULT 'unknown',
-                contradicts_edge_id TEXT,
                 is_inferred INTEGER NOT NULL DEFAULT 0,
                 source_language TEXT,
                 target_language TEXT,
                 metadata TEXT NOT NULL DEFAULT '{{}}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                valid_at TEXT,
-                invalid_at TEXT,
-                expired_at TEXT,
                 FOREIGN KEY (source_id) REFERENCES {}(id) ON DELETE CASCADE,
                 FOREIGN KEY (target_id) REFERENCES {}(id) ON DELETE CASCADE
             );
@@ -89,54 +84,6 @@ impl SqliteGraphStore {
             TABLE_GRAPH_NODES,
             TABLE_GRAPH_EDGES,
             TABLE_GRAPH_EDGES
-        ))?;
-
-        // Idempotent migration for existing databases created before bi-temporal columns existed.
-        let existing_cols: std::collections::HashSet<String> = {
-            let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", TABLE_GRAPH_EDGES))?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            let mut cols = std::collections::HashSet::new();
-            for col in rows {
-                cols.insert(col?);
-            }
-            cols
-        };
-
-        let migrations = [
-            ("provenance_id", "TEXT NOT NULL DEFAULT 'unknown'"),
-            ("contradicts_edge_id", "TEXT"),
-            ("valid_at", "TEXT"),
-            ("invalid_at", "TEXT"),
-            ("expired_at", "TEXT"),
-        ];
-        for (col, def) in migrations {
-            if !existing_cols.contains(col) {
-                conn.execute(
-                    &format!(
-                        "ALTER TABLE {} ADD COLUMN {} {}",
-                        TABLE_GRAPH_EDGES, col, def
-                    ),
-                    [],
-                )?;
-            }
-        }
-
-        // Backfill valid_at from created_at for legacy rows.
-        conn.execute(
-            &format!(
-                "UPDATE {} SET valid_at = created_at WHERE valid_at IS NULL",
-                TABLE_GRAPH_EDGES
-            ),
-            [],
-        )?;
-
-        conn.execute_batch(&format!(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_graph_edges_valid_at ON {}(valid_at);
-            CREATE INDEX IF NOT EXISTS idx_graph_edges_invalid_at ON {}(invalid_at);
-            CREATE INDEX IF NOT EXISTS idx_graph_edges_expired_at ON {}(expired_at);
-            "#,
-            TABLE_GRAPH_EDGES, TABLE_GRAPH_EDGES, TABLE_GRAPH_EDGES
         ))?;
         Ok(())
     }
@@ -224,7 +171,7 @@ impl SqliteGraphStore {
             // Insert new relationship
             conn.execute(
                 &format!(
-                    "INSERT INTO {} (id, source_id, target_id, relation_type, weight, confirmation_count, metadata, created_at, updated_at, valid_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    "INSERT INTO {} (id, source_id, target_id, relation_type, weight, confirmation_count, metadata, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     TABLE_GRAPH_EDGES
                 ),
                 params![
@@ -237,7 +184,6 @@ impl SqliteGraphStore {
                     serde_json::to_string(&rel.metadata)?,
                     rel.created_at.to_string(),
                     rel.updated_at.to_string(),
-                    rel.created_at.to_string(),
                 ],
             )?;
             Ok(rel.id)
@@ -409,12 +355,9 @@ impl GraphStorePort for SqliteGraphStore {
 
     async fn put_edge(&self, _workspace_id: &str, edge: BeliefEdge) -> Result<()> {
         let conn = self.conn.lock();
-        let valid_at = edge.effective_valid_at().to_string();
-        let invalid_at = edge.invalid_at.map(|ts| ts.to_string());
-        let expired_at = edge.expired_at.map(|ts| ts.to_string());
         conn.execute(
             &format!(
-                "INSERT OR REPLACE INTO {} (id, source_id, target_id, relation_type, weight, confirmation_count, provenance_id, contradicts_edge_id, is_inferred, source_language, target_language, metadata, created_at, updated_at, valid_at, invalid_at, expired_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                "INSERT OR REPLACE INTO {} (id, source_id, target_id, relation_type, weight, confirmation_count, is_inferred, source_language, target_language, metadata, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 TABLE_GRAPH_EDGES
             ),
             params![
@@ -424,17 +367,12 @@ impl GraphStorePort for SqliteGraphStore {
                 edge.relation_type,
                 edge.weight,
                 1,
-                edge.provenance_id,
-                edge.contradicts_edge_id,
                 edge.is_inferred as i32,
                 edge.source_language,
                 edge.target_language,
                 "{}",
                 edge.created_at.to_string(),
                 edge.updated_at.to_string(),
-                valid_at,
-                invalid_at,
-                expired_at,
             ],
         )?;
         Ok(())
@@ -443,30 +381,12 @@ impl GraphStorePort for SqliteGraphStore {
     async fn list_edges(&self, _workspace_id: &str) -> Result<Vec<BeliefEdge>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, source_id, target_id, relation_type, weight, provenance_id, contradicts_edge_id, is_inferred, source_language, target_language, created_at, updated_at, valid_at, invalid_at, expired_at FROM {}",
+            "SELECT id, source_id, target_id, relation_type, weight, is_inferred, source_language, target_language, created_at, updated_at FROM {}",
             TABLE_GRAPH_EDGES
         ))?;
 
         let rows = stmt.query_map([], |row| {
-            let is_inferred: i32 = row.get(7)?;
-            let created_at = row
-                .get::<_, String>(10)?
-                .parse::<jiff::Timestamp>()
-                .unwrap_or_else(|_| jiff::Timestamp::now());
-            let updated_at = row
-                .get::<_, String>(11)?
-                .parse::<jiff::Timestamp>()
-                .unwrap_or_else(|_| jiff::Timestamp::now());
-            let valid_at = row
-                .get::<_, Option<String>>(12)?
-                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                .or(Some(created_at));
-            let invalid_at = row
-                .get::<_, Option<String>>(13)?
-                .and_then(|s| s.parse::<jiff::Timestamp>().ok());
-            let expired_at = row
-                .get::<_, Option<String>>(14)?
-                .and_then(|s| s.parse::<jiff::Timestamp>().ok());
+            let is_inferred: i32 = row.get(5)?;
             Ok(BeliefEdge {
                 id: row.get(0)?,
                 source: row.get(1)?,
@@ -474,18 +394,22 @@ impl GraphStorePort for SqliteGraphStore {
                 relation_type: row.get(3)?,
                 weight: row.get(4)?,
                 confidence_score: row.get(4)?,
-                provenance_id: row
-                    .get::<_, Option<String>>(5)?
-                    .unwrap_or_else(|| "unknown".to_string()),
-                contradicts_edge_id: row.get(6)?,
+                provenance_id: "unknown".to_string(),
+                contradicts_edge_id: None,
                 is_inferred: is_inferred != 0,
-                source_language: row.get(8)?,
-                target_language: row.get(9)?,
-                created_at,
-                updated_at,
-                valid_at,
-                invalid_at,
-                expired_at,
+                source_language: row.get(6)?,
+                target_language: row.get(7)?,
+                created_at: row
+                    .get::<_, String>(8)?
+                    .parse::<jiff::Timestamp>()
+                    .unwrap_or_else(|_| jiff::Timestamp::now()),
+                updated_at: row
+                    .get::<_, String>(9)?
+                    .parse::<jiff::Timestamp>()
+                    .unwrap_or_else(|_| jiff::Timestamp::now()),
+                valid_at: None,
+                invalid_at: None,
+                expired_at: None,
             })
         })?;
 
@@ -499,31 +423,13 @@ impl GraphStorePort for SqliteGraphStore {
     async fn get_edge(&self, _workspace_id: &str, edge_id: &str) -> Result<Option<BeliefEdge>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, source_id, target_id, relation_type, weight, provenance_id, contradicts_edge_id, is_inferred, source_language, target_language, created_at, updated_at, valid_at, invalid_at, expired_at FROM {} WHERE id = ?",
+            "SELECT id, source_id, target_id, relation_type, weight, is_inferred, source_language, target_language, created_at, updated_at FROM {} WHERE id = ?",
             TABLE_GRAPH_EDGES
         ))?;
 
         let edge = stmt
             .query_row([edge_id], |row| {
-                let is_inferred: i32 = row.get(7)?;
-                let created_at = row
-                    .get::<_, String>(10)?
-                    .parse::<jiff::Timestamp>()
-                    .unwrap_or_else(|_| jiff::Timestamp::now());
-                let updated_at = row
-                    .get::<_, String>(11)?
-                    .parse::<jiff::Timestamp>()
-                    .unwrap_or_else(|_| jiff::Timestamp::now());
-                let valid_at = row
-                    .get::<_, Option<String>>(12)?
-                    .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-                    .or(Some(created_at));
-                let invalid_at = row
-                    .get::<_, Option<String>>(13)?
-                    .and_then(|s| s.parse::<jiff::Timestamp>().ok());
-                let expired_at = row
-                    .get::<_, Option<String>>(14)?
-                    .and_then(|s| s.parse::<jiff::Timestamp>().ok());
+                let is_inferred: i32 = row.get(5)?;
                 Ok(BeliefEdge {
                     id: row.get(0)?,
                     source: row.get(1)?,
@@ -531,18 +437,22 @@ impl GraphStorePort for SqliteGraphStore {
                     relation_type: row.get(3)?,
                     weight: row.get(4)?,
                     confidence_score: row.get(4)?,
-                    provenance_id: row
-                        .get::<_, Option<String>>(5)?
-                        .unwrap_or_else(|| "unknown".to_string()),
-                    contradicts_edge_id: row.get(6)?,
+                    provenance_id: "unknown".to_string(),
+                    contradicts_edge_id: None,
                     is_inferred: is_inferred != 0,
-                    source_language: row.get(8)?,
-                    target_language: row.get(9)?,
-                    created_at,
-                    updated_at,
-                    valid_at,
-                    invalid_at,
-                    expired_at,
+                    source_language: row.get(6)?,
+                    target_language: row.get(7)?,
+                    created_at: row
+                        .get::<_, String>(8)?
+                        .parse::<jiff::Timestamp>()
+                        .unwrap_or_else(|_| jiff::Timestamp::now()),
+                    updated_at: row
+                        .get::<_, String>(9)?
+                        .parse::<jiff::Timestamp>()
+                        .unwrap_or_else(|_| jiff::Timestamp::now()),
+                    valid_at: None,
+                    invalid_at: None,
+                    expired_at: None,
                 })
             })
             .ok();
@@ -571,154 +481,5 @@ mod tests {
 
         let entity = store.get_entity(&id1).unwrap().unwrap();
         assert_eq!(entity.confirmation_count, 2);
-    }
-
-    #[tokio::test]
-    async fn test_legacy_graph_edges_migration_and_backfill() {
-        let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
-        // Simulate a legacy database before bi-temporal columns were added.
-        {
-            let guard = conn.lock();
-            guard
-                .execute_batch(
-                    r#"
-                    CREATE TABLE graph_nodes (
-                        id TEXT PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        normalized_name TEXT NOT NULL,
-                        entity_type TEXT NOT NULL,
-                        aliases TEXT NOT NULL DEFAULT '[]',
-                        description TEXT,
-                        trust_score REAL NOT NULL DEFAULT 0.5,
-                        confirmation_count INTEGER NOT NULL DEFAULT 1,
-                        language_family TEXT,
-                        metadata TEXT NOT NULL DEFAULT '{}',
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-                    CREATE TABLE graph_edges (
-                        id TEXT PRIMARY KEY,
-                        source_id TEXT NOT NULL,
-                        target_id TEXT NOT NULL,
-                        relation_type TEXT NOT NULL,
-                        weight REAL NOT NULL DEFAULT 0.5,
-                        confirmation_count INTEGER NOT NULL DEFAULT 1,
-                        is_inferred INTEGER NOT NULL DEFAULT 0,
-                        source_language TEXT,
-                        target_language TEXT,
-                        metadata TEXT NOT NULL DEFAULT '{}',
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-                    INSERT INTO graph_nodes (id, name, normalized_name, entity_type, created_at, updated_at)
-                        VALUES ('n1', 'auth', 'auth', 'concept', '2025-01-10T00:00:00Z', '2025-01-10T00:00:00Z');
-                    INSERT INTO graph_nodes (id, name, normalized_name, entity_type, created_at, updated_at)
-                        VALUES ('n2', 'jwt', 'jwt', 'concept', '2025-01-10T00:00:00Z', '2025-01-10T00:00:00Z');
-                    INSERT INTO graph_edges (id, source_id, target_id, relation_type, weight, created_at, updated_at)
-                        VALUES ('legacy-edge-1', 'n1', 'n2', 'uses_auth', 0.9, '2025-01-10T00:00:00Z', '2025-01-10T00:00:00Z');
-                    "#,
-                )
-                .unwrap();
-        }
-
-        // Running SqliteGraphStore::new must migrate cleanly and backfill valid_at from created_at.
-        let _store = SqliteGraphStore::new(Arc::clone(&conn)).unwrap();
-        // Re-running init on an already-migrated DB must be idempotent.
-        let store = SqliteGraphStore::new(Arc::clone(&conn)).unwrap();
-
-        let edge = store
-            .get_edge("ws", "legacy-edge-1")
-            .await
-            .unwrap()
-            .expect("legacy edge must survive migration");
-        let expected_ts: Timestamp = "2025-01-10T00:00:00Z".parse().unwrap();
-        assert_eq!(edge.created_at, expected_ts);
-        assert_eq!(edge.valid_at, Some(expected_ts));
-        assert_eq!(edge.invalid_at, None);
-        assert_eq!(edge.expired_at, None);
-
-        // Verify validity indexes exist.
-        let guard = conn.lock();
-        let mut stmt = guard
-            .prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='graph_edges'")
-            .unwrap();
-        let indexes: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        assert!(indexes.iter().any(|n| n == "idx_graph_edges_valid_at"));
-        assert!(indexes.iter().any(|n| n == "idx_graph_edges_invalid_at"));
-        assert!(indexes.iter().any(|n| n == "idx_graph_edges_expired_at"));
-    }
-
-    #[tokio::test]
-    async fn test_graph_store_port_persists_bitemporal_and_contradiction_fields() {
-        let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
-        let store = SqliteGraphStore::new(conn).unwrap();
-
-        let t1: Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
-        let t2: Timestamp = "2025-06-01T00:00:00Z".parse().unwrap();
-        let tx: Timestamp = "2025-06-02T12:00:00Z".parse().unwrap();
-
-        for id in ["service", "jwt", "oauth"] {
-            store
-                .put_node(
-                    "ws",
-                    BeliefNode {
-                        id: id.to_string(),
-                        concept: id.to_string(),
-                        confidence: 0.9,
-                        language_family: None,
-                        created_at: t1,
-                    },
-                )
-                .await
-                .unwrap();
-        }
-
-        let mut old_edge = BeliefEdge::new(
-            "service".to_string(),
-            "jwt".to_string(),
-            "uses_auth".to_string(),
-            0.9,
-            "mem-1".to_string(),
-        );
-        old_edge.valid_at = Some(t1);
-        old_edge.invalid_at = Some(t2);
-        old_edge.expired_at = Some(tx);
-
-        let mut new_edge = BeliefEdge::new(
-            "service".to_string(),
-            "oauth".to_string(),
-            "uses_auth".to_string(),
-            0.95,
-            "mem-2".to_string(),
-        );
-        new_edge.valid_at = Some(t2);
-        new_edge.contradicts_edge_id = Some(old_edge.id.clone());
-
-        store.put_edge("ws", old_edge.clone()).await.unwrap();
-        store.put_edge("ws", new_edge.clone()).await.unwrap();
-
-        let fetched_old = store.get_edge("ws", &old_edge.id).await.unwrap().unwrap();
-        assert_eq!(fetched_old.provenance_id, "mem-1");
-        assert_eq!(fetched_old.valid_at, Some(t1));
-        assert_eq!(fetched_old.invalid_at, Some(t2));
-        assert_eq!(fetched_old.expired_at, Some(tx));
-        assert_eq!(fetched_old.contradicts_edge_id, None);
-
-        let fetched_new = store.get_edge("ws", &new_edge.id).await.unwrap().unwrap();
-        assert_eq!(fetched_new.provenance_id, "mem-2");
-        assert_eq!(fetched_new.valid_at, Some(t2));
-        assert_eq!(fetched_new.invalid_at, None);
-        assert_eq!(fetched_new.expired_at, None);
-        assert_eq!(
-            fetched_new.contradicts_edge_id.as_deref(),
-            Some(old_edge.id.as_str())
-        );
-
-        let all = store.list_edges("ws").await.unwrap();
-        assert_eq!(all.len(), 2);
     }
 }

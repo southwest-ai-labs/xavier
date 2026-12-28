@@ -1088,4 +1088,58 @@ mod tests {
         let docs = resolve_metadata("docs/nota", &json!({}), "ws-1", None).expect("test assertion");
         assert_eq!(docs.clearance, ClearanceLevel::Internal);
     }
+
+    #[test]
+    fn matches_bitemporal_filters_default_as_of_and_ranges() {
+        let active = json!({ "valid_at": "2026-01-10T00:00:00Z" });
+        let invalidated = json!({
+            "valid_at": "2026-01-01T00:00:00Z",
+            "invalid_at": "2026-02-01T00:00:00Z",
+            "expired_at": "2026-02-01T00:00:00Z"
+        });
+
+        assert!(matches_bitemporal_filters(&active, None, None));
+        assert!(!matches_bitemporal_filters(&invalidated, None, None));
+
+        let include_all = MemoryQueryFilters {
+            include_invalidated: Some(true),
+            ..Default::default()
+        };
+        assert!(matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&include_all)
+        ));
+
+        let as_of_jan = MemoryQueryFilters {
+            as_of: Some("2026-01-15T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert!(matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&as_of_jan)
+        ));
+
+        let as_of_mar = MemoryQueryFilters {
+            as_of: Some("2026-03-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert!(!matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&as_of_mar)
+        ));
+
+        let invalid_range = MemoryQueryFilters {
+            invalid_at_after: Some("2026-01-15T00:00:00Z".into()),
+            invalid_at_before: Some("2026-02-15T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert!(matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&invalid_range)
+        ));
+    }
 }

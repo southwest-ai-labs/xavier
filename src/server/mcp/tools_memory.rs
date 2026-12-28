@@ -112,10 +112,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "kind": { "type": "string", "description": "Canonical memory kind" },
                     "evidence_kind": { "type": "string", "description": "Optional retrieval evidence kind" },
                     "namespace": { "type": "object", "description": "Namespace fields" },
-                    "provenance": { "type": "object", "description": "Source and provenance fields" },
-                    "reference_time": { "type": "string", "description": "Optional RFC 3339 event reference timestamp (used as default valid_at when valid_at is omitted)" },
-                    "valid_at": { "type": "string", "description": "Optional RFC 3339 timestamp when this fact became valid (defaults to reference_time or current time)" },
-                    "invalid_at": { "type": "string", "description": "Optional RFC 3339 timestamp when this fact stopped being valid" }
+                    "provenance": { "type": "object", "description": "Source and provenance fields" }
                 },
                 "required": ["path", "content"]
             }),
@@ -133,12 +130,6 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum. Search always runs the hybrid BM25+vector+RRF pipeline; the response reports the mode actually used in `mode` (hybrid or lexical) and echoes this value as `requested_search_mode`.", "default": "hybrid" },
                     "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default (default false)", "default": false },
                     "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link; results carry source_space (default false)", "default": false },
-                    "as_of": { "type": "string", "description": "Optional RFC 3339 point-in-time timestamp; returns facts valid at this timestamp" },
-                    "valid_at_after": { "type": "string", "description": "Optional RFC 3339 lower bound on fact valid_at (inclusive)" },
-                    "valid_at_before": { "type": "string", "description": "Optional RFC 3339 upper bound on fact valid_at (inclusive)" },
-                    "invalid_at_after": { "type": "string", "description": "Optional RFC 3339 lower bound on fact invalid_at (inclusive)" },
-                    "invalid_at_before": { "type": "string", "description": "Optional RFC 3339 upper bound on fact invalid_at (inclusive)" },
-                    "include_invalidated": { "type": "boolean", "description": "Include invalidated/expired facts alongside active facts (default false)", "default": false },
                     "filters": { "type": "object", "description": "Optional filters" }
                 },
                 "required": ["query"]
@@ -165,12 +156,6 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     },
                     "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces excluded by default (default false)", "default": false },
                     "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link (default false)", "default": false },
-                    "as_of": { "type": "string", "description": "Optional RFC 3339 point-in-time timestamp; returns facts valid at this timestamp" },
-                    "valid_at_after": { "type": "string", "description": "Optional RFC 3339 lower bound on fact valid_at (inclusive)" },
-                    "valid_at_before": { "type": "string", "description": "Optional RFC 3339 upper bound on fact valid_at (inclusive)" },
-                    "invalid_at_after": { "type": "string", "description": "Optional RFC 3339 lower bound on fact invalid_at (inclusive)" },
-                    "invalid_at_before": { "type": "string", "description": "Optional RFC 3339 upper bound on fact invalid_at (inclusive)" },
-                    "include_invalidated": { "type": "boolean", "description": "Include invalidated/expired facts alongside active facts (default false)", "default": false },
                     "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum; the response reports the mode actually used in `mode`.", "default": "hybrid" },
                     "repos": { "type": "array", "items": { "type": "string" }, "description": "Optional repository roots to search read-only" }
                 },
@@ -509,11 +494,6 @@ async fn render_search_candidate(
         scan_memory_metadata(state, content, &mut provenance).await;
         candidate["metadata"] = provenance;
     }
-    for key in ["valid_at", "invalid_at", "expired_at"] {
-        if let Some(val) = metadata.get(key).and_then(Value::as_str) {
-            candidate[key] = json!(val);
-        }
-    }
     candidate
 }
 
@@ -680,35 +660,6 @@ fn optional_str_arg<'a>(arguments: &'a Value, arg: &str) -> anyhow::Result<Optio
     }
 }
 
-/// Parses a strict RFC 3339 timestamp string, returning a clear validation error on malformed input.
-fn parse_rfc3339_str(arg: &str, raw: &str) -> anyhow::Result<jiff::Timestamp> {
-    raw.parse::<jiff::Timestamp>().map_err(|_| {
-        anyhow::Error::new(McpToolError::validation(format!(
-            "Invalid argument '{arg}': expected RFC 3339 timestamp, got '{raw}'"
-        )))
-    })
-}
-
-/// Optional RFC 3339 timestamp argument; absent or null yields `None`.
-fn optional_rfc3339_arg(arguments: &Value, arg: &str) -> anyhow::Result<Option<jiff::Timestamp>> {
-    match optional_str_arg(arguments, arg)? {
-        None => Ok(None),
-        Some(raw) => Ok(Some(parse_rfc3339_str(arg, raw)?)),
-    }
-}
-
-/// Optional boolean argument; absent or null yields `None`.
-fn optional_bool_arg(arguments: &Value, arg: &str) -> anyhow::Result<Option<bool>> {
-    match arguments.get(arg) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_bool().map(Some).ok_or_else(|| {
-            anyhow::Error::new(McpToolError::validation(format!(
-                "Invalid argument '{arg}': must be a boolean"
-            )))
-        }),
-    }
-}
-
 /// `filters` as [`MemoryQueryFilters`]; unknown keys and wrong-typed values
 /// are invalid arguments naming the offending field.
 fn parse_filters_arg(arguments: &Value) -> anyhow::Result<MemoryQueryFilters> {
@@ -785,12 +736,6 @@ const MEM_SEARCH_ARGS: &[&str] = &[
     "namespace",
     "include_activity",
     "include_linked",
-    "as_of",
-    "valid_at_after",
-    "valid_at_before",
-    "invalid_at_after",
-    "invalid_at_before",
-    "include_invalidated",
     "search_mode",
     "repos",
 ];
@@ -865,48 +810,6 @@ async fn handle_mem_search_inner(
         filters.include_activity = Some(include_activity);
     }
 
-    // Validate any temporal fields already provided inside `filters`.
-    for (field, value) in [
-        ("filters.as_of", filters.as_of.as_deref()),
-        ("filters.valid_at_after", filters.valid_at_after.as_deref()),
-        (
-            "filters.valid_at_before",
-            filters.valid_at_before.as_deref(),
-        ),
-        (
-            "filters.invalid_at_after",
-            filters.invalid_at_after.as_deref(),
-        ),
-        (
-            "filters.invalid_at_before",
-            filters.invalid_at_before.as_deref(),
-        ),
-    ] {
-        if let Some(raw) = value {
-            parse_rfc3339_str(field, raw)?;
-        }
-    }
-
-    // Top-level bi-temporal validity-window parameters (Zep Graphiti parity).
-    if let Some(ts) = optional_rfc3339_arg(arguments, "as_of")? {
-        filters.as_of = Some(ts.to_string());
-    }
-    if let Some(ts) = optional_rfc3339_arg(arguments, "valid_at_after")? {
-        filters.valid_at_after = Some(ts.to_string());
-    }
-    if let Some(ts) = optional_rfc3339_arg(arguments, "valid_at_before")? {
-        filters.valid_at_before = Some(ts.to_string());
-    }
-    if let Some(ts) = optional_rfc3339_arg(arguments, "invalid_at_after")? {
-        filters.invalid_at_after = Some(ts.to_string());
-    }
-    if let Some(ts) = optional_rfc3339_arg(arguments, "invalid_at_before")? {
-        filters.invalid_at_before = Some(ts.to_string());
-    }
-    if let Some(include_invalidated) = optional_bool_arg(arguments, "include_invalidated")? {
-        filters.include_invalidated = Some(include_invalidated);
-    }
-
     let has_filters = filters.project.is_some()
         || filters.agent_id.is_some()
         || filters.scope.is_some()
@@ -914,13 +817,7 @@ async fn handle_mem_search_inner(
         || filters.user_id.is_some()
         || filters.kinds.is_some()
         || filters.path_prefix.is_some()
-        || filters.include_activity.is_some()
-        || filters.as_of.is_some()
-        || filters.valid_at_after.is_some()
-        || filters.valid_at_before.is_some()
-        || filters.invalid_at_after.is_some()
-        || filters.invalid_at_before.is_some()
-        || filters.include_invalidated.is_some();
+        || filters.include_activity.is_some();
     let filter_ref = if has_filters { Some(&filters) } else { None };
 
     // Over-fetch 3x the page window: clearance filtering and near-duplicate
@@ -1514,32 +1411,10 @@ async fn handle_create_memory(
         Ok(content) => content,
         Err(blocked) => return Ok(blocked),
     };
-    let reference_time = optional_rfc3339_arg(arguments, "reference_time")?;
-    let valid_at = optional_rfc3339_arg(arguments, "valid_at")?;
-    let invalid_at = optional_rfc3339_arg(arguments, "invalid_at")?;
-
-    let mut metadata = arguments
+    let metadata = arguments
         .get("metadata")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    if !metadata.is_object() {
-        metadata = json!({});
-    }
-    let effective_valid_at = valid_at
-        .or(reference_time)
-        .unwrap_or_else(jiff::Timestamp::now);
-    if let Some(obj) = metadata.as_object_mut() {
-        obj.insert(
-            "valid_at".to_string(),
-            json!(effective_valid_at.to_string()),
-        );
-        if let Some(ref_ts) = reference_time {
-            obj.insert("reference_time".to_string(), json!(ref_ts.to_string()));
-        }
-        if let Some(inv_ts) = invalid_at {
-            obj.insert("invalid_at".to_string(), json!(inv_ts.to_string()));
-        }
-    }
     let kind = arguments
         .get("kind")
         .cloned()
@@ -4215,251 +4090,5 @@ mod tests_federated {
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_search_repos_is_read_only() {
         // Dummy test just to satisfy grep for testing block, actual ci test would use real setup
-    }
-}
-
-#[cfg(test)]
-mod tests_bitemporal_mcp {
-    use super::*;
-
-    fn extract_candidates(result: &Value) -> Vec<Value> {
-        result
-            .get("structuredContent")
-            .and_then(|s| s.get("candidates"))
-            .and_then(|c| c.as_array())
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    #[tokio::test]
-    async fn create_memory_validates_rfc3339_timestamps_and_defaults_valid_at() {
-        let (state, workspace) = crate::server::mcp::tests::test_state().await;
-
-        // Malformed timestamps must be rejected with clear errors naming the parameter.
-        for field in ["reference_time", "valid_at", "invalid_at"] {
-            let err = handle_memory_create(
-                &state,
-                &workspace,
-                "create_memory",
-                &json!({
-                    "path": "arch/bad-ts",
-                    "content": "Service uses JWT",
-                    field: "not-a-timestamp"
-                }),
-            )
-            .await
-            .expect_err("malformed timestamp must be rejected")
-            .to_string();
-            assert!(
-                err.contains(field) && err.contains("RFC 3339"),
-                "unexpected error for {field}: {err}"
-            );
-        }
-
-        // reference_time sets default valid_at when valid_at is omitted.
-        handle_memory_create(
-            &state,
-            &workspace,
-            "create_memory",
-            &json!({
-                "path": "arch/auth-ref",
-                "content": "Gateway authentication uses JWT tokens",
-                "clearance": "Unclassified",
-                "reference_time": "2025-02-01T00:00:00Z"
-            }),
-        )
-        .await
-        .expect("create_memory with reference_time must succeed");
-
-        let rec = workspace
-            .workspace
-            .get_memory_record("arch/auth-ref")
-            .await
-            .unwrap()
-            .expect("record must exist");
-        assert_eq!(
-            rec.metadata.get("valid_at").and_then(Value::as_str),
-            Some("2025-02-01T00:00:00Z")
-        );
-        assert_eq!(
-            rec.metadata.get("reference_time").and_then(Value::as_str),
-            Some("2025-02-01T00:00:00Z")
-        );
-
-        // Explicit valid_at takes precedence over reference_time.
-        handle_memory_create(
-            &state,
-            &workspace,
-            "create_memory",
-            &json!({
-                "path": "arch/auth-explicit",
-                "content": "Gateway authentication switched to OAuth",
-                "clearance": "Unclassified",
-                "reference_time": "2025-05-01T00:00:00Z",
-                "valid_at": "2025-06-01T00:00:00Z"
-            }),
-        )
-        .await
-        .expect("create_memory with explicit valid_at must succeed");
-
-        let rec2 = workspace
-            .workspace
-            .get_memory_record("arch/auth-explicit")
-            .await
-            .unwrap()
-            .expect("record must exist");
-        assert_eq!(
-            rec2.metadata.get("valid_at").and_then(Value::as_str),
-            Some("2025-06-01T00:00:00Z")
-        );
-    }
-
-    #[tokio::test]
-    async fn mem_search_filters_invalidated_supports_as_of_and_date_ranges() {
-        let (state, workspace) = crate::server::mcp::tests::test_state().await;
-
-        // Historical (now invalidated) decision: valid 2025-01-01 to 2025-06-01
-        handle_memory_create(
-            &state,
-            &workspace,
-            "create_memory",
-            &json!({
-                "path": "decisions/auth-v1",
-                "content": "Authentication architecture decision: gateway uses JWT tokens",
-                "clearance": "Unclassified",
-                "valid_at": "2025-01-01T00:00:00Z",
-                "invalid_at": "2025-06-01T00:00:00Z",
-                "metadata": { "expired_at": "2025-06-01T00:05:00Z" }
-            }),
-        )
-        .await
-        .unwrap();
-
-        // Active superseding decision: valid from 2025-06-01 onward
-        handle_memory_create(
-            &state,
-            &workspace,
-            "create_memory",
-            &json!({
-                "path": "decisions/auth-v2",
-                "content": "Authentication architecture decision: gateway switched to OAuth",
-                "clearance": "Unclassified",
-                "valid_at": "2025-06-01T00:00:00Z"
-            }),
-        )
-        .await
-        .unwrap();
-
-        // 1. Default mem_search omits invalidated facts.
-        let default_res = handle_memory_search(
-            &state,
-            &workspace,
-            "mem_search",
-            &json!({ "query": "Authentication architecture decision gateway" }),
-        )
-        .await
-        .unwrap();
-        let default_paths: Vec<String> = extract_candidates(&default_res)
-            .iter()
-            .filter_map(|c| c.get("path").and_then(Value::as_str).map(String::from))
-            .collect();
-        assert_eq!(default_paths, vec!["decisions/auth-v2"]);
-
-        // 2. Point-in-time query (as_of) returns the fact valid at that timestamp.
-        let hist_res = handle_memory_search(
-            &state,
-            &workspace,
-            "mem_search",
-            &json!({
-                "query": "Authentication architecture decision gateway",
-                "as_of": "2025-03-15T00:00:00Z"
-            }),
-        )
-        .await
-        .unwrap();
-        let hist_paths: Vec<String> = extract_candidates(&hist_res)
-            .iter()
-            .filter_map(|c| c.get("path").and_then(Value::as_str).map(String::from))
-            .collect();
-        assert_eq!(hist_paths, vec!["decisions/auth-v1"]);
-
-        // 3. include_invalidated=true returns both active and invalidated facts.
-        let all_res = handle_memory_search(
-            &state,
-            &workspace,
-            "mem_search",
-            &json!({
-                "query": "Authentication architecture decision gateway",
-                "include_invalidated": true
-            }),
-        )
-        .await
-        .unwrap();
-        let all_candidates = extract_candidates(&all_res);
-        assert_eq!(all_candidates.len(), 2);
-        let v1_candidate = all_candidates
-            .iter()
-            .find(|c| c.get("path").and_then(Value::as_str) == Some("decisions/auth-v1"))
-            .expect("v1 must be returned when include_invalidated=true");
-        assert_eq!(
-            v1_candidate.get("valid_at").and_then(Value::as_str),
-            Some("2025-01-01T00:00:00Z")
-        );
-        assert_eq!(
-            v1_candidate.get("invalid_at").and_then(Value::as_str),
-            Some("2025-06-01T00:00:00Z")
-        );
-
-        // 4. Date-range filters: valid_at_after / valid_at_before and invalid_at_after / invalid_at_before.
-        let valid_range_res = handle_memory_search(
-            &state,
-            &workspace,
-            "mem_search",
-            &json!({
-                "query": "Authentication architecture decision gateway",
-                "valid_at_after": "2025-05-01T00:00:00Z",
-                "valid_at_before": "2025-07-01T00:00:00Z"
-            }),
-        )
-        .await
-        .unwrap();
-        let valid_range_paths: Vec<String> = extract_candidates(&valid_range_res)
-            .iter()
-            .filter_map(|c| c.get("path").and_then(Value::as_str).map(String::from))
-            .collect();
-        assert_eq!(valid_range_paths, vec!["decisions/auth-v2"]);
-
-        let invalid_range_res = handle_memory_search(
-            &state,
-            &workspace,
-            "mem_search",
-            &json!({
-                "query": "Authentication architecture decision gateway",
-                "invalid_at_after": "2025-05-01T00:00:00Z",
-                "invalid_at_before": "2025-06-15T00:00:00Z"
-            }),
-        )
-        .await
-        .unwrap();
-        let invalid_range_paths: Vec<String> = extract_candidates(&invalid_range_res)
-            .iter()
-            .filter_map(|c| c.get("path").and_then(Value::as_str).map(String::from))
-            .collect();
-        assert_eq!(invalid_range_paths, vec!["decisions/auth-v1"]);
-
-        // 5. Malformed as_of returns a clear RFC 3339 validation error.
-        let bad_as_of = handle_memory_search(
-            &state,
-            &workspace,
-            "mem_search",
-            &json!({
-                "query": "Authentication",
-                "as_of": "last-quarter"
-            }),
-        )
-        .await
-        .expect_err("malformed as_of must fail")
-        .to_string();
-        assert!(bad_as_of.contains("as_of") && bad_as_of.contains("RFC 3339"));
     }
 }

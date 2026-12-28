@@ -22,7 +22,7 @@ impl InferenceEngine {
             let relations: Vec<_> = data
                 .relations
                 .values()
-                .filter(|r| r.relation_type == rel_type && !r.is_invalidated_at(now))
+                .filter(|r| r.relation_type == rel_type)
                 .cloned()
                 .collect();
 
@@ -34,7 +34,6 @@ impl InferenceEngine {
                             r.source == r1.source
                                 && r.target == r2.target
                                 && r.relation_type == rel_type
-                                && !r.is_invalidated_at(now)
                         });
 
                         if !exists {
@@ -47,8 +46,6 @@ impl InferenceEngine {
                                 co_occurrence_score: 0.0,
                                 memory_id: None,
                                 now,
-                                valid_at: Some(now),
-                                invalid_at: None,
                             });
                             inferred.push(new_rel);
                         }
@@ -61,13 +58,13 @@ impl InferenceEngine {
         let works_at_relations: Vec<_> = data
             .relations
             .values()
-            .filter(|r| r.relation_type == "works_at" && !r.is_invalidated_at(now))
+            .filter(|r| r.relation_type == "works_at")
             .cloned()
             .collect();
         let located_in_relations: Vec<_> = data
             .relations
             .values()
-            .filter(|r| r.relation_type == "located_in" && !r.is_invalidated_at(now))
+            .filter(|r| r.relation_type == "located_in")
             .cloned()
             .collect();
 
@@ -78,7 +75,6 @@ impl InferenceEngine {
                         r.source == r1.source
                             && r.target == r2.target
                             && r.relation_type == "located_in"
-                            && !r.is_invalidated_at(now)
                     });
 
                     if !exists {
@@ -91,8 +87,6 @@ impl InferenceEngine {
                             co_occurrence_score: 0.0,
                             memory_id: None,
                             now,
-                            valid_at: Some(now),
-                            invalid_at: None,
                         });
                         inferred.push(new_rel);
                     }

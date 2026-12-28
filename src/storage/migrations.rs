@@ -1258,4 +1258,38 @@ mod tests {
             .unwrap();
         assert_eq!(recorded, 6, "the repair must not add a migration row");
     }
+
+    #[test]
+    fn repair_entity_graph_columns_adds_bitemporal_columns_and_backfills_valid_at() {
+        let conn = mem_conn();
+        conn.execute_batch(
+            "CREATE TABLE entities (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE relations (
+                 id TEXT PRIMARY KEY,
+                 source_id TEXT,
+                 target_id TEXT,
+                 relation_type TEXT,
+                 created_at DATETIME DEFAULT '2026-01-01 00:00:00.000',
+                 updated_at DATETIME DEFAULT '2026-01-01 00:00:00.000'
+             );
+             INSERT INTO relations (id, source_id, target_id, relation_type, created_at)
+             VALUES ('rel-1', 'e1', 'e2', 'uses', '2026-01-01 00:00:00.000');",
+        )
+        .unwrap();
+
+        repair_entity_graph_columns(&conn).unwrap();
+        repair_entity_graph_columns(&conn).unwrap();
+
+        assert!(table_has_column(&conn, "relations", "valid_at").unwrap());
+        assert!(table_has_column(&conn, "relations", "invalid_at").unwrap());
+        assert!(table_has_column(&conn, "relations", "expired_at").unwrap());
+        let valid_at: String = conn
+            .query_row(
+                "SELECT valid_at FROM relations WHERE id = 'rel-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(valid_at, "2026-01-01 00:00:00.000");
+    }
 }

@@ -100,3 +100,32 @@ impl BeliefEdge {
         self.effective_valid_at() <= as_of && self.invalid_at.is_none_or(|inv| inv > as_of)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn belief_edge_validity_window_and_serde_defaults() {
+        let t1: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let t2: Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
+        let t3: Timestamp = "2026-09-01T00:00:00Z".parse().unwrap();
+
+        let edge = BeliefEdge::new("a".into(), "b".into(), "uses".into(), 0.9, "p1".into())
+            .with_validity_window(Some(t1), Some(t3));
+        assert_eq!(edge.effective_valid_at(), t1);
+        assert!(edge.is_valid_at(t1));
+        assert!(edge.is_valid_at(t2));
+        assert!(!edge.is_valid_at(t3));
+        assert!(edge.is_invalidated_at(t3));
+        assert!(!edge.is_invalidated_at(t2));
+
+        let mut legacy_json = serde_json::to_value(&edge).unwrap();
+        legacy_json.as_object_mut().unwrap().remove("valid_at");
+        legacy_json.as_object_mut().unwrap().remove("invalid_at");
+        legacy_json.as_object_mut().unwrap().remove("expired_at");
+        let parsed: BeliefEdge = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(parsed.effective_valid_at(), parsed.created_at);
+        assert!(parsed.is_active());
+    }
+}
