@@ -26,7 +26,7 @@
 //! - Automatic cleanup of expired messages
 //! - Thread-safe async operations
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -195,10 +195,46 @@ impl OfflineQueue {
                 created_at INTEGER NOT NULL,
                 last_attempt INTEGER NOT NULL DEFAULT 0,
                 expires_at INTEGER NOT NULL DEFAULT 0,
-                backoff_ms INTEGER NOT NULL DEFAULT 1000
-            );
-            CREATE INDEX IF NOT EXISTS idx_peer_id ON offline_messages(peer_id);
-            CREATE INDEX IF NOT EXISTS idx_created_at ON offline_messages(created_at);",
+                backoff_ms INTEGER NOT NULL DEFAULT 1000,
+                next_retry_at INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .map_err(|e| FallbackError::DatabaseInit(e.to_string()))?;
+
+        // Idempotent migration for existing databases created before `next_retry_at` existed.
+        let has_next_retry_at = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(offline_messages)")
+                .map_err(|e| FallbackError::DatabaseInit(e.to_string()))?;
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| FallbackError::DatabaseInit(e.to_string()))?;
+            let mut found = false;
+            for col in cols {
+                if col.map_err(|e| FallbackError::DatabaseInit(e.to_string()))? == "next_retry_at" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+
+        if !has_next_retry_at {
+            conn.execute_batch(
+                "ALTER TABLE offline_messages ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0;
+                 UPDATE offline_messages
+                 SET next_retry_at = last_attempt + (backoff_ms / 1000)
+                 WHERE last_attempt > 0;",
+            )
+            .map_err(|e| FallbackError::DatabaseInit(e.to_string()))?;
+        }
+
+        // Create indexes after ensuring all columns exist.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_peer_id ON offline_messages(peer_id);
+             CREATE INDEX IF NOT EXISTS idx_created_at ON offline_messages(created_at);
+             CREATE INDEX IF NOT EXISTS idx_offline_next_retry ON offline_messages(next_retry_at, created_at);
+             CREATE INDEX IF NOT EXISTS idx_offline_expires_at ON offline_messages(expires_at);",
         )
         .map_err(|e| FallbackError::DatabaseInit(e.to_string()))?;
 
@@ -229,50 +265,49 @@ impl OfflineQueue {
             .as_secs();
 
         let ttl = ttl_secs.unwrap_or(self.config.default_ttl_secs);
-        let expires_at = if ttl > 0 { now + ttl } else { 0 };
-
-        // Check queue size limit.
-        let count = self.count().unwrap_or(0);
-        if count >= self.config.max_size {
-            return Err(FallbackError::QueueFull {
-                current: count,
-                max: self.config.max_size,
-            });
-        }
-
+        let expires_at = if ttl > 0 { now.saturating_add(ttl) } else { 0 };
         let id = format!("{}-{}", now, uuid::Uuid::new_v4());
+        let backoff_ms = self.config.base_backoff.as_millis() as u64;
 
-        let msg = QueuedMessage {
-            id: id.clone(),
-            peer_id: peer_id.to_string(),
-            payload,
-            attempts: 0,
-            created_at: now,
-            last_attempt: 0,
-            expires_at,
-            backoff_ms: self.config.base_backoff.as_millis() as u64,
-        };
-
-        // Persist to SQLite.
+        // Check queue size limit and insert atomically under one lock and transaction.
         {
-            let conn = self
+            let mut conn = self
                 .conn
                 .lock()
                 .map_err(|e| FallbackError::Sqlite(e.to_string()))?;
-            conn.execute(
-                "INSERT INTO offline_messages (id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    msg.id,
-                    msg.peer_id,
-                    msg.payload,
-                    msg.attempts,
-                    msg.created_at,
-                    msg.last_attempt,
-                    msg.expires_at,
-                    msg.backoff_ms,
-                ],
+            let tx = conn.transaction()?;
+
+            let mut count = tx.query_row("SELECT COUNT(*) FROM offline_messages", [], |row| {
+                row.get::<_, u64>(0)
+            })? as usize;
+
+            if count >= self.config.max_size {
+                // Purge expired and retry-exhausted rows before rejecting with QueueFull.
+                tx.execute(
+                    "DELETE FROM offline_messages WHERE expires_at > 0 AND expires_at <= ?1",
+                    params![now],
+                )?;
+                tx.execute(
+                    "DELETE FROM offline_messages WHERE attempts >= ?1",
+                    params![self.config.max_retries],
+                )?;
+                count = tx.query_row("SELECT COUNT(*) FROM offline_messages", [], |row| {
+                    row.get::<_, u64>(0)
+                })? as usize;
+                if count >= self.config.max_size {
+                    return Err(FallbackError::QueueFull {
+                        current: count,
+                        max: self.config.max_size,
+                    });
+                }
+            }
+
+            tx.execute(
+                "INSERT INTO offline_messages (id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms, next_retry_at)
+                 VALUES (?1, ?2, ?3, 0, ?4, 0, ?5, ?6, 0)",
+                params![id, peer_id, payload, now, expires_at, backoff_ms],
             )?;
+            tx.commit()?;
         }
 
         Ok(id)
@@ -295,10 +330,10 @@ impl OfflineQueue {
         let mut stmt = conn.prepare(
             "SELECT id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms
              FROM offline_messages
-             WHERE (expires_at = 0 OR expires_at > ?1)
-               AND (last_attempt = 0 OR last_attempt + (backoff_ms / 1000) <= ?1)
+             WHERE next_retry_at <= ?1
+               AND (expires_at = 0 OR expires_at > ?1)
                AND attempts < ?2
-             ORDER BY created_at ASC
+             ORDER BY next_retry_at ASC, created_at ASC
              LIMIT ?3",
         )?;
 
@@ -318,6 +353,35 @@ impl OfflineQueue {
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(messages)
+    }
+
+    /// Return the earliest `next_retry_at` timestamp among eligible (non-expired,
+    /// under retry limit) queued messages, or `None` if no eligible messages exist.
+    pub fn next_due_at(&self) -> Result<Option<u64>, FallbackError> {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| FallbackError::Sqlite(e.to_string()))?;
+
+        let due = conn
+            .query_row(
+                "SELECT next_retry_at
+                 FROM offline_messages
+                 WHERE (expires_at = 0 OR expires_at > ?1)
+                   AND attempts < ?2
+                 ORDER BY next_retry_at ASC, created_at ASC
+                 LIMIT 1",
+                params![now, self.config.max_retries],
+                |row| row.get::<_, u64>(0),
+            )
+            .optional()?;
+
+        Ok(due)
     }
 
     /// Mark a message as delivered (remove from queue).
@@ -353,14 +417,16 @@ impl OfflineQueue {
         )?;
 
         let new_backoff = std::cmp::min(current * 2, self.config.max_backoff.as_millis() as u64);
+        let next_retry_at = now.saturating_add(new_backoff / 1000);
 
         conn.execute(
             "UPDATE offline_messages
              SET attempts = attempts + 1,
                  last_attempt = ?1,
-                 backoff_ms = ?2
-             WHERE id = ?3",
-            params![now, new_backoff, msg_id],
+                 backoff_ms = ?2,
+                 next_retry_at = ?3
+             WHERE id = ?4",
+            params![now, new_backoff, next_retry_at, msg_id],
         )?;
 
         Ok(())
@@ -380,6 +446,19 @@ impl OfflineQueue {
         let deleted = conn.execute(
             "DELETE FROM offline_messages WHERE expires_at > 0 AND expires_at <= ?1",
             params![now],
+        )?;
+        Ok(deleted as u64)
+    }
+
+    /// Remove messages that have reached or exceeded `max_retries`.
+    pub fn cleanup_exhausted(&self) -> Result<u64, FallbackError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| FallbackError::Sqlite(e.to_string()))?;
+        let deleted = conn.execute(
+            "DELETE FROM offline_messages WHERE attempts >= ?1",
+            params![self.config.max_retries],
         )?;
         Ok(deleted as u64)
     }
@@ -1132,5 +1211,188 @@ mod tests {
         // Message still exists in DB (not auto-deleted, but unreachable).
         let msgs = queue.messages_for_peer("peer1").unwrap();
         assert_eq!(msgs.len(), 1, "message still exists in DB");
+    }
+
+    #[test]
+    fn test_dequeue_retryable_uses_next_retry_index() {
+        let (queue, _dir) = test_queue();
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        // Populate rows in backoff so SQLite plans against a non-empty table.
+        {
+            let conn = queue.conn.lock().unwrap();
+            for i in 0..100 {
+                conn.execute(
+                    "INSERT INTO offline_messages \
+                     (id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms, next_retry_at) \
+                     VALUES (?1, 'peer1', X'DEADBEEF', 1, ?2, ?3, ?4, 60000, ?5)",
+                    params![format!("backoff-{i}"), now - 100 + i, now - 5, now + 3600, now + 55],
+                )
+                .unwrap();
+            }
+
+            let mut stmt = conn
+                .prepare(
+                    "EXPLAIN QUERY PLAN
+                     SELECT id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms
+                     FROM offline_messages
+                     WHERE next_retry_at <= ?1
+                       AND (expires_at = 0 OR expires_at > ?1)
+                       AND attempts < ?2
+                     ORDER BY next_retry_at ASC, created_at ASC
+                     LIMIT ?3",
+                )
+                .unwrap();
+            let details: Vec<String> = stmt
+                .query_map(params![now, queue.config.max_retries, 16usize], |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+
+            assert!(
+                !details.iter().any(|d| d.contains("SCAN offline_messages")),
+                "dequeue_retryable must not linearly scan offline_messages, got plan: {details:?}"
+            );
+            assert!(
+                details
+                    .iter()
+                    .any(|d| d.contains("SEARCH offline_messages USING INDEX")),
+                "dequeue_retryable must use an index SEARCH on offline_messages, got plan: {details:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_expired_and_exhausted_purged_before_queue_full() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("purge_queue.db");
+        let config = OfflineQueueConfig {
+            max_size: 4,
+            default_ttl_secs: 300,
+            max_retries: 2,
+            base_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(60),
+            jitter_factor: 0.0,
+        };
+        let queue = OfflineQueue::new(&db_path, config).unwrap();
+
+        // 1 healthy message.
+        let healthy_id = queue
+            .enqueue("peer-healthy", b"healthy".to_vec(), Some(0))
+            .unwrap();
+
+        // 1 exhausted message (failed max_retries = 2 times).
+        let exhausted_id = queue
+            .enqueue("peer-exhausted", b"exhausted".to_vec(), Some(0))
+            .unwrap();
+        queue.mark_retry_failed(&exhausted_id).unwrap();
+        queue.mark_retry_failed(&exhausted_id).unwrap();
+
+        // 2 expired messages (expires_at = 1).
+        {
+            let conn = queue.conn.lock().unwrap();
+            for i in 0..2 {
+                conn.execute(
+                    "INSERT INTO offline_messages \
+                     (id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms, next_retry_at) \
+                     VALUES (?1, 'peer-exp', X'CAFE', 0, 1000, 0, 1, 1000, 0)",
+                    params![format!("expired-{i}")],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(queue.count().unwrap(), 4);
+
+        // Queue is at max_size (4), but enqueue must purge the 2 expired + 1 exhausted
+        // rows automatically and succeed.
+        let new_id = queue
+            .enqueue("peer-new", b"fresh".to_vec(), Some(0))
+            .expect(
+                "enqueue should purge expired and exhausted rows instead of returning QueueFull",
+            );
+        assert!(!new_id.is_empty());
+        assert_eq!(queue.count().unwrap(), 2);
+
+        let healthy = queue.messages_for_peer("peer-healthy").unwrap();
+        assert_eq!(healthy.len(), 1);
+        assert_eq!(healthy[0].id, healthy_id);
+
+        // Direct cleanup_exhausted removes rows at max_retries.
+        queue.mark_retry_failed(&new_id).unwrap();
+        queue.mark_retry_failed(&new_id).unwrap();
+        assert_eq!(queue.cleanup_exhausted().unwrap(), 1);
+        assert_eq!(queue.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn test_migration_adds_next_retry_at_without_losing_messages() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("legacy_queue.db");
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        // Create a pre-migration database without `next_retry_at`.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE offline_messages (
+                    id TEXT PRIMARY KEY,
+                    peer_id TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    last_attempt INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER NOT NULL DEFAULT 0,
+                    backoff_ms INTEGER NOT NULL DEFAULT 1000
+                );
+                CREATE INDEX idx_peer_id ON offline_messages(peer_id);
+                CREATE INDEX idx_created_at ON offline_messages(created_at);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO offline_messages \
+                 (id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms) \
+                 VALUES ('legacy-due', 'peer1', X'010203', 0, ?1, 0, 0, 1000)",
+                params![now - 10],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO offline_messages \
+                 (id, peer_id, payload, attempts, created_at, last_attempt, expires_at, backoff_ms) \
+                 VALUES ('legacy-backoff', 'peer2', X'040506', 2, ?1, ?2, 0, 60000)",
+                params![now - 5, now],
+            )
+            .unwrap();
+        }
+
+        // Opening with OfflineQueue::new must migrate idempotently without losing rows.
+        let queue = OfflineQueue::new(&db_path, OfflineQueueConfig::default()).unwrap();
+        assert_eq!(queue.count().unwrap(), 2);
+
+        let due = queue.dequeue_retryable(10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "legacy-due");
+        assert_eq!(due[0].payload, vec![1, 2, 3]);
+
+        // After delivering the due row, next_due_at reflects the backfilled backoff row.
+        assert!(queue.mark_delivered("legacy-due").unwrap());
+        assert!(queue.dequeue_retryable(10).unwrap().is_empty());
+        assert_eq!(queue.next_due_at().unwrap(), Some(now + 60));
+
+        // Re-opening must remain idempotent and keep remaining rows intact.
+        drop(queue);
+        let reopened = OfflineQueue::new(&db_path, OfflineQueueConfig::default()).unwrap();
+        assert_eq!(reopened.count().unwrap(), 1);
+        let remaining = reopened.messages_for_peer("peer2").unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "legacy-backoff");
+        assert_eq!(remaining[0].payload, vec![4, 5, 6]);
     }
 }

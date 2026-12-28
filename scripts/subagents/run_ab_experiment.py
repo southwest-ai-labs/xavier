@@ -35,7 +35,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -270,7 +270,7 @@ def main():
     if not mcp_config.exists():
         print(f"[warn] {mcp_config} no existe. Genera primero: python scripts/subagents/generate_mcp_configs.py")
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     results = []
     groups = ["with", "control"] if args.groups == "both" else [args.groups]
     for g in groups:
