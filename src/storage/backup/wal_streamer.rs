@@ -11,8 +11,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use tracing::{debug, info, warn};
+
+use super::{format_posix_relative_path, normalize_relative_manifest_path};
+
+fn serialize_posix_path<S>(path: &Path, serializer: S) -> std::result::Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(&format_posix_relative_path(path))
+}
 
 /// Helper to compute the WAL file path corresponding to a SQLite database file.
 ///
@@ -100,6 +109,7 @@ pub struct SnapshotMetadata {
     /// Monotonically increasing sequence number.
     pub sequence: u64,
     /// Path to snapshot database file relative to `backup_dir`.
+    #[serde(serialize_with = "serialize_posix_path")]
     pub file_path: PathBuf,
     /// File size in bytes.
     pub file_size: u64,
@@ -122,6 +132,7 @@ pub struct WalSegmentMetadata {
     /// Sequence number of the latest snapshot when this WAL segment was created.
     pub parent_snapshot_seq: u64,
     /// Path to WAL segment file relative to `backup_dir`.
+    #[serde(serialize_with = "serialize_posix_path")]
     pub file_path: PathBuf,
     /// Start byte offset in the source WAL file.
     pub start_offset: u64,
@@ -276,6 +287,7 @@ impl WalStreamer {
         if self.config.db_path.exists() {
             if self.config.checkpoint_on_snapshot {
                 if let Ok(conn) = Connection::open(&self.config.db_path) {
+                    let _ = crate::storage::apply_acquire_pragmas(&conn);
                     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
                 }
             }
@@ -287,19 +299,57 @@ impl WalStreamer {
 
         let seq = self.manifest.current_snapshot_seq + 1;
         let snapshot_filename = format!("snapshot_{:06}_{}.db", seq, timestamp_secs);
-        let relative_path = PathBuf::from("snapshots").join(&snapshot_filename);
-        let full_snapshot_path = self.config.backup_dir.join(&relative_path);
+        let relative_path = PathBuf::from(format!("snapshots/{snapshot_filename}"));
+        let full_snapshot_path = self
+            .config
+            .backup_dir
+            .join("snapshots")
+            .join(&snapshot_filename);
 
-        // Perform SQLite snapshot: WAL checkpoint + file copy
-        {
-            let conn = Connection::open(&self.config.db_path)
+        // Perform transactionally consistent SQLite online backup
+        let backup_result: Result<()> = (|| {
+            let src_conn = Connection::open(&self.config.db_path)
                 .context("Failed to open source database for snapshot backup")?;
-            // Checkpoint WAL into main database before copy
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-                .context("Failed to checkpoint WAL")?;
+            let _ = crate::storage::apply_acquire_pragmas(&src_conn);
+            let mut dest_conn = Connection::open(&full_snapshot_path)
+                .context("Failed to open snapshot destination database")?;
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut dest_conn)
+                .context("Failed to initialize SQLite online backup")?;
+            let mut retries = 0;
+            let mut success = false;
+            loop {
+                match backup
+                    .step(-1)
+                    .context("Failed to step SQLite online backup")?
+                {
+                    rusqlite::backup::StepResult::Done => {
+                        success = true;
+                        break;
+                    }
+                    rusqlite::backup::StepResult::More => continue,
+                    rusqlite::backup::StepResult::Busy | rusqlite::backup::StepResult::Locked => {
+                        if retries >= 10 {
+                            break;
+                        }
+                        retries += 1;
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    _ => {
+                        return Err(anyhow!("Unexpected SQLite backup step result"));
+                    }
+                }
+            }
+            if !success {
+                return Err(anyhow!("Source database is locked or busy during snapshot"));
+            }
+            drop(backup);
+            drop(dest_conn);
+            Ok(())
+        })();
+        if let Err(err) = backup_result {
+            let _ = fs::remove_file(&full_snapshot_path);
+            return Err(err);
         }
-        fs::copy(&self.config.db_path, &full_snapshot_path)
-            .context("Failed to copy database file for snapshot")?;
 
         let file_size = fs::metadata(&full_snapshot_path)
             .map(|m| m.len())
@@ -395,8 +445,12 @@ impl WalStreamer {
             .unwrap_or(0);
 
         let segment_filename = format!("wal_seg_{:06}_{}.wal", seq, timestamp_secs);
-        let relative_path = PathBuf::from("wal_segments").join(&segment_filename);
-        let full_segment_path = self.config.backup_dir.join(&relative_path);
+        let relative_path = PathBuf::from(format!("wal_segments/{segment_filename}"));
+        let full_segment_path = self
+            .config
+            .backup_dir
+            .join("wal_segments")
+            .join(&segment_filename);
 
         fs::write(&full_segment_path, &buffer).context("Failed to write WAL segment file")?;
 
@@ -509,7 +563,9 @@ impl WalStreamer {
             fs::create_dir_all(parent).context("Failed to create target recovery directory")?;
         }
 
-        let full_snap_path = backup_dir.join(&base_snapshot.file_path);
+        let snap_rel_path =
+            normalize_relative_manifest_path(&base_snapshot.file_path.to_string_lossy())?;
+        let full_snap_path = backup_dir.join(&snap_rel_path);
         fs::copy(&full_snap_path, target_path).with_context(|| {
             format!(
                 "Failed to copy snapshot file {:?} to {:?}",
@@ -561,7 +617,9 @@ impl WalStreamer {
                     .context("Failed to open target WAL file for write")?;
 
                 for seg in cycle {
-                    let seg_full_path = backup_dir.join(&seg.file_path);
+                    let seg_rel_path =
+                        normalize_relative_manifest_path(&seg.file_path.to_string_lossy())?;
+                    let seg_full_path = backup_dir.join(&seg_rel_path);
                     let seg_bytes = fs::read(&seg_full_path).with_context(|| {
                         format!("Failed to read WAL segment file {:?}", seg_full_path)
                     })?;
@@ -628,12 +686,19 @@ impl WalStreamer {
         }
         let manifest = BackupManifest::load_from_file(&manifest_path)?;
         for snap in &manifest.snapshots {
-            if !backup_dir.join(&snap.file_path).exists() {
+            let Ok(rel) = normalize_relative_manifest_path(&snap.file_path.to_string_lossy())
+            else {
+                return Ok(false);
+            };
+            if !backup_dir.join(&rel).exists() {
                 return Ok(false);
             }
         }
         for seg in &manifest.wal_segments {
-            if !backup_dir.join(&seg.file_path).exists() {
+            let Ok(rel) = normalize_relative_manifest_path(&seg.file_path.to_string_lossy()) else {
+                return Ok(false);
+            };
+            if !backup_dir.join(&rel).exists() {
                 return Ok(false);
             }
         }
@@ -1438,5 +1503,174 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM test_data", [], |r| r.get(0))
             .unwrap();
         assert_eq!(final_count, 100);
+    }
+
+    #[test]
+    fn test_manifest_serializes_posix_paths() {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("main.db");
+        let backup_dir = temp_dir.path().join("backup");
+
+        let conn = create_test_db(&db_path);
+        let mut streamer = WalStreamer::new(WalStreamerConfig::new(&db_path, &backup_dir)).unwrap();
+        let _snap = streamer.create_snapshot().unwrap();
+        conn.execute(
+            "INSERT INTO test_data (content, created_at) VALUES ('posix', 't1')",
+            [],
+        )
+        .unwrap();
+        let _seg = streamer.stream_wal_changes().unwrap().unwrap();
+
+        let json_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(backup_dir.join("manifest.json")).unwrap())
+                .unwrap();
+        let snap_path = json_val["snapshots"][0]["file_path"].as_str().unwrap();
+        let seg_path = json_val["wal_segments"][0]["file_path"].as_str().unwrap();
+        assert!(snap_path.starts_with("snapshots/") && !snap_path.contains('\\'));
+        assert!(seg_path.starts_with("wal_segments/") && !seg_path.contains('\\'));
+
+        let mut win_manifest =
+            BackupManifest::load_from_file(&backup_dir.join("manifest.json")).unwrap();
+        win_manifest.snapshots[0].file_path = PathBuf::from(snap_path.replace('/', "\\"));
+        win_manifest.wal_segments[0].file_path = PathBuf::from(seg_path.replace('/', "\\"));
+        let reparsed: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&win_manifest).unwrap()).unwrap();
+        assert_eq!(reparsed["snapshots"][0]["file_path"], snap_path);
+        assert_eq!(reparsed["wal_segments"][0]["file_path"], seg_path);
+    }
+
+    #[test]
+    fn test_recover_and_verify_windows_backslash_manifest() {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("main.db");
+        let backup_dir = temp_dir.path().join("backup");
+        let restored_path = temp_dir.path().join("restored.db");
+
+        let conn = create_test_db(&db_path);
+        conn.execute(
+            "INSERT INTO test_data (content, created_at) VALUES ('s', 't0')",
+            [],
+        )
+        .unwrap();
+        let mut streamer = WalStreamer::new(WalStreamerConfig::new(&db_path, &backup_dir)).unwrap();
+        let _snap = streamer.create_snapshot().unwrap();
+        conn.execute(
+            "INSERT INTO test_data (content, created_at) VALUES ('w', 't1')",
+            [],
+        )
+        .unwrap();
+        let _seg = streamer.stream_wal_changes().unwrap().unwrap();
+
+        let manifest_path = backup_dir.join("manifest.json");
+        let mut manifest_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        for key in ["snapshots", "wal_segments"] {
+            for entry in manifest_json[key].as_array_mut().unwrap() {
+                let p = entry["file_path"].as_str().unwrap().replace('/', "\\");
+                entry["file_path"] = serde_json::Value::String(p);
+            }
+        }
+        fs::write(
+            &manifest_path,
+            serde_json::to_string(&manifest_json).unwrap(),
+        )
+        .unwrap();
+
+        assert!(WalStreamer::verify_backup(&backup_dir).unwrap());
+        let report = WalStreamer::recover(&backup_dir, &restored_path, None).unwrap();
+        assert_eq!(report.integrity_check, "ok");
+        let count: i64 = Connection::open(&restored_path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM test_data", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn test_recover_rejects_traversal_and_unsafe_manifest_paths() {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("main.db");
+        let backup_dir = temp_dir.path().join("backup");
+        let restored_path = temp_dir.path().join("restored.db");
+
+        let _conn = create_test_db(&db_path);
+        let mut streamer = WalStreamer::new(WalStreamerConfig::new(&db_path, &backup_dir)).unwrap();
+        let _snap = streamer.create_snapshot().unwrap();
+
+        let manifest_path = backup_dir.join("manifest.json");
+        let original = fs::read_to_string(&manifest_path).unwrap();
+        for bad_path in [
+            "../evil.db",
+            r"..\evil.db",
+            "/etc/passwd",
+            r"\etc\passwd",
+            r"C:\backups\snap.db",
+            "snapshots//snap.db",
+        ] {
+            let mut manifest_json: serde_json::Value = serde_json::from_str(&original).unwrap();
+            manifest_json["snapshots"][0]["file_path"] =
+                serde_json::Value::String(bad_path.to_string());
+            fs::write(
+                &manifest_path,
+                serde_json::to_string(&manifest_json).unwrap(),
+            )
+            .unwrap();
+            assert!(WalStreamer::recover(&backup_dir, &restored_path, None).is_err());
+            assert!(!WalStreamer::verify_backup(&backup_dir).unwrap());
+        }
+    }
+
+    #[test]
+    fn test_create_snapshot_online_consistent_under_concurrent_writers() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("main.db");
+        let backup_dir = temp_dir.path().join("backup");
+
+        let conn = create_test_db(&db_path);
+        conn.execute(
+            "INSERT INTO test_data (content, created_at) VALUES ('seed', 't0')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer_stop = Arc::clone(&stop);
+        let writer_db = db_path.clone();
+        let writer = std::thread::spawn(move || {
+            let c = Connection::open(&writer_db).unwrap();
+            crate::storage::apply_acquire_pragmas(&c).unwrap();
+            for i in 0..200u64 {
+                if writer_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let _ = c.execute(
+                    "INSERT INTO test_data (content, created_at) VALUES (?1, 'concurrent')",
+                    [format!("row_{i}")],
+                );
+            }
+        });
+
+        let mut streamer = WalStreamer::new(WalStreamerConfig::new(&db_path, &backup_dir)).unwrap();
+        let snap = streamer.create_snapshot().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+
+        let snap_path = backup_dir
+            .join(normalize_relative_manifest_path(&snap.file_path.to_string_lossy()).unwrap());
+        let snap_conn = Connection::open(&snap_path).unwrap();
+        let integrity: String = snap_conn
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let count: i64 = snap_conn
+            .query_row("SELECT COUNT(*) FROM test_data", [], |r| r.get(0))
+            .unwrap();
+        assert!(count >= 1);
     }
 }
