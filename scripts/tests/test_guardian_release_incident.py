@@ -1,7 +1,5 @@
 import unittest
 import importlib.util
-import tempfile
-import json
 import os
 
 # Use os.path.dirname(__file__) pattern

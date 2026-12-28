@@ -2,10 +2,10 @@ import json
 import sys
 import argparse
 import re
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 def plan_rollback(decision: dict, target: dict, state: dict, api=None, dry_run: bool = True) -> dict:
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # Contract field first: a DecisionRecord carries previous_known_good_id.
     to_id = decision.get("previous_known_good_id") or decision.get("to_deployment_id")
@@ -88,7 +88,7 @@ def main():
         with open(args.state, 'r', encoding='utf-8') as f:
             state = json.load(f)
 
-    except Exception as e:
+    except Exception:
         sys.stderr.write("malformed input\n")
         sys.exit(2)
 

@@ -197,8 +197,8 @@ export const MessageItem = React.memo(function MessageItem({
 				);
 			case "read":
 				return (
-					<span title="Read" aria-label="Read receipt confirmed">
-						<CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
+					<span role="img" title="Read" aria-label="Read receipt confirmed">
+						<CheckCheck className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
 					</span>
 				);
 			default:

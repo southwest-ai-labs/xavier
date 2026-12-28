@@ -1,7 +1,7 @@
 import sys
 import json
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 def plan_rollback(decision: dict, target: dict, state: dict, api=None, dry_run: bool = True) -> dict:
     target_id = target.get("id", decision.get("target_id"))
@@ -17,7 +17,7 @@ def plan_rollback(decision: dict, target: dict, state: dict, api=None, dry_run: 
             "to_deployment_id": to_deployment_id,
             "result": result_val,
             "verified": verified,
-            "observed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "observed_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "detail": detail
         }
 
@@ -102,7 +102,7 @@ def main():
         sys.exit(0)
     except SystemExit:
         raise
-    except Exception as e:
+    except Exception:
         print(f"Error: malformed input or missing file", file=sys.stderr)
         sys.exit(2)
 

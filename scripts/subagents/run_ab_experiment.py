@@ -29,14 +29,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -147,7 +146,6 @@ def run_gemini(prompt: str, mcp_config: Path | None, timeout: int = 180) -> tupl
 
 def run_codex(prompt: str, mcp_config: Path | None, timeout: int = 180) -> tuple[str, int]:
     # codex no soporta MCP; el mcp_config aqui es el system-prompt fallback
-    sp_flag = []
     if mcp_config and mcp_config.exists():
         # usar el system-prompt de codex (curl fallback) + el prompt de tarea
         fallback = mcp_config.read_text(encoding="utf-8")
@@ -272,7 +270,7 @@ def main():
     if not mcp_config.exists():
         print(f"[warn] {mcp_config} no existe. Genera primero: python scripts/subagents/generate_mcp_configs.py")
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     results = []
     groups = ["with", "control"] if args.groups == "both" else [args.groups]
     for g in groups:

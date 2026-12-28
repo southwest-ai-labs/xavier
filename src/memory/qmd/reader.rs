@@ -198,6 +198,7 @@ pub async fn search_with_cache_filtered(
         });
     }
 
+    let epoch_before = memory.mutation_epoch();
     let include_activity = filters.and_then(|f| f.include_activity).unwrap_or(false);
     let docs = memory.docs.clone().read_owned().await;
     let workspace_id = memory.workspace_id.clone();
@@ -250,24 +251,26 @@ pub async fn search_with_cache_filtered(
 
     {
         let mut search_cache = memory.search_cache.write().await;
-        search_cache.insert(cache_key, documents.clone());
-        // Bound memory: search_cache was an unbounded HashMap keyed by
-        // (workspace, query, limit, filters). Each value clones up to
-        // `limit` docs with 768d embeddings — under diverse query load
-        // this grew without bound (GBs). Cap at 1000 entries; evict
-        // everything on overflow (correctness preserved via miss).
-        const MAX_SEARCH_CACHE_ENTRIES: usize = 1000;
-        if search_cache.len() > MAX_SEARCH_CACHE_ENTRIES {
-            search_cache.clear();
-            search_cache.insert(
-                SearchCacheKey {
-                    workspace_id: memory.workspace_id.clone(),
-                    query: normalized_query.clone(),
-                    limit,
-                    filters: serde_json::to_string(&filters).unwrap_or_default(),
-                },
-                documents.clone(),
-            );
+        if memory.mutation_epoch() == epoch_before {
+            search_cache.insert(cache_key, documents.clone());
+            // Bound memory: search_cache was an unbounded HashMap keyed by
+            // (workspace, query, limit, filters). Each value clones up to
+            // `limit` docs with 768d embeddings — under diverse query load
+            // this grew without bound (GBs). Cap at 1000 entries; evict
+            // everything on overflow (correctness preserved via miss).
+            const MAX_SEARCH_CACHE_ENTRIES: usize = 1000;
+            if search_cache.len() > MAX_SEARCH_CACHE_ENTRIES {
+                search_cache.clear();
+                search_cache.insert(
+                    SearchCacheKey {
+                        workspace_id: memory.workspace_id.clone(),
+                        query: normalized_query.clone(),
+                        limit,
+                        filters: serde_json::to_string(&filters).unwrap_or_default(),
+                    },
+                    documents.clone(),
+                );
+            }
         }
     }
     memory
@@ -283,8 +286,10 @@ pub async fn search_with_cache_filtered(
 
 /// Invalidate cache.
 pub async fn invalidate_cache(memory: &QmdMemory) {
+    memory.mutation_epoch.fetch_add(1, AtomicOrdering::SeqCst);
     memory.search_cache.write().await.clear();
     crate::search::hybrid::invalidate_hybrid_cache().await;
+    memory.clear_semantic_caches().await;
 }
 
 // ── Read / query operations ───────────────────────────────────────────
@@ -543,7 +548,7 @@ mod latency_regression {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "manual benchmark for lexical scan on 532,000 synthetic documents"]
     async fn lexical_scan_bench_532k() {
         println!("Generating 532,000 synthetic MemoryDocuments...");
         let words = [
@@ -649,5 +654,274 @@ mod latency_regression {
                 res.cache_hit
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod cache_invalidation_regression {
+    use super::*;
+    use crate::memory::semantic_cache::{QueryEmbedder, SemanticCache};
+    use crate::memory::sqlite_vec_store::{VecSqliteMemoryStore, VecSqliteStoreConfig};
+    use crate::search::hooks::SearchHook;
+    use crate::search::hybrid::HybridSearcher;
+    use crate::search::rrf::ScoredResult;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    struct ConstEmbedder;
+    impl QueryEmbedder for ConstEmbedder {
+        fn embed<'a>(
+            &'a self,
+            _input: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<f32>>> + Send + 'a>> {
+            Box::pin(async { Ok(vec![1.0, 0.0]) })
+        }
+    }
+
+    struct InvalidateOnFirstEmbed {
+        memory: Arc<QmdMemory>,
+        triggered: AtomicBool,
+    }
+    impl QueryEmbedder for InvalidateOnFirstEmbed {
+        fn embed<'a>(
+            &'a self,
+            _input: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<f32>>> + Send + 'a>> {
+            Box::pin(async move {
+                if !self.triggered.swap(true, Ordering::SeqCst) {
+                    self.memory.invalidate_cache().await;
+                }
+                Ok(vec![1.0, 0.0])
+            })
+        }
+    }
+
+    struct DeleteOnPostQueryHook {
+        memory: Arc<QmdMemory>,
+        target_path: String,
+    }
+    #[async_trait::async_trait]
+    impl SearchHook for DeleteOnPostQueryHook {
+        fn name(&self) -> &str {
+            "delete-on-post-query"
+        }
+        async fn post_query(&self, _: &str, _: &mut Vec<ScoredResult>) -> anyhow::Result<()> {
+            let _ = self.memory.delete(&self.target_path).await?;
+            Ok(())
+        }
+    }
+
+    fn locked_hybrid_searcher() -> HybridSearcher {
+        let _env = crate::settings::tests::TempEnv::new();
+        HybridSearcher::new()
+    }
+
+    async fn open_memory(db_path: std::path::PathBuf, ws: &str) -> (QmdMemory, Arc<SemanticCache>) {
+        let store = Arc::new(
+            VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+                path: db_path,
+                embedding_dimensions: 4,
+            })
+            .await
+            .expect("init store"),
+        );
+        let memory = QmdMemory::new_with_workspace(Arc::new(RwLock::new(Vec::new())), ws);
+        memory.set_store(store).await;
+        memory.init().await.expect("init memory");
+        let semantic_cache = Arc::new(
+            SemanticCache::new_with_embedder(0.95, Arc::new(ConstEmbedder))
+                .with_mutation_epoch(memory.shared_mutation_epoch()),
+        );
+        memory.attach_semantic_cache(&semantic_cache);
+        (memory, semantic_cache)
+    }
+
+    #[tokio::test]
+    async fn write_delete_restart_invalidates_all_caches_and_returns_zero_hits() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("unified_cache_invalidation.db");
+        let ws = "unified-cache-invalidation-ws";
+        let query = "cobalt lantern ephemeral";
+        let hybrid = locked_hybrid_searcher();
+
+        {
+            let (memory, semantic_cache) = open_memory(db_path.clone(), ws).await;
+            let e0 = memory.mutation_epoch();
+            let doc_id = memory
+                .add_document(
+                    "notes/ephemeral.md".into(),
+                    "unique cobalt lantern ephemeral record".into(),
+                    serde_json::json!({}),
+                )
+                .await
+                .expect("add");
+            let e1 = memory.mutation_epoch();
+            assert!(e1 > e0, "write must increment mutation epoch");
+
+            // Populate lexical, hybrid, and semantic caches
+            let lex1 = memory
+                .search_with_cache_filtered(query, 5, None)
+                .await
+                .unwrap();
+            assert_eq!((lex1.documents.len(), lex1.cache_hit), (1, false));
+            let lex2 = memory
+                .search_with_cache_filtered(query, 5, None)
+                .await
+                .unwrap();
+            assert_eq!((lex2.documents.len(), lex2.cache_hit), (1, true));
+            assert_eq!(
+                hybrid.search(&memory, query, 5, None).await.unwrap().len(),
+                1
+            );
+            semantic_cache.put(query, "cached lantern").await.unwrap();
+            assert_eq!(
+                semantic_cache.get(query).await.unwrap().as_deref(),
+                Some("cached lantern")
+            );
+
+            // Update increments epoch and invalidates all caches
+            let mut doc = memory.get(&doc_id).await.unwrap().unwrap();
+            doc.content = "updated cobalt lantern ephemeral record".into();
+            memory.update(doc).await.unwrap();
+            let e2 = memory.mutation_epoch();
+            assert!(e2 > e1, "update must increment mutation epoch");
+            assert!(semantic_cache.get(query).await.unwrap().is_none());
+
+            // Re-populate all caches before delete
+            let _ = memory
+                .search_with_cache_filtered(query, 5, None)
+                .await
+                .unwrap();
+            let _ = hybrid.search(&memory, query, 5, None).await.unwrap();
+            semantic_cache.put(query, "updated lantern").await.unwrap();
+            assert!(semantic_cache.get(query).await.unwrap().is_some());
+
+            // Delete and verify zero hits across all caches immediately
+            assert!(memory.delete("notes/ephemeral.md").await.unwrap().is_some());
+            assert!(
+                memory.mutation_epoch() > e2,
+                "delete must increment mutation epoch"
+            );
+
+            let lex_after = memory
+                .search_with_cache_filtered(query, 5, None)
+                .await
+                .unwrap();
+            assert!(lex_after.documents.is_empty() && !lex_after.cache_hit);
+            assert!(hybrid
+                .search(&memory, query, 5, None)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(semantic_cache.get(query).await.unwrap().is_none());
+        }
+
+        // Restart from persisted SQLite DB and verify zero hits across all caches
+        let (restarted_mem, restarted_sem) = open_memory(db_path, ws).await;
+        assert!(restarted_mem
+            .search_with_cache_filtered(query, 5, None)
+            .await
+            .unwrap()
+            .documents
+            .is_empty());
+        assert!(hybrid
+            .search(&restarted_mem, query, 5, None)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(restarted_sem.get(query).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn concurrent_invalidation_prevents_stale_cache_inserts() {
+        // 1. Lexical search_cache guard during spawn_blocking
+        let docs = (0..2000)
+            .map(|i| MemoryDocument {
+                id: Some(format!("lex-{i}")),
+                path: format!("docs/{i:04}"),
+                content: "ephemeral_concurrency_token rust ".repeat(50),
+                ..Default::default()
+            })
+            .collect();
+        let lex_memory =
+            QmdMemory::new_with_workspace(Arc::new(RwLock::new(docs)), "concurrency-lexical-ws");
+        let search = lex_memory.search_with_cache_filtered("ephemeral_concurrency_token", 5, None);
+        tokio::pin!(search);
+        let yielded = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(search.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(yielded, "lexical search should yield into spawn_blocking");
+        lex_memory.invalidate_cache().await;
+        let _ = search.await.unwrap();
+        assert!(lex_memory.search_cache.read().await.is_empty());
+
+        // 2. Hybrid HYBRID_SEARCH_CACHE guard during search execution
+        let hyb_memory = Arc::new(QmdMemory::new_with_workspace(
+            Arc::new(RwLock::new(Vec::new())),
+            "concurrency-hybrid-ws",
+        ));
+        hyb_memory
+            .add_document(
+                "hybrid/doc1.md".into(),
+                "hybrid_concurrency_token fox".into(),
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        let mut racing = locked_hybrid_searcher();
+        racing.hooks.add_hook(Arc::new(DeleteOnPostQueryHook {
+            memory: Arc::clone(&hyb_memory),
+            target_path: "hybrid/doc1.md".into(),
+        }));
+        let _ = racing
+            .search(&hyb_memory, "hybrid_concurrency_token", 5, None)
+            .await
+            .unwrap();
+        let clean = locked_hybrid_searcher();
+        assert!(clean
+            .search(&hyb_memory, "hybrid_concurrency_token", 5, None)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // 3. SemanticCache::put and put_if_epoch guard during concurrent invalidation
+        let sem_memory = Arc::new(QmdMemory::new_with_workspace(
+            Arc::new(RwLock::new(Vec::new())),
+            "concurrency-semantic-ws",
+        ));
+        let semantic_cache = Arc::new(
+            SemanticCache::new_with_embedder(
+                0.95,
+                Arc::new(InvalidateOnFirstEmbed {
+                    memory: Arc::clone(&sem_memory),
+                    triggered: AtomicBool::new(false),
+                }),
+            )
+            .with_mutation_epoch(sem_memory.shared_mutation_epoch()),
+        );
+        sem_memory.attach_semantic_cache(&semantic_cache);
+        let stale_epoch = sem_memory.mutation_epoch();
+        semantic_cache
+            .put("cobalt lantern", "stale during embed")
+            .await
+            .unwrap();
+        assert!(semantic_cache
+            .get("cobalt lantern")
+            .await
+            .unwrap()
+            .is_none());
+        semantic_cache
+            .put_if_epoch("cobalt lantern", "stale old epoch", stale_epoch)
+            .await
+            .unwrap();
+        assert!(semantic_cache
+            .get("cobalt lantern")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

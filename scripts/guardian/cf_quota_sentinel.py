@@ -84,7 +84,7 @@ def query_graphql(token: str, query: str, variables: dict) -> dict:
 
 def audit_cloudflare(account_id: str = ACCOUNT_ID) -> dict:
     token = load_cf_token()
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     one_day_ago = now - datetime.timedelta(hours=24)
     start_str = one_day_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
     end_str = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -279,7 +279,7 @@ def sync_xavier_memory(report: dict) -> bool:
             f"Worker requests 24h: {m['workers_requests']}/{m['workers_requests_limit']}. "
             f"Warnings: {len(report['warnings'])}"
         )
-        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M")
+        ts = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M")
         payload = json.dumps({
             "path": f"swal/cloudflare/sentinel/status-{ts}.json",
             "content": content,

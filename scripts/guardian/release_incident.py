@@ -1,11 +1,10 @@
 import json
 import sys
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 def classify(event: dict, decision: dict, incident: dict | None = None) -> dict:
     kind = "source_revert"
-    event_target = event.get("target", "")
     event_kind = event.get("kind", "")
 
     if "tag" in event:
@@ -20,7 +19,7 @@ def classify(event: dict, decision: dict, incident: dict | None = None) -> dict:
         "tag_moved": False,
         "source_revert": None,
         "state": "escalated",
-        "opened_at": event.get("opened_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        "opened_at": event.get("opened_at") or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     }
 
     evidence = (incident.get("evidence", {}) if incident else {}) or decision.get("evidence", {}) or event.get("evidence", {})
@@ -65,7 +64,7 @@ def main():
 
     try:
         args = parser.parse_args()
-    except Exception as e:
+    except Exception:
         sys.stderr.write("Malformed input arguments\n")
         sys.exit(2)
 
@@ -88,7 +87,7 @@ def main():
         else:
             print(json.dumps(result))
         sys.exit(0)
-    except Exception as e:
+    except Exception:
         sys.stderr.write("Malformed input\n")
         sys.exit(2)
 

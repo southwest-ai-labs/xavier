@@ -2,7 +2,7 @@ import json
 import sys
 import argparse
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 TARGET_KINDS = ("local_binary", "release_tag", "cf_pages", "cf_worker", "gh_pages")
 
@@ -40,7 +40,6 @@ def validate_inventory(payload: dict, now: datetime, max_evidence_age: timedelta
     for i, target in enumerate(targets):
         tid = target.get("id", f"index_{i}")
         kind = target.get("kind")
-        enabled = target.get("enabled", False)  # default stays False
 
         if kind not in TARGET_KINDS:
             reasons.append(f"Target '{tid}' has unknown kind: {kind}")
@@ -65,9 +64,9 @@ def validate_inventory(payload: dict, now: datetime, max_evidence_age: timedelta
                 dt_str = health_str.replace("Z", "+00:00")
                 health_dt = datetime.fromisoformat(dt_str)
                 if health_dt.tzinfo is None:
-                    health_dt = health_dt.replace(tzinfo=timezone.utc)
+                    health_dt = health_dt.replace(tzinfo=UTC)
                 if now.tzinfo is None:
-                    now = now.replace(tzinfo=timezone.utc)
+                    now = now.replace(tzinfo=UTC)
 
                 age = now - health_dt
                 if age > max_evidence_age:
@@ -89,7 +88,7 @@ def main():
     args = parser.parse_args()
 
     payload = load_inventory(args.inventory)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     reasons = validate_inventory(payload, now)
 

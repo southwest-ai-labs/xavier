@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

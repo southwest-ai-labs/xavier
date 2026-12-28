@@ -3,7 +3,7 @@ title: "HORMER Hierarchical Navigation"
 description: "Hierarchical memory navigation with RL policy, Textual Gradient Descent, and GRPO optimization"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `stable` | **Last Tested:** 2026-07-18
 
 ## Overview
 HORMER (Hierarchical Organized RAG Memory & Extraction Routing) implements a structured cognitive navigation framework. It utilizes a dynamic directory hierarchy, reinforcement learning (RL) scoring policies, Textual Gradient Descent (TGD) optimization, and GRPO to dynamically locate and organize memory clusters.

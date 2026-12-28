@@ -81,7 +81,7 @@ test.describe("Messaging Config Modal Theme Verification", () => {
     await expect(htmlElement).toHaveAttribute("data-theme", "studio-bone");
 
     // Open Settings -> Integrations (where Messaging Integrations is now hosted)
-    const settingsBtn = page.locator('button[aria-label="Open Control Node"]').first();
+    const settingsBtn = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await expect(settingsBtn).toBeVisible();
     await settingsBtn.click();
     await page.getByTestId("settings-tab-integrations").click();
@@ -171,7 +171,7 @@ test.describe("Messaging Config Modal Theme Verification", () => {
     await expect(htmlElement).toHaveAttribute("data-theme", "studio-dark");
 
     // Open Settings -> Integrations (where Messaging Integrations is now hosted)
-    const settingsBtn = page.locator('button[aria-label="Open Control Node"]').first();
+    const settingsBtn = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await expect(settingsBtn).toBeVisible();
     await settingsBtn.click();
     await page.getByTestId("settings-tab-integrations").click();
