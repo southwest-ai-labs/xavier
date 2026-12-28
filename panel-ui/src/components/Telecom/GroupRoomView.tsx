@@ -814,7 +814,7 @@ export const GroupRoomView: React.FC<GroupRoomViewProps> = ({
 			{/* Main Container */}
 			<div className="flex-1 flex min-h-0 relative">
 				{/* Chat & Room Pane */}
-				<main className="flex-1 flex flex-col min-w-0 bg-[var(--background)]/60 p-4 space-y-4">
+				<div className="flex-1 flex flex-col min-w-0 bg-[var(--background)]/60 p-4 space-y-4">
 					{/* Minimum Required Clearance Banner */}
 					<ClearanceBanner minClearance={activeRoom.minClearance} />
 
@@ -918,7 +918,7 @@ export const GroupRoomView: React.FC<GroupRoomViewProps> = ({
 							</span>
 						</div>
 					</footer>
-				</main>
+				</div>
 
 				{/* Participant Roster Sidebar */}
 				<div
