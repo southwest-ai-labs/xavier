@@ -1,5 +1,6 @@
 pub mod alerts;
 pub mod auth_routes;
+pub mod context_contract;
 pub mod docbot_routes;
 pub mod events;
 pub mod explain_route;
