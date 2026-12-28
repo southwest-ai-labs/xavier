@@ -423,6 +423,12 @@ pub fn memory_large_body_routes() -> Router<CliState> {
                 r.can_add_memory()
             }))),
         )
+        .route(
+            "/v1/memories/import",
+            post(xavier::server::v1_import::v1_memories_import).layer(middleware::from_fn(
+                require_permission(|r| r.can_add_memory()),
+            )),
+        )
         .route("/memory/export-pack", post(export_pack_handler))
 }
 
