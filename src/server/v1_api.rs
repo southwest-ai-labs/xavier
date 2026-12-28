@@ -2544,7 +2544,7 @@ pub async fn v1_memories_get(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     let requester_level = requester
@@ -2560,7 +2560,7 @@ pub async fn v1_memories_get(
                 return crate::error::ApiError::forbidden(
                     "Access denied by classification clearance",
                 )
-                .into_ok_response();
+                .into_response();
             }
             let mut final_content = doc.content.clone();
             if let Some(ref s) = params.sections {
@@ -2607,7 +2607,8 @@ pub async fn v1_memories_get(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
     }
 }
 
@@ -2731,19 +2732,24 @@ pub async fn v1_memories_update(
 /// V1 memories delete.
 pub async fn v1_memories_delete(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    match ms::delete_memory(&workspace, None, &id).await {
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    match ms::delete_memory(&workspace, Some(requester_level), &id).await {
         Ok(_) => Json(serde_json::json!({
             "status": "ok",
             "message": "Memory deleted successfully"
         }))
         .into_response(),
-        Err(E::Validation(m)) => ApiError::bad_request(m).into_ok_response(),
-        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_ok_response(),
-        Err(E::NotFound(_) | E::Internal(_)) => {
-            ApiError::not_found("Memory not found").into_ok_response()
+        Err(E::Validation(m)) => ApiError::bad_request(m).into_response(),
+        Err(E::NotFound(_)) => ApiError::not_found("Memory not found").into_response(),
+        Err(E::Forbidden(_)) => {
+            ApiError::forbidden("Access denied by classification clearance").into_response()
         }
+        Err(E::Internal(m)) => ApiError::internal(m).into_response(),
     }
 }
 

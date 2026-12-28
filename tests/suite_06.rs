@@ -59,3 +59,6 @@ mod repo_memory_instance_cli_e2e;
 
 #[path = "code_graph_reindex_e2e.rs"]
 mod code_graph_reindex_e2e;
+
+#[path = "get_delete_surface_parity.rs"]
+mod get_delete_surface_parity;
