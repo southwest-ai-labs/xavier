@@ -1100,9 +1100,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/security/tokens/{id}",
-            delete(revoke_token_handler).layer(middleware::from_fn(require_permission(|r| {
-                r.can_manage_users()
-            }))),
+            delete(revoke_token_handler)
+                .patch(set_token_paused_handler)
+                .layer(middleware::from_fn(require_permission(|r| {
+                    r.can_manage_users()
+                }))),
         )
         .route(
             "/security/tokens/{id}/rotate",
