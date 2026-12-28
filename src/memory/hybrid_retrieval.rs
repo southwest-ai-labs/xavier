@@ -25,6 +25,7 @@ use xavier_retrieval::{
     RetrievalConfig, RetrievalResponse,
 };
 
+use crate::memory::qmd_memory::query_builder::promote_identifier_matches;
 use crate::memory::qmd_memory::{MemoryDocument, QmdMemory, SearchMode};
 use crate::memory::schema::MemoryQueryFilters;
 
@@ -142,7 +143,7 @@ pub fn rerank_with_pipeline(
     let dense_ids: &[String] = if hybrid_signal { &ranked_ids } else { &[] };
     let response = pipeline.execute(query, &candidates, &ranked_ids, dense_ids, &[], None)?;
 
-    let ordered_docs = response
+    let mut ordered_docs = response
         .items
         .iter()
         .filter_map(|item| {
@@ -151,6 +152,7 @@ pub fn rerank_with_pipeline(
             Some(d)
         })
         .collect::<Vec<_>>();
+    promote_identifier_matches(query, &mut ordered_docs, |doc| doc);
 
     Ok((ordered_docs, response))
 }
@@ -403,6 +405,73 @@ mod tests {
             "reranker should promote the exact-phrase candidate"
         );
         assert_eq!(ordered.len(), 2);
+    }
+
+    #[test]
+    fn a_document_with_the_requested_identifier_stays_first() {
+        // The similar documents match more words and come first from the fusion.
+        let mut docs: Vec<MemoryDocument> = (0..5)
+            .map(|i| {
+                doc(
+                    &format!("similar-{i}"),
+                    &format!("notes/similar{i}.md"),
+                    "deploy notes for the narwhal service and its deploy steps",
+                )
+            })
+            .collect();
+        docs.push(doc("exact", "notes/other.md", "see blivet-narwhal-4482"));
+        let (ordered, _) = rerank_with_pipeline(
+            global_pipeline(),
+            "deploy notes blivet-narwhal-4482",
+            docs,
+            true,
+        )
+        .expect("pipeline must succeed");
+        assert_eq!(ordered[0].id.as_deref(), Some("exact"));
+        assert_eq!(ordered.len(), 6);
+    }
+
+    /// Documents with structured metadata got a positive score without having
+    /// one word of the query, and hid the only document that had it.
+    #[tokio::test]
+    async fn an_identifier_finds_its_document_among_unrelated_structured_ones() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        std::env::remove_var("XAVIER_EMBEDDING_URL");
+        let mut docs: Vec<MemoryDocument> = (0..60)
+            .map(|i| {
+                let mut unrelated = doc(
+                    &format!("fact-{i}"),
+                    &format!("facts/{i:02}.md"),
+                    "the quarterly report is ready",
+                );
+                unrelated.metadata = serde_json::json!({
+                    "kind": "repo",
+                    "memory_kind": "fact_atom",
+                    "evidence_kind": "fact_atom",
+                    "normalized_value": "report",
+                });
+                unrelated
+            })
+            .collect();
+        let mut exact = doc(
+            "exact",
+            "notes/old.md",
+            "probe token blivet-narwhal-4482 end",
+        );
+        exact.metadata["created_at"] = serde_json::json!("2020-01-01T00:00:00Z");
+        docs.push(exact);
+        let memory = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(docs)));
+
+        for query in ["blivet-narwhal-4482", "find `Blivet-Narwhal-4482` please"] {
+            let result = search_pipelined(&memory, query, 5, None).await.unwrap();
+            let ids: Vec<_> = result.docs.iter().filter_map(|d| d.id.as_deref()).collect();
+            assert_eq!(ids.first(), Some(&"exact"), "query {query}: {ids:?}");
+        }
+        let nothing = search_pipelined(&memory, "zzqx-unknown-9917", 5, None)
+            .await
+            .unwrap();
+        assert!(nothing.docs.is_empty(), "nothing contains that identifier");
     }
 
     #[tokio::test]

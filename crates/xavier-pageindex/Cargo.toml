@@ -25,3 +25,6 @@ rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 pulldown-cmark = { version = "0.13.4", optional = true }
 lopdf = { version = "0.48.0", optional = true }
 pdfium-render = { version = "0.9.4", default-features = false, features = ["pdfium_6996", "thread_safe"], optional = true }
+
+[dev-dependencies]
+xavier-test-sandbox = { path = "../xavier-test-sandbox" }

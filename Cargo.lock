@@ -2924,6 +2924,7 @@ dependencies = [
  "tree-sitter-typescript",
  "walkdir",
  "which",
+ "xavier-test-sandbox",
 ]
 
 [[package]]
@@ -16236,6 +16237,7 @@ dependencies = [
  "xavier-ports",
  "xavier-remediation",
  "xavier-retrieval",
+ "xavier-test-sandbox",
  "xavier-training-studio",
  "xxhash-rust",
  "zeroize",
@@ -16284,6 +16286,7 @@ name = "xavier-auth-guard"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "xavier-test-sandbox",
  "zeroize",
 ]
 
@@ -16294,6 +16297,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "xavier-test-sandbox",
 ]
 
 [[package]]
@@ -16357,6 +16361,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.24",
+ "xavier-test-sandbox",
 ]
 
 [[package]]
@@ -16366,6 +16371,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "xavier-test-sandbox",
 ]
 
 [[package]]
@@ -16387,6 +16393,14 @@ dependencies = [
  "serde",
  "serde_json",
  "xavier-ports",
+ "xavier-test-sandbox",
+]
+
+[[package]]
+name = "xavier-test-sandbox"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -16418,6 +16432,7 @@ dependencies = [
  "sha2 0.10.9",
  "x25519-dalek 2.0.1",
  "xavier-ports",
+ "xavier-test-sandbox",
  "zeroize",
 ]
 

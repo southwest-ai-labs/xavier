@@ -1513,25 +1513,13 @@ pub async fn memory_manifest_handler(
     let caller_clearance = requester
         .map(|axum::extract::Extension(level)| level)
         .unwrap_or_else(xavier::security::clearance::default_clearance);
-    match xavier::memory::sync::manifest::build_manifest(&*state.store).await {
-        Ok(manifest) => {
-            let mut filtered = Vec::new();
-            for entry in manifest {
-                if let Some(ref record_path) = entry.record_path {
-                    if let Ok(Some(rec)) = state.store.get(&entry.namespace, record_path).await {
-                        let rec_level =
-                            rec.clearance
-                                .max(xavier::security::clearance::level_from_metadata(
-                                    &rec.metadata,
-                                ));
-                        if xavier::security::clearance::can_access(caller_clearance, rec_level) {
-                            filtered.push(entry);
-                        }
-                    }
-                }
-            }
-            (StatusCode::OK, Json(filtered)).into_response()
-        }
+    match xavier::memory::sync::manifest::build_manifest_for_clearance(
+        &*state.store,
+        caller_clearance,
+    )
+    .await
+    {
+        Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({
@@ -2093,6 +2081,7 @@ pub async fn memory_query_handler(
 
     // 1. Local workspace search future
     let local_query = payload.query.clone();
+    let local_filters = payload.filters.clone();
     let store = state.store.clone();
     let default_workspace = state.workspace_id.clone();
     let local_node_id_clone = local_node_id.clone();
@@ -2103,9 +2092,10 @@ pub async fn memory_query_handler(
         } else {
             local_dbs
         };
+        let filters_ref = local_filters.as_ref().filter(|f| f.has_any_filter());
 
         for ws_id in target_dbs {
-            match store.search(&ws_id, &local_query, None).await {
+            match store.search(&ws_id, &local_query, filters_ref).await {
                 Ok(results) => {
                     for record in results {
                         let doc = record.to_document();
@@ -2245,12 +2235,15 @@ pub async fn search_memories_filtered(
     clusters: Vec<String>,
     levels: Vec<String>,
     offline_ok: bool,
+    json: bool,
 ) -> anyhow::Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
     use crate::cli::config::{
         auth_failed_error, auth_failed_message, classify_error_response, classify_transport_error,
         CliHttpOutcome,
     };
 
+    let started = std::time::Instant::now();
     let query = secure_cli_input("search query", query, 4_096)?;
     let limit = limit.clamp(1, 100);
     let token = xavier_token();
@@ -2293,10 +2286,20 @@ pub async fn search_memories_filtered(
         .send()
         .await;
 
+    let emit_warn = |msg: String| {
+        if json {
+            eprintln!("{msg}");
+        } else {
+            println!("{msg}");
+        }
+    };
+
     async fn offline_search(
         query: &str,
         limit: usize,
         filters: &xavier::memory::schema::MemoryQueryFilters,
+        json: bool,
+        started: std::time::Instant,
     ) -> anyhow::Result<()> {
         match load_spawn_memory().await {
             Ok(memory) => {
@@ -2309,9 +2312,10 @@ pub async fn search_memories_filtered(
                 };
                 match engine.search(&memory, query_req).await {
                     Ok(res) => {
-                        println!("\n[OFFLINE] Search results for: {}", query);
-                        let json_results = serde_json::json!({
-                            "results": res.results.iter().map(|item| {
+                        let items: Vec<serde_json::Value> = res
+                            .results
+                            .iter()
+                            .map(|item| {
                                 serde_json::json!({
                                     "id": item.id,
                                     "path": item.path,
@@ -2319,22 +2323,48 @@ pub async fn search_memories_filtered(
                                     "metadata": item.metadata,
                                     "score": item.score,
                                 })
-                            }).collect::<Vec<_>>()
-                        });
-                        println!("{}", serde_json::to_string_pretty(&json_results)?);
+                            })
+                            .collect();
+                        if json {
+                            print_ok_envelope(
+                                "search",
+                                started,
+                                serde_json::json!({
+                                    "query": query,
+                                    "count": items.len(),
+                                    "offline": true,
+                                    "results": items,
+                                }),
+                            )?;
+                        } else {
+                            println!("\n[OFFLINE] Search results for: {}", query);
+                            let json_results = serde_json::json!({ "results": items });
+                            println!("{}", serde_json::to_string_pretty(&json_results)?);
+                        }
                         Ok(())
                     }
                     Err(e) => {
-                        println!("❌ Local search failed: {}", e);
+                        if json {
+                            eprintln!("❌ Local search failed: {}", e);
+                        } else {
+                            println!("❌ Local search failed: {}", e);
+                        }
                         Err(anyhow::anyhow!("local offline search failed: {e}"))
                     }
                 }
             }
             Err(e) => {
-                println!(
-                    "❌ Failed to initialize local offline database store: {}",
-                    e
-                );
+                if json {
+                    eprintln!(
+                        "❌ Failed to initialize local offline database store: {}",
+                        e
+                    );
+                } else {
+                    println!(
+                        "❌ Failed to initialize local offline database store: {}",
+                        e
+                    );
+                }
                 Err(anyhow::anyhow!("offline store init failed: {e}"))
             }
         }
@@ -2342,9 +2372,18 @@ pub async fn search_memories_filtered(
 
     match response {
         Ok(resp) if resp.status().is_success() => {
-            let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            println!("\nSearch results for: {}", query);
-            println!("{}", serde_json::to_string_pretty(&body)?);
+            let mut body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if json {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.entry("query".to_string())
+                        .or_insert_with(|| serde_json::json!(query));
+                    obj.insert("offline".to_string(), serde_json::json!(false));
+                }
+                print_ok_envelope("search", started, body)?;
+            } else {
+                println!("\nSearch results for: {}", query);
+                println!("{}", serde_json::to_string_pretty(&body)?);
+            }
             Ok(())
         }
         Ok(resp) => {
@@ -2354,46 +2393,47 @@ pub async fn search_memories_filtered(
                 CliHttpOutcome::AuthFailed { status } => {
                     if offline_ok {
                         eprintln!("{}", auth_failed_message(status));
-                        println!(
-                            "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline database index..."
+                        emit_warn(
+                            "⚠️ AUTH_FAILED but --offline-ok set. Falling back to local offline database index...".to_string(),
                         );
-                        offline_search(&query, limit, &filters).await
+                        offline_search(&query, limit, &filters, json, started).await
                     } else {
                         eprintln!("{}", auth_failed_message(status));
                         Err(auth_failed_error(status))
                     }
                 }
                 CliHttpOutcome::HttpError { status, body } => {
-                    println!(
+                    emit_warn(format!(
                         "⚠️ Server HTTP {status} ({body}). Falling back to local offline database index..."
-                    );
-                    offline_search(&query, limit, &filters).await
+                    ));
+                    offline_search(&query, limit, &filters, json, started).await
                 }
                 CliHttpOutcome::ConnectionRefused { detail } => {
-                    println!(
+                    emit_warn(format!(
                         "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."
-                    );
-                    offline_search(&query, limit, &filters).await
+                    ));
+                    offline_search(&query, limit, &filters, json, started).await
                 }
             }
         }
         Err(e) => {
             let outcome = classify_transport_error(&e);
             if let CliHttpOutcome::ConnectionRefused { detail } = &outcome {
-                println!(
+                emit_warn(format!(
                     "⚠️ CONNECTION_REFUSED ({detail}). Falling back to local offline database index..."
-                );
+                ));
             } else {
-                println!(
-                    "⚠️ Server offline or request failed. Falling back to local offline database index..."
+                emit_warn(
+                    "⚠️ Server offline or request failed. Falling back to local offline database index...".to_string(),
                 );
             }
-            offline_search(&query, limit, &filters).await
+            offline_search(&query, limit, &filters, json, started).await
         }
     }
 }
 
 /// Add memory hierarchical.
+#[allow(clippy::too_many_arguments)]
 pub async fn add_memory_hierarchical(
     content: &str,
     title: Option<&str>,
@@ -2402,7 +2442,11 @@ pub async fn add_memory_hierarchical(
     level: Option<&str>,
     relation: Option<&str>,
     path: Option<&str>,
+    json: bool,
 ) -> anyhow::Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
+
+    let started = std::time::Instant::now();
     if let Some(p) = path {
         if p.trim().is_empty() {
             anyhow::bail!("Invalid argument 'path': path cannot be empty");
@@ -2459,9 +2503,26 @@ pub async fn add_memory_hierarchical(
         .send()
         .await;
 
+    let emit_warn = |msg: String| {
+        if json {
+            eprintln!("{msg}");
+        } else {
+            println!("{msg}");
+        }
+    };
+
     match response {
         Ok(resp) if resp.status().is_success() => {
-            println!("Memory added successfully via HTTP API!");
+            if json {
+                let mut data: serde_json::Value =
+                    resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("offline".to_string(), serde_json::json!(false));
+                }
+                print_ok_envelope("add", started, data)?;
+            } else {
+                println!("Memory added successfully via HTTP API!");
+            }
             Ok(())
         }
         Ok(resp) => {
@@ -2474,11 +2535,11 @@ pub async fn add_memory_hierarchical(
                 );
                 return Err(crate::cli::config::auth_failed_error(status.as_u16()));
             }
-            println!(
+            emit_warn(format!(
                 "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
                 status.as_u16(),
                 body_text
-            );
+            ));
             offline_add_memory(
                 &content,
                 title.as_deref(),
@@ -2487,14 +2548,16 @@ pub async fn add_memory_hierarchical(
                 level,
                 relation,
                 path,
+                json,
+                started,
             )
             .await
         }
         Err(e) => {
-            println!(
+            emit_warn(format!(
                 "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
                 e
-            );
+            ));
             offline_add_memory(
                 &content,
                 title.as_deref(),
@@ -2503,12 +2566,15 @@ pub async fn add_memory_hierarchical(
                 level,
                 relation,
                 path,
+                json,
+                started,
             )
             .await
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn offline_add_memory(
     content: &str,
     title: Option<&str>,
@@ -2517,7 +2583,11 @@ async fn offline_add_memory(
     level: Option<&str>,
     relation: Option<&str>,
     path: Option<&str>,
+    json: bool,
+    started: std::time::Instant,
 ) -> anyhow::Result<()> {
+    use crate::cli::commands::response::print_ok_envelope;
+
     match load_spawn_memory().await {
         Ok(memory) => {
             let path = path
@@ -2539,25 +2609,55 @@ async fn offline_add_memory(
             };
 
             match memory
-                .add_document_typed(path, content.to_string(), metadata, Some(typed_payload))
+                .add_document_typed(
+                    path.clone(),
+                    content.to_string(),
+                    metadata,
+                    Some(typed_payload),
+                )
                 .await
             {
                 Ok(id) => {
-                    println!("✅ Memory added successfully offline to local SQLite-Vec database!");
-                    println!("Document ID: {id}");
+                    if json {
+                        print_ok_envelope(
+                            "add",
+                            started,
+                            serde_json::json!({
+                                "id": id,
+                                "path": path,
+                                "offline": true,
+                            }),
+                        )?;
+                    } else {
+                        println!(
+                            "✅ Memory added successfully offline to local SQLite-Vec database!"
+                        );
+                        println!("Document ID: {id}");
+                    }
                     Ok(())
                 }
                 Err(err) => {
-                    println!("❌ Local write failed: {}", err);
+                    if json {
+                        eprintln!("❌ Local write failed: {}", err);
+                    } else {
+                        println!("❌ Local write failed: {}", err);
+                    }
                     Err(anyhow::anyhow!("local offline write failed: {err}"))
                 }
             }
         }
         Err(e) => {
-            println!(
-                "❌ Failed to initialize local offline database store: {}",
-                e
-            );
+            if json {
+                eprintln!(
+                    "❌ Failed to initialize local offline database store: {}",
+                    e
+                );
+            } else {
+                println!(
+                    "❌ Failed to initialize local offline database store: {}",
+                    e
+                );
+            }
             Err(anyhow::anyhow!("offline store init failed: {e}"))
         }
     }
@@ -3217,5 +3317,373 @@ mod tests_search_embeddings_opt_in {
             reduction_pct > 80.0,
             "serialized size should drop >80% (stripped={stripped_len}B full={full_len}B reduction={reduction_pct:.2}%)"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_manifest_clearance {
+    use super::*;
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+    use parking_lot::Mutex;
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::RwLock as AsyncRwLock;
+    use xavier::agents::provider::router::{ProviderKind, ProviderRouter};
+    use xavier::agents::rate_limit::RateLimitManager;
+    use xavier::app::proxy_use_case::ProxyUseCase;
+    use xavier::app::qmd_memory_adapter::QmdMemoryAdapter;
+    use xavier::app::security_service::SecurityService;
+    use xavier::codebase::conversations_db::ConversationsDb;
+    use xavier::coordination::{KeyLendingEngine, SimpleAgentRegistry, XavierEventBus};
+    use xavier::embedding::NoopEmbedder;
+    use xavier::memory::agent_indexer::AgentIndexer;
+    use xavier::memory::file_indexer::{FileIndexer, FileIndexerConfig};
+    use xavier::memory::qmd_memory::QmdMemory;
+    use xavier::memory::store::{MemoryBackend, MemoryRecord, MemoryStore};
+    use xavier::memory::sync::Manifest;
+    use xavier::secrets::audit::QmdAuditLogger;
+    use xavier::security::clearance::ClearanceLevel;
+    use xavier::security::sessions::SessionManager;
+    use xavier::tasks::store::{InMemoryTaskStore, TaskService};
+
+    struct CountingMemoryStore {
+        records: std::sync::Mutex<Vec<MemoryRecord>>,
+        get_calls: AtomicUsize,
+        list_calls: AtomicUsize,
+        list_workspaces_calls: AtomicUsize,
+    }
+
+    impl CountingMemoryStore {
+        fn new(records: Vec<MemoryRecord>) -> Self {
+            Self {
+                records: std::sync::Mutex::new(records),
+                get_calls: AtomicUsize::new(0),
+                list_calls: AtomicUsize::new(0),
+                list_workspaces_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn reset_counts(&self) {
+            self.get_calls.store(0, Ordering::SeqCst);
+            self.list_calls.store(0, Ordering::SeqCst);
+            self.list_workspaces_calls.store(0, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MemoryStore for CountingMemoryStore {
+        fn backend(&self) -> MemoryBackend {
+            MemoryBackend::Memory
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        async fn health(&self) -> anyhow::Result<String> {
+            Ok("ok".into())
+        }
+        async fn put(&self, record: MemoryRecord) -> anyhow::Result<()> {
+            self.records.lock().unwrap().push(record);
+            Ok(())
+        }
+        async fn get(
+            &self,
+            workspace_id: &str,
+            id_or_path: &str,
+        ) -> anyhow::Result<Option<MemoryRecord>> {
+            self.get_calls.fetch_add(1, Ordering::SeqCst);
+            let records = self.records.lock().unwrap();
+            Ok(records
+                .iter()
+                .find(|r| {
+                    r.workspace_id == workspace_id && (r.path == id_or_path || r.id == id_or_path)
+                })
+                .cloned())
+        }
+        async fn update(&self, _record: MemoryRecord) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn delete(
+            &self,
+            _workspace_id: &str,
+            _id_or_path: &str,
+        ) -> anyhow::Result<Option<MemoryRecord>> {
+            Ok(None)
+        }
+        async fn list(&self, workspace_id: &str) -> anyhow::Result<Vec<MemoryRecord>> {
+            self.list_calls.fetch_add(1, Ordering::SeqCst);
+            let records = self.records.lock().unwrap();
+            Ok(records
+                .iter()
+                .filter(|r| r.workspace_id == workspace_id)
+                .cloned()
+                .collect())
+        }
+        async fn list_workspaces(&self) -> anyhow::Result<Vec<String>> {
+            self.list_workspaces_calls.fetch_add(1, Ordering::SeqCst);
+            let records = self.records.lock().unwrap();
+            let mut seen = HashSet::new();
+            let mut ids = Vec::new();
+            for rec in records.iter() {
+                if seen.insert(rec.workspace_id.clone()) {
+                    ids.push(rec.workspace_id.clone());
+                }
+            }
+            Ok(ids)
+        }
+        async fn search(
+            &self,
+            _workspace_id: &str,
+            _query: &str,
+            _filters: Option<&xavier::memory::schema::MemoryQueryFilters>,
+        ) -> anyhow::Result<Vec<MemoryRecord>> {
+            Ok(Vec::new())
+        }
+        async fn load_workspace_state(
+            &self,
+            _workspace_id: &str,
+        ) -> anyhow::Result<xavier::memory::store::DurableWorkspaceState> {
+            anyhow::bail!("not implemented")
+        }
+        async fn save_beliefs(
+            &self,
+            _workspace_id: &str,
+            _beliefs: Vec<xavier::domain::memory::belief::BeliefEdge>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn save_session_token(
+            &self,
+            _workspace_id: &str,
+            _token: xavier::memory::store::SessionTokenRecord,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn is_session_token_valid(
+            &self,
+            _workspace_id: &str,
+            _token: &str,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        async fn save_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _checkpoint: xavier::checkpoint::Checkpoint,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn load_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<Option<xavier::checkpoint::Checkpoint>> {
+            Ok(None)
+        }
+        async fn list_checkpoints(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+        ) -> anyhow::Result<Vec<xavier::checkpoint::Checkpoint>> {
+            Ok(Vec::new())
+        }
+        async fn delete_checkpoint(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            _name: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn make_record(
+        id: &str,
+        workspace_id: &str,
+        path: &str,
+        clearance: ClearanceLevel,
+        metadata: serde_json::Value,
+    ) -> MemoryRecord {
+        let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        MemoryRecord {
+            id: id.into(),
+            workspace_id: workspace_id.into(),
+            path: path.into(),
+            content: format!("content-{id}"),
+            metadata,
+            embedding: vec![],
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+            primary: false,
+            parent_id: None,
+            cluster_id: None,
+            level: Default::default(),
+            relation: None,
+            clearance,
+            revisions: vec![],
+            encrypted_dek: None,
+            content_iv: None,
+            metadata_iv: None,
+            score: 0.0,
+            deleted_at: None,
+            embedding_status: "ok".into(),
+            embedding_attempts: 0,
+        }
+    }
+
+    async fn test_state_with_store(store: Arc<dyn MemoryStore>) -> CliState {
+        let docs = Arc::new(AsyncRwLock::new(Vec::new()));
+        let qmd_memory = Arc::new(QmdMemory::new_with_workspace(docs, "test-ws"));
+        let memory_port = Arc::new(QmdMemoryAdapter::new(Arc::clone(&qmd_memory)));
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cg_path = temp_dir.path().join("code_graph.db");
+        let cg_db = Arc::new(code_graph::db::CodeGraphDB::new(&cg_path).unwrap());
+        let cg_state = Arc::new(tokio::sync::RwLock::new(
+            crate::cli::state::CodeGraphState {
+                db: cg_db.clone(),
+                indexer: Arc::new(code_graph::indexer::Indexer::new(cg_db.clone())),
+                query: Arc::new(code_graph::query::QueryEngine::new(cg_db)),
+            },
+        ));
+        CliState {
+            memory: memory_port,
+            qmd_memory,
+            store,
+            workspace_id: "test-ws".to_string(),
+            workspace_dir: PathBuf::from("."),
+            state_dir: PathBuf::from("."),
+            auth_db: None,
+            code_graph: cg_state,
+            security: Arc::new(SecurityService::new()),
+            security_scan: Arc::new(SecurityService::new()),
+            _time_store: None,
+            agent_registry: SimpleAgentRegistry::new(None),
+            panel_store: Arc::new(
+                ConversationsDb::open_in_memory("test-project")
+                    .await
+                    .unwrap(),
+            ),
+            secrets_engine: Arc::new(KeyLendingEngine::new(Box::new(QmdAuditLogger::new()), None)),
+            event_bus: XavierEventBus::new(10),
+            tasks: Arc::new(TaskService::new(Arc::new(InMemoryTaskStore::new()))),
+            rate_manager: Arc::new(RateLimitManager::new()),
+            prompt_cache: Arc::new(Mutex::new(HashMap::new())),
+            http_client: reqwest::Client::new(),
+            proxy_use_case: Arc::new(ProxyUseCase::new(
+                Arc::new(RateLimitManager::new()),
+                Arc::new(Mutex::new(HashMap::new())),
+            )),
+            usage_counters: Arc::new(xavier::observability::UsageCounters::new()),
+            session_manager: Arc::new(SessionManager::new(60)),
+            provider_router: Arc::new(tokio::sync::RwLock::new(ProviderRouter::new(
+                ProviderKind::OpenAI,
+            ))),
+            embedder: Arc::new(NoopEmbedder),
+            agent_indexer: Arc::new(AgentIndexer::new(FileIndexer::new(
+                FileIndexerConfig::default(),
+                None,
+            ))),
+            auth_store: None,
+            xavier_token: xavier_auth_guard::CachedXavierToken::from_startup_value(None),
+            openclaw_indexer: Arc::new(
+                xavier::memory::openclaw_indexer::OpenClawAgentIndexer::new(Arc::new(NoopEmbedder)),
+            ),
+            multi_db: xavier::storage::multi_db::MultiDbManager::new(),
+            system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            maloca: xavier::maloca::MalocaStore::open(
+                &temp_dir.path().join("maloca-test-manifest"),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_manifest_handler_filters_clearance_with_zero_store_gets() {
+        let store = Arc::new(CountingMemoryStore::new(vec![
+            make_record(
+                "r1",
+                "ws-1",
+                "/memories/public",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "unclassified" }),
+            ),
+            make_record(
+                "r2",
+                "ws-2",
+                "/memories/internal",
+                ClearanceLevel::Internal,
+                serde_json::Value::Null,
+            ),
+            make_record(
+                "r3",
+                "ws-3",
+                "/memories/meta-secret",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "secret" }),
+            ),
+            make_record(
+                "r4",
+                "ws-3",
+                "/memories/top-secret",
+                ClearanceLevel::TopSecret,
+                serde_json::Value::Null,
+            ),
+        ]));
+        let state = test_state_with_store(store.clone()).await;
+
+        // Missing extension falls back to default_clearance() (Internal by default).
+        store.reset_counts();
+        let resp = memory_manifest_handler(State(state.clone()), None)
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(paths, vec!["/memories/public", "/memories/internal"]);
+        assert_eq!(
+            store.get_calls.load(Ordering::SeqCst),
+            0,
+            "memory_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.list_calls.load(Ordering::SeqCst), 3);
+
+        // Explicit Secret extension includes metadata-Secret, excludes TopSecret.
+        store.reset_counts();
+        let resp = memory_manifest_handler(
+            State(state),
+            Some(axum::extract::Extension(ClearanceLevel::Secret)),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/memories/public",
+                "/memories/internal",
+                "/memories/meta-secret"
+            ]
+        );
+        assert_eq!(
+            store.get_calls.load(Ordering::SeqCst),
+            0,
+            "memory_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.list_calls.load(Ordering::SeqCst), 3);
     }
 }

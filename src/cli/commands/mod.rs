@@ -82,6 +82,8 @@ impl Cli {
     pub async fn run(&self) -> Result<()> {
         use enums::Command;
 
+        let global_json = self.json_output();
+
         match self.cmd.as_ref().unwrap_or(&Command::Http {
             port: None,
             mcp_port: None,
@@ -114,7 +116,11 @@ impl Cli {
             }
             Command::Remediate(args) => remediate::handle_remediate(args.clone()),
             Command::Config(args) => {
-                let code = config::run(args).await;
+                let mut args = args.clone();
+                if global_json {
+                    args.json = true;
+                }
+                let code = config::run(&args).await;
                 if code != 0 {
                     std::process::exit(code);
                 }
@@ -128,6 +134,7 @@ impl Cli {
             Command::Mcp => start_mcp_stdio().await,
 
             Command::Index { cmd, json } => {
+                let json = global_json || *json;
                 let base_url = resolve_base_url();
                 let token = require_xavier_token()?;
                 let client = CODE_HTTP_CLIENT.clone();
@@ -144,7 +151,7 @@ impl Cli {
                             .send()
                             .await?;
                         let body = response::json_or_fail(response, "index add").await?;
-                        if *json {
+                        if json {
                             println!("{}", serde_json::to_string_pretty(&body)?);
                         } else {
                             println!("Added path to index successfully.");
@@ -170,7 +177,7 @@ impl Cli {
                             .send()
                             .await?;
                         let body = response::json_or_fail(response, "index status").await?;
-                        if *json {
+                        if json {
                             println!("{}", serde_json::to_string_pretty(&body)?);
                         } else {
                             print!("{}", code::format_index_status(&body));
@@ -185,7 +192,7 @@ Run `xavier code scan .` in the repository root."
                 }
                 Ok(())
             }
-            Command::IndexSelf { json } => memory::run_index_self(*json).await,
+            Command::IndexSelf { json } => memory::run_index_self(global_json || *json).await,
             Command::Search {
                 query,
                 limit,
@@ -193,13 +200,23 @@ Run `xavier code scan .` in the repository root."
                 cluster,
                 level,
                 offline_ok,
+                agent_mode: _,
             } => {
-                let base_url = resolve_base_url();
-                println!("Searching memories via HTTP API on {}", base_url);
+                if !global_json {
+                    let base_url = resolve_base_url();
+                    println!("Searching memories via HTTP API on {}", base_url);
+                }
                 // Prefer --max-results / -n flag over positional limit
                 let lim = (*max_results).or(*limit).unwrap_or(10);
-                search_memories_filtered(query, lim, cluster.clone(), level.clone(), *offline_ok)
-                    .await
+                search_memories_filtered(
+                    query,
+                    lim,
+                    cluster.clone(),
+                    level.clone(),
+                    *offline_ok,
+                    global_json,
+                )
+                .await
             }
             Command::Chat {
                 prompt,
@@ -213,7 +230,7 @@ Run `xavier code scan .` in the repository root."
                     prompt.clone(),
                     agent.clone(),
                     *interactive,
-                    *json,
+                    global_json || *json,
                     *limit,
                     model.clone(),
                 )
@@ -230,7 +247,7 @@ Run `xavier code scan .` in the repository root."
                     Some(prompt.clone()),
                     agent.clone(),
                     false,
-                    *json,
+                    global_json || *json,
                     *limit,
                     model.clone(),
                 )
@@ -245,8 +262,11 @@ Run `xavier code scan .` in the repository root."
                 level,
                 relation,
                 path,
+                agent_mode: _,
             } => {
-                println!("Adding memory...");
+                if !global_json {
+                    println!("Adding memory...");
+                }
                 add_memory_hierarchical(
                     content,
                     title.as_ref().map(|s| s.as_str()),
@@ -255,6 +275,7 @@ Run `xavier code scan .` in the repository root."
                     level.as_deref(),
                     relation.as_deref(),
                     path.as_deref(),
+                    global_json,
                 )
                 .await
             }
@@ -263,15 +284,20 @@ Run `xavier code scan .` in the repository root."
                 limit,
                 json,
                 offline_ok,
-            } => http::recall_memories(query, *limit, *json, *offline_ok).await,
+            } => http::recall_memories(query, *limit, global_json || *json, *offline_ok).await,
             Command::ExportPack {
                 topic,
                 max_level,
                 out,
             } => http::export_context_pack(topic, *max_level, out).await,
-            Command::Stats { offline_ok } => {
-                println!("Fetching Xavier statistics...");
-                http::show_stats(*offline_ok).await
+            Command::Stats {
+                offline_ok,
+                agent_mode: _,
+            } => {
+                if !global_json {
+                    println!("Fetching Xavier statistics...");
+                }
+                http::show_stats(*offline_ok, global_json).await
             }
             Command::Reindex => {
                 println!("Re-indexing memories missing embeddings...");
@@ -365,11 +391,14 @@ Run `xavier code scan .` in the repository root."
                     crate::cli::handlers::issue::handle_issue_pack(id, repo.clone()).await
                 }
             },
-            Command::Ls { path } => navigation::handle_ls(path.clone()).await,
+            Command::Ls {
+                path,
+                agent_mode: _,
+            } => navigation::handle_ls(path.clone(), global_json).await,
             Command::Cd { path } => navigation::handle_cd(path.clone()).await,
             Command::Pwd => navigation::handle_pwd().await,
             Command::Nav { cmd } => match cmd {
-                NavCommand::Ls { path } => navigation::handle_ls(path.clone()).await,
+                NavCommand::Ls { path } => navigation::handle_ls(path.clone(), global_json).await,
                 NavCommand::Cd { path } => navigation::handle_cd(path.clone()).await,
                 NavCommand::Pwd => navigation::handle_pwd().await,
                 NavCommand::Affected {
@@ -455,7 +484,7 @@ Run `xavier code scan .` in the repository root."
                 }
                 enums::ModelsCommand::List { json } => {
                     let settings = crate::settings::XavierSettings::current();
-                    if *json {
+                    if global_json || *json {
                         println!(
                             "{}",
                             serde_json::to_string_pretty(&serde_json::json!({
@@ -473,7 +502,13 @@ Run `xavier code scan .` in the repository root."
                     Ok(())
                 }
             },
-            Command::Llm(args) => llm::handle(args).await,
+            Command::Llm(args) => {
+                let mut args = args.clone();
+                if global_json {
+                    args.json = true;
+                }
+                llm::handle(&args).await
+            }
             Command::Setup {
                 local,
                 model,
@@ -484,7 +519,7 @@ Run `xavier code scan .` in the repository root."
                     *local,
                     model.clone(),
                     *yes,
-                    *json,
+                    global_json || *json,
                 )
                 .await
             }
@@ -493,7 +528,7 @@ Run `xavier code scan .` in the repository root."
                 verbose,
                 json,
             } => {
-                let format = if *json {
+                let format = if global_json || *json {
                     "json".to_string()
                 } else {
                     format.clone()
@@ -533,9 +568,15 @@ Run `xavier code scan .` in the repository root."
             Command::Cloud { cmd } => {
                 crate::cli::handlers::cloud::handle_cloud_command(cmd.clone()).await
             }
-            Command::Login(args) => login::handle_login_cmd(args.clone()).await,
+            Command::Login(args) => {
+                let mut args = args.clone();
+                if global_json {
+                    args.json = true;
+                }
+                login::handle_login_cmd(args).await
+            }
             Command::Auth { cmd } => login::handle_auth_cmd(cmd.clone()).await,
-            Command::Logout { json } => login::handle_logout_cmd(*json).await,
+            Command::Logout { json } => login::handle_logout_cmd(global_json || *json).await,
             Command::Agent { cmd } => {
                 crate::cli::handlers::agent_cli::handle_agent_command(cmd.clone()).await
             }
@@ -544,7 +585,7 @@ Run `xavier code scan .` in the repository root."
                     crate::cli::handlers::plugins::install_plugin(name.clone()).await
                 }
                 PluginCommand::List { json } => {
-                    crate::cli::handlers::plugins::list_plugins(*json).await
+                    crate::cli::handlers::plugins::list_plugins(global_json || *json).await
                 }
             },
             Command::MiniExpert { cmd } => {
@@ -626,7 +667,7 @@ Run `xavier code scan .` in the repository root."
                 lines,
                 follow,
                 json,
-            } => service::run_logs_cmd(since, grep, lines, *follow, *json).await,
+            } => service::run_logs_cmd(since, grep, lines, *follow, global_json || *json).await,
             Command::Wiki { cmd } => wiki::handle_wiki_command(cmd.clone()).await,
         }
     }
@@ -1401,5 +1442,126 @@ mod index_command_tests {
         )
         .await;
         assert!(err.contains("not usable (missing)"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod global_json_command_tests {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use clap::Parser;
+
+    async fn spawn_mock_daemon(router: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn core_commands_succeed_with_global_json_before_and_after() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let base = spawn_mock_daemon(
+            Router::new()
+                .route(
+                    "/memory/search",
+                    post(|| async {
+                        Json(serde_json::json!({
+                            "status": "ok",
+                            "query": "rust",
+                            "count": 1,
+                            "results": [{"id": "m1", "content": "rust memory", "score": 0.9}]
+                        }))
+                    }),
+                )
+                .route(
+                    "/memory/add",
+                    post(|| async {
+                        Json(serde_json::json!({
+                            "status": "ok",
+                            "id": "m2"
+                        }))
+                    }),
+                )
+                .route(
+                    "/memory/stats",
+                    get(|| async {
+                        Json(serde_json::json!({
+                            "status": "ok",
+                            "document_count": 42
+                        }))
+                    }),
+                )
+                .route(
+                    "/v1/nav/ls",
+                    get(|| async {
+                        Json(serde_json::json!({
+                            "path": "/",
+                            "entries": [{"name": "notes", "path": "/notes", "is_dir": true, "is_doc": false}]
+                        }))
+                    }),
+                ),
+        )
+        .await;
+        std::env::set_var("XAVIER_URL", &base);
+        std::env::set_var("XAVIER_TOKEN", "global-json-test");
+
+        for argv in [
+            &["xavier", "--json", "search", "rust"][..],
+            &["xavier", "search", "rust", "--agent"][..],
+            &["xavier", "--json", "add", "remember this"][..],
+            &["xavier", "add", "remember this", "--agent"][..],
+            &["xavier", "--json", "stats"][..],
+            &["xavier", "stats", "--agent"][..],
+            &["xavier", "--json", "ls"][..],
+            &["xavier", "ls", "--agent"][..],
+        ] {
+            let cli = crate::cli::Cli::try_parse_from(argv)
+                .unwrap_or_else(|e| panic!("failed to parse {:?}: {e}", argv));
+            assert!(cli.json_output(), "expected json_output for {:?}", argv);
+            cli.run()
+                .await
+                .unwrap_or_else(|e| panic!("command {:?} failed: {e}", argv));
+        }
+    }
+
+    #[tokio::test]
+    async fn core_commands_propagate_auth_error_for_json_error_envelope() {
+        let _env = crate::settings::tests::TempEnv::new();
+        let base = spawn_mock_daemon(
+            Router::new()
+                .route(
+                    "/memory/search",
+                    post(|| async { (StatusCode::UNAUTHORIZED, "bad token") }),
+                )
+                .route(
+                    "/memory/stats",
+                    get(|| async { (StatusCode::UNAUTHORIZED, "bad token") }),
+                )
+                .route(
+                    "/v1/nav/ls",
+                    get(|| async { (StatusCode::UNAUTHORIZED, "bad token") }),
+                ),
+        )
+        .await;
+        std::env::set_var("XAVIER_URL", &base);
+        std::env::set_var("XAVIER_TOKEN", "bad-token");
+
+        for argv in [
+            &["xavier", "--json", "search", "rust"][..],
+            &["xavier", "--json", "stats"][..],
+            &["xavier", "--json", "ls"][..],
+        ] {
+            let cli = crate::cli::Cli::try_parse_from(argv).expect("parse");
+            let err = cli.run().await.expect_err("401 must fail");
+            let (code, exit_code) = crate::cli::commands::response::classify_cli_error(&err);
+            assert_eq!(code, "AUTH_FAILED");
+            assert_eq!(exit_code, 3);
+        }
     }
 }
