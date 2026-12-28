@@ -3,7 +3,7 @@ title: "Code-Graph Plugin System & Registry"
 description: "Plugin manager, GitHubRegistry client, mock tests; live swal/xavier-plugins repo missing"
 ---
 
-**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18
+**Status:** `deferred` | **Last Tested:** 2026-07-18
 
 ## Overview
 A extensible plugin system for the `code-graph` analyzer sidecar, enabling dynamic parser registration, custom language analysis, and remote/local parser registry indices.
@@ -27,7 +27,7 @@ The `code-graph` sidecar exposes a plugin host and manager that loads parsing pl
 - Python parser plugin syntax node mapping unit tests.
 
 ## Known Issues & Notes
-- Live publishing to a centralized `swal/xavier-plugins` repository is considered operational, and does not block local-first core code graph compilation.
+- This feature is currently `deferred`. The local plugin registry and authenticated server routes exist and are covered by mock and route tests, while the live `swal/xavier-plugins` repository and parser release lack end-to-end verification.
 
 ### Functional Plugin Example
 Configure your `plugins.json` manifest to register a local AST parser plugin:

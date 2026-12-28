@@ -145,14 +145,6 @@ category = "Embedding"
 secret = true
 
 [[variables]]
-name = "XAVIER_EMBEDDING_ENDPOINT"
-type = "string"
-default = "(same as EMBEDDING_URL)"
-description = "Alternative embedding endpoint (takes precedence if set)"
-category = "Embedding"
-secret = false
-
-[[variables]]
 name = "XAVIER_EMBEDDING_MODEL"
 type = "string"
 default = "\"embeddinggemma\""
@@ -625,14 +617,6 @@ category = "Server & Network"
 secret = false
 
 [[variables]]
-name = "XAVIER_TLS_CERT` / `XAVIER_TLS_KEY"
-type = "string` (PEM paths)"
-default = "(none)"
-description = "When BOTH are set, the HTTP server terminates TLS 1.3 itself (`axum_server::bind_rustls`) instead of plain HTTP. Either var alone is ignored (both required)."
-category = "Server & Network"
-secret = true
-
-[[variables]]
 name = "XAVIER_TOKEN"
 type = "string"
 default = "—"
@@ -929,14 +913,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_CLOUD"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_CLOUD_BACKUP_INTERVAL_MINS"
 type = "string"
 default = ""
@@ -977,14 +953,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_CODEGRAPH_REPROMPT"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_CODEGRAPH_UDS_PATH"
 type = "string"
 default = ""
@@ -1018,22 +986,6 @@ secret = false
 
 [[variables]]
 name = "XAVIER_CODE_GRAPH_SKIP_EMBED"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_CODE_SCAN"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_CODE_SYNC_INTERVAL_SECS"
 type = "string"
 default = ""
 description = "Internal"
@@ -1305,38 +1257,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_ERROR_INTERNAL"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_ERROR_NOT_FOUND"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_ERROR_SECURITY"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_ERROR_VALIDATION"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_EVENT_LOG_MAX_AGE_DAYS"
 type = "string"
 default = ""
@@ -1346,22 +1266,6 @@ secret = false
 
 [[variables]]
 name = "XAVIER_EVENT_LOG_MAX_ROWS"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_EXEC_CANARY"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_EXEC_HANDLER_CANARY"
 type = "string"
 default = ""
 description = "Internal"
@@ -1489,14 +1393,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_HTTP_HOST"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_HTTP_TIMEOUT_SECS"
 type = "string"
 default = ""
@@ -1577,22 +1473,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_INSIDE_TEST_INIT"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_ISOLATE_INIT"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_IS_MAINTAINER"
 type = "string"
 default = ""
@@ -1650,14 +1530,6 @@ secret = false
 
 [[variables]]
 name = "XAVIER_MAINTAINER_PRIVATE_KEY_HEX"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = true
-
-[[variables]]
-name = "XAVIER_MARKET_ACCESS_GRANT_KEY_WRAP_V1"
 type = "string"
 default = ""
 description = "Internal"
@@ -1873,22 +1745,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_NAME"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_NAT_PUNCH_V1"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_NODE_ID"
 type = "string"
 default = ""
@@ -2001,14 +1857,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_PAGEINDEX_DUMP"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_PAGEINDEX_INGEST_ROOTS"
 type = "string"
 default = ""
@@ -2050,22 +1898,6 @@ secret = true
 
 [[variables]]
 name = "XAVIER_PAGEINDEX_PDFIUM_LIB"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_PAGEINDEX_PDF_DIR"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_PAGEINDEX_PDF_ONLY"
 type = "string"
 default = ""
 description = "Internal"
@@ -2505,14 +2337,6 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
-name = "XAVIER_TELECOM_SESSION_V1"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
 name = "XAVIER_TELEGRAM_BOT_TOKEN"
 type = "string"
 default = ""
@@ -2562,22 +2386,6 @@ secret = false
 
 [[variables]]
 name = "XAVIER_TEST"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_TEST_OLLAMA_PROBE_URL"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = false
-
-[[variables]]
-name = "XAVIER_TEST_OLLAMA_REACHABLE_URL"
 type = "string"
 default = ""
 description = "Internal"
@@ -2674,14 +2482,6 @@ secret = false
 
 [[variables]]
 name = "XAVIER_TLS_KEY"
-type = "string"
-default = ""
-description = "Internal"
-category = "Uncategorized"
-secret = true
-
-[[variables]]
-name = "XAVIER_TOKEN_VAULT_ENTRY"
 type = "string"
 default = ""
 description = "Internal"
@@ -2873,26 +2673,10 @@ category = "Workspace & Billing"
 secret = false
 
 [[variables]]
-name = "XAVIER_CONFIG_SOURCE_CHILD"
-type = "bool"
-default = "(unset)"
-description = "Test-only marker for the config-source child-process test; not read in production"
-category = "Testing (internal)"
-secret = false
-
-[[variables]]
 name = "XAVIER_TEST_MODE"
 type = "bool"
 default = "(unset)"
 description = "Alias of XAVIER_TEST: when set, `xavier doctor` treats a data dir under the system temp dir as an expected test setup instead of reporting test pollution"
-category = "Testing (internal)"
-secret = false
-
-[[variables]]
-name = "XAVIER_CONTRACT_LITERAL"
-type = "string"
-default = "(unset)"
-description = "Test-only value used to verify env-contract values are loaded literally; not read in production"
 category = "Testing (internal)"
 secret = false
 

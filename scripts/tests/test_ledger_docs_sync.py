@@ -297,5 +297,118 @@ class TestLedgerDocsSync(unittest.TestCase):
         after = {p: self._read_file(p) for p in (p_alpha, p_beta, p_gamma, p_unlinked, p_unlinked_no_hdr)}
         self.assertEqual(before, after)
 
+    def test_site_features_sync_strips_score_and_supports_ledger_tags(self):
+        features = {
+            "feat-alpha": {"category": "core", "status": "stable"},
+            "feat-beta": {"category": "mesh", "status": "deferred"},
+            "feat-pageindex-tree-core": {"category": "retrieval", "status": "stable"},
+            "feat-pageindex-pdf": {"category": "retrieval", "status": "stable"},
+            "feat-pageindex-hybrid": {"category": "retrieval", "status": "stable"},
+        }
+        self._setup_synced_doc(features)
+        site_dir = os.path.join(self.temp_dir.name, "site_features")
+
+        p_alpha = os.path.join(site_dir, "feat-alpha.md")
+        self._write_file(
+            p_alpha,
+            '---\ntitle: "Alpha"\ndescription: "Alpha desc"\n---\n\n'
+            "**Status:** `stable` | **Score:** 100% | **Last Tested:** 2026-07-18\n\n"
+            "## Overview\nAlpha body.\n",
+        )
+        p_beta = os.path.join(site_dir, "feat-beta.md")
+        self._write_file(
+            p_beta,
+            '---\ntitle: "Beta"\ndescription: "Beta desc"\n---\n\n'
+            "**Status:** `stable` | **Score:** 100%\n\n"
+            "## Overview\nBeta body.\n",
+        )
+        p_pageindex = os.path.join(site_dir, "feat-pageindex.md")
+        self._write_file(
+            p_pageindex,
+            '---\ntitle: "PageIndex"\ndescription: "Tree retrieval"\n---\n\n'
+            "**Status:** `planned` | **Ledger:** `feat-pageindex-tree-core`, `feat-pageindex-pdf`, `feat-pageindex-hybrid`\n\n"
+            "## Overview\nPageIndex body.\n",
+        )
+
+        # Check fails on stale status and **Score:** percentage
+        res = self.run_script(["--site-features-dir", site_dir, "--check"])
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("Starlight feature docs are stale", res.stderr)
+        self.assertIn("feat-alpha.md", res.stderr)
+        self.assertIn("feat-beta.md", res.stderr)
+        self.assertIn("feat-pageindex.md", res.stderr)
+        self.assertIn("scripts/ledger-docs-sync.py --write", res.stderr)
+
+        # Write updates status and strips **Score:**
+        res = self.run_script(["--site-features-dir", site_dir, "--write"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        self.assertIn("**Status:** `stable` | **Last Tested:** 2026-07-18\n", self._read_file(p_alpha))
+        self.assertNotIn("**Score:**", self._read_file(p_alpha))
+        self.assertIn("**Status:** `deferred`\n", self._read_file(p_beta))
+        self.assertNotIn("**Score:**", self._read_file(p_beta))
+        self.assertIn(
+            "**Status:** `stable` | **Ledger:** `feat-pageindex-tree-core`, `feat-pageindex-pdf`, `feat-pageindex-hybrid`\n",
+            self._read_file(p_pageindex),
+        )
+
+        # Check passes now
+        res = self.run_script(["--site-features-dir", site_dir, "--check"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Second write is idempotent
+        before = {p: self._read_file(p) for p in (p_alpha, p_beta, p_pageindex)}
+        res = self.run_script(["--site-features-dir", site_dir, "--write"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        after = {p: self._read_file(p) for p in (p_alpha, p_beta, p_pageindex)}
+        self.assertEqual(before, after)
+
+    def test_site_features_validation_failures(self):
+        features = {
+            "feat-alpha": {"category": "core", "status": "stable"},
+        }
+        self._setup_synced_doc(features)
+
+        # 1. Missing matching ledger ID
+        dir_unlinked = os.path.join(self.temp_dir.name, "site_unlinked")
+        self._write_file(
+            os.path.join(dir_unlinked, "feat-unknown.md"),
+            '---\ntitle: "Unknown"\n---\n\n**Status:** `stable`\n\n## Overview\nBody.\n',
+        )
+        res = self.run_script(["--site-features-dir", dir_unlinked, "--check"])
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("missing matching ledger ID", res.stderr)
+
+        # 2. Unknown ID in **Ledger:** header
+        dir_bad_tag = os.path.join(self.temp_dir.name, "site_bad_tag")
+        self._write_file(
+            os.path.join(dir_bad_tag, "feat-bundle.md"),
+            '---\ntitle: "Bundle"\n---\n\n'
+            "**Status:** `stable` | **Ledger:** `feat-alpha`, `feat-does-not-exist`\n\n"
+            "## Overview\nBody.\n",
+        )
+        res = self.run_script(["--site-features-dir", dir_bad_tag, "--check"])
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("unknown ledger ID(s)", res.stderr)
+        self.assertIn("feat-does-not-exist", res.stderr)
+
+        # 3. Missing **Status:** line fails --check and is repaired by --write
+        dir_no_status = os.path.join(self.temp_dir.name, "site_no_status")
+        p_no_status = os.path.join(dir_no_status, "feat-alpha.md")
+        self._write_file(
+            p_no_status,
+            '---\ntitle: "Alpha"\n---\n\n## Overview\nBody.\n',
+        )
+        res = self.run_script(["--site-features-dir", dir_no_status, "--check"])
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("missing **Status:** header line", res.stderr)
+
+        res = self.run_script(["--site-features-dir", dir_no_status, "--write"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("---\n\n**Status:** `stable`\n\n## Overview\n", self._read_file(p_no_status))
+
+        res = self.run_script(["--site-features-dir", dir_no_status, "--check"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 if __name__ == "__main__":
     unittest.main()

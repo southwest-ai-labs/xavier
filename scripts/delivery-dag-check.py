@@ -1,7 +1,6 @@
 import argparse
 import json
 import sys
-import os
 from pathlib import Path
 
 def validate(dag: dict, repo_root: Path) -> list[str]:
@@ -88,7 +87,7 @@ def validate(dag: dict, repo_root: Path) -> list[str]:
                 resolved = full_path.resolve()
                 if not resolved.is_relative_to(repo_root.resolve()):
                     reasons.append(f"{task_id}: Path escapes repo root ({path_str})")
-            except Exception as e:
+            except Exception:
                 reasons.append(f"{task_id}: Path resolution error ({path_str})")
 
     # Cycle detection

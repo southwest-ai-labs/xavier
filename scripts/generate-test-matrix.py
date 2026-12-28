@@ -1,7 +1,6 @@
 import json
 import glob
 import sys
-import os
 
 def generate_matrix():
     suites = sorted([f.split('/')[-1].replace('.rs', '') for f in glob.glob('tests/suite_[0-9][0-9].rs')])
