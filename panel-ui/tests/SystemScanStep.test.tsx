@@ -91,7 +91,7 @@ describe("OnboardingFlow — background hardware scan & 2-step quickstart modal"
 
 		expect(screen.getByText("Local Quickstart")).toBeInTheDocument();
 		expect(screen.getByTestId("quickstart-step-subtitle")).toHaveTextContent(
-			"Step 1 of 2",
+			"Step 1 of 3",
 		);
 
 		fireEvent.click(screen.getByTestId("quickstart-skip-header-btn"));
@@ -134,22 +134,34 @@ describe("OnboardingFlow — background hardware scan & 2-step quickstart modal"
 		fireEvent.click(screen.getByTestId("hardware-card-cpu"));
 		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
 
-		// Step 2: Telegram
+		// Step 2: Connect MCP Clients
 		expect(screen.getByTestId("quickstart-step-subtitle")).toHaveTextContent(
-			"Paso 2 de 2",
+			"Paso 2 de 3",
 		);
+		expect(screen.getByTestId("onboarding-mcp-step")).toBeInTheDocument();
 		expect(screen.getByTestId("quickstart-back-btn")).toBeInTheDocument();
+
+		// Step 3: Telegram
+		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
+		expect(screen.getByTestId("quickstart-step-subtitle")).toHaveTextContent(
+			"Paso 3 de 3",
+		);
 		fireEvent.change(screen.getByTestId("onboarding-telegram-token-input"), {
 			target: { value: "123:abc" },
 		});
 
-		// Back to Step 1
+		// Back to Step 2 and Step 1
 		fireEvent.click(screen.getByTestId("quickstart-back-btn"));
 		expect(screen.getByTestId("quickstart-step-subtitle")).toHaveTextContent(
-			"Paso 1 de 2",
+			"Paso 2 de 3",
+		);
+		fireEvent.click(screen.getByTestId("quickstart-back-btn"));
+		expect(screen.getByTestId("quickstart-step-subtitle")).toHaveTextContent(
+			"Paso 1 de 3",
 		);
 
-		// Forward again and Finish
+		// Forward again across all steps and Finish
+		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
 		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
 		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
 

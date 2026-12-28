@@ -474,7 +474,13 @@ impl AdaptiveGating {
 
         // 1. Score each layer independently (may use parallel execution internally)
         let working_results = self
-            .score_working_layer_at(working, query, now, user_id.as_deref())
+            .score_working_with(
+                working,
+                query,
+                now,
+                user_id.as_deref(),
+                LifecyclePenalties::NONE,
+            )
             .await;
         let episodic_results = self.score_episodic_layer_at(episodic, query, now).await;
         let mut semantic_results = self.score_semantic_layer_at(semantic, query, now).await;
@@ -563,6 +569,16 @@ impl AdaptiveGating {
             }
 
             let _ = crate::search::hooks::SearchHook::post_query(&hook, query, &mut fused).await;
+        } else {
+            let p = LifecyclePenalties::from_env();
+            let it = working
+                .iter()
+                .filter_map(|d| Some((d.id.as_deref()?, &d.metadata)));
+            let meta: HashMap<_, _> = it.collect();
+            for item in &mut fused {
+                item.score *= p.penalty_for(&item.content, meta.get(item.id.as_str()).copied());
+            }
+            fused.sort_by(|a, b| b.score.total_cmp(&a.score));
         }
 
         // 5. Filter by threshold
@@ -784,6 +800,19 @@ impl AdaptiveGating {
         now: jiff::Timestamp,
         user_id: Option<&str>,
     ) -> Vec<ScoredResult> {
+        let p = LifecyclePenalties::from_env();
+        self.score_working_with(working, query, now, user_id, p)
+            .await
+    }
+
+    async fn score_working_with(
+        &self,
+        working: &[MemoryDocument],
+        query: &str,
+        now: jiff::Timestamp,
+        user_id: Option<&str>,
+        lifecycle_penalties: LifecyclePenalties,
+    ) -> Vec<ScoredResult> {
         let query_lower = query.to_lowercase();
         let query_terms_owned: Vec<String> = query_lower
             .split_whitespace()
@@ -826,6 +855,7 @@ impl AdaptiveGating {
                                 now: now_ts,
                                 recency_weight,
                                 half_life_hours: half_life,
+                                lifecycle_penalties,
                             },
                         )
                     })
@@ -849,6 +879,7 @@ impl AdaptiveGating {
                             now: now_ts,
                             recency_weight: self.config.recency_weight,
                             half_life_hours: self.config.half_life_hours,
+                            lifecycle_penalties,
                         },
                     )
                 })
@@ -1494,6 +1525,7 @@ mod tests {
                         now: jiff::Timestamp::now(),
                         recency_weight: 0.3,
                         half_life_hours: 168.0,
+                        lifecycle_penalties: LifecyclePenalties::default(),
                     },
                 )
             })

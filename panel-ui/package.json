@@ -7,9 +7,10 @@
     "dev": "vite",
     "build": "vite build && pnpm run postbuild",
     "postbuild": "node -e \"const fs = require('fs'); fs.rmSync('dist', { recursive: true, force: true }); fs.cpSync('build', 'dist', { recursive: true }); const files = fs.readdirSync('dist/assets'); const jsEntry = files.find(f => f.startsWith('index-') && f.endsWith('.js')); if (jsEntry) fs.copyFileSync('dist/assets/' + jsEntry, 'dist/assets/index.js'); const cssEntry = files.find(f => f.startsWith('index-') && f.endsWith('.css')); if (cssEntry) fs.copyFileSync('dist/assets/' + cssEntry, 'dist/assets/index.css');\"",
-    "check": "pnpm run lint:theme && pnpm run lint:focus && pnpm run biome:check && pnpm run typecheck && pnpm run build",
+    "check": "pnpm run lint:theme && pnpm run lint:focus && pnpm run lint:a11y && pnpm run biome:check && pnpm run typecheck && pnpm run build",
     "lint:theme": "node scripts/check-theme-tokens.mjs",
     "lint:focus": "node scripts/check-focus-outlines.mjs",
+    "lint:a11y": "node scripts/check-button-a11y.mjs",
     "biome:check": "biome check src/",
     "biome:write": "biome check --write src/",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -26,7 +27,7 @@
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "2.9.0",
     "lucide-react": "1.96.0",
-    "motion": "14.14.0",
+    "motion": "15.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-force-graph-2d": "1.29.4",
@@ -53,7 +54,7 @@
     "postcss": "^8.5.35",
     "sharp": "^0.35.6",
     "typescript": "^5.8.3",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }

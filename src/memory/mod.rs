@@ -44,6 +44,7 @@ pub mod repo_retention;
 pub mod repo_store_registry;
 pub mod sanitizer;
 pub mod schema;
+pub mod search_coordinator;
 pub mod segments;
 pub mod semantic;
 pub mod semantic_cache;

@@ -407,6 +407,9 @@ impl GraphStorePort for SqliteGraphStore {
                     .get::<_, String>(9)?
                     .parse::<jiff::Timestamp>()
                     .unwrap_or_else(|_| jiff::Timestamp::now()),
+                valid_at: None,
+                invalid_at: None,
+                expired_at: None,
             })
         })?;
 
@@ -447,6 +450,9 @@ impl GraphStorePort for SqliteGraphStore {
                         .get::<_, String>(9)?
                         .parse::<jiff::Timestamp>()
                         .unwrap_or_else(|_| jiff::Timestamp::now()),
+                    valid_at: None,
+                    invalid_at: None,
+                    expired_at: None,
                 })
             })
             .ok();

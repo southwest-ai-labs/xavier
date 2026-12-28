@@ -10,6 +10,7 @@ pub mod http;
 pub mod maloca;
 pub mod mcp;
 pub mod mcp_stdio;
+pub mod memory_service;
 #[cfg(feature = "experimental-telecom")]
 pub mod mesh_chat_routes;
 pub mod mesh_governance_routes;
@@ -22,3 +23,4 @@ pub mod panel;
 #[cfg(feature = "experimental-training")]
 pub mod training_routes;
 pub mod v1_api;
+pub mod v1_import;
