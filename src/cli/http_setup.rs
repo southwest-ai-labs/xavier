@@ -1653,10 +1653,16 @@ mod space_token_tests {
     }
 
     /// Production router over a loaded index: a parent, its child and a survivor.
-    async fn deletion_app() -> (Router, CliState, tempfile::TempDir) {
+    async fn deletion_app() -> (
+        Router,
+        CliState,
+        Arc<xavier::workspace::WorkspaceState>,
+        tempfile::TempDir,
+    ) {
         use crate::cli::server::{build_app, AppDeps};
+        use xavier::memory::qmd_memory::QmdMemory;
         use xavier::memory::store::{MemoryRecord, MemoryStore};
-        use xavier::workspace::{WorkspaceContext, WorkspaceState};
+        use xavier::workspace::WorkspaceContext;
 
         let (state, tmp) = test_state().await;
         for (id, path, parent) in [
@@ -1682,24 +1688,36 @@ mod space_token_tests {
         state.qmd_memory.init().await.expect("load index");
         assert_eq!(state.qmd_memory.all_documents().await.len(), 3);
 
-        let workspace = WorkspaceState::new_minimal(
-            state.workspace_id.clone(),
-            state.workspace_dir.clone(),
-            Arc::clone(&state.qmd_memory),
-            Arc::clone(&state.store),
-        )
-        .await;
+        // The served workspace has its own index and graph over the same store.
+        let pool = QmdMemory::new_lazy(state.workspace_id.clone());
+        pool.set_store(Arc::clone(&state.store)).await;
+        let workspace = Arc::new(
+            xavier::workspace::WorkspaceState::new_minimal(
+                state.workspace_id.clone(),
+                state.workspace_dir.clone(),
+                Arc::new(pool),
+                Arc::clone(&state.store),
+            )
+            .await,
+        );
+        assert_eq!(workspace.memory.all_documents().await.len(), 3);
+        for id in ["doomed", "survivor"] {
+            workspace
+                .index_memory_entities(id, "Alice works at Acme", &serde_json::json!({}))
+                .await
+                .expect("index entities");
+        }
         let deps = AppDeps {
             workspace_ctx: WorkspaceContext {
                 workspace_id: state.workspace_id.clone(),
-                workspace: Arc::new(workspace),
+                workspace: Arc::clone(&workspace),
             },
             space_manager: None,
             maloca_router: Router::new(),
             event_bus_for_ws: state.event_bus.clone(),
             no_ui: true,
         };
-        (build_app(state.clone(), deps), state, tmp)
+        (build_app(state.clone(), deps), state, workspace, tmp)
     }
 
     async fn search_body(app: &Router) -> String {
@@ -1723,33 +1741,41 @@ mod space_token_tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
-    async fn assert_only_survivor_is_searchable(app: &Router, state: &CliState) {
+    async fn assert_only_survivor_is_searchable(
+        app: &Router,
+        state: &CliState,
+        workspace: &xavier::workspace::WorkspaceState,
+    ) {
         let body = search_body(app).await;
         assert!(body.contains("keep/other"), "{body}");
         assert!(!body.contains("drop"), "deleted memory returned: {body}");
         let left = state.qmd_memory.all_documents().await;
         assert_eq!(left.len(), 1, "stats count the same index");
+        let left = workspace.memory.all_documents().await;
+        assert_eq!(left.len(), 1, "the v1 and MCP routes read this index");
+        let left = workspace.entity_graph.memory_ids().await;
+        assert_eq!(left, ["survivor".to_string()].into(), "entity graph");
     }
 
     #[tokio::test]
     #[serial_test::serial]
     async fn deleted_memory_leaves_search_at_once_production_router() {
         let _token = TokenGuard::set(ROOT);
-        let (app, state, _tmp) = deletion_app().await;
+        let (app, state, workspace, _tmp) = deletion_app().await;
         // Warm the search cache, so a stale cached answer would show as well.
         assert!(search_body(&app).await.contains("drop/parent"));
 
         let body = r#"{"id":"doomed"}"#;
         let status = post_json_with_token(&app, "/memory/delete", ROOT, body).await;
         assert_eq!(status, StatusCode::OK);
-        assert_only_survivor_is_searchable(&app, &state).await;
+        assert_only_survivor_is_searchable(&app, &state, &workspace).await;
     }
 
     #[tokio::test]
     #[serial_test::serial]
     async fn pruned_memory_leaves_search_at_once_production_router() {
         let _token = TokenGuard::set(ROOT);
-        let (app, state, tmp) = deletion_app().await;
+        let (app, state, workspace, tmp) = deletion_app().await;
         // The prune handler opens the store the environment points at.
         let db = tmp.path().join("vec_store.db");
         let _db = EnvRestore::set("XAVIER_MEMORY_VEC_PATH", db.to_str().unwrap());
@@ -1767,7 +1793,7 @@ mod space_token_tests {
         let body = r#"{"prefix":"drop/"}"#;
         let status = post_json_with_token(&app, "/memory/prune", ROOT, body).await;
         assert_eq!(status, StatusCode::OK);
-        assert_only_survivor_is_searchable(&app, &state).await;
+        assert_only_survivor_is_searchable(&app, &state, &workspace).await;
     }
 
     /// `POST` with a JSON body through the auth layer, for the production-router

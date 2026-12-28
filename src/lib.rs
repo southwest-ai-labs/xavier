@@ -202,6 +202,7 @@ pub mod telecom;
 #[cfg(feature = "telegram")]
 pub mod telegram;
 pub mod test_support;
+pub use xavier_test_sandbox::isolate_test_process;
 #[allow(
     unused_imports,
     reason = "legacy module pending unused-imports cleanup"
