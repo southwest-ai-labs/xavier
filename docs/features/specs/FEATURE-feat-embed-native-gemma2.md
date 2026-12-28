@@ -12,7 +12,6 @@ Autonomous, in-process vector embedding generation using Google Gemma 2 (768 dim
 
 ## Implementation Paths
 - `crates/xavier-embed-ort/` (core ONNX runtime logic, tokenizer parser, and L2 normalization)
-- `src/embedding/native.rs` (native Xavier embedder implementation bridging `Embedder` trait)
 
 ## Test References
 - `crates/xavier-embed-ort/src/pooling.rs` unit tests for mean pooling and L2 normalization.

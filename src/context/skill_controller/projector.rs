@@ -17,17 +17,12 @@ use super::plan::{
 use super::planner;
 use super::policy::{scan_package, FsPolicy, PolicyError, RootKind};
 use super::state::{Journal, JournalAction, StateError};
+use super::symlink::{atomic_symlink_swap, remove_symlink};
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
-#[cfg(unix)]
-use std::os::unix::fs::symlink;
-// Package destinations are directories, so a directory link is the Windows equivalent.
-#[cfg(windows)]
-use std::os::windows::fs::symlink_dir as symlink;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use uuid::Uuid;
 
 /// Subdirectory of the journal's base directory holding per-root advisory lock files.
 pub const LOCKS_SUBDIR: &str = "locks";
@@ -214,14 +209,12 @@ fn remove_entry(
         None,
         dry_run,
         |target_path| match fs::symlink_metadata(target_path) {
-            Ok(meta) if meta.file_type().is_symlink() => match fs::remove_file(target_path) {
-                Ok(()) => Ok(()),
-                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(source) => Err(StateError::Io {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                remove_symlink(target_path).map_err(|source| StateError::Io {
                     path: target_path.to_path_buf(),
                     source,
-                }),
-            },
+                })
+            }
             Ok(_) => Err(StateError::Io {
                 path: target_path.to_path_buf(),
                 source: io::Error::new(
@@ -237,25 +230,6 @@ fn remove_entry(
         },
     )?;
     Ok(())
-}
-
-/// D9: stage the link at a unique temporary name beside the destination, `rename` it into place,
-/// then fsync the parent directory. Never places a link over an existing path: `symlink` fails
-/// closed if the temporary name is somehow already taken.
-fn atomic_symlink_swap(destination: &Path, source: &Path) -> io::Result<()> {
-    let parent = destination.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "destination has no parent directory",
-        )
-    })?;
-    let tmp = parent.join(format!(".tmp-{}", Uuid::new_v4().simple()));
-    symlink(source, &tmp)?;
-    if let Err(err) = fs::rename(&tmp, destination) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    File::open(parent)?.sync_all()
 }
 
 /// An exclusive, cross-process advisory lock on one target root, held for the duration of a real
@@ -608,7 +582,8 @@ mod tests {
         let journal = journal_for(tmp.path());
 
         let link_path = target.join("demo1-link");
-        symlink(source.join("demo1"), &link_path).expect("seed symlink");
+        super::super::symlink::create_dir_symlink(&source.join("demo1"), &link_path)
+            .expect("seed symlink");
         let removal = PlanRemoval {
             name: "demo1-link".to_string(),
             target: "t1".to_string(),
