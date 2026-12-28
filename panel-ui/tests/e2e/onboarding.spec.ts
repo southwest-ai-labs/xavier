@@ -239,8 +239,10 @@ test.describe("Onboarding Flow", () => {
 		await expect(page.getByTestId("quickstart-modal")).toBeVisible();
 		await expect(page.getByText(/32 GB detected/)).toBeVisible();
 
-		// Select CPU Fallback, continue to Telegram, finish
+		// Select CPU Fallback, continue through Connect MCP Clients and Telegram, then finish
 		await page.getByTestId("hardware-card-cpu").click();
+		await page.getByTestId("quickstart-primary-btn").click();
+		await expect(page.getByTestId("onboarding-mcp-step")).toBeVisible();
 		await page.getByTestId("quickstart-primary-btn").click();
 		await page.getByTestId("quickstart-primary-btn").click();
 

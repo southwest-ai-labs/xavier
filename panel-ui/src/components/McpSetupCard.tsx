@@ -38,14 +38,13 @@ const ENV_TOKEN_REF = "$" + "{XAVIER_TOKEN}";
 const VSCODE_TOKEN_REF = "$" + "{env:XAVIER_TOKEN}";
 
 function buildFallbackPayload(): McpSetupPayload {
-	const httpJson = (topKey: string, authExpr: string) =>
+	const httpJson = (topKey: string) =>
 		JSON.stringify(
 			{
 				[topKey]: {
 					xavier: {
 						type: "http",
 						url: DEFAULT_MCP_URL,
-						headers: { Authorization: `Bearer ${authExpr}` },
 					},
 				},
 			},
@@ -87,7 +86,7 @@ function buildFallbackPayload(): McpSetupPayload {
 				format: "json",
 				config_path: "~/.claude.json",
 				default_transport: "http",
-				http_snippet: httpJson("mcpServers", ENV_TOKEN_REF),
+				http_snippet: httpJson("mcpServers"),
 				stdio_snippet: stdioJson("mcpServers", ENV_TOKEN_REF),
 				cli_command: "xavier mcp install --client claude --with-skill",
 			},
@@ -98,7 +97,7 @@ function buildFallbackPayload(): McpSetupPayload {
 				config_path:
 					"~/Library/Application Support/Claude/claude_desktop_config.json",
 				default_transport: "stdio",
-				http_snippet: httpJson("mcpServers", ENV_TOKEN_REF),
+				http_snippet: httpJson("mcpServers"),
 				stdio_snippet: stdioJson("mcpServers", ENV_TOKEN_REF),
 				cli_command: "xavier mcp install --client claude-desktop --with-skill",
 			},
@@ -108,7 +107,7 @@ function buildFallbackPayload(): McpSetupPayload {
 				format: "json",
 				config_path: "~/.cursor/mcp.json",
 				default_transport: "http",
-				http_snippet: httpJson("mcpServers", ENV_TOKEN_REF),
+				http_snippet: httpJson("mcpServers"),
 				stdio_snippet: stdioJson("mcpServers", ENV_TOKEN_REF),
 				cli_command: "xavier mcp install --client cursor --with-skill",
 			},
@@ -118,7 +117,7 @@ function buildFallbackPayload(): McpSetupPayload {
 				format: "json",
 				config_path: "~/.codeium/windsurf/mcp_config.json",
 				default_transport: "http",
-				http_snippet: httpJson("mcpServers", ENV_TOKEN_REF),
+				http_snippet: httpJson("mcpServers"),
 				stdio_snippet: stdioJson("mcpServers", ENV_TOKEN_REF),
 				cli_command: "xavier mcp install --client windsurf --with-skill",
 			},
@@ -129,7 +128,7 @@ function buildFallbackPayload(): McpSetupPayload {
 				config_path:
 					"~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
 				default_transport: "http",
-				http_snippet: httpJson("mcpServers", ENV_TOKEN_REF),
+				http_snippet: httpJson("mcpServers"),
 				stdio_snippet: stdioJson("mcpServers", ENV_TOKEN_REF),
 				cli_command: "xavier mcp install --client cline --with-skill",
 			},
@@ -157,7 +156,6 @@ function buildFallbackPayload(): McpSetupPayload {
 								url: DEFAULT_MCP_URL,
 								enabled: true,
 								oauth: false,
-								headers: { Authorization: "Bearer {env:XAVIER_TOKEN}" },
 							},
 						},
 					},
@@ -189,7 +187,7 @@ function buildFallbackPayload(): McpSetupPayload {
 				format: "json",
 				config_path: "~/.config/Code/User/mcp.json",
 				default_transport: "http",
-				http_snippet: httpJson("servers", VSCODE_TOKEN_REF),
+				http_snippet: httpJson("servers"),
 				stdio_snippet: stdioJson("servers", VSCODE_TOKEN_REF, true),
 				cli_command: "xavier mcp install --client vscode --with-skill",
 			},
