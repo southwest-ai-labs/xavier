@@ -8,7 +8,7 @@ import {
   X,
 } from "lucide-react";
 import type React from "react";
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useDebounce } from "../hooks/useDebounce";
 import type { MemoryEntry } from "../types";
@@ -32,7 +32,7 @@ interface MemoryBrowserProps {
 }
 
 export default function MemoryBrowser({ token }: MemoryBrowserProps) {
-  const api = new ApiClient(token);
+  const api = useMemo(() => new ApiClient(token), [token]);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
@@ -53,7 +53,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
     (q: string, k: string, p: number) => {
       setLoading(true);
       setError(null);
-      new ApiClient(token)
+      api
         .searchMemories(q, k || undefined, PAGE_SIZE * p)
         .then((results) => {
           const start = (p - 1) * PAGE_SIZE;
@@ -62,7 +62,7 @@ export default function MemoryBrowser({ token }: MemoryBrowserProps) {
         .catch((e: Error) => setError(e.message))
         .finally(() => setLoading(false));
     },
-    [token],
+    [api],
   );
 
   useEffect(() => {
@@ -359,15 +359,15 @@ const MemoryCard = memo(function MemoryCard({
   };
 
   return (
-    <div className="bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border border-slate-200 dark:border-white/10 p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm group">
+    <article className="relative bg-white dark:bg-white/5 backdrop-blur-sm rounded-2xl border border-slate-200 dark:border-white/10 p-4 hover:border-emerald-500/50 dark:hover:border-[#39ff14]/40 hover:shadow-[0_0_15px_rgba(57,255,20,0.1)] transition-all shadow-sm group">
       <div className="flex items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
           <button
             type="button"
             onClick={onSelect}
-            className="w-full text-left cursor-pointer"
+            className="block w-full text-left font-normal cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 dark:focus-visible:ring-[#39ff14]/70 after:content-[''] after:absolute after:inset-0 after:rounded-2xl"
           >
-            <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <span className="flex items-center gap-2 mb-2 flex-wrap">
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${kindColor[memory.kind] ?? "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-white/40 border-slate-200 dark:border-white/10"}`}
               >
@@ -381,26 +381,24 @@ const MemoryCard = memo(function MemoryCard({
               <span className="text-[10px] text-slate-400 dark:text-white/30 ml-auto font-mono">
                 {new Date(memory.created_at).toLocaleDateString()}
               </span>
-            </div>
-            <p
-              className={`text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded && "line-clamp-2"}`}
+            </span>
+            <span
+              className={`block text-sm text-slate-800 dark:text-white/80 leading-relaxed ${!expanded ? "line-clamp-2" : ""}`}
             >
               {memory.content}
-            </p>
+            </span>
           </button>
           {memory.content.length > 200 && (
             <button
               type="button"
-              onClick={() => {
-                setExpanded(!expanded);
-              }}
-              className="text-xs text-emerald-600 dark:text-[#39ff14] mt-2 hover:underline font-medium"
+              onClick={() => setExpanded(!expanded)}
+              className="relative z-10 text-xs text-emerald-600 dark:text-[#39ff14] mt-2 hover:underline font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 dark:focus-visible:ring-[#39ff14]/70 rounded"
             >
               {expanded ? "Show less" : "Show more"}
             </button>
           )}
         </div>
       </div>
-    </div>
+    </article>
   );
 });

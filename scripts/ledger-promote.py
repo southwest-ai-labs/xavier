@@ -459,7 +459,7 @@ def main():
     demotions_applied = []
     if getattr(args, 'apply', False):
         changed = False
-        now = evidence.get('verified_at') or dt.datetime.now(dt.timezone.utc).isoformat()
+        now = evidence.get('verified_at') or dt.datetime.now(dt.UTC).isoformat()
         if eligible:
             changed = True
             for fid in eligible:
