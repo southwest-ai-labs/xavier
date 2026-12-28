@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use xavier_training_studio::{
     audit_and_sanitize_p3, compare_before_after, redact_pii_and_paths, sha256_hex,
     verify_imported_artifact, BenchmarkSnapshot, ColabBundleManifest, GpuTierProfile,
