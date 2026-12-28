@@ -16,6 +16,7 @@ pub mod query_processor;
 pub mod query_router;
 pub mod regen_loop;
 pub mod reranker;
+pub mod restore_service;
 pub mod skill_controller;
 pub mod skill_dispatcher;
 pub mod skill_registry;
@@ -42,6 +43,10 @@ pub use pipeline::{ContextRegenerationPipeline, RecallMetrics};
 pub use query_processor::QueryProcessor;
 pub use regen_loop::{RegenDecision, RegenerationConfig, RegenerationLoop, SessionRegenStats};
 pub use reranker::*;
+pub use restore_service::{
+    ContextRestoreRequest, ContextRestoreResult, ContextRestoreService, RestoreDepth, RestoreError,
+    SESSION_LOOKUP_TIMEOUT,
+};
 pub use skill_controller::manifest::Manifest as SkillManifest;
 pub use skill_controller::plan::{ProjectionPlan, ResolvedRoots as SkillResolvedRoots};
 pub use skill_controller::planner::build_plan as build_skill_plan;

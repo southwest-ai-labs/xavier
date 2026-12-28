@@ -1,5 +1,6 @@
 pub mod alerts;
 pub mod auth_routes;
+pub mod context_contract;
 pub mod docbot_routes;
 pub mod events;
 pub mod explain_route;
@@ -21,3 +22,4 @@ pub mod panel;
 #[cfg(feature = "experimental-training")]
 pub mod training_routes;
 pub mod v1_api;
+pub mod v1_import;

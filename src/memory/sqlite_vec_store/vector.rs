@@ -127,22 +127,7 @@ pub fn dequantize_scalar_i8(quantized: &[i8], scale: f32) -> Vec<f32> {
 
 /// Computes exact f32 cosine similarity between two vectors.
 pub fn cosine_similarity_f32(v1: &[f32], v2: &[f32]) -> f32 {
-    if v1.len() != v2.len() || v1.is_empty() {
-        return 0.0;
-    }
-    let mut dot = 0.0_f32;
-    let mut norm1 = 0.0_f32;
-    let mut norm2 = 0.0_f32;
-    for (&x, &y) in v1.iter().zip(v2.iter()) {
-        dot += x * y;
-        norm1 += x * x;
-        norm2 += y * y;
-    }
-    if norm1 <= 0.0 || norm2 <= 0.0 {
-        0.0
-    } else {
-        dot / (norm1.sqrt() * norm2.sqrt())
-    }
+    xavier_core_logic::cosine_similarity(v1, v2)
 }
 
 /// Computes exact f32 cosine distance (1.0 - cosine_similarity).

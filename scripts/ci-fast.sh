@@ -42,9 +42,7 @@ run() { # run <name> <command...>: prints the log tail only on failure
 }
 
 sandbox_audit() {
-    local missing
-    missing="$(grep -L 'isolate_test_process!' tests/*.rs benches/*.rs || true)"
-    [ -z "$missing" ] || { printf 'missing xavier::isolate_test_process!():\n%s\n' "$missing"; return 1; }
+    bash scripts/check-test-sandbox.sh
 }
 
 for tool in git python3 jq; do need "$tool" || FAILED=1; done
@@ -58,6 +56,7 @@ run suite-grouping bash scripts/check-test-suites.sh & PIDS+=($!)
 run module-reachability python3 scripts/check-module-reachability.py & PIDS+=($!)
 run sandbox-audit sandbox_audit & PIDS+=($!)
 run strategy-leak bash scripts/check-strategy-leak.sh & PIDS+=($!)
+run strategy-leak-test bash scripts/tests/check-strategy-leak-test.sh & PIDS+=($!)
 run affected-harness bash scripts/tests/affected-tests-batch-test.sh & PIDS+=($!)
 run ledger-tests python3 -m unittest discover -s scripts/tests -p 'test_ledger_*.py' & PIDS+=($!)
 run ledger-honesty python3 scripts/audit/ledger_honesty_audit.py --repo-root . --min-verified-pct 90.0 & PIDS+=($!)

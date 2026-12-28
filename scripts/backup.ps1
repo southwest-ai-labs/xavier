@@ -1,10 +1,16 @@
 #!/usr/bin/env pwsh
 # Xavier backup script.
-# Creates a dated backup containing SQLite databases plus memory/ and config/.
+# Creates a dated backup using `xavier backup create` (SQLite Online Backup API)
+# plus optional project memory/ and config/ directories.
 
 param(
-    [string]$BackupRoot = 'E:\backups\xavier',
-    [int]$RetentionDays = 30
+    [string]$BackupRoot = $(if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        Join-Path $env:LOCALAPPDATA (Join-Path 'xavier' 'backups')
+    } else {
+        Join-Path $HOME (Join-Path 'xavier' 'backups')
+    }),
+    [int]$RetentionDays = 30,
+    [string]$XavierBin = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,27 +21,27 @@ $DateStamp = Get-Date -Format 'yyyy-MM-dd'
 $BackupRootPath = [System.IO.Path]::GetFullPath($BackupRoot)
 $Destination = Join-Path $BackupRootPath $DateStamp
 
-function Get-RelativePath {
-    param(
-        [string]$BasePath,
-        [string]$TargetPath
-    )
-
-    $base = [System.IO.Path]::GetFullPath($BasePath)
-    if (-not $base.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
-        $base = "$base$([System.IO.Path]::DirectorySeparatorChar)"
-    }
-
-    $baseUri = [System.Uri]::new($base)
-    $targetUri = [System.Uri]::new([System.IO.Path]::GetFullPath($TargetPath))
-    return [System.Uri]::UnescapeDataString(
-        $baseUri.MakeRelativeUri($targetUri).ToString()
-    ).Replace('/', [System.IO.Path]::DirectorySeparatorChar)
-}
-
 function Write-Info {
     param([string]$Message)
     Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Message"
+}
+
+function Resolve-XavierBinary {
+    param([string]$ExplicitPath)
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (Test-Path -LiteralPath $ExplicitPath -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $ExplicitPath).Path
+        }
+        throw "Xavier binary not found at '$ExplicitPath'. Pass a valid binary path via -XavierBin <path> or add 'xavier' to your PATH."
+    }
+
+    $cmd = Get-Command 'xavier' -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+
+    throw "Could not find 'xavier' on PATH. Pass the binary path via -XavierBin <path-to-xavier> (for example: .\scripts\backup.ps1 -XavierBin 'C:\path\to\xavier.exe') or add the directory containing 'xavier' to your PATH."
 }
 
 function Copy-DirectoryIfExists {
@@ -58,41 +64,18 @@ function Copy-DirectoryIfExists {
     Write-Info "Copied directory: $Name"
 }
 
-function Copy-DatabaseFile {
-    param(
-        [System.IO.FileInfo]$File,
-        [string]$TargetRoot
-    )
-
-    $relativePath = Get-RelativePath -BasePath $ProjectRoot -TargetPath $File.FullName
-    $target = Join-Path (Join-Path $TargetRoot 'databases') $relativePath
-    $targetDir = Split-Path -Parent $target
-
-    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-    Copy-Item -LiteralPath $File.FullName -Destination $target -Force
-
-    foreach ($suffix in @('-wal', '-shm')) {
-        $sidecar = "$($File.FullName)$suffix"
-        if (Test-Path -LiteralPath $sidecar -PathType Leaf) {
-            Copy-Item -LiteralPath $sidecar -Destination "$target$suffix" -Force
-        }
-    }
-}
+$XavierPath = Resolve-XavierBinary -ExplicitPath $XavierBin
 
 New-Item -ItemType Directory -Path $Destination -Force | Out-Null
 Write-Info "Backup destination: $Destination"
 
-$databases = Get-ChildItem -Path $ProjectRoot -Filter '*.db' -File -Recurse |
-    Where-Object {
-        -not $_.FullName.StartsWith($BackupRootPath, [System.StringComparison]::OrdinalIgnoreCase) -and
-        -not $_.FullName.StartsWith((Join-Path $ProjectRoot 'target'), [System.StringComparison]::OrdinalIgnoreCase)
-    }
-
-foreach ($database in $databases) {
-    Copy-DatabaseFile -File $database -TargetRoot $Destination
+$UtcStamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+$SnapshotOut = Join-Path $Destination "xavier-$UtcStamp"
+Write-Info "Running online backup via: $XavierPath backup create --out $SnapshotOut"
+& $XavierPath backup create --out $SnapshotOut
+if ($LASTEXITCODE -ne 0) {
+    throw "xavier backup create failed with exit code $LASTEXITCODE"
 }
-
-Write-Info "Copied database files: $($databases.Count)"
 
 Copy-DirectoryIfExists -Name 'memory' -TargetRoot $Destination
 Copy-DirectoryIfExists -Name 'config' -TargetRoot $Destination

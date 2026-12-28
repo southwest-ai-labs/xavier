@@ -7,6 +7,7 @@ use anyhow::{anyhow, Result};
 use regex::Regex;
 use std::sync::LazyLock;
 
+pub mod code_search;
 pub mod codegraph_client;
 pub mod codegraph_paths;
 pub mod codegraph_sidecar;

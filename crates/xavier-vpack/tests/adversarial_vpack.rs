@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64;

@@ -133,6 +133,24 @@ pub struct MemoryQueryFilters {
     /// memories matching one of the requested lifecycle states are returned.
     #[serde(default)]
     pub lifecycle_states: Option<Vec<MemoryLifecycleState>>,
+    /// Point-in-time query (RFC 3339): return facts valid at this timestamp.
+    #[serde(default)]
+    pub as_of: Option<String>,
+    /// Filter facts with `valid_at >= valid_at_after` (RFC 3339).
+    #[serde(default)]
+    pub valid_at_after: Option<String>,
+    /// Filter facts with `valid_at <= valid_at_before` (RFC 3339).
+    #[serde(default)]
+    pub valid_at_before: Option<String>,
+    /// Filter facts with `invalid_at >= invalid_at_after` (RFC 3339).
+    #[serde(default)]
+    pub invalid_at_after: Option<String>,
+    /// Filter facts with `invalid_at <= invalid_at_before` (RFC 3339).
+    #[serde(default)]
+    pub invalid_at_before: Option<String>,
+    /// When `true`, include invalidated/expired facts alongside active ones.
+    #[serde(default)]
+    pub include_invalidated: Option<bool>,
     #[serde(default)]
     pub federated: Option<FederatedSearchRequest>,
 }

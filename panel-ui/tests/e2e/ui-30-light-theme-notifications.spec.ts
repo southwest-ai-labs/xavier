@@ -140,7 +140,7 @@ test.describe("Notifications Dropdown Theme Compliance", () => {
     await page.locator('button[aria-label="Close notifications"]').click();
 
     // Switch to Dark Mode via appearance settings
-    const settingsButton = page.locator('button[aria-label="Open Control Node"], button[title="Control Node"]');
+    const settingsButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"], button[title="Control Node"]');
     await expect(settingsButton.first()).toBeVisible();
     await settingsButton.first().click();
 

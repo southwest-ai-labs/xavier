@@ -487,4 +487,145 @@ describe("ApiClient unit tests", () => {
       })
     );
   });
+
+  it("switches active provider with optional strategy", async () => {
+    const mockSwitchRes = {
+      success: true,
+      previous: "openai",
+      new: "anthropic",
+      strategy: "default",
+      timestamp: "2026-12-28T00:00:00Z",
+    };
+
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue(mockSwitchRes),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          ...mockSwitchRes,
+          strategy: "cost_optimized",
+        }),
+      });
+
+    bindTokenOrigin("test-token", getEffectiveApiOrigin());
+    const client = new ApiClient("test-token");
+
+    expect(await client.switchProvider("anthropic")).toEqual(mockSwitchRes);
+    expect(global.fetch).toHaveBeenCalledWith(
+      getApiUrl("/v1/providers/switch"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ provider: "anthropic" }),
+      }),
+    );
+
+    expect(await client.switchProvider("anthropic", "cost_optimized")).toEqual({
+      ...mockSwitchRes,
+      strategy: "cost_optimized",
+    });
+    expect(global.fetch).toHaveBeenCalledWith(
+      getApiUrl("/v1/providers/switch"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          provider: "anthropic",
+          strategy: "cost_optimized",
+        }),
+      }),
+    );
+  });
+
+  it("lists, creates, rotates, and revokes API tokens via daemon endpoints", async () => {
+    const metadata = {
+      id: "tok/1",
+      name: "CI Operator",
+      partial_hash: "xav_ci_4b1c...",
+      scopes: ["read", "write"],
+      expires_at: null,
+      created_at: "2026-12-28T00:00:00Z",
+      last_used_at: null,
+    };
+    const listRes = { status: "ok", tokens: [metadata] };
+    const createRes = {
+      status: "ok",
+      token: "xav_secret_created",
+      metadata,
+    };
+    const rotateRes = {
+      status: "ok",
+      token: "xav_secret_rotated",
+      metadata,
+    };
+    const revokeRes = { status: "revoked" };
+
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(listRes) })
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(createRes) })
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(rotateRes) })
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(revokeRes) });
+
+    bindTokenOrigin("test-token", getEffectiveApiOrigin());
+    const client = new ApiClient("test-token");
+
+    expect(await client.listApiTokens()).toEqual(listRes);
+    expect(global.fetch).toHaveBeenCalledWith(
+      getApiUrl("/security/tokens"),
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Xavier-Token": "test-token" }),
+      }),
+    );
+
+    const payload = { name: "CI Operator", scopes: ["read", "write"] };
+    expect(await client.createApiToken(payload)).toEqual(createRes);
+    expect(global.fetch).toHaveBeenCalledWith(
+      getApiUrl("/security/tokens"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    );
+
+    expect(await client.rotateApiToken("tok/1")).toEqual(rotateRes);
+    expect(global.fetch).toHaveBeenCalledWith(
+      getApiUrl("/security/tokens/tok%2F1/rotate"),
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    expect(await client.revokeApiToken("tok/1")).toEqual(revokeRes);
+    expect(global.fetch).toHaveBeenCalledWith(
+      getApiUrl("/security/tokens/tok%2F1"),
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it("fetches messaging channel status from daemon", async () => {
+    const mockStatus = {
+      discord: { configured: true, active: true },
+      slack: { configured: false, active: false },
+      telegram: { configured: true, active: false },
+      whatsapp: { configured: false, active: false },
+      teams: { configured: false, active: false },
+    };
+
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue(mockStatus),
+    });
+
+    bindTokenOrigin("test-token", getEffectiveApiOrigin());
+    const client = new ApiClient("test-token");
+
+    expect(await client.getMessagingStatus()).toEqual(mockStatus);
+    expect(global.fetch).toHaveBeenCalledWith(
+      getApiUrl("/v1/messaging/status"),
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Xavier-Token": "test-token" }),
+      }),
+    );
+  });
 });

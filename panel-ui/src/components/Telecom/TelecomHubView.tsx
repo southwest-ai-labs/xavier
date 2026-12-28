@@ -23,10 +23,12 @@ import {
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../../api/client";
 import useTelecomRooms, { TelecomRoom, TelecomMessage } from "../../hooks/useTelecomRooms";
+import { StatusIndicator } from "../ui/StatusIndicator";
 import { MeshPeer } from "../../types";
 import PeerDiscoveryCard from "./PeerDiscoveryCard";
 import VoiceNotePlayer from "./VoiceNotePlayer";
 import TopStatusBar from "../TopStatusBar";
+import { IconButton } from "../ui/IconButton";
 
 export type TelecomTab = "direct" | "groups" | "peers";
 
@@ -93,10 +95,11 @@ const TelecomRoomListItem = React.memo(function TelecomRoomListItem({
           {(room.category || "direct") === "peers" && <Network className="w-4 h-4" aria-hidden="true" />}
         </div>
         {room.online !== undefined && (
-          <span
-            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 ${
-              room.online ? "bg-emerald-400" : "bg-slate-500"
-            }`}
+          <StatusIndicator
+            status={room.online ? "online" : "offline"}
+            showLabel={false}
+            size="xs"
+            className="absolute -bottom-0.5 -right-0.5 rounded-full bg-[var(--surface)]"
           />
         )}
       </div>
@@ -455,13 +458,12 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
               {activeTab === "groups" && "Active Group Telecom Rooms"}
               {activeTab === "peers" && "Known Peer Node Endpoints"}
             </span>
-            <button
-              type="button"
+            <IconButton
               aria-label={`Add new ${activeTab} channel`}
-              className="p-1 rounded-lg bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 text-[var(--foreground)]/60 hover:text-[var(--foreground)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]"
+              className="rounded-lg bg-[var(--foreground)]/5 hover:bg-[var(--foreground)]/10 text-[var(--foreground)]/60 hover:text-[var(--foreground)] focus-visible:ring-[#39ff14]"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </IconButton>
           </div>
 
           {/* Rooms List */}
@@ -550,7 +552,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsEphemeral(!isEphemeral)}
-                    aria-label="Toggle Ephemeral Mode"
+                    aria-pressed={isEphemeral}
                     className={`px-2.5 py-1 rounded-lg text-[10px] font-mono flex items-center gap-1.5 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14] ${
                       isEphemeral
                         ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"

@@ -129,11 +129,13 @@
 
 | Variable | Type | Default | Description | Secret |
 |----------|------|---------|-------------|--------|
+| `XAVIER_DEPRECATED_PENALTY` | `f32` | `0.50` | Multiplicative retrieval score penalty for DEPRECATED documents, clamped to (0.0, 1.0]. | ❌ |
 | `XAVIER_DISABLE_HYDE` | `bool` | `true` | Disable HyDE (Hypothetical Document Embedding) query expansion | ❌ |
 | `XAVIER_HYDE_API_KEY` | `string` |  | Optional bearer API key for XAVIER_HYDE_ENDPOINT | ✅ |
 | `XAVIER_HYDE_ENABLED` | `bool` | `false` | Enable HyDE (Hypothetical Document Embedding) query expansion in the rerank stage | ❌ |
 | `XAVIER_HYDE_ENDPOINT` | `string` | `http://127.0.0.1:11434/v1/chat/completions` | OpenAI/Ollama-compatible chat completions endpoint for HyDE document generation | ❌ |
 | `XAVIER_HYDE_MODEL` | `string` | `llama3.2:1b` | Model name sent to XAVIER_HYDE_ENDPOINT for HyDE generation | ❌ |
+| `XAVIER_SUPERSEDED_PENALTY` | `f32` | `0.35` | Multiplicative retrieval score penalty for SUPERSEDED documents, clamped to (0.0, 1.0]. | ❌ |
 
 ## Routing
 
@@ -345,6 +347,7 @@
 | `XAVIER_LICENSE_PUBKEY` | `string` |  | Internal | ✅ |
 | `XAVIER_LOG` | `string` |  | Internal | ❌ |
 | `XAVIER_LOG_DIR` | `string` |  | Internal | ❌ |
+| `XAVIER_LOG_FILE` | `string` |  | Path to a specific Xavier log file read by `xavier logs` when `journalctl` is unavailable | ❌ |
 | `XAVIER_LOG_RETENTION_DAYS` | `string` |  | Internal | ❌ |
 | `XAVIER_MAINTAINER_PRIVATE_KEY_HEX` | `string` |  | Internal | ✅ |
 | `XAVIER_MARKET_ANCHOR_INTERVAL_SECS` | `string` |  | Internal | ❌ |

@@ -1,0 +1,368 @@
+//! Shared Memory Search Coordinator for HTTP, MCP, headless, and CLI surfaces.
+//! Centralizes limit clamping (`1..=100`, default `10`), `primary_only` (default `true`),
+//! prompt zone inference, `RequestedSearchMode`, clearance enforcement/audit, and access accounting.
+
+use crate::memory::hybrid_retrieval::{search_pipelined_with_mode, RequestedSearchMode};
+use crate::memory::manager::MemoryManager;
+use crate::memory::qmd_memory::{MemoryDocument, QmdMemory, SearchMode};
+use crate::memory::schema::{parse_zones_from_prompt, ContextZone, MemoryQueryFilters};
+use crate::security::clearance::{
+    intersect_clearance_filter, level_from_metadata, split_by_clearance, ClearanceLevel,
+};
+use crate::security::clearance_audit::{self, ClearanceReadAudit};
+
+pub const DEFAULT_SEARCH_LIMIT: usize = 10;
+pub const MIN_SEARCH_LIMIT: usize = 1;
+pub const MAX_SEARCH_LIMIT: usize = 100;
+pub const DEFAULT_PRIMARY_ONLY: bool = true;
+pub const DEFAULT_INFER_ZONES: bool = true;
+
+/// Clamp an optional search limit to `1..=100` with default `10`.
+pub fn clamp_search_limit(limit: Option<usize>) -> usize {
+    limit
+        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+        .clamp(MIN_SEARCH_LIMIT, MAX_SEARCH_LIMIT)
+}
+
+/// Returns `true` when a document is a primary memory (not derived via `source_path`).
+pub fn is_primary_memory(metadata: &serde_json::Value) -> bool {
+    metadata.get("source_path").is_none()
+}
+
+/// Optional audit metadata used to emit a [`ClearanceReadAudit`] entry.
+#[derive(Debug, Clone)]
+pub struct SearchAuditContext {
+    pub subject: String,
+    pub role: String,
+    pub route: String,
+    pub operation: String,
+}
+
+/// Input parameters for [`MemorySearchCoordinator::search`].
+#[derive(Debug, Clone)]
+pub struct CoordinatedSearchRequest {
+    pub query: String,
+    pub limit: Option<usize>,
+    /// Optional over-fetch ceiling (e.g. paginated/deduped callers); `None` truncates to clamped `limit`.
+    pub fetch_limit: Option<usize>,
+    pub filters: Option<MemoryQueryFilters>,
+    /// Explicit active zones (`Some(empty)` disables zone filtering).
+    pub active_zones: Option<Vec<ContextZone>>,
+    /// Apply `parse_zones_from_prompt(&query)` when zones are omitted (default `true`).
+    pub infer_zones: bool,
+    /// Explicit `primary_only` override (`request` -> `filters` -> `DEFAULT_PRIMARY_ONLY`).
+    pub primary_only: Option<bool>,
+    pub include_activity: Option<bool>,
+    pub search_mode: RequestedSearchMode,
+    pub depth: usize,
+    pub requester_clearance: ClearanceLevel,
+    pub audit: Option<SearchAuditContext>,
+    pub record_access: bool,
+}
+
+impl Default for CoordinatedSearchRequest {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            limit: None,
+            fetch_limit: None,
+            filters: None,
+            active_zones: None,
+            infer_zones: DEFAULT_INFER_ZONES,
+            primary_only: None,
+            include_activity: None,
+            search_mode: RequestedSearchMode::Hybrid,
+            depth: 0,
+            requester_clearance: crate::security::clearance::default_clearance(),
+            audit: None,
+            record_access: true,
+        }
+    }
+}
+
+/// Output returned by [`MemorySearchCoordinator::search`].
+#[derive(Debug, Clone)]
+pub struct CoordinatedSearchResponse {
+    pub docs: Vec<MemoryDocument>,
+    pub effective_limit: usize,
+    pub hidden_by_clearance: usize,
+    pub search_mode: SearchMode,
+    pub requested_search_mode: RequestedSearchMode,
+    pub degraded: bool,
+    pub degraded_reason: Option<String>,
+    pub reranker_adapter: String,
+    pub intent: xavier_retrieval::QueryIntent,
+    pub effective_filters: MemoryQueryFilters,
+}
+
+/// Shared memory search coordinator for HTTP, MCP, headless, and CLI surfaces.
+pub struct MemorySearchCoordinator;
+
+impl MemorySearchCoordinator {
+    /// Resolve normalized filters with `primary_only`, `include_activity`, zones, and clearance.
+    pub fn resolve_filters(req: &CoordinatedSearchRequest) -> MemoryQueryFilters {
+        let mut filters = req.filters.clone().unwrap_or_default();
+
+        if filters.clearances.is_some() {
+            filters.clearances = Some(intersect_clearance_filter(
+                filters.clearances.as_deref(),
+                req.requester_clearance,
+            ));
+        }
+
+        if let Some(include_activity) = req.include_activity {
+            filters.include_activity = Some(include_activity);
+        }
+
+        let effective_primary_only = req
+            .primary_only
+            .or(filters.primary_only)
+            .unwrap_or(DEFAULT_PRIMARY_ONLY);
+        filters.primary_only = Some(effective_primary_only);
+
+        if let Some(zones) = &req.active_zones {
+            filters.zones = (!zones.is_empty()).then(|| zones.clone());
+        } else if let Some(existing_zones) = &filters.zones {
+            if existing_zones.is_empty() {
+                filters.zones = None;
+            }
+        } else if req.infer_zones {
+            let inferred = parse_zones_from_prompt(&req.query);
+            filters.zones = (!inferred.is_empty()).then_some(inferred);
+        } else {
+            filters.zones = None;
+        }
+
+        filters
+    }
+
+    /// Execute coordinated retrieval, depth expansion, `primary_only`, clearance, audit, and access tracking.
+    pub async fn search(
+        memory: &QmdMemory,
+        memory_manager: Option<&MemoryManager>,
+        req: CoordinatedSearchRequest,
+    ) -> anyhow::Result<CoordinatedSearchResponse> {
+        let effective_limit = clamp_search_limit(req.limit);
+        let fetch_limit = match req.fetch_limit {
+            Some(explicit) => explicit.max(1),
+            None if req.requester_clearance < ClearanceLevel::TopSecret => effective_limit
+                .saturating_mul(2)
+                .clamp(10, MAX_SEARCH_LIMIT),
+            None => effective_limit,
+        };
+        let effective_filters = Self::resolve_filters(&req);
+        let primary_only = effective_filters.primary_only == Some(true);
+
+        let pipelined = search_pipelined_with_mode(
+            memory,
+            &req.query,
+            fetch_limit,
+            Some(&effective_filters),
+            req.search_mode,
+        )
+        .await?;
+
+        let mut docs = if req.depth > 0 {
+            memory
+                .expand_depth(&pipelined.docs, req.depth.min(2), Some(&effective_filters))
+                .await?
+        } else {
+            pipelined.docs
+        };
+
+        if primary_only {
+            docs.retain(|doc| is_primary_memory(&doc.metadata));
+        }
+
+        let (mut docs, hidden_by_clearance) =
+            split_by_clearance(req.requester_clearance, docs, |doc| {
+                level_from_metadata(&doc.metadata)
+            });
+
+        if req.fetch_limit.is_none() {
+            docs.truncate(effective_limit);
+        }
+
+        if let Some(audit) = &req.audit {
+            clearance_audit::record(&ClearanceReadAudit::new(
+                audit.subject.clone(),
+                audit.role.clone(),
+                req.requester_clearance,
+                audit.route.clone(),
+                audit.operation.clone(),
+                &req.query,
+                docs.len(),
+                hidden_by_clearance,
+                true,
+            ));
+        }
+
+        if req.record_access {
+            if let Some(manager) = memory_manager {
+                Self::record_access(manager, memory, &docs).await;
+            }
+        }
+
+        Ok(CoordinatedSearchResponse {
+            docs,
+            effective_limit,
+            hidden_by_clearance,
+            search_mode: pipelined.mode,
+            requested_search_mode: req.search_mode,
+            degraded: pipelined.degraded,
+            degraded_reason: pipelined.degraded_reason,
+            reranker_adapter: pipelined.reranker_adapter,
+            intent: pipelined.intent,
+            effective_filters,
+        })
+    }
+
+    /// Record user access utility for the exact documents returned to the caller.
+    pub async fn record_access(
+        memory_manager: &MemoryManager,
+        memory: &QmdMemory,
+        docs: &[MemoryDocument],
+    ) -> usize {
+        crate::memory::access::record_user_access(memory_manager, memory, docs).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn sample_memory() -> QmdMemory {
+        QmdMemory::new(Arc::new(RwLock::new(Vec::new())))
+    }
+
+    async fn add_doc(memory: &QmdMemory, path: &str, content: &str, meta: serde_json::Value) {
+        memory
+            .add_document(path.into(), content.into(), meta)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn clamp_search_limit_enforces_bounds_and_default() {
+        assert_eq!(clamp_search_limit(None), 10);
+        assert_eq!(clamp_search_limit(Some(0)), 1);
+        assert_eq!(clamp_search_limit(Some(1)), 1);
+        assert_eq!(clamp_search_limit(Some(25)), 25);
+        assert_eq!(clamp_search_limit(Some(100)), 100);
+        assert_eq!(clamp_search_limit(Some(250)), 100);
+    }
+
+    #[test]
+    fn resolve_filters_applies_primary_only_and_zone_rules() {
+        let resolved = MemorySearchCoordinator::resolve_filters(&CoordinatedSearchRequest {
+            query: "estrategia general de memoria".into(),
+            ..Default::default()
+        });
+        assert_eq!(resolved.primary_only, Some(true));
+        assert_eq!(resolved.zones, Some(vec![ContextZone::Global]));
+
+        let resolved_opt_out =
+            MemorySearchCoordinator::resolve_filters(&CoordinatedSearchRequest {
+                query: "estrategia general de memoria".into(),
+                primary_only: Some(false),
+                infer_zones: false,
+                ..Default::default()
+            });
+        assert_eq!(resolved_opt_out.primary_only, Some(false));
+        assert_eq!(resolved_opt_out.zones, None);
+
+        let resolved_empty = MemorySearchCoordinator::resolve_filters(&CoordinatedSearchRequest {
+            query: "estrategia general".into(),
+            active_zones: Some(Vec::new()),
+            ..Default::default()
+        });
+        assert_eq!(resolved_empty.zones, None);
+    }
+
+    #[tokio::test]
+    async fn coordinator_enforces_primary_only_default_and_opt_out() {
+        let memory = sample_memory();
+        add_doc(
+            &memory,
+            "notes/primary",
+            "harbour lantern primary note",
+            json!({ "kind": "note" }),
+        )
+        .await;
+        add_doc(
+            &memory,
+            "notes/primary#derived/0",
+            "harbour lantern derived chunk",
+            json!({ "kind": "note", "source_path": "notes/primary" }),
+        )
+        .await;
+
+        let default_res = MemorySearchCoordinator::search(
+            &memory,
+            None,
+            CoordinatedSearchRequest {
+                query: "harbour lantern".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(default_res.docs.len(), 1);
+        assert_eq!(default_res.docs[0].path, "notes/primary");
+
+        let include_derived = MemorySearchCoordinator::search(
+            &memory,
+            None,
+            CoordinatedSearchRequest {
+                query: "harbour lantern".into(),
+                primary_only: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(include_derived.docs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn coordinator_enforces_clearance_and_bm25_mode() {
+        let memory = sample_memory();
+        add_doc(
+            &memory,
+            "docs/public",
+            "quantum ledger public guide",
+            json!({ "kind": "fact", "clearance": "unclassified" }),
+        )
+        .await;
+        add_doc(
+            &memory,
+            "docs/secret",
+            "quantum ledger secret key",
+            json!({ "kind": "fact", "clearance": "top_secret" }),
+        )
+        .await;
+
+        let res = MemorySearchCoordinator::search(
+            &memory,
+            None,
+            CoordinatedSearchRequest {
+                query: "quantum ledger".into(),
+                search_mode: RequestedSearchMode::Bm25,
+                requester_clearance: ClearanceLevel::Internal,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.search_mode, SearchMode::Lexical);
+        assert_eq!(res.requested_search_mode, RequestedSearchMode::Bm25);
+        assert!(!res.degraded);
+        assert_eq!(res.docs.len(), 1);
+        assert_eq!(res.docs[0].path, "docs/public");
+        assert_eq!(res.hidden_by_clearance, 1);
+    }
+}

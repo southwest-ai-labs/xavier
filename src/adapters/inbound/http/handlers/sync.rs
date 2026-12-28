@@ -229,7 +229,14 @@ fn sync_error_response(e: SyncError, peer_url: String) -> (StatusCode, Json<Sync
 }
 
 /// `POST /api/v1/memory/sync/push` — push local changes to a remote peer.
-pub async fn sync_push_handler(Json(req): Json<SyncPeerRequest>) -> impl IntoResponse {
+pub async fn sync_push_handler(
+    requester: Option<axum::extract::Extension<crate::security::clearance::ClearanceLevel>>,
+    Json(req): Json<SyncPeerRequest>,
+) -> impl IntoResponse {
+    let caller_clearance = requester
+        .map(|axum::extract::Extension(c)| c)
+        .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
+
     if let Err(msg) = validate_peer_url(&req.peer_url).await {
         return (
             StatusCode::BAD_REQUEST,
@@ -264,7 +271,10 @@ pub async fn sync_push_handler(Json(req): Json<SyncPeerRequest>) -> impl IntoRes
 
     let since = parse_since(&req.since);
 
-    match sync.push_to(&req.peer_url, &workspace_id, since).await {
+    match sync
+        .push_to_with_clearance(&req.peer_url, &workspace_id, since, caller_clearance)
+        .await
+    {
         Ok(session) => {
             set_last_session(session.clone());
             (
@@ -563,25 +573,13 @@ pub async fn legacy_manifest_handler(
         return legacy_uninitialized_response().into_response();
     };
 
-    match crate::memory::sync::manifest::build_manifest(sync.store().as_ref()).await {
-        Ok(manifest) => {
-            let mut filtered = Vec::new();
-            for entry in manifest {
-                if let Some(ref record_path) = entry.record_path {
-                    if let Ok(Some(rec)) = sync.store().get(&entry.namespace, record_path).await {
-                        let level =
-                            rec.clearance
-                                .max(crate::security::clearance::level_from_metadata(
-                                    &rec.metadata,
-                                ));
-                        if crate::security::clearance::can_access(caller_clearance, level) {
-                            filtered.push(entry);
-                        }
-                    }
-                }
-            }
-            (StatusCode::OK, Json(filtered)).into_response()
-        }
+    match crate::memory::sync::manifest::build_manifest_for_clearance(
+        sync.store().as_ref(),
+        caller_clearance,
+    )
+    .await
+    {
+        Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
         Err(e) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to build manifest: {}", e),
@@ -811,16 +809,21 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn push_handler_returns_503_when_not_initialized() {
         use axum::response::IntoResponse;
+        reset_memory_sync_for_test();
         // Ensure the singleton is empty (default state).
         // The handler should return 503 Service Unavailable.
-        let resp = super::sync_push_handler(Json(
-            serde_json::from_value(serde_json::json!({
-                "peer_url": "http://1.1.1.1:8080"
-            }))
-            .unwrap(),
-        ))
+        let resp = super::sync_push_handler(
+            None,
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "peer_url": "http://1.1.1.1:8080"
+                }))
+                .unwrap(),
+            ),
+        )
         .await;
         let response = resp.into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -987,37 +990,387 @@ mod tests {
         let _guard = AllowedPeersGuard::set(None);
 
         // SSRF attempt (metadata)
-        let resp = super::sync_push_handler(Json(
-            serde_json::from_value(serde_json::json!({
-                "peer_url": "http://169.254.169.254/latest/meta-data"
-            }))
-            .unwrap(),
-        ))
+        let resp = super::sync_push_handler(
+            None,
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "peer_url": "http://169.254.169.254/latest/meta-data"
+                }))
+                .unwrap(),
+            ),
+        )
         .await
         .into_response();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
         // Loopback attempt without allowlist
-        let resp = super::sync_push_handler(Json(
-            serde_json::from_value(serde_json::json!({
-                "peer_url": "http://127.0.0.1:8080"
-            }))
-            .unwrap(),
-        ))
+        let resp = super::sync_push_handler(
+            None,
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "peer_url": "http://127.0.0.1:8080"
+                }))
+                .unwrap(),
+            ),
+        )
         .await
         .into_response();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
         // Path traversal attempt
-        let resp = super::sync_push_handler(Json(
-            serde_json::from_value(serde_json::json!({
-                "peer_url": "http://1.1.1.1:8080",
-                "workspace_id": "../evil"
-            }))
-            .unwrap(),
-        ))
+        let resp = super::sync_push_handler(
+            None,
+            Json(
+                serde_json::from_value(serde_json::json!({
+                    "peer_url": "http://1.1.1.1:8080",
+                    "workspace_id": "../evil"
+                }))
+                .unwrap(),
+            ),
+        )
         .await
         .into_response();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    struct MemorySyncResetGuard;
+
+    impl Drop for MemorySyncResetGuard {
+        fn drop(&mut self) {
+            super::reset_memory_sync_for_test();
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn legacy_manifest_handler_filters_clearance_with_zero_store_gets() {
+        use crate::memory::sync::manifest::tests::{make_clearance_record, CountingStore};
+        use crate::memory::sync::Manifest;
+        use crate::security::clearance::ClearanceLevel;
+        use axum::response::IntoResponse;
+
+        let _guard = MemorySyncResetGuard;
+        let store = Arc::new(CountingStore::new(vec![
+            make_clearance_record(
+                "r1",
+                "ws-1",
+                "/memories/public",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "unclassified" }),
+            ),
+            make_clearance_record(
+                "r2",
+                "ws-2",
+                "/memories/internal",
+                ClearanceLevel::Internal,
+                serde_json::Value::Null,
+            ),
+            make_clearance_record(
+                "r3",
+                "ws-3",
+                "/memories/meta-secret",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "secret" }),
+            ),
+        ]));
+        super::init_memory_sync(Arc::new(PeerMemorySync::new(
+            store.clone(),
+            "test-node".to_string(),
+        )));
+
+        // Missing extension falls back to ClearanceLevel::Unclassified.
+        store.reset_counts();
+        let resp = super::legacy_manifest_handler(None).await.into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(paths, vec!["/memories/public"]);
+        assert_eq!(
+            store.get_calls(),
+            0,
+            "legacy_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls(), 1);
+        assert_eq!(store.list_calls(), 3);
+
+        // Explicit Confidential extension includes Unclassified + Internal, excludes metadata Secret.
+        store.reset_counts();
+        let resp = super::legacy_manifest_handler(Some(axum::extract::Extension(
+            ClearanceLevel::Confidential,
+        )))
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+        let paths: Vec<&str> = manifest
+            .iter()
+            .filter_map(|e| e.record_path.as_deref())
+            .collect();
+        assert_eq!(paths, vec!["/memories/public", "/memories/internal"]);
+        assert_eq!(
+            store.get_calls(),
+            0,
+            "legacy_manifest_handler must not call store.get"
+        );
+        assert_eq!(store.list_workspaces_calls(), 1);
+        assert_eq!(store.list_calls(), 3);
+    }
+
+    async fn spawn_mock_peer_receiver() -> (String, Arc<tokio::sync::Mutex<Vec<Vec<ChunkDiff>>>>) {
+        use axum::{routing::post, Router};
+
+        let received: Arc<tokio::sync::Mutex<Vec<Vec<ChunkDiff>>>> =
+            Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let state = Arc::clone(&received);
+
+        let app = Router::new().route(
+            "/v1/memory/push",
+            post(move |Json(diffs): Json<Vec<ChunkDiff>>| {
+                let state = Arc::clone(&state);
+                async move {
+                    let count = diffs.len();
+                    state.lock().await.push(diffs);
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "status": "ok", "received": count })),
+                    )
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock peer");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        (format!("http://{}", addr), received)
+    }
+
+    fn make_push_clearance_record(
+        id: &str,
+        workspace: &str,
+        content: &str,
+        clearance: crate::security::clearance::ClearanceLevel,
+        metadata: serde_json::Value,
+    ) -> crate::memory::store::MemoryRecord {
+        let now = jiff::Timestamp::now();
+        crate::memory::store::MemoryRecord {
+            id: id.to_string(),
+            workspace_id: workspace.to_string(),
+            path: format!("canary/{id}"),
+            content: content.to_string(),
+            metadata,
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+            primary: true,
+            clearance,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn push_handler_enforces_caller_clearance_and_fails_closed() {
+        use crate::memory::store::MemoryStore;
+        use crate::security::clearance::ClearanceLevel;
+        use axum::response::IntoResponse;
+
+        let _peers_guard = AllowedPeersGuard::set(Some("127.0.0.1"));
+        let _sync_guard = MemorySyncResetGuard;
+        reset_memory_sync_for_test();
+
+        let store = Arc::new(crate::memory::sync::manifest::tests::TestStore {
+            records: std::sync::Mutex::new(Vec::new()),
+        });
+        store
+            .put(make_push_clearance_record(
+                "unclass",
+                "default",
+                "UNCLASSIFIED_CANARY",
+                ClearanceLevel::Unclassified,
+                serde_json::json!({ "clearance": "unclassified" }),
+            ))
+            .await
+            .unwrap();
+        store
+            .put(make_push_clearance_record(
+                "internal",
+                "default",
+                "INTERNAL_CANARY",
+                ClearanceLevel::Internal,
+                serde_json::json!({ "clearance": "internal" }),
+            ))
+            .await
+            .unwrap();
+        store
+            .put(make_push_clearance_record(
+                "confidential",
+                "default",
+                "CONFIDENTIAL_CANARY",
+                ClearanceLevel::Confidential,
+                serde_json::json!({ "clearance": "confidential" }),
+            ))
+            .await
+            .unwrap();
+        store
+            .put(make_push_clearance_record(
+                "secret",
+                "default",
+                "SECRET_CANARY",
+                ClearanceLevel::Secret,
+                serde_json::json!({ "clearance": "secret" }),
+            ))
+            .await
+            .unwrap();
+        store
+            .put(make_push_clearance_record(
+                "top_secret",
+                "default",
+                "TOP_SECRET_CANARY",
+                ClearanceLevel::TopSecret,
+                serde_json::json!({ "clearance": "top_secret" }),
+            ))
+            .await
+            .unwrap();
+
+        let sync = Arc::new(PeerMemorySync::new(store, "test-node".to_string()));
+        init_memory_sync(sync);
+
+        let (peer_url, received) = spawn_mock_peer_receiver().await;
+
+        // 1. Confidential caller pushes Unclassified/Internal/Confidential, excludes Secret/TopSecret.
+        let resp = super::sync_push_handler(
+            Some(axum::extract::Extension(ClearanceLevel::Confidential)),
+            Json(SyncPeerRequest {
+                peer_url: peer_url.clone(),
+                workspace_id: Some("default".to_string()),
+                since: Some("0".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["session"]["chunks_sent"], 3);
+
+        let batches = received.lock().await;
+        assert_eq!(batches.len(), 1);
+        let sent_contents: Vec<String> = batches[0]
+            .iter()
+            .map(|d| {
+                let rec = deserialise_chunk(d.data.as_ref().unwrap()).unwrap();
+                rec.content
+            })
+            .collect();
+        assert!(sent_contents.contains(&"UNCLASSIFIED_CANARY".to_string()));
+        assert!(sent_contents.contains(&"INTERNAL_CANARY".to_string()));
+        assert!(sent_contents.contains(&"CONFIDENTIAL_CANARY".to_string()));
+        assert!(!sent_contents.contains(&"SECRET_CANARY".to_string()));
+        assert!(!sent_contents.contains(&"TOP_SECRET_CANARY".to_string()));
+        drop(batches);
+
+        // 2. Missing Extension<ClearanceLevel> fails closed to Unclassified.
+        let resp = super::sync_push_handler(
+            None,
+            Json(SyncPeerRequest {
+                peer_url: peer_url.clone(),
+                workspace_id: Some("default".to_string()),
+                since: Some("0".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["session"]["chunks_sent"], 1);
+
+        let batches = received.lock().await;
+        assert_eq!(batches.len(), 2);
+        let unclass_contents: Vec<String> = batches[1]
+            .iter()
+            .map(|d| {
+                let rec = deserialise_chunk(d.data.as_ref().unwrap()).unwrap();
+                rec.content
+            })
+            .collect();
+        assert_eq!(unclass_contents, vec!["UNCLASSIFIED_CANARY".to_string()]);
+        drop(batches);
+
+        // 3. TopSecret caller pushes all 5 records.
+        let resp = super::sync_push_handler(
+            Some(axum::extract::Extension(ClearanceLevel::TopSecret)),
+            Json(SyncPeerRequest {
+                peer_url,
+                workspace_id: Some("default".to_string()),
+                since: Some("0".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["session"]["chunks_sent"], 5);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn push_handler_skips_outbound_request_when_all_records_exceed_clearance() {
+        use crate::memory::store::MemoryStore;
+        use crate::security::clearance::ClearanceLevel;
+        use axum::response::IntoResponse;
+
+        let _peers_guard = AllowedPeersGuard::set(Some("127.0.0.1"));
+        let _sync_guard = MemorySyncResetGuard;
+        reset_memory_sync_for_test();
+
+        let store = Arc::new(crate::memory::sync::manifest::tests::TestStore {
+            records: std::sync::Mutex::new(Vec::new()),
+        });
+        store
+            .put(make_push_clearance_record(
+                "secret_only",
+                "default",
+                "SECRET_ONLY_CANARY",
+                ClearanceLevel::Secret,
+                serde_json::json!({ "clearance": "secret" }),
+            ))
+            .await
+            .unwrap();
+
+        let sync = Arc::new(PeerMemorySync::new(store, "test-node".to_string()));
+        init_memory_sync(sync);
+
+        let (peer_url, received) = spawn_mock_peer_receiver().await;
+
+        let resp = super::sync_push_handler(
+            None,
+            Json(SyncPeerRequest {
+                peer_url,
+                workspace_id: Some("default".to_string()),
+                since: Some("0".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["session"]["chunks_sent"], 0);
+        assert!(
+            received.lock().await.is_empty(),
+            "peer must not receive an outbound HTTP request when all records exceed clearance"
+        );
     }
 }
