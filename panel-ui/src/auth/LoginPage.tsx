@@ -418,7 +418,7 @@ export const LoginPage: React.FC = () => {
             aria-expanded={serverSettingsOpen}
             aria-controls="server-settings-panel"
             onClick={() => setServerSettingsOpen((open) => !open)}
-            className="w-full flex items-center justify-between gap-2 text-xs text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors focus:outline-none"
+            className="w-full flex items-center justify-between gap-2 rounded text-xs text-[var(--foreground-muted,#8c909b)] hover:text-[var(--foreground,#e5e7eb)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
           >
             <span className="truncate">
               Server settings · {serverSummary}

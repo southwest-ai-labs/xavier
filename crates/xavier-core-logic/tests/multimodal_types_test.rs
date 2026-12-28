@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use xavier_core_logic::types::{MemoryDocument, ModalityType, SpatialRegion, TemporalRange};
 
 #[test]
