@@ -387,14 +387,18 @@ async fn execute_code_tool(name: &str, args: &serde_json::Value) -> axum::respon
             let name_arg = args
                 .get("name")
                 .and_then(|v| v.as_str())
-                .and_then(crate::codebase::code_search::normalize_code_search_query);
-            let raw_limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-            let guarded = crate::codebase::code_search::guard_code_search(query, raw_limit);
+                .filter(|s| !s.trim().is_empty());
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .clamp(1, 100) as usize;
             let engine = code_graph::query::QueryEngine::new(db);
             let result_symbols = if let Some(n) = name_arg {
-                engine.find_by_name(n, guarded.limit)
-            } else if let Some(q) = guarded.query {
-                engine.search(q, guarded.limit).map(|res| res.symbols)
+                engine.find_by_name(n, limit)
+            } else if let Some(q) = crate::codebase::code_search::normalize_code_search_query(query)
+            {
+                engine.search(q, limit).map(|res| res.symbols)
             } else {
                 Ok(Vec::new())
             };
@@ -402,7 +406,7 @@ async fn execute_code_tool(name: &str, args: &serde_json::Value) -> axum::respon
                 Ok(symbols) => AxumJson(serde_json::json!({
                     "status": "ok",
                     "tool": name,
-                    "query": name_arg.or(guarded.query).unwrap_or(""),
+                    "query": name_arg.unwrap_or(query),
                     "count": symbols.len(),
                     "symbols": symbols,
                 }))
@@ -447,16 +451,10 @@ async fn execute_code_tool(name: &str, args: &serde_json::Value) -> axum::respon
                 .unwrap_or(10)
                 .clamp(1, 50) as usize;
             let engine = code_graph::query::QueryEngine::new(db.clone());
-            let search_res = match crate::codebase::code_search::normalize_code_search_query(query)
-            {
-                Some(q) => engine.search(q, limit),
-                None => Ok(code_graph::types::QueryResult {
-                    symbols: Vec::new(),
-                    total: 0,
-                    query_time_ms: 0,
-                }),
-            };
-            match search_res {
+            if crate::codebase::code_search::normalize_code_search_query(query).is_none() {
+                return AxumJson(serde_json::json!({"status": "ok", "tool": name, "query": query, "count": 0, "symbols": []})).into_response();
+            }
+            match engine.search(query, limit) {
                 Ok(result) => {
                     let mut symbols_with_refs = Vec::new();
                     for symbol in result.symbols {

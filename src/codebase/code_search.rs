@@ -1,68 +1,28 @@
 //! Shared code-search guard, limit clamping, mode validation, and per-repo graph resolution.
 
-use crate::codebase::connection_manager::ConnectionManager;
-use crate::codebase::repo_identity;
-use std::path::PathBuf;
-use std::sync::Arc;
-
-pub const MIN_CODE_SEARCH_LIMIT: usize = 1;
-pub const MAX_CODE_SEARCH_LIMIT: usize = 100;
-
-/// Validated query and clamped limit (`1..=100`) for code search entrypoints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CodeSearchGuard<'a> {
-    pub query: Option<&'a str>,
-    pub limit: usize,
-}
+use crate::codebase::{connection_manager::ConnectionManager, repo_identity as ri};
+use std::{path::PathBuf, sync::Arc};
 
 pub fn clamp_code_search_limit(limit: usize) -> usize {
-    limit.clamp(MIN_CODE_SEARCH_LIMIT, MAX_CODE_SEARCH_LIMIT)
+    limit.clamp(1, 100)
 }
-
 pub fn normalize_code_search_query(query: &str) -> Option<&str> {
-    let trimmed = query.trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+    let t = query.trim();
+    (!t.is_empty()).then_some(t)
 }
-
-pub fn guard_code_search(query: &str, limit: usize) -> CodeSearchGuard<'_> {
-    CodeSearchGuard {
-        query: normalize_code_search_query(query),
-        limit: clamp_code_search_limit(limit),
-    }
+pub fn guard_code_search(query: &str, limit: usize) -> (Option<&str>, usize) {
+    (normalize_code_search_query(query), limit.clamp(1, 100))
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodeSearchMode {
-    Bm25,
-    Fts,
-    Semantic,
-    Hybrid,
-}
-
-impl CodeSearchMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Bm25 => "bm25",
-            Self::Fts => "fts",
-            Self::Semantic => "semantic",
-            Self::Hybrid => "hybrid",
-        }
-    }
-}
-
-pub fn parse_code_search_mode(raw: &str) -> Result<CodeSearchMode, String> {
+pub fn parse_code_search_mode(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "bm25" => Ok(CodeSearchMode::Bm25),
-        "fts" => Ok(CodeSearchMode::Fts),
-        "semantic" => Ok(CodeSearchMode::Semantic),
-        "hybrid" => Ok(CodeSearchMode::Hybrid),
-        other => Err(format!(
-            "Invalid search mode '{other}': expected one of bm25, fts, semantic, hybrid"
-        )),
+        "bm25" => Ok("bm25"),
+        "fts" => Ok("fts"),
+        "semantic" => Ok("semantic"),
+        "hybrid" => Ok("hybrid"),
+        o => Err(format!("Invalid search mode '{o}'")),
     }
 }
 
-/// Server-side resolution of a requested repository's CodeGraph index.
 #[derive(Debug, Clone)]
 pub struct ResolvedRepo {
     pub project_id: String,
@@ -74,95 +34,54 @@ pub struct ResolvedRepo {
     pub project_id_mismatch: bool,
 }
 
-/// Resolve a requested repository to its on-disk `<root>/.xavier/code_graph.db`.
-pub fn resolve_requested_repo(
-    project_id: Option<&str>,
-    root: Option<&str>,
-) -> Option<ResolvedRepo> {
-    let raw = root.filter(|s| !s.trim().is_empty())?;
-    let abs = std::path::absolute(raw).ok()?;
-    if !abs.is_dir() {
-        return None;
-    }
-    let repo_root = repo_identity::find_repo_root(&abs)?;
-    let canonical = repo_root.canonicalize().unwrap_or(repo_root);
-    let derived = repo_identity::derive_project_id(&canonical);
-    let supplied = project_id.filter(|s| !s.trim().is_empty());
-    if let Some(pid) = supplied {
-        crate::codebase::validate_project_id(pid).ok()?;
-    }
-    let indexed_commit = repo_identity::read_indexed_commit(&canonical);
-    let head = repo_identity::git_head(&canonical).unwrap_or_else(|| "unknown".to_string());
+pub fn resolve_requested_repo(pid: Option<&str>, root: Option<&str>) -> Option<ResolvedRepo> {
+    let abs = std::path::absolute(root.filter(|s| !s.trim().is_empty())?).ok()?;
+    let root = abs.is_dir().then(|| ri::find_repo_root(&abs))??;
+    let root = root.canonicalize().unwrap_or(root);
+    let project_id = ri::derive_project_id(&root);
+    let sup = pid.filter(|s| !s.trim().is_empty());
+    sup.map(crate::codebase::validate_project_id)
+        .transpose()
+        .ok()?;
+    let indexed_commit = ri::read_indexed_commit(&root);
+    let head = ri::git_head(&root).unwrap_or_else(|| "unknown".into());
     let stale = indexed_commit != "unknown" && head != "unknown" && indexed_commit != head;
     Some(ResolvedRepo {
-        project_id: derived.clone(),
-        root: canonical.clone(),
-        db_path: repo_identity::code_graph_db_path_for_root(&canonical),
+        project_id_mismatch: sup.is_some_and(|p| p != project_id),
+        db_path: ri::code_graph_db_path_for_root(&root),
+        project_id,
+        root,
         indexed_commit,
         head,
         stale,
-        project_id_mismatch: supplied.is_some_and(|pid| pid != derived),
     })
 }
 
 pub enum RepoQueryResolution {
-    Ready {
-        resolved: ResolvedRepo,
-        query: Arc<code_graph::query::QueryEngine>,
-    },
-    Missing {
-        resolved: Option<ResolvedRepo>,
-        root: String,
-    },
-    Empty {
-        resolved: ResolvedRepo,
-    },
-    Error {
-        resolved: Option<ResolvedRepo>,
-        message: String,
-    },
+    Ready(ResolvedRepo, Arc<code_graph::query::QueryEngine>),
+    Missing(Option<ResolvedRepo>, String),
+    Empty(ResolvedRepo),
+    Error(Option<ResolvedRepo>, String),
 }
 
-/// Open the per-repo `QueryEngine` for an explicit `(project_id, root)` scope.
-pub fn open_scoped_repo_query(project_id: Option<&str>, root: Option<&str>) -> RepoQueryResolution {
+pub fn open_scoped_repo_query(pid: Option<&str>, root: Option<&str>) -> RepoQueryResolution {
+    use RepoQueryResolution as R;
     let root_str = root.unwrap_or("").trim().to_string();
     if root_str.is_empty() {
-        return RepoQueryResolution::Error {
-            resolved: None,
-            message: "repo.root is empty".to_string(),
-        };
+        return R::Error(None, "repo.root is empty".into());
     }
-    let Some(r) = resolve_requested_repo(project_id, Some(&root_str)) else {
-        return RepoQueryResolution::Missing {
-            resolved: None,
-            root: root_str,
-        };
+    let Some(r) = resolve_requested_repo(pid, Some(&root_str)) else {
+        return R::Missing(None, root_str);
     };
     if !r.db_path.exists() {
-        return RepoQueryResolution::Missing {
-            root: r.root.to_string_lossy().into_owned(),
-            resolved: Some(r),
-        };
+        return R::Missing(Some(r.clone()), r.root.to_string_lossy().into());
     }
-    let db = match ConnectionManager::global().get_code_graph_db(&r.db_path) {
-        Ok(db) => db,
-        Err(err) => {
-            let message = format!(
-                "Failed to open code graph for '{}': {}",
-                r.root.display(),
-                err
-            );
-            return RepoQueryResolution::Error {
-                resolved: Some(r),
-                message,
-            };
-        }
-    };
-    if db.stats().map(|s| s.total_symbols).unwrap_or(0) == 0 {
-        return RepoQueryResolution::Empty { resolved: r };
-    }
-    RepoQueryResolution::Ready {
-        resolved: r,
-        query: Arc::new(code_graph::query::QueryEngine::new(Arc::new(db))),
+    match ConnectionManager::global().get_code_graph_db(&r.db_path) {
+        Err(e) => R::Error(Some(r), format!("Failed to open graph: {e}")),
+        Ok(db) if db.stats().map(|s| s.total_symbols).unwrap_or(0) == 0 => R::Empty(r),
+        Ok(db) => R::Ready(
+            r,
+            Arc::new(code_graph::query::QueryEngine::new(Arc::new(db))),
+        ),
     }
 }
