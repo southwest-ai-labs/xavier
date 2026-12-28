@@ -144,6 +144,7 @@ pub async fn recall_memories(
     json: bool,
     offline_ok: bool,
 ) -> Result<()> {
+    let limit = limit.clamp(1, 100);
     let token = xavier_token();
     let base_url = resolve_base_url();
     let url = format!("{}/memory/search", base_url);

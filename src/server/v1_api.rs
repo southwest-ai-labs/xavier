@@ -1743,7 +1743,7 @@ pub async fn v1_memories_search(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<V1SearchRequest>,
 ) -> impl IntoResponse {
-    let limit = payload.limit.unwrap_or(10);
+    let limit = payload.limit.unwrap_or(10).clamp(1, 100);
 
     let mut filters = payload.filters.clone().unwrap_or_default();
     // Filtered inside the search: dropping derived documents from an already

@@ -26,7 +26,7 @@ use std::time::Duration;
 const SESSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default and maximum result count of `xavier_context_search`.
 const CONTEXT_SEARCH_DEFAULT_LIMIT: u64 = 10;
-const CONTEXT_SEARCH_MAX_LIMIT: u64 = 50;
+const CONTEXT_SEARCH_MAX_LIMIT: u64 = 100;
 
 /// Sealed context snapshots are opt-in: `XAVIER_CONTEXT_SNAPSHOTS=1`. Read on every call.
 fn context_snapshots_enabled() -> bool {
@@ -82,7 +82,7 @@ pub fn get_xavier_context_tools() -> Vec<MCPTool> {
                 "properties": {
                     "query": { "type": "string", "description": "Search query" },
                     "session_id": { "type": "string", "description": "Optional session filter" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "Maximum number of results" }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10, "description": "Maximum number of results" }
                 },
                 "required": ["query"]
             }),
@@ -834,13 +834,19 @@ pub async fn handle_context_tool(
                     .collect()
             };
 
-            if results.is_empty() && checkpoint_hits.is_empty() {
-                return super::server::mcp_text_result(
-                    format!("No context found for query: {}", query),
-                    false,
-                );
-            }
+            let structured_checkpoints: Vec<Value> = checkpoint_hits
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "name": c.name,
+                        "session_id": c.session_id,
+                        "created_at": c.created_at,
+                    })
+                })
+                .collect();
 
+            let mut structured_results = Vec::with_capacity(results.len());
             let mut output = String::new();
             for c in &checkpoint_hits {
                 output.push_str(&format!(
@@ -860,7 +866,8 @@ pub async fn handle_context_tool(
                 } else {
                     doc.content.clone()
                 };
-                let meta_preview = match super::metadata_redact::public_metadata(&doc.metadata) {
+                let redacted_meta = super::metadata_redact::public_metadata(&doc.metadata);
+                let meta_preview = match &redacted_meta {
                     Value::Object(m) => {
                         let entries: Vec<String> = m
                             .iter()
@@ -871,6 +878,13 @@ pub async fn handle_context_tool(
                     }
                     _ => String::new(),
                 };
+                structured_results.push(json!({
+                    "id": doc.id.clone().unwrap_or_default(),
+                    "path": doc.path,
+                    "snippet": snippet,
+                    "score": doc.score,
+                    "metadata": redacted_meta,
+                }));
                 output.push_str(&format!(
                     "--- Result {} ---\nPath: {}\nMetadata: {}\nSnippet: {}\n\n",
                     i + 1,
@@ -880,7 +894,25 @@ pub async fn handle_context_tool(
                 ));
             }
 
-            super::server::mcp_text_result(output, false)
+            if output.is_empty() {
+                output = format!("No context found for query: {}", query);
+            }
+
+            let structured = json!({
+                "query": query,
+                "limit": limit,
+                "count": structured_results.len(),
+                "results": structured_results,
+                "checkpoints": structured_checkpoints,
+            });
+            Ok(serde_json::to_value(MCPToolResult {
+                content: vec![MCPContent::Text(MCPTextContent {
+                    content_type: "text".to_string(),
+                    text: output,
+                })],
+                structured_content: Some(structured),
+                is_error: Some(false),
+            })?)
         }
         "xavier_token_savings" => {
             let stats = TRACKER.get_stats().await;
@@ -2050,7 +2082,7 @@ mod tests {
             .map(|i| session_document(&format!("doc-{i}"), "s-1", json!({"session_id": "s-1"})))
             .collect();
         let (state, workspace, _work) = workspace_with_documents(documents).await;
-        for limit in [json!(0), json!(51), json!(-1), json!(2.5), json!("5")] {
+        for limit in [json!(0), json!(101), json!(-1), json!(2.5), json!("5")] {
             let out = handle_context_tool(
                 state.clone(),
                 workspace.clone(),
@@ -2077,7 +2109,7 @@ mod tests {
             state,
             workspace,
             "xavier_context_search",
-            json!({"query": "checkpoint notes", "limit": 50}),
+            json!({"query": "checkpoint notes", "limit": 100}),
         )
         .await
         .expect("maximum limit");
