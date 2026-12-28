@@ -37,6 +37,36 @@ pub async fn build_manifest(store: &dyn MemoryStore) -> Result<Manifest> {
                     updated_at: rec.updated_at,
                     size_bytes: rec.content.len() as u64,
                     record_path: Some(rec.path.clone()),
+                    deleted: false,
+                });
+            }
+        }
+
+        let tombstones = store.list_tombstones(workspace_id).await?;
+        for tomb in &tombstones {
+            if records
+                .iter()
+                .any(|r| r.path == tomb.path && r.updated_at > tomb.deleted_at)
+            {
+                continue;
+            }
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(b"tombstone:");
+            hasher.update(tomb.path.as_bytes());
+            hasher.update(tomb.revision.to_le_bytes());
+            hasher.update(tomb.deleted_at.as_second().to_le_bytes());
+            let hash = crate::crypto::hex_encode(hasher.finalize());
+
+            if seen.insert(hash.clone()) {
+                entries.push(ManifestEntry {
+                    chunk_hash: hash,
+                    namespace: tomb.workspace_id.clone(),
+                    revision: tomb.revision,
+                    updated_at: tomb.deleted_at,
+                    size_bytes: 0,
+                    record_path: Some(tomb.path.clone()),
+                    deleted: true,
                 });
             }
         }

@@ -14,7 +14,7 @@ use crate::memory::schema::MemoryQueryFilters;
 use crate::memory::sqlite_store::{TABLE_CHECKPOINTS, TABLE_MEMORIES};
 use crate::memory::store::{
     DurableWorkspaceState, GraphHopResult, HybridSearchMode, HybridSearchResult, MemoryBackend,
-    MemoryRecord, MemoryStore, SessionTokenRecord,
+    MemoryRecord, MemoryStore, MemoryTombstone, SessionTokenRecord,
 };
 
 use super::{graph, vector, VecSqliteMemoryStore};
@@ -317,10 +317,13 @@ impl MemoryStore for VecSqliteMemoryStore {
         if let Some(record) = &removed {
             let workspace_id = workspace_id.to_string();
             let record_id = record.id.clone();
+            let record_path = record.path.clone();
+            let record_revision = record.revision;
 
             self.conn_provider
                 .with_conn(&self.project_id, move |conn| {
                     let tx = conn.unchecked_transaction()?;
+                    let deleted_at = jiff::Timestamp::now().to_string();
 
                     // Remove dependent rows first to satisfy foreign keys.
                     tx.execute(
@@ -383,6 +386,26 @@ impl MemoryStore for VecSqliteMemoryStore {
                     tx.execute(
                         "DELETE FROM entities WHERE workspace_id = ? AND id = ?",
                         params![workspace_id, memory_node_id],
+                    )?;
+
+                    // Record tombstones atomically for cascaded children and parent before deleting.
+                    tx.execute(
+                        &format!(
+                            "INSERT OR REPLACE INTO memory_tombstones (workspace_id, path, record_id, deleted_at, revision) \
+                             SELECT workspace_id, path, id, ?1, revision + 1 FROM {TABLE_MEMORIES} WHERE workspace_id = ?2 AND parent_id = ?3"
+                        ),
+                        params![deleted_at, workspace_id, record_id],
+                    )?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO memory_tombstones (workspace_id, path, record_id, deleted_at, revision) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            workspace_id,
+                            record_path,
+                            record_id,
+                            deleted_at,
+                            record_revision.saturating_add(1),
+                        ],
                     )?;
 
                     // Remove child memories before parent.
@@ -507,6 +530,25 @@ impl MemoryStore for VecSqliteMemoryStore {
                         rusqlite::params_from_iter(node_params(&[&workspace_id])),
                     )?;
 
+                    // Record tombstones atomically for cascaded children and targets before deleting.
+                    let deleted_at = jiff::Timestamp::now().to_string();
+                    tx.execute(
+                        &format!(
+                            "INSERT OR REPLACE INTO memory_tombstones (workspace_id, path, record_id, deleted_at, revision) \
+                             SELECT workspace_id, path, id, ?1, revision + 1 FROM {TABLE_MEMORIES} \
+                             WHERE workspace_id = ?2 AND parent_id IN ({placeholders})"
+                        ),
+                        rusqlite::params_from_iter(in_params(&[&deleted_at, &workspace_id])),
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "INSERT OR REPLACE INTO memory_tombstones (workspace_id, path, record_id, deleted_at, revision) \
+                             SELECT workspace_id, path, id, ?1, revision + 1 FROM {TABLE_MEMORIES} \
+                             WHERE workspace_id = ?2 AND id IN ({placeholders})"
+                        ),
+                        rusqlite::params_from_iter(in_params(&[&deleted_at, &workspace_id])),
+                    )?;
+
                     // Children before parents, then the targets themselves.
                     tx.execute(
                         &format!(
@@ -623,8 +665,11 @@ impl MemoryStore for VecSqliteMemoryStore {
         self.conn_provider
             .with_conn(&self.project_id, |conn| {
                 let mut stmt = conn.prepare(&format!(
-                    "SELECT DISTINCT workspace_id FROM {} ORDER BY workspace_id",
-                    TABLE_MEMORIES
+                    "SELECT DISTINCT workspace_id FROM ( \
+                         SELECT workspace_id FROM {TABLE_MEMORIES} \
+                         UNION \
+                         SELECT workspace_id FROM memory_tombstones \
+                     ) ORDER BY workspace_id"
                 ))?;
                 let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
                 let mut ids = Vec::new();
@@ -632,6 +677,37 @@ impl MemoryStore for VecSqliteMemoryStore {
                     ids.push(row?);
                 }
                 Ok(ids)
+            })
+            .await
+    }
+
+    async fn list_tombstones(&self, workspace_id: &str) -> Result<Vec<MemoryTombstone>> {
+        let workspace_id = workspace_id.to_string();
+        self.conn_provider
+            .with_conn(&self.project_id, move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT workspace_id, path, record_id, deleted_at, revision \
+                     FROM memory_tombstones WHERE workspace_id = ?1 ORDER BY path",
+                )?;
+                let rows = stmt.query_map(params![workspace_id], |row| {
+                    let deleted_at_str: String = row.get(3)?;
+                    let deleted_at = deleted_at_str
+                        .parse::<jiff::Timestamp>()
+                        .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+                    let rev: i64 = row.get(4)?;
+                    Ok(MemoryTombstone {
+                        workspace_id: row.get(0)?,
+                        path: row.get(1)?,
+                        record_id: row.get(2)?,
+                        deleted_at,
+                        revision: rev.max(0) as u64,
+                    })
+                })?;
+                let mut tombstones = Vec::new();
+                for row in rows {
+                    tombstones.push(row?);
+                }
+                Ok(tombstones)
             })
             .await
     }
@@ -1958,6 +2034,23 @@ impl VecSqliteMemoryStore {
                 record.embedding_attempts,
             ],
         )?;
+
+        // Clear a tombstone only when this put has a strictly newer timestamp.
+        if let Ok(deleted_at_str) = conn.query_row(
+            "SELECT deleted_at FROM memory_tombstones WHERE workspace_id = ?1 AND path = ?2",
+            params![record.workspace_id, record.path],
+            |row| row.get::<_, String>(0),
+        ) {
+            let deleted_at = deleted_at_str
+                .parse::<jiff::Timestamp>()
+                .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+            if record.updated_at > deleted_at {
+                conn.execute(
+                    "DELETE FROM memory_tombstones WHERE workspace_id = ?1 AND path = ?2",
+                    params![record.workspace_id, record.path],
+                )?;
+            }
+        }
 
         let has_quarantine_table = conn
             .query_row(

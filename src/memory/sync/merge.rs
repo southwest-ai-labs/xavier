@@ -46,8 +46,17 @@ pub async fn apply_changes_received(
 
                 match existing {
                     None => {
-                        // No local record → accept incoming
-                        store.put(incoming).await?;
+                        let dominated_by_tombstone = store
+                            .list_tombstones(&incoming.workspace_id)
+                            .await?
+                            .iter()
+                            .any(|t| {
+                                t.path == incoming.path && t.deleted_at >= incoming.updated_at
+                            });
+                        if !dominated_by_tombstone {
+                            // No local record (and no newer/equal tombstone) → accept incoming
+                            store.put(incoming).await?;
+                        }
                     }
                     Some(local) => {
                         // LWW: keep the newer one
