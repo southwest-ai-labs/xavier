@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import os
 
 import importlib.util
@@ -71,8 +71,8 @@ class TestRolloutReview(unittest.TestCase):
 
     def test_get_missed_failures(self):
         # Incident in window, fast gate pass within window
-        window_start = datetime(2026, 10, 1, tzinfo=timezone.utc)
-        window_end = datetime(2026, 10, 15, tzinfo=timezone.utc)
+        window_start = datetime(2026, 10, 1, tzinfo=UTC)
+        window_end = datetime(2026, 10, 15, tzinfo=UTC)
 
         fast_gate_runs = [
             {"conclusion": "success", "headSha": "abcdef"}
@@ -93,8 +93,8 @@ class TestRolloutReview(unittest.TestCase):
 
     def test_get_missed_failures_via_pr_head_and_main_merge(self):
         # fast-gate runs on pull_request (headSha is PR head), incident records main merge commit SHA
-        window_start = datetime(2026, 10, 1, tzinfo=timezone.utc)
-        window_end = datetime(2026, 10, 15, tzinfo=timezone.utc)
+        window_start = datetime(2026, 10, 1, tzinfo=UTC)
+        window_end = datetime(2026, 10, 15, tzinfo=UTC)
 
         pr_head_sha = "1111111222222233333334444444555555566666"
         main_merge_sha = "aaaaaaabbbbbbbccccccdddddddeeeeeeeffffff"
@@ -120,8 +120,8 @@ class TestRolloutReview(unittest.TestCase):
 
     def test_get_missed_failures_when_gate_failed(self):
         # If fast gate failed on the PR, the failure was NOT missed by the fast gate
-        window_start = datetime(2026, 10, 1, tzinfo=timezone.utc)
-        window_end = datetime(2026, 10, 15, tzinfo=timezone.utc)
+        window_start = datetime(2026, 10, 1, tzinfo=UTC)
+        window_end = datetime(2026, 10, 15, tzinfo=UTC)
 
         pr_head_sha = "1111111222222233333334444444555555566666"
         main_merge_sha = "aaaaaaabbbbbbbccccccdddddddeeeeeeeffffff"
@@ -147,8 +147,8 @@ class TestRolloutReview(unittest.TestCase):
 
     def test_calculate_metrics_missed_failure_triggers_narrow(self):
         # End-to-end test verifying calculate_metrics and generate_report recommend 'narrow'
-        window_start = datetime(2026, 10, 1, tzinfo=timezone.utc)
-        window_end = datetime(2026, 10, 15, tzinfo=timezone.utc)
+        window_start = datetime(2026, 10, 1, tzinfo=UTC)
+        window_end = datetime(2026, 10, 15, tzinfo=UTC)
 
         pr_head_sha = "1111111222222233333334444444555555566666"
         main_merge_sha = "aaaaaaabbbbbbbccccccdddddddeeeeeeeffffff"

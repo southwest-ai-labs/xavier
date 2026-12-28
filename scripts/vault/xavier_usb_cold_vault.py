@@ -33,7 +33,7 @@ import argparse
 import subprocess
 import getpass
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 MAGIC_HEADER = b"XAVIER-COLD-VAULT-v1"
 PBKDF2_ITERATIONS = 600000
@@ -93,7 +93,7 @@ def pack_vault(input_file: Path, output_file: Path, passphrase: str = None):
     package = {
         "format": "XAVIER_ENCRYPTED_COLD_VAULT",
         "version": "1.0",
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "magic": MAGIC_HEADER.decode("ascii"),
         "pbkdf2_iterations": PBKDF2_ITERATIONS,
         "salt_hex": salt.hex(),

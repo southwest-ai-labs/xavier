@@ -28,6 +28,7 @@ import { SecurityReminderBanner } from "./components/Onboarding/SecurityReminder
 import ParticleBackground from "./components/ParticleBackground";
 import { PureRagView } from "./components/PureRag/PureRagView";
 import RoadmapGraphView from "./components/RoadmapGraphView";
+import SkipLink from "./components/SkipLink";
 import SystemAlertBanner from "./components/SystemAlertBanner";
 import { AgentResponderSelect } from "./components/Telecom/AgentResponderSelect";
 import DirectChatView from "./components/Telecom/DirectChatView";
@@ -42,6 +43,7 @@ import { XavierLandingView } from "./components/XavierLandingView";
 import { isXavierCloudHostname } from "./config/cloud";
 import { initialBookmarks } from "./data";
 import { TrainingStudioView } from "./features/training-studio/TrainingStudioView";
+import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import { loadBuildFeatures, useFeature } from "./lib/buildFeatures";
 import { ThemeProvider } from "./lib/theme/theme-provider";
 import { MalocaView } from "./maloca";
@@ -779,6 +781,77 @@ function AppContent() {
 			window.location.hostname === "xavier.localhost" ||
 			hash === "#/landing");
 
+	const isMalocaRoute = hash === "#/maloca" || hash.startsWith("#/maloca/");
+	const isMeshRoute = hash === "#/mesh" || hash.startsWith("#/mesh/");
+	const isWalletRoute = hash === "#/wallet" || hash.startsWith("#/wallet/");
+	const isTelecomHubRoute =
+		hasTelecom && (hash === "#/telecom" || hash.startsWith("#/telecom/hub"));
+	const isTelecomAuditRoute =
+		hasTelecom &&
+		(hash === "#/telecom/audit-trail" ||
+			hash.startsWith("#/telecom/audit-trail/"));
+	const isTelecomDirectRoute =
+		hasTelecom &&
+		(hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/"));
+	const isTelecomGroupRoute =
+		hasTelecom &&
+		(hash === "#/telecom-group-room" ||
+			hash.startsWith("#/telecom-group-room/"));
+	const isTelecomResponderRoute =
+		hasTelecom &&
+		(hash === "#/telecom/agent-responder" ||
+			hash.startsWith("#/telecom/agent-responder/"));
+	const isAnyTelecomRoute =
+		isTelecomHubRoute ||
+		isTelecomAuditRoute ||
+		isTelecomDirectRoute ||
+		isTelecomGroupRoute ||
+		isTelecomResponderRoute;
+
+	// A saved or linked tab may point at a view this binary does not serve.
+	const visibleTopTab: CoreViewId | WorkspaceViewId =
+		activeTopTab === "studio" && !hasTraining ? "chat" : activeTopTab;
+
+	const activeNavView: NavViewId = isMalocaRoute
+		? "maloca"
+		: isMeshRoute
+			? "mesh"
+			: isWalletRoute
+				? "wallet"
+				: isAnyTelecomRoute
+					? "telecom"
+					: visibleTopTab;
+
+	const activeViewTitle = VIEW_TITLES[activeNavView];
+
+	const pageTitle = (() => {
+		if (
+			isLandingDomain &&
+			!isAuthenticated &&
+			hash !== "#/login" &&
+			hash !== "#/register"
+		) {
+			return "Welcome";
+		}
+		if (isTauri && health === "offline") {
+			return "Node Connection";
+		}
+		if (!isAuthenticated && isVerifyingSession) {
+			return "Verifying Session";
+		}
+		if (!isAuthenticated) {
+			if (hash === "#/register") return "Create Account";
+			if (hash === "#/recovery") return "Account Recovery";
+			return "Sign In";
+		}
+		if (hash === "#/2fa/setup") return "Two-Factor Setup";
+		if (hash === "#/2fa/backup") return "Backup Codes";
+		if (hash === "#/master-key") return "Master Key";
+		return activeViewTitle;
+	})();
+
+	useDocumentTitle(pageTitle);
+
 	if (
 		isLandingDomain &&
 		!isAuthenticated &&
@@ -849,37 +922,6 @@ function AppContent() {
 	if (hash === "#/2fa/backup") return <BackupCodesPage />;
 	if (hash === "#/master-key") return <MasterKeyPage />;
 
-	const isMalocaRoute = hash === "#/maloca" || hash.startsWith("#/maloca/");
-	const isMeshRoute = hash === "#/mesh" || hash.startsWith("#/mesh/");
-	const isWalletRoute = hash === "#/wallet" || hash.startsWith("#/wallet/");
-	const isTelecomHubRoute =
-		hasTelecom && (hash === "#/telecom" || hash.startsWith("#/telecom/hub"));
-	const isTelecomAuditRoute =
-		hasTelecom &&
-		(hash === "#/telecom/audit-trail" ||
-			hash.startsWith("#/telecom/audit-trail/"));
-	const isTelecomDirectRoute =
-		hasTelecom &&
-		(hash === "#/telecom/direct" || hash.startsWith("#/telecom/direct/"));
-	const isTelecomGroupRoute =
-		hasTelecom &&
-		(hash === "#/telecom-group-room" ||
-			hash.startsWith("#/telecom-group-room/"));
-	const isTelecomResponderRoute =
-		hasTelecom &&
-		(hash === "#/telecom/agent-responder" ||
-			hash.startsWith("#/telecom/agent-responder/"));
-	const isAnyTelecomRoute =
-		isTelecomHubRoute ||
-		isTelecomAuditRoute ||
-		isTelecomDirectRoute ||
-		isTelecomGroupRoute ||
-		isTelecomResponderRoute;
-
-	// A saved or linked tab may point at a view this binary does not serve.
-	const visibleTopTab: CoreViewId | WorkspaceViewId =
-		activeTopTab === "studio" && !hasTraining ? "chat" : activeTopTab;
-
 	const isCloudSession =
 		typeof window !== "undefined" &&
 		(isXavierCloudHostname(window.location.hostname) ||
@@ -897,20 +939,9 @@ function AppContent() {
 		!securityOnboardingCompleted &&
 		!isCloudSession;
 
-	const activeNavView: NavViewId = isMalocaRoute
-		? "maloca"
-		: isMeshRoute
-			? "mesh"
-			: isWalletRoute
-				? "wallet"
-				: isAnyTelecomRoute
-					? "telecom"
-					: visibleTopTab;
-
-	const activeViewTitle = VIEW_TITLES[activeNavView];
-
 	return (
 		<div className="relative w-full h-screen font-sans bg-[var(--background)] flex flex-row overflow-hidden text-[var(--foreground)] transition-colors duration-200">
+			<SkipLink />
 			<ParticleBackground />
 			<ErrorToast message={toastError} onClose={() => setToastError(null)} />
 
@@ -975,57 +1006,99 @@ function AppContent() {
 
 					{/* Active View Content */}
 					{isMalocaRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<MalocaView onClose={handleCloseMaloca} />
-						</div>
+						</main>
 					) : isMeshRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<MeshHubView
 								embedded
 								token={token || undefined}
 								onClose={handleCloseMesh}
 							/>
-						</div>
+						</main>
 					) : isTelecomHubRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<TelecomHubView
 								embedded
 								token={token || undefined}
 								onClose={handleCloseMesh}
 							/>
-						</div>
+						</main>
 					) : isTelecomAuditRoute ? (
-						<div className="flex-1 w-full relative overflow-y-auto bg-slate-950 p-4 sm:p-6">
-							<TelecomAuditTrailView
-								token={token || undefined}
-								initialEvents={[]}
-								onClose={() => {
-									window.location.hash = "#/telecom";
-								}}
-							/>
-						</div>
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative overflow-y-auto outline-none"
+						>
+							<div className="min-h-full w-full bg-slate-950 p-4 sm:p-6">
+								<TelecomAuditTrailView
+									token={token || undefined}
+									initialEvents={[]}
+									onClose={() => {
+										window.location.hash = "#/telecom";
+									}}
+								/>
+							</div>
+						</main>
 					) : isTelecomDirectRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<DirectChatView onBack={handleCloseMesh} />
-						</div>
+						</main>
 					) : isTelecomGroupRoute ? (
-						<div className="flex-1 w-full relative min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative min-h-0 overflow-hidden outline-none"
+						>
 							<GroupRoomView onClose={handleCloseMesh} />
-						</div>
+						</main>
 					) : isTelecomResponderRoute ? (
-						<main className="flex-1 w-full relative overflow-y-auto p-6 sm:p-8 max-w-xl mx-auto">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative overflow-y-auto p-6 sm:p-8 max-w-xl mx-auto outline-none"
+						>
 							<AgentResponderSelect />
 						</main>
 					) : isWalletRoute ? (
-						<main className="flex-1 w-full relative overflow-y-auto p-4 sm:p-6 flex items-start justify-center">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative overflow-y-auto p-4 sm:p-6 flex items-start justify-center outline-none"
+						>
 							<WalletView onClose={handleCloseMesh} />
 						</main>
 					) : visibleTopTab === "brain2" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8 outline-none"
+						>
 							<Brain2VramDashboard token={token || undefined} />
 						</main>
 					) : visibleTopTab === "purerag" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8 outline-none"
+						>
 							<PureRagView
 								token={token || undefined}
 								onNavigateToGraph={(_nodeId, _nodeTitle) => {
@@ -1034,11 +1107,19 @@ function AppContent() {
 							/>
 						</main>
 					) : visibleTopTab === "studio" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto px-2 sm:px-4 md:px-8 outline-none"
+						>
 							<TrainingStudioView token={token || undefined} />
 						</main>
 					) : visibleTopTab === "roadmap" ? (
-						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 min-h-0 overflow-hidden outline-none"
+						>
 							<RoadmapGraphView
 								graphData={graphData}
 								onUpdateGraphData={handleUpdateGraphData}
@@ -1046,7 +1127,11 @@ function AppContent() {
 							/>
 						</main>
 					) : visibleTopTab === "artifacts" ? (
-						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 min-h-0 overflow-hidden outline-none"
+						>
 							<BookmarksView
 								bookmarks={
 									bookmarks.length > 0
@@ -1058,11 +1143,19 @@ function AppContent() {
 							/>
 						</main>
 					) : visibleTopTab === "agents" ? (
-						<main className="flex-1 w-full relative z-20 overflow-y-auto p-4 sm:p-6 md:p-8">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 overflow-y-auto p-4 sm:p-6 md:p-8 outline-none"
+						>
 							<AgentsView token={token || ""} />
 						</main>
 					) : visibleTopTab === "usage" ? (
-						<main className="flex-1 w-full relative z-20 min-h-0 overflow-hidden">
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className="flex-1 w-full relative z-20 min-h-0 overflow-hidden outline-none"
+						>
 							<UsageMetricsPanel token={token || ""} />
 						</main>
 					) : (
@@ -1078,7 +1171,11 @@ function AppContent() {
 							/>
 
 							<div className="flex-1 w-full relative min-h-0">
-								<main className="h-full w-full flex items-center justify-center relative pb-24 sm:pb-28 z-10 px-4">
+								<main
+									id="main-content"
+									tabIndex={-1}
+									className="h-full w-full flex items-center justify-center relative pb-24 sm:pb-28 z-10 px-4 outline-none"
+								>
 									{messages.length === 0 && !_isLoading && (
 										<section
 											className="w-full max-w-2xl mx-auto flex flex-col items-center justify-center text-center px-4 py-8"

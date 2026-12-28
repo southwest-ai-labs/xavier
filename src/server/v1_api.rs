@@ -3011,6 +3011,108 @@ pub async fn v1_mesh_data_commons_opt_in(
     Json(serde_json::json!({ "status": "ok" })).into_response()
 }
 
+/// Indexed wikilink target resolver for `build_memory_graph`.
+///
+/// Preserves exact first-match ordering across `accessible_docs`:
+/// - `title` and `path` match ASCII case-insensitively (`to_ascii_lowercase`).
+/// - `content` matches case-sensitively by prefix (`starts_with`).
+/// - When multiple predicates match different documents, the smallest index in
+///   `accessible_docs` wins.
+struct WikilinkIndex<'a> {
+    /// ASCII-lowercased `title` or `path` -> earliest index in `accessible_docs`.
+    exact_by_lower: std::collections::HashMap<String, usize>,
+    /// `(doc.content.as_str(), idx)` sorted by content, then index.
+    content_sorted: Vec<(&'a str, usize)>,
+    /// Iterative bottom-up min-segment tree over the indices in `content_sorted`.
+    seg_tree: Vec<usize>,
+}
+
+impl<'a> WikilinkIndex<'a> {
+    fn new(accessible_docs: &[&'a crate::memory::qmd_memory::MemoryDocument]) -> Self {
+        let n = accessible_docs.len();
+        let mut exact_by_lower = std::collections::HashMap::with_capacity(n * 2);
+        let mut content_sorted = Vec::with_capacity(n);
+
+        for (idx, doc) in accessible_docs.iter().enumerate() {
+            if let Some(title) = doc.metadata.get("title").and_then(|v| v.as_str()) {
+                exact_by_lower
+                    .entry(title.to_ascii_lowercase())
+                    .or_insert(idx);
+            }
+            exact_by_lower
+                .entry(doc.path.to_ascii_lowercase())
+                .or_insert(idx);
+            content_sorted.push((doc.content.as_str(), idx));
+        }
+
+        content_sorted.sort_unstable();
+
+        let seg_tree = if n == 0 {
+            Vec::new()
+        } else {
+            let mut tree = vec![usize::MAX; 2 * n];
+            for (i, &(_, idx)) in content_sorted.iter().enumerate() {
+                tree[n + i] = idx;
+            }
+            for i in (1..n).rev() {
+                tree[i] = tree[i << 1].min(tree[(i << 1) | 1]);
+            }
+            tree
+        };
+
+        Self {
+            exact_by_lower,
+            content_sorted,
+            seg_tree,
+        }
+    }
+
+    fn resolve_index(&self, link_target: &str) -> Option<usize> {
+        let exact_idx = if link_target.bytes().all(|b| !b.is_ascii_uppercase()) {
+            self.exact_by_lower.get(link_target).copied()
+        } else {
+            self.exact_by_lower
+                .get(&link_target.to_ascii_lowercase())
+                .copied()
+        };
+        let prefix_idx = self.prefix_min_index(link_target);
+        match (exact_idx, prefix_idx) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    fn prefix_min_index(&self, prefix: &str) -> Option<usize> {
+        let n = self.content_sorted.len();
+        if n == 0 {
+            return None;
+        }
+        let lo = self.content_sorted.partition_point(|(c, _)| *c < prefix);
+        let hi = lo + self.content_sorted[lo..].partition_point(|(c, _)| c.starts_with(prefix));
+        if lo >= hi {
+            return None;
+        }
+
+        let mut l = lo + n;
+        let mut r = hi + n;
+        let mut best = usize::MAX;
+        while l < r {
+            if l & 1 == 1 {
+                best = best.min(self.seg_tree[l]);
+                l += 1;
+            }
+            if r & 1 == 1 {
+                r -= 1;
+                best = best.min(self.seg_tree[r]);
+            }
+            l >>= 1;
+            r >>= 1;
+        }
+        (best != usize::MAX).then_some(best)
+    }
+}
+
 /// Helper function to build nodes, links, and stats from workspace memories
 async fn build_memory_graph(
     workspace: &WorkspaceContext,
@@ -3032,6 +3134,7 @@ async fn build_memory_graph(
             let mut nodes = Vec::new();
             let mut links = Vec::new();
             let mut seen_nodes = std::collections::HashSet::new();
+            let mut wikilink_index: Option<WikilinkIndex<'_>> = None;
 
             for doc in &accessible_docs {
                 let node_id = doc.id.clone().unwrap_or_else(|| doc.path.clone());
@@ -3095,20 +3198,14 @@ async fn build_memory_graph(
                         let raw_link = &content[actual_open..actual_open + close_idx];
                         let link_target = raw_link.split('|').next().unwrap_or("").trim();
                         if !link_target.is_empty() {
-                            // Find node with matching title, path, or label
-                            let matched_id = accessible_docs
-                                .iter()
-                                .find_map(|d| {
-                                    let id = d.id.clone().unwrap_or_else(|| d.path.clone());
-                                    let title = d.metadata.get("title").and_then(|v| v.as_str());
-                                    if title.is_some_and(|t| t.eq_ignore_ascii_case(link_target))
-                                        || d.path.eq_ignore_ascii_case(link_target)
-                                        || d.content.starts_with(link_target)
-                                    {
-                                        Some(id)
-                                    } else {
-                                        None
-                                    }
+                            // Find earliest accessible doc matching title, path, or content prefix
+                            let index = wikilink_index
+                                .get_or_insert_with(|| WikilinkIndex::new(&accessible_docs));
+                            let matched_id = index
+                                .resolve_index(link_target)
+                                .map(|idx| {
+                                    let d = accessible_docs[idx];
+                                    d.id.as_deref().unwrap_or(&d.path).to_string()
                                 })
                                 .unwrap_or_else(|| link_target.to_string());
 
@@ -6354,6 +6451,260 @@ mod tests {
         let cyto_json: serde_json::Value = serde_json::from_slice(&body).expect("parse cyto json");
         assert!(cyto_json.get("elements").is_some());
         assert!(cyto_json["elements"].get("nodes").is_some());
+    }
+
+    #[test]
+    fn test_wikilink_index_parity_with_legacy_scan() {
+        use crate::memory::qmd_memory::MemoryDocument;
+
+        fn legacy_resolve(docs: &[&MemoryDocument], link_target: &str) -> Option<String> {
+            docs.iter().find_map(|d| {
+                let id = d.id.clone().unwrap_or_else(|| d.path.clone());
+                let title = d.metadata.get("title").and_then(|v| v.as_str());
+                if title.is_some_and(|t| t.eq_ignore_ascii_case(link_target))
+                    || d.path.eq_ignore_ascii_case(link_target)
+                    || d.content.starts_with(link_target)
+                {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+        }
+
+        // Empty collection must return None without panicking.
+        let empty_refs: Vec<&MemoryDocument> = Vec::new();
+        let empty_index = WikilinkIndex::new(&empty_refs);
+        assert_eq!(empty_index.resolve_index("anything"), None);
+
+        let docs = vec![
+            // idx 0: matches "SharedKey" by case-sensitive content prefix
+            MemoryDocument {
+                id: Some("doc-0-prefix".to_string()),
+                path: "notes/zero.md".to_string(),
+                content: "SharedKey content prefix comes first".to_string(),
+                metadata: serde_json::json!({ "title": "Zero" }),
+                ..Default::default()
+            },
+            // idx 1: matches path case-insensitively, id=None falls back to path
+            MemoryDocument {
+                id: None,
+                path: "Notes/PathFirst.md".to_string(),
+                content: "Body one".to_string(),
+                metadata: serde_json::json!({ "title": "One" }),
+                ..Default::default()
+            },
+            // idx 2: first duplicate title
+            MemoryDocument {
+                id: Some("doc-2-dup-first".to_string()),
+                path: "notes/dup-a.md".to_string(),
+                content: "First duplicate".to_string(),
+                metadata: serde_json::json!({ "title": "Duplicate Title" }),
+                ..Default::default()
+            },
+            // idx 3: matches "SharedKey" by title (later than idx 0 prefix)
+            MemoryDocument {
+                id: Some("doc-3-title".to_string()),
+                path: "notes/three.md".to_string(),
+                content: "Body three".to_string(),
+                metadata: serde_json::json!({ "title": "SharedKey" }),
+                ..Default::default()
+            },
+            // idx 4: matches "Notes/PathFirst.md" by title (later than idx 1 path)
+            MemoryDocument {
+                id: Some("doc-4-later-title".to_string()),
+                path: "notes/four.md".to_string(),
+                content: "Body four".to_string(),
+                metadata: serde_json::json!({ "title": "notes/pathfirst.md" }),
+                ..Default::default()
+            },
+            // idx 5: second duplicate title
+            MemoryDocument {
+                id: Some("doc-5-dup-second".to_string()),
+                path: "notes/dup-b.md".to_string(),
+                content: "Second duplicate".to_string(),
+                metadata: serde_json::json!({ "title": "DUPLICATE TITLE" }),
+                ..Default::default()
+            },
+            // idx 6: empty Some("") ID with non-empty path
+            MemoryDocument {
+                id: Some(String::new()),
+                path: "notes/empty-some-id.md".to_string(),
+                content: "EmptySomeIdPrefix body".to_string(),
+                metadata: serde_json::json!({ "title": "EmptySomeId" }),
+                ..Default::default()
+            },
+            // idx 7: None ID with empty path
+            MemoryDocument {
+                id: None,
+                path: String::new(),
+                content: "EmptyNoneIdPrefix body".to_string(),
+                metadata: serde_json::json!({ "title": "EmptyNoneId" }),
+                ..Default::default()
+            },
+            // idx 8: non-ASCII UTF-8 title and content prefix
+            MemoryDocument {
+                id: Some("doc-8-utf8".to_string()),
+                path: "notes/café.md".to_string(),
+                content: "Café notes".to_string(),
+                metadata: serde_json::json!({ "title": "Éclair" }),
+                ..Default::default()
+            },
+        ];
+
+        let doc_refs: Vec<&MemoryDocument> = docs.iter().collect();
+        let index = WikilinkIndex::new(&doc_refs);
+
+        let cases: &[(&str, Option<&str>)] = &[
+            // Cross-predicate tie-breaking: earlier content prefix beats later title
+            ("SharedKey", Some("doc-0-prefix")),
+            // Case sensitivity: lowercase does not match content prefix, falls through to title
+            ("sharedkey", Some("doc-3-title")),
+            // Earlier path match beats later title match; id=None returns path
+            ("NOTES/PATHFIRST.MD", Some("Notes/PathFirst.md")),
+            // Duplicate titles: earliest doc wins
+            ("duplicate title", Some("doc-2-dup-first")),
+            // Empty IDs stay matchable and preserve exact id/path fallback semantics
+            ("emptysomeid", Some("")),
+            ("EmptySomeIdPrefix", Some("")),
+            ("emptynoneid", Some("")),
+            ("EmptyNoneIdPrefix", Some("")),
+            // Case-sensitive content prefix vs non-ASCII UTF-8
+            ("Café", Some("doc-8-utf8")),
+            ("café", None),
+            ("Éclair", Some("doc-8-utf8")),
+            ("éclair", None),
+            // Unmatched target
+            ("NonExistentTarget", None),
+        ];
+
+        for &(target, expected) in cases {
+            let legacy = legacy_resolve(&doc_refs, target);
+            let indexed = index.resolve_index(target).map(|idx| {
+                let d = doc_refs[idx];
+                d.id.as_deref().unwrap_or(&d.path).to_string()
+            });
+            assert_eq!(
+                indexed, legacy,
+                "indexed resolution diverged from legacy scan for target {:?}",
+                target
+            );
+            assert_eq!(
+                indexed.as_deref(),
+                expected,
+                "unexpected resolution for target {:?}",
+                target
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_build_memory_graph_clearance_isolation_for_wikilinks() {
+        let (_state, workspace) = test_state().await;
+
+        let secret_id = workspace
+            .workspace
+            .memory
+            .add_document(
+                "secret/target.md".to_string(),
+                "ClassifiedPrefix secret body".to_string(),
+                serde_json::json!({
+                    "title": "ClassifiedTarget",
+                    "clearance": "SECRET"
+                }),
+            )
+            .await
+            .expect("add secret doc");
+
+        let _internal_id = workspace
+            .workspace
+            .memory
+            .add_document(
+                "internal/source.md".to_string(),
+                "Refs [[ClassifiedTarget]], [[SECRET/TARGET.MD]], and [[ClassifiedPrefix]]."
+                    .to_string(),
+                serde_json::json!({
+                    "title": "InternalSource",
+                    "clearance": "INTERNAL"
+                }),
+            )
+            .await
+            .expect("add internal doc");
+
+        // Internal caller must not see or resolve the Secret document as a wikilink target.
+        let (internal_nodes, internal_links, _) = build_memory_graph(
+            &workspace,
+            crate::security::clearance::ClearanceLevel::Internal,
+        )
+        .await;
+        assert_eq!(internal_nodes.len(), 1);
+        assert!(internal_nodes.iter().all(|n| n.id != secret_id));
+        let internal_targets: Vec<&str> = internal_links
+            .iter()
+            .filter(|l| l.relation == "wikilink")
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(
+            internal_targets,
+            vec!["ClassifiedTarget", "SECRET/TARGET.MD", "ClassifiedPrefix"]
+        );
+
+        // Secret caller sees both documents and resolves all three wikilinks to the Secret doc.
+        let (secret_nodes, secret_links, _) = build_memory_graph(
+            &workspace,
+            crate::security::clearance::ClearanceLevel::Secret,
+        )
+        .await;
+        assert_eq!(secret_nodes.len(), 2);
+        let secret_targets: Vec<&str> = secret_links
+            .iter()
+            .filter(|l| l.relation == "wikilink")
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(
+            secret_targets,
+            vec![secret_id.as_str(), secret_id.as_str(), secret_id.as_str()]
+        );
+    }
+
+    #[test]
+    fn test_wikilink_index_shared_prefix_scaling() {
+        use crate::memory::qmd_memory::MemoryDocument;
+
+        let n = 4_000usize;
+        let mut docs = Vec::with_capacity(n);
+        for i in 0..n {
+            // Interleave shared prefixes in reverse-like lexicographical order so the
+            // earliest accessible_docs index is not at the start of the sorted prefix range.
+            let content = if i < 5 {
+                format!("Unrelated {}", i)
+            } else if i % 2 == 0 {
+                format!("# Shared {:06}", n - i)
+            } else {
+                format!("Note {:06}", n - i)
+            };
+            docs.push(MemoryDocument {
+                id: Some(format!("doc-{}", i)),
+                path: format!("notes/{}.md", i),
+                content,
+                metadata: serde_json::json!({ "title": format!("Title {}", i) }),
+                ..Default::default()
+            });
+        }
+        let doc_refs: Vec<&MemoryDocument> = docs.iter().collect();
+
+        let started = std::time::Instant::now();
+        let index = WikilinkIndex::new(&doc_refs);
+        for _ in 0..2_000 {
+            assert_eq!(index.resolve_index("# Shared "), Some(6));
+            assert_eq!(index.resolve_index("Note "), Some(5));
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "shared-prefix wikilink resolution took too long ({:?}), expected O((N + M) log N)",
+            elapsed
+        );
     }
 
     /// Phase 1 access instrumentation, end-to-end through the HTTP handler.
