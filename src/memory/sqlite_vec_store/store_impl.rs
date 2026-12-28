@@ -14,7 +14,7 @@ use crate::memory::schema::MemoryQueryFilters;
 use crate::memory::sqlite_store::{TABLE_CHECKPOINTS, TABLE_MEMORIES};
 use crate::memory::store::{
     DurableWorkspaceState, GraphHopResult, HybridSearchMode, HybridSearchResult, MemoryBackend,
-    MemoryRecord, MemoryStore, SessionTokenRecord,
+    MemoryRecord, MemoryStore, SessionTokenRecord, StoreMutationEvent,
 };
 
 use super::{graph, vector, VecSqliteMemoryStore};
@@ -81,6 +81,10 @@ impl MemoryStore for VecSqliteMemoryStore {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn subscribe_mutations(&self) -> Option<tokio::sync::broadcast::Receiver<StoreMutationEvent>> {
+        Some(self.mutation_tx.subscribe())
     }
 
     async fn set_dedup_settings(&self, settings: crate::settings::types::DedupSettings) {
@@ -157,6 +161,20 @@ impl MemoryStore for VecSqliteMemoryStore {
             })
             .await?;
 
+        // Emit post-commit mutation event (decrypted plaintext) to live subscribers.
+        if self.mutation_tx.receiver_count() > 0 {
+            let mut plaintext = record.clone();
+            if super::at_rest::decrypt_for(
+                self.crypto.as_ref(),
+                &mut plaintext,
+                self.record_key.as_ref(),
+            )
+            .is_ok()
+            {
+                self.emit_mutation(StoreMutationEvent::Upserted(Box::new(plaintext)));
+            }
+        }
+
         // append_timeline_event deliberately runs after the commit, outside the transaction.
         let store_clone = self.clone();
         self.conn_provider
@@ -180,8 +198,12 @@ impl MemoryStore for VecSqliteMemoryStore {
         };
         let record_id = record.id;
         let workspace_id = record.workspace_id;
+        let emit_record_id = record_id.clone();
+        let emit_workspace_id = workspace_id.clone();
+        let emit_embedding = embedding.clone();
         // Only the vector columns change: no revision, history, timeline or bus event.
-        self.conn_provider
+        let committed = self
+            .conn_provider
             .with_conn(&self.project_id, move |conn| {
                 let tx = rusqlite::Transaction::new_unchecked(
                     conn,
@@ -216,7 +238,7 @@ impl MemoryStore for VecSqliteMemoryStore {
                         workspace_id = %workspace_id,
                         "set_embedding skipped quarantined or missing record"
                     );
-                    return Ok(());
+                    return Ok(false);
                 }
                 tx.execute(
                     "DELETE FROM memory_embeddings WHERE id = ?1",
@@ -243,9 +265,17 @@ impl MemoryStore for VecSqliteMemoryStore {
                     ],
                 )?;
                 tx.commit()?;
-                Ok(())
+                Ok(true)
             })
-            .await
+            .await?;
+        if committed {
+            self.emit_mutation(StoreMutationEvent::EmbeddingUpdated {
+                workspace_id: emit_workspace_id,
+                id: emit_record_id,
+                embedding: emit_embedding,
+            });
+        }
+        Ok(())
     }
 
     async fn get(&self, workspace_id: &str, id_or_path: &str) -> Result<Option<MemoryRecord>> {
@@ -405,6 +435,10 @@ impl MemoryStore for VecSqliteMemoryStore {
                     Ok(())
                 })
                 .await?;
+            self.emit_mutation(StoreMutationEvent::Deleted {
+                workspace_id: record.workspace_id.clone(),
+                ids: vec![record.id.clone()],
+            });
         }
         Ok(removed)
     }
@@ -413,9 +447,12 @@ impl MemoryStore for VecSqliteMemoryStore {
         if ids.is_empty() {
             return Ok(0);
         }
-        let workspace_id = workspace_id.to_string();
+        let workspace_id_str = workspace_id.to_string();
+        let workspace_id = workspace_id_str.clone();
         let ids: Vec<String> = ids.to_vec();
-        self.conn_provider
+        let emit_ids = ids.clone();
+        let deleted = self
+            .conn_provider
             .with_conn(&self.project_id, move |conn| {
                 let tx = conn.unchecked_transaction()?;
                 let mut deleted = 0usize;
@@ -524,7 +561,14 @@ impl MemoryStore for VecSqliteMemoryStore {
                 tx.commit()?;
                 Ok(deleted)
             })
-            .await
+            .await?;
+        if deleted > 0 {
+            self.emit_mutation(StoreMutationEvent::Deleted {
+                workspace_id: workspace_id_str,
+                ids: emit_ids,
+            });
+        }
+        Ok(deleted)
     }
 
     async fn list_paginated(
@@ -2766,6 +2810,7 @@ mod tests {
             crypto: None,
             record_key: None,
             repo_root: None,
+            mutation_tx: tokio::sync::broadcast::channel(16).0,
         };
 
         store.put_link(&conn, &record).unwrap();
@@ -3061,6 +3106,7 @@ mod tests {
             crypto: None,
             record_key: None,
             repo_root: Some(std::path::PathBuf::from("/fake/repo")),
+            mutation_tx: tokio::sync::broadcast::channel(16).0,
         };
         assert_eq!(
             store.link_code_graph_path(),
@@ -3089,6 +3135,7 @@ mod tests {
             crypto: None,
             record_key: None,
             repo_root: None,
+            mutation_tx: tokio::sync::broadcast::channel(16).0,
         };
         assert_eq!(
             store.link_code_graph_path(),

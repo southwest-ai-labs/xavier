@@ -2000,7 +2000,9 @@ async fn start_http_server_inner(
         .await
         .map_err(|e| anyhow!("Failed to build embedder: {}", e))?;
 
-    use xavier::adapters::inbound::http::routes::{init_health_port, init_time_store};
+    use xavier::adapters::inbound::http::routes::{
+        init_health_port, init_memory_store, init_time_store,
+    };
     use xavier::adapters::inbound::http::time_metrics_adapter::TimeMetricsAdapter;
     use xavier::domain::cycle_breaks::w30_02::TimeMetricSink;
     let health_adapter = Arc::new(HttpHealthAdapter::new(
@@ -2012,6 +2014,7 @@ async fn start_http_server_inner(
     )) as Arc<dyn TimeMetricsPort>;
     init_time_store(time_adapter);
     init_health_port(health_adapter.clone());
+    init_memory_store(dyn_store.clone());
 
     // Update the global health monitor with the embedder
     xavier::observability::health::HEALTH

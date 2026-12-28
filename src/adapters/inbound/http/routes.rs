@@ -48,6 +48,11 @@ static HEALTH_PORT: std::sync::OnceLock<Arc<HttpHealthAdapter>> = std::sync::Onc
 static SPACE_MANAGER: std::sync::Mutex<Option<Arc<crate::espacio::SpaceManager>>> =
     std::sync::Mutex::new(None);
 
+/// Module-level MemoryStore shared with the daemon so maintenance handlers
+/// reuse the live store instance and broadcast mutations to QmdMemory.
+static MEMORY_STORE: std::sync::Mutex<Option<Arc<dyn crate::memory::store::MemoryStore>>> =
+    std::sync::Mutex::new(None);
+
 /// Module-level MalocaStore (initialized lazily)
 static MALOCA_STORE: std::sync::OnceLock<Arc<crate::maloca::MalocaStore>> =
     std::sync::OnceLock::new();
@@ -95,6 +100,24 @@ pub fn clear_space_manager() {
 /// default: a relative `data/spaces` fallback would write under the CWD.
 pub fn get_space_manager() -> Option<Arc<crate::espacio::SpaceManager>> {
     SPACE_MANAGER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Install the node's shared memory store for HTTP maintenance handlers.
+pub fn init_memory_store(store: Arc<dyn crate::memory::store::MemoryStore>) {
+    *MEMORY_STORE.lock().unwrap_or_else(|e| e.into_inner()) = Some(store);
+}
+
+/// Clear the shared memory store (used in tests).
+pub fn clear_memory_store() {
+    *MEMORY_STORE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Get the shared memory store if initialized by the daemon.
+pub fn get_memory_store() -> Option<Arc<dyn crate::memory::store::MemoryStore>> {
+    MEMORY_STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
@@ -853,9 +876,14 @@ pub async fn maintenance_reindex_handler(
             .into_response();
     }
 
-    let store_config = VecSqliteStoreConfig::from_env();
+    let shared_vec_store =
+        get_memory_store().and_then(|s| s.as_any().downcast_ref::<VecSqliteMemoryStore>().cloned());
+    let store_res = match shared_vec_store {
+        Some(store) => Ok(store),
+        None => VecSqliteMemoryStore::new(VecSqliteStoreConfig::from_env()).await,
+    };
 
-    match VecSqliteMemoryStore::new(store_config).await {
+    match store_res {
         Ok(store) => {
             let project_id_c = store.connection_project_id().to_string();
             let count_res: anyhow::Result<usize> = ConnectionManager::global()

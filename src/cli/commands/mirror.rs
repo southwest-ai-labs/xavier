@@ -35,8 +35,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 
-use xavier::memory::sqlite_vec_store::at_rest;
-use xavier::memory::store::MemoryRecord;
+use xavier::memory::sqlite_vec_store::{at_rest, VecSqliteMemoryStore, VecSqliteStoreConfig};
+use xavier::memory::store::{MemoryRecord, MemoryStore};
 
 /// Neutral workspace assigned to imported rows (the package carries none).
 const MIRROR_WORKSPACE: &str = "mirror";
@@ -142,9 +142,15 @@ pub async fn handle_mirror_import(input: PathBuf) -> Result<()> {
 
     let jsonl = std::fs::read_to_string(&input)
         .with_context(|| format!("cannot read {}", input.display()))?;
+    let mut config = VecSqliteStoreConfig::from_env();
+    config.path = db_path.clone();
+    let store = VecSqliteMemoryStore::new(config)
+        .await
+        .with_context(|| format!("cannot open {}", db_path.display()))?;
     let conn =
         Connection::open(&db_path).with_context(|| format!("cannot open {}", db_path.display()))?;
-    let stats = import_jsonl(&conn, &jsonl)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let stats = import_jsonl(&conn, &store, &jsonl).await?;
 
     println!(
         "✅ Imported: {} memor(y|ies), {} entit(y|ies), {} relation(s), {} memory-entity link(s) \
@@ -388,7 +394,8 @@ struct ImportStats {
     skipped_edges: usize,
 }
 
-/// Insert an already-encrypted memory record.
+/// Insert an already-encrypted memory record (test-only helper for export fixtures).
+#[cfg(test)]
 fn insert_memory(conn: &Connection, rec: &MemoryRecord) -> Result<()> {
     conn.execute(
         "INSERT INTO memory_records (id, workspace_id, path, content, metadata, encrypted_dek, \
@@ -429,22 +436,35 @@ fn resolve_edge_entity(
     hash: &str,
 ) -> Option<String> {
     if memory_hashes.contains(hash) {
-        let placeholder_id = xavier::memory::store::stable_key("mirror_ph", &[hash]);
+        let (ph_id, props) = match id_map.get(hash) {
+            Some(id) => (
+                format!("mem:{MIRROR_WORKSPACE}:{id}"),
+                Some(json!({ "memory_id": id }).to_string()),
+            ),
+            None => (
+                xavier::memory::store::stable_key("mirror_ph", &[hash]),
+                None,
+            ),
+        };
         conn.execute(
-            "INSERT OR IGNORE INTO entities (id, name, entity_type, workspace_id) \
-             VALUES (?1, ?2, ?3, ?4)",
-            params![placeholder_id, hash, ENTITY_TYPE_MEMORY, MIRROR_WORKSPACE],
+            "INSERT OR IGNORE INTO entities (id, name, entity_type, properties, workspace_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![ph_id, hash, ENTITY_TYPE_MEMORY, props, MIRROR_WORKSPACE],
         )
         .ok()?;
-        Some(placeholder_id)
+        Some(ph_id)
     } else {
         id_map.get(hash).cloned()
     }
 }
 
-/// Parse and apply a JSONL package. Idempotent: importing the same package
-/// twice inserts nothing the second time.
-fn import_jsonl(conn: &Connection, jsonl: &str) -> Result<ImportStats> {
+/// Parse and apply a JSONL package through `VecSqliteMemoryStore`.
+/// Idempotent: importing the same package twice inserts nothing the second time.
+async fn import_jsonl(
+    conn: &Connection,
+    store: &VecSqliteMemoryStore,
+    jsonl: &str,
+) -> Result<ImportStats> {
     let mut stats = ImportStats::default();
 
     conn.execute_batch(
@@ -535,7 +555,7 @@ fn import_jsonl(conn: &Connection, jsonl: &str) -> Result<ImportStats> {
                     continue;
                 }
                 let local_id = ulid::Ulid::new().to_string();
-                let mut rec = MemoryRecord {
+                let rec = MemoryRecord {
                     id: local_id.clone(),
                     workspace_id: MIRROR_WORKSPACE.to_string(),
                     path: format!("{}/{}", MIRROR_PATH_PREFIX, hash),
@@ -543,8 +563,7 @@ fn import_jsonl(conn: &Connection, jsonl: &str) -> Result<ImportStats> {
                     metadata: node.metadata.clone(),
                     ..Default::default()
                 };
-                let _encrypted = at_rest::encrypt_columns_for_write(&mut rec)?;
-                insert_memory(conn, &rec)?;
+                store.put_without_embedding(rec).await?;
                 id_map.insert(hash.clone(), local_id.clone());
                 conn.execute(
                     "INSERT OR REPLACE INTO mirror_id_map (origin_hash, local_id) VALUES (?1, ?2)",
@@ -744,6 +763,21 @@ mod tests {
         conn
     }
 
+    async fn open_vec_db() -> (tempfile::TempDir, VecSqliteMemoryStore, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mirror.db");
+        let store = VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+            path: path.clone(),
+            embedding_dimensions: 0,
+        })
+        .await
+        .unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        (dir, store, conn)
+    }
+
     fn seed_memory(
         conn: &Connection,
         key: &[u8; 32],
@@ -937,8 +971,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn mirror_roundtrip_counts_and_content() {
+    #[tokio::test]
+    async fn mirror_roundtrip_counts_and_content() {
         let key = test_key(0x6B);
         let src = open_db();
         seed_memory(&src, &key, "m1", "memoria uno", json!({"n": 1}));
@@ -960,9 +994,9 @@ mod tests {
         // 2 memory nodes + 1 entity node + 1 edge.
         assert_eq!(jsonl.lines().count(), 4);
 
-        let dst = open_db();
+        let (_dir, dst_store, dst) = open_vec_db().await;
         let saved_key = set_record_key(&key);
-        let stats = import_jsonl(&dst, &jsonl).unwrap();
+        let stats = import_jsonl(&dst, &dst_store, &jsonl).await.unwrap();
         restore_record_key(saved_key);
         assert_eq!(stats.memories, 2);
         assert_eq!(stats.entities, 1);
@@ -972,7 +1006,11 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM memory_records", [], |r| r.get(0))
             .unwrap();
         let entities: i64 = dst
-            .query_row("SELECT COUNT(*) FROM entities", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM entities WHERE entity_type != 'memory'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         let links: i64 = dst
             .query_row("SELECT COUNT(*) FROM memory_entities", [], |r| r.get(0))
@@ -1021,19 +1059,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn mirror_import_idempotent() {
+    #[tokio::test]
+    async fn mirror_import_idempotent() {
         let key = test_key(0x7C);
         let src = open_db();
         seed_memory(&src, &key, "m1", "único contenido", json!({}));
         let jsonl = export_jsonl(&src, None, None, Some(&key)).unwrap();
 
-        let dst = open_db();
+        let (_dir, dst_store, dst) = open_vec_db().await;
         let saved_key = set_record_key(&key);
-        let first = import_jsonl(&dst, &jsonl).unwrap();
+        let first = import_jsonl(&dst, &dst_store, &jsonl).await.unwrap();
         assert_eq!(first.memories, 1);
 
-        let second = import_jsonl(&dst, &jsonl).unwrap();
+        let second = import_jsonl(&dst, &dst_store, &jsonl).await.unwrap();
         restore_record_key(saved_key);
         assert_eq!(
             second.memories, 0,
@@ -1065,10 +1103,10 @@ mod tests {
     // Pocket ships edges with `source: "seed"` (provenance) and NO `kind`.
     // Those edges link two memory nodes, so the import must create one
     // placeholder entity per endpoint plus one `relations` row — never skip.
-    #[test]
-    fn mirror_import_memory_to_memory_edge_without_kind() {
+    #[tokio::test]
+    async fn mirror_import_memory_to_memory_edge_without_kind() {
         let key = test_key(0x9E);
-        let dst = open_db();
+        let (_dir, dst_store, dst) = open_vec_db().await;
         let saved_key = set_record_key(&key);
 
         let hash_a = content_hash("memoria A");
@@ -1087,7 +1125,7 @@ mod tests {
             }),
         );
 
-        let first = import_jsonl(&dst, &package).unwrap();
+        let first = import_jsonl(&dst, &dst_store, &package).await.unwrap();
         assert_eq!(first.memories, 2);
         assert_eq!(
             first.relations, 1,
@@ -1095,7 +1133,7 @@ mod tests {
         );
         assert_eq!(first.skipped_edges, 0, "edge must not be skipped");
 
-        let second = import_jsonl(&dst, &package).unwrap();
+        let second = import_jsonl(&dst, &dst_store, &package).await.unwrap();
         restore_record_key(saved_key);
         assert_eq!(
             second.relations, 0,
@@ -1115,5 +1153,58 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM relations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rels, 1);
+    }
+
+    #[tokio::test]
+    async fn mirror_import_populates_fts_and_qmd_before_and_after_restart() {
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+        use xavier::memory::qmd_memory::QmdMemory;
+
+        let (dir, store, conn) = open_vec_db().await;
+        drop(store);
+        let (db_path, jsonl_path) = (
+            dir.path().join("mirror.db"),
+            dir.path().join("mirror.jsonl"),
+        );
+        let (key, token) = (test_key(0x42), "mirrorcanarytoken9482");
+        let content = format!("Imported mirror memory containing {token}");
+        let hash = content_hash(&content);
+        let line = json!({"t":"node","id":hash,"kind":NODE_MEMORY,"content":content,"hash":hash});
+        std::fs::write(&jsonl_path, format!("{line}\n")).unwrap();
+
+        let saved_vec = std::env::var("XAVIER_MEMORY_VEC_PATH").ok();
+        let saved_key = set_record_key(&key);
+        std::env::set_var("XAVIER_MEMORY_VEC_PATH", &db_path);
+        let import_res = handle_mirror_import(jsonl_path).await;
+
+        let recs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memory_records", [], |r| r.get(0))
+            .unwrap();
+        let fts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memory_fts", [], |r| r.get(0))
+            .unwrap();
+        let cfg = VecSqliteStoreConfig {
+            path: db_path,
+            embedding_dimensions: 0,
+        };
+        let mut hits = Vec::new();
+        for _ in 0..2 {
+            let s = Arc::new(VecSqliteMemoryStore::new(cfg.clone()).await.unwrap());
+            let qmd =
+                QmdMemory::new_with_workspace(Arc::new(RwLock::new(Vec::new())), MIRROR_WORKSPACE);
+            qmd.set_store(s).await;
+            qmd.init().await.unwrap();
+            hits.push(qmd.search(token, 5).await.unwrap());
+        }
+
+        restore_record_key(saved_key);
+        match saved_vec {
+            Some(v) => std::env::set_var("XAVIER_MEMORY_VEC_PATH", v),
+            None => std::env::remove_var("XAVIER_MEMORY_VEC_PATH"),
+        }
+        import_res.unwrap();
+        assert_eq!((recs, fts, hits[0].len(), hits[1].len()), (1, 1, 1, 1));
+        assert!(hits[0][0].content.contains(token) && hits[1][0].content.contains(token));
     }
 }

@@ -17,6 +17,7 @@ use crate::memory::schema::{MemoryLevel, MemoryQueryFilters};
 use crate::memory::sqlite_store::TABLE_MEMORIES;
 use crate::memory::store::{
     stable_key, HybridSearchMode, HybridSearchResult, MemoryRecord, MemoryStore as _,
+    StoreMutationEvent,
 };
 
 pub mod at_rest;
@@ -61,6 +62,8 @@ pub struct VecSqliteMemoryStore {
     pub(crate) record_key: Option<[u8; 32]>,
     /// Repo whose code graph this store links against (repo stores only).
     pub(crate) repo_root: Option<std::path::PathBuf>,
+    /// Post-commit mutation broadcast channel for live cache subscribers (e.g. QmdMemory).
+    pub(crate) mutation_tx: broadcast::Sender<StoreMutationEvent>,
 }
 
 /// ConnectionManager project_id for a vec-store file path.
@@ -126,6 +129,13 @@ impl VecSqliteMemoryStore {
         &self.project_id
     }
 
+    /// Emit a post-commit store mutation event if any live subscriber is attached.
+    pub(crate) fn emit_mutation(&self, event: StoreMutationEvent) {
+        if self.mutation_tx.receiver_count() > 0 {
+            let _ = self.mutation_tx.send(event);
+        }
+    }
+
     /// New with default global provider.
     pub async fn new(config: VecSqliteStoreConfig) -> Result<Self> {
         Self::new_with_provider(config, Arc::new(GlobalConnectionProvider::new())).await
@@ -185,6 +195,7 @@ impl VecSqliteMemoryStore {
         } else {
             None
         };
+        let (mutation_tx, _) = broadcast::channel(1024);
         let store = Self {
             project_id,
             config,
@@ -196,6 +207,7 @@ impl VecSqliteMemoryStore {
             crypto: None,
             record_key,
             repo_root,
+            mutation_tx,
         };
 
         // Initialize schema

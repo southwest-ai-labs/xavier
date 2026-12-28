@@ -35,7 +35,7 @@ pub use writer::*;
 
 use crate::memory::hierarchy::MemoryHierarchyNode;
 use crate::memory::schema::{matches_filters, MemoryQueryFilters, TypedMemoryPayload};
-use crate::memory::store::MemoryStore;
+use crate::memory::store::{MemoryStore, StoreMutationEvent};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 /// Which retrieval signal actually produced a search result set.
@@ -86,6 +86,8 @@ pub struct QmdMemory {
     pub(crate) loaded: Arc<AtomicBool>,
     /// Serializes the first lazy load so concurrent callers load once.
     pub(crate) load_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Abort handle for the background store-mutation subscriber task.
+    pub(crate) mutation_listener: Arc<AsyncRwLock<Option<tokio::task::AbortHandle>>>,
     #[cfg(test)]
     pub(crate) lazy_init_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -163,6 +165,7 @@ impl QmdMemory {
             lazy_loaded: Arc::new(AtomicBool::new(false)),
             loaded: Arc::new(AtomicBool::new(false)),
             load_lock: Arc::new(tokio::sync::Mutex::new(())),
+            mutation_listener: Arc::new(AsyncRwLock::new(None)),
             #[cfg(test)]
             lazy_init_calls: Arc::default(),
         }
@@ -181,6 +184,7 @@ impl QmdMemory {
             lazy_loaded: Arc::new(AtomicBool::new(true)),
             loaded: Arc::new(AtomicBool::new(false)),
             load_lock: Arc::new(tokio::sync::Mutex::new(())),
+            mutation_listener: Arc::new(AsyncRwLock::new(None)),
             #[cfg(test)]
             lazy_init_calls: Arc::default(),
         }
@@ -191,9 +195,108 @@ impl QmdMemory {
         &self.workspace_id
     }
 
-    /// Set store.
+    /// Set store and subscribe to its post-commit mutation stream if supported.
     pub async fn set_store(&self, store: Arc<dyn MemoryStore>) {
+        if let Some(prev) = self.mutation_listener.write().await.take() {
+            prev.abort();
+        }
+        let maybe_rx = store.subscribe_mutations();
         *self.store.write().await = Some(store);
+
+        let Some(mut rx) = maybe_rx else { return };
+        let ws = self.workspace_id.clone();
+        let (docs_w, cache_w, lazy_w, loaded_w, store_w) = (
+            Arc::downgrade(&self.docs),
+            Arc::downgrade(&self.search_cache),
+            Arc::downgrade(&self.lazy_loaded),
+            Arc::downgrade(&self.loaded),
+            Arc::downgrade(&self.store),
+        );
+
+        let handle = tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let unloaded_lazy = || {
+                lazy_w
+                    .upgrade()
+                    .is_some_and(|l| l.load(AtomicOrdering::Acquire))
+                    && loaded_w
+                        .upgrade()
+                        .is_some_and(|l| !l.load(AtomicOrdering::Acquire))
+            };
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        let Some((docs_arc, cache_arc)) = docs_w.upgrade().zip(cache_w.upgrade())
+                        else {
+                            break;
+                        };
+                        let ev_ws = match &event {
+                            StoreMutationEvent::Upserted(r) => r.workspace_id.as_str(),
+                            StoreMutationEvent::EmbeddingUpdated { workspace_id, .. }
+                            | StoreMutationEvent::Deleted { workspace_id, .. } => {
+                                workspace_id.as_str()
+                            }
+                        };
+                        if ev_ws != ws {
+                            continue;
+                        }
+                        if !unloaded_lazy() {
+                            let mut docs = docs_arc.write().await;
+                            match event {
+                                StoreMutationEvent::Upserted(record) => {
+                                    let doc = record.to_document();
+                                    if let Some(cur) =
+                                        docs.iter_mut().find(|d| doc.id.is_some() && d.id == doc.id)
+                                    {
+                                        *cur = doc;
+                                    } else {
+                                        docs.push(doc);
+                                    }
+                                }
+                                StoreMutationEvent::EmbeddingUpdated { id, embedding, .. } => {
+                                    if let Some(cur) = docs
+                                        .iter_mut()
+                                        .find(|d| d.id.as_deref() == Some(id.as_str()))
+                                    {
+                                        cur.content_vector = Some(embedding.clone());
+                                        cur.embedding = embedding;
+                                    }
+                                }
+                                StoreMutationEvent::Deleted { ids, .. } => {
+                                    docs.retain(|d| {
+                                        !d.id
+                                            .as_deref()
+                                            .is_some_and(|id| ids.iter().any(|x| x == id))
+                                    });
+                                }
+                            }
+                        }
+                        cache_arc.write().await.clear();
+                        crate::search::hybrid::invalidate_hybrid_cache().await;
+                    }
+                    Err(RecvError::Lagged(skipped)) => {
+                        tracing::warn!(workspace_id = %ws, skipped, "QmdMemory mutation listener lagged; reloading");
+                        let (Some(docs_arc), Some(cache_arc), Some(store_arc)) =
+                            (docs_w.upgrade(), cache_w.upgrade(), store_w.upgrade())
+                        else {
+                            break;
+                        };
+                        if !unloaded_lazy() {
+                            if let Some(s) = store_arc.read().await.clone() {
+                                if let Ok(st) = s.load_workspace_state(&ws).await {
+                                    *docs_arc.write().await =
+                                        st.memories.into_iter().map(|r| r.to_document()).collect();
+                                }
+                            }
+                        }
+                        cache_arc.write().await.clear();
+                        crate::search::hybrid::invalidate_hybrid_cache().await;
+                    }
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+        *self.mutation_listener.write().await = Some(handle.abort_handle());
     }
 
     /// Set belief graph.
@@ -1587,5 +1690,86 @@ mod tests {
         // In-memory list_directory fallback (no persistent store)
         let dir_nodes = populated.list_directory("docs").await.unwrap();
         assert_eq!(dir_nodes.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn store_mutations_sync_live_qmd_and_persist_after_restart() {
+        use crate::adapters::inbound::http::routes::{
+            clear_memory_store, get_memory_store, init_memory_store,
+        };
+        use crate::memory::sqlite_vec_store::{VecSqliteMemoryStore, VecSqliteStoreConfig};
+        use crate::memory::store::{MemoryRecord, MemoryStore};
+
+        let tick = || tokio::time::sleep(std::time::Duration::from_millis(30));
+        let mk = |id: &str, ws: &str, c: &str| MemoryRecord {
+            id: id.into(),
+            workspace_id: ws.into(),
+            path: format!("importers/{id}"),
+            content: c.into(),
+            ..Default::default()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = VecSqliteStoreConfig {
+            path: dir.path().join("broadcast.db"),
+            embedding_dimensions: 0,
+        };
+        let store = Arc::new(VecSqliteMemoryStore::new(cfg.clone()).await.unwrap());
+        init_memory_store(store.clone() as Arc<dyn MemoryStore>);
+
+        let mem = QmdMemory::new_with_workspace(Arc::new(AsyncRwLock::new(Vec::new())), "ws-a");
+        mem.set_store(store.clone()).await;
+        mem.init().await.unwrap();
+        assert!(mem.search("zephyrblade", 5).await.unwrap().is_empty());
+
+        // Direct store writes (importers) + cross-workspace isolation.
+        store
+            .put_without_embedding(mk("r1", "ws-a", "Note zephyrblade"))
+            .await
+            .unwrap();
+        store
+            .put_without_embedding(mk("r2", "ws-b", "Other zephyrblade"))
+            .await
+            .unwrap();
+        tick().await;
+        let hits = mem.search("zephyrblade", 5).await.unwrap();
+        assert_eq!((hits.len(), hits[0].id.as_deref()), (1, Some("r1")));
+
+        // Shared-store embedding update (maintenance_reindex_handler path).
+        let shared = get_memory_store()
+            .and_then(|s| s.as_any().downcast_ref::<VecSqliteMemoryStore>().cloned())
+            .expect("shared VecSqliteMemoryStore registered");
+        let emb = vec![0.25_f32; 8];
+        shared
+            .set_embedding("ws-a", "r1", emb.clone())
+            .await
+            .unwrap();
+        clear_memory_store();
+        tick().await;
+        assert_eq!(mem.get("r1").await.unwrap().unwrap().embedding, emb);
+
+        // Direct store.update (POST /memory/reindex path).
+        let mut up = store.get("ws-a", "r1").await.unwrap().unwrap();
+        (up.content, up.embedding) = ("Updated cobaltforge".into(), vec![0.5_f32; 8]);
+        store.update(up).await.unwrap();
+        tick().await;
+        let hits = mem.search("cobaltforge", 5).await.unwrap();
+        assert_eq!(
+            (hits.len(), hits[0].embedding.as_slice()),
+            (1, &[0.5; 8][..])
+        );
+
+        // Restart persistence + delete broadcast.
+        drop((mem, store));
+        let reopened = Arc::new(VecSqliteMemoryStore::new(cfg).await.unwrap());
+        let after = QmdMemory::new_with_workspace(Arc::new(AsyncRwLock::new(Vec::new())), "ws-a");
+        after.set_store(reopened.clone()).await;
+        after.init().await.unwrap();
+        let h2 = after.search("cobaltforge", 5).await.unwrap();
+        assert_eq!((h2.len(), h2[0].embedding.as_slice()), (1, &[0.5; 8][..]));
+
+        reopened.delete("ws-a", "r1").await.unwrap();
+        tick().await;
+        assert!(after.search("cobaltforge", 5).await.unwrap().is_empty());
     }
 }

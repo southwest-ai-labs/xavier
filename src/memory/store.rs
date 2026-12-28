@@ -582,10 +582,34 @@ impl MemoryRecord {
 /// Maximum number of ids in one `delete_many` chunk (issue #4149).
 pub const DELETE_MANY_CHUNK_SIZE: usize = 500;
 
+/// Post-commit mutation event emitted by a [`MemoryStore`] so attached live
+/// caches (such as [`crate::memory::qmd_memory::QmdMemory`]) stay synchronized
+/// with direct store writes, imports, and background embedding reindexing.
+#[derive(Debug, Clone)]
+pub enum StoreMutationEvent {
+    /// A record was inserted or updated (always carries plaintext content).
+    Upserted(Box<MemoryRecord>),
+    /// A record's embedding vector was updated in place.
+    EmbeddingUpdated {
+        workspace_id: String,
+        id: String,
+        embedding: Vec<f32>,
+    },
+    /// One or more records were deleted from a workspace.
+    Deleted {
+        workspace_id: String,
+        ids: Vec<String>,
+    },
+}
+
 #[async_trait]
 pub trait MemoryStore: crate::domain::cycle_breaks::w30_12::MemoryConsumerStore {
     fn backend(&self) -> MemoryBackend;
     fn as_any(&self) -> &dyn StdAny;
+    /// Subscribe to post-commit mutation events emitted by this store.
+    fn subscribe_mutations(&self) -> Option<tokio::sync::broadcast::Receiver<StoreMutationEvent>> {
+        None
+    }
     async fn health(&self) -> Result<String>;
     #[allow(
         clippy::unused_async,

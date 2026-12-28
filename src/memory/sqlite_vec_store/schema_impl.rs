@@ -324,11 +324,12 @@ impl VecSqliteMemoryStore {
             let project_id_c = self.project_id.clone();
             let chunk_vec: Vec<_> = chunk.to_vec();
 
-            let (b_success, b_fail) = self.conn_provider
+            let (b_success, b_fail, committed_embeddings) = self.conn_provider
                 .with_conn(&project_id_c, move |conn| {
                     let tx = conn.unchecked_transaction()?;
                     let mut s_cnt = 0;
                     let mut f_cnt = 0;
+                    let mut updated_embeddings: Vec<(String, String, Vec<f32>)> = Vec::new();
 
                     for res in results {
                         match res {
@@ -407,6 +408,11 @@ impl VecSqliteMemoryStore {
                                         f_cnt += 1;
                                     } else {
                                         s_cnt += 1;
+                                        updated_embeddings.push((
+                                            workspace_id.clone(),
+                                            record_id,
+                                            embedding,
+                                        ));
                                     }
                                 } else {
                                     tracing::error!("Record {} not found in chunk", record_id);
@@ -449,13 +455,25 @@ impl VecSqliteMemoryStore {
                     }
 
                     tx.commit()?;
-                    Ok((s_cnt, f_cnt))
+                    Ok((s_cnt, f_cnt, updated_embeddings))
                 })
                 .await
                 .unwrap_or_else(|e| {
                     tracing::error!("Failed batch transaction for reindexing chunk: {}", e);
-                    (0, chunk.len())
+                    (0, chunk.len(), Vec::new())
                 });
+
+            if self.mutation_tx.receiver_count() > 0 {
+                for (workspace_id, id, embedding) in committed_embeddings {
+                    self.emit_mutation(
+                        crate::memory::store::StoreMutationEvent::EmbeddingUpdated {
+                            workspace_id,
+                            id,
+                            embedding,
+                        },
+                    );
+                }
+            }
 
             success_count += b_success;
             fail_count += b_fail;
