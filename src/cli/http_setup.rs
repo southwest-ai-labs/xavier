@@ -4336,407 +4336,118 @@ name = "demo"
         let _token = EnvRestore::set("XAVIER_TOKEN", ROOT);
 
         let (state, _tmp) = test_state().await;
-        let workspace = WorkspaceState::new_minimal(
+        let ws = WorkspaceState::new_minimal(
             state.workspace_id.clone(),
             state.workspace_dir.clone(),
             Arc::clone(&state.qmd_memory),
             Arc::clone(&state.store),
         )
         .await;
-        let deps = AppDeps {
-            workspace_ctx: WorkspaceContext {
-                workspace_id: state.workspace_id.clone(),
-                workspace: Arc::new(workspace),
+        let app = build_app(
+            state.clone(),
+            AppDeps {
+                workspace_ctx: WorkspaceContext {
+                    workspace_id: state.workspace_id.clone(),
+                    workspace: Arc::new(ws),
+                },
+                space_manager: None,
+                maloca_router: Router::new(),
+                event_bus_for_ws: state.event_bus.clone(),
+                no_ui: true,
             },
-            space_manager: None,
-            maloca_router: Router::new(),
-            event_bus_for_ws: state.event_bus.clone(),
-            no_ui: true,
-        };
-        let app = build_app(state, deps);
+        );
 
-        let readonly_jwt = jwt_for(UserRole::Readonly, SECRET);
-        let user_jwt = jwt_for(UserRole::User, SECRET);
-        let admin_jwt = jwt_for(UserRole::Admin, SECRET);
+        use StatusCode as S;
+        let ro = format!("Bearer {}", jwt_for(UserRole::Readonly, SECRET));
+        let user = format!("Bearer {}", jwt_for(UserRole::User, SECRET));
+        let admin = format!("Bearer {}", jwt_for(UserRole::Admin, SECRET));
 
-        async fn call(
+        async fn req(
             app: &Router,
-            method: &str,
+            m: &str,
             uri: &str,
-            auth_header: Option<(&str, &str)>,
+            tok: Option<&str>,
             body: Option<&str>,
-        ) -> axum::response::Response {
-            let mut builder = Request::builder().method(method).uri(uri);
-            if let Some((k, v)) = auth_header {
-                builder = builder.header(k, v);
+        ) -> (StatusCode, serde_json::Value) {
+            let mut b = Request::builder().method(m).uri(uri);
+            if let Some(t) = tok {
+                let h = if t.starts_with("Bearer ") {
+                    "authorization"
+                } else {
+                    "x-xavier-token"
+                };
+                b = b.header(h, t);
             }
-            let req = if let Some(b) = body {
-                builder
+            let r = match body {
+                Some(s) => b
                     .header("content-type", "application/json")
-                    .body(Body::from(b.to_string()))
-                    .unwrap()
-            } else {
-                builder.body(Body::empty()).unwrap()
+                    .body(Body::from(s.to_string())),
+                None => b.body(Body::empty()),
             };
-            app.clone().oneshot(req).await.unwrap()
+            let resp = app.clone().oneshot(r.unwrap()).await.unwrap();
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (st, serde_json::from_slice(&bytes).unwrap_or_default())
         }
 
-        let ro_hdr = ("authorization", format!("Bearer {readonly_jwt}"));
-        let user_hdr = ("authorization", format!("Bearer {user_jwt}"));
-        let admin_hdr = ("authorization", format!("Bearer {admin_jwt}"));
-        let root_hdr = ("x-xavier-token", ROOT.to_string());
+        let sm = r#"{"id":"net-seed-1","name":"Seed Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
+        let rm = r#"{"id":"net-root-1","name":"Root Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
+        let sf = r#"{"id":"f1","name":"Seed F12","owner_node":"node-owner"}"#;
+        let m1 = r#"{"node_id":"node-marker-1"}"#;
+        let g1 = r#"{"resource_id":"res-1","target_node":"node-marker-1","permission":"manage"}"#;
+        let p1 = r#"{"title":"marker-proposal","description":"verification marker","category":"policy","required_endorsement":"core"}"#;
+        let e1 = r#"{"node_id":"node-marker-1","badge":"core"}"#;
 
-        // Seed one mesh network and one F12 network as Admin so invite/member/grant routes have targets.
-        let seed_mesh = r#"{"id":"net-seed-1","name":"Seed Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
-        let seed_f12 = r#"{"id":"f12-seed-1","name":"Seed F12","owner_node":"node-owner"}"#;
-
-        // 1. POST /v1/mesh/networks
-        assert_eq!(
-            call(&app, "POST", "/v1/mesh/networks", None, Some(seed_mesh))
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "POST",
-                    "/v1/mesh/networks",
-                    Some((hdr.0, hdr.1.as_str())),
-                    Some(seed_mesh)
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "POST /v1/mesh/networks must reject {label}"
-            );
+        let mut grant_id = String::new();
+        for (m, p, b, ok) in [
+            ("POST", "/v1/mesh/networks", Some(sm), S::CREATED),
+            ("GET", "/v1/mesh/networks/net-seed-1/invite", None, S::OK),
+            ("POST", "/v1/f12/networks", Some(sf), S::CREATED),
+            ("POST", "/v1/f12/networks/f1/members", Some(m1), S::OK),
+            ("POST", "/v1/f12/networks/f1/grants", Some(g1), S::CREATED),
+            ("POST", "/v1/mesh/dao/proposals", Some(p1), S::CREATED),
+            ("POST", "/v1/mesh/dao/endorsements", Some(e1), S::CREATED),
+        ] {
+            assert_eq!(req(&app, m, p, None, b).await.0, S::UNAUTHORIZED, "{m} {p}");
+            for tok in [&ro, &user] {
+                let st = req(&app, m, p, Some(tok), b).await.0;
+                assert_eq!(st, S::FORBIDDEN, "{m} {p}");
+            }
+            let (st, json) = req(&app, m, p, Some(&admin), b).await;
+            assert_eq!(st, ok, "{m} {p} admin");
+            if p.ends_with("/grants") {
+                grant_id = json["id"].as_str().expect("grant id").to_string();
+            }
         }
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/mesh/networks",
-                Some((admin_hdr.0, admin_hdr.1.as_str())),
-                Some(seed_mesh)
-            )
-            .await
-            .status(),
-            StatusCode::CREATED
-        );
-        // Root token also succeeds
-        let root_mesh = r#"{"id":"net-root-1","name":"Root Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/mesh/networks",
-                Some((root_hdr.0, root_hdr.1.as_str())),
-                Some(root_mesh)
-            )
-            .await
-            .status(),
-            StatusCode::CREATED
-        );
 
-        // 2. GET /v1/mesh/networks/{id}/invite
-        assert_eq!(
-            call(
-                &app,
-                "GET",
-                "/v1/mesh/networks/net-seed-1/invite",
-                None,
-                None
-            )
+        // Root token succeeds on admin route
+        let st = req(&app, "POST", "/v1/mesh/networks", Some(ROOT), Some(rm))
             .await
-            .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "GET",
-                    "/v1/mesh/networks/net-seed-1/invite",
-                    Some((hdr.0, hdr.1.as_str())),
-                    None
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "GET /v1/mesh/networks/{{id}}/invite must reject {label}"
-            );
+            .0;
+        assert_eq!(st, S::CREATED);
+
+        // DELETE /v1/f12/networks/{id}/grants/{grant_id}
+        let rev = format!("/v1/f12/networks/f1/grants/{grant_id}");
+        let st = req(&app, "DELETE", &rev, None, None).await.0;
+        assert_eq!(st, S::UNAUTHORIZED);
+        for tok in [&ro, &user] {
+            let st = req(&app, "DELETE", &rev, Some(tok), None).await.0;
+            assert_eq!(st, S::FORBIDDEN);
         }
-        assert_eq!(
-            call(
-                &app,
-                "GET",
-                "/v1/mesh/networks/net-seed-1/invite",
-                Some((admin_hdr.0, admin_hdr.1.as_str())),
-                None
-            )
-            .await
-            .status(),
-            StatusCode::OK
-        );
+        assert_eq!(req(&app, "DELETE", &rev, Some(&admin), None).await.0, S::OK);
 
-        // 3. POST /v1/f12/networks
-        assert_eq!(
-            call(&app, "POST", "/v1/f12/networks", None, Some(seed_f12))
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "POST",
-                    "/v1/f12/networks",
-                    Some((hdr.0, hdr.1.as_str())),
-                    Some(seed_f12)
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "POST /v1/f12/networks must reject {label}"
-            );
-        }
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/f12/networks",
-                Some((admin_hdr.0, admin_hdr.1.as_str())),
-                Some(seed_f12)
-            )
-            .await
-            .status(),
-            StatusCode::CREATED
-        );
-
-        // 4. POST /v1/f12/networks/{id}/members
-        let member_body = r#"{"node_id":"node-marker-1"}"#;
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/f12/networks/f12-seed-1/members",
-                None,
-                Some(member_body)
-            )
-            .await
-            .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "POST",
-                    "/v1/f12/networks/f12-seed-1/members",
-                    Some((hdr.0, hdr.1.as_str())),
-                    Some(member_body)
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "POST /v1/f12/networks/{{id}}/members must reject {label}"
-            );
-        }
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/f12/networks/f12-seed-1/members",
-                Some((admin_hdr.0, admin_hdr.1.as_str())),
-                Some(member_body)
-            )
-            .await
-            .status(),
-            StatusCode::OK
-        );
-
-        // 5. POST /v1/f12/networks/{id}/grants
-        let grant_body =
-            r#"{"resource_id":"res-marker-1","target_node":"node-marker-1","permission":"manage"}"#;
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/f12/networks/f12-seed-1/grants",
-                None,
-                Some(grant_body)
-            )
-            .await
-            .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "POST",
-                    "/v1/f12/networks/f12-seed-1/grants",
-                    Some((hdr.0, hdr.1.as_str())),
-                    Some(grant_body)
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "POST /v1/f12/networks/{{id}}/grants must reject {label}"
-            );
-        }
-        let grant_resp = call(
-            &app,
-            "POST",
-            "/v1/f12/networks/f12-seed-1/grants",
-            Some((admin_hdr.0, admin_hdr.1.as_str())),
-            Some(grant_body),
-        )
-        .await;
-        assert_eq!(grant_resp.status(), StatusCode::CREATED);
-        let grant_bytes = axum::body::to_bytes(grant_resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let grant_json: serde_json::Value = serde_json::from_slice(&grant_bytes).unwrap();
-        let grant_id = grant_json["id"].as_str().expect("grant id");
-
-        // 6. DELETE /v1/f12/networks/{id}/grants/{grant_id}
-        let revoke_path = format!("/v1/f12/networks/f12-seed-1/grants/{grant_id}");
-        assert_eq!(
-            call(&app, "DELETE", &revoke_path, None, None)
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "DELETE",
-                    &revoke_path,
-                    Some((hdr.0, hdr.1.as_str())),
-                    None
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "DELETE /v1/f12/networks/{{id}}/grants/{{grant_id}} must reject {label}"
-            );
-        }
-        assert_eq!(
-            call(
-                &app,
-                "DELETE",
-                &revoke_path,
-                Some((admin_hdr.0, admin_hdr.1.as_str())),
-                None
-            )
-            .await
-            .status(),
-            StatusCode::OK
-        );
-
-        // 7. POST /v1/mesh/dao/proposals
-        let prop_body = r#"{"title":"marker-proposal","description":"verification marker","category":"policy","required_endorsement":"core"}"#;
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/mesh/dao/proposals",
-                None,
-                Some(prop_body)
-            )
-            .await
-            .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "POST",
-                    "/v1/mesh/dao/proposals",
-                    Some((hdr.0, hdr.1.as_str())),
-                    Some(prop_body)
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "POST /v1/mesh/dao/proposals must reject {label}"
-            );
-        }
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/mesh/dao/proposals",
-                Some((admin_hdr.0, admin_hdr.1.as_str())),
-                Some(prop_body)
-            )
-            .await
-            .status(),
-            StatusCode::CREATED
-        );
-
-        // 8. POST /v1/mesh/dao/endorsements
-        let endorse_body = r#"{"node_id":"node-marker-1","badge":"core"}"#;
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/mesh/dao/endorsements",
-                None,
-                Some(endorse_body)
-            )
-            .await
-            .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            assert_eq!(
-                call(
-                    &app,
-                    "POST",
-                    "/v1/mesh/dao/endorsements",
-                    Some((hdr.0, hdr.1.as_str())),
-                    Some(endorse_body)
-                )
-                .await
-                .status(),
-                StatusCode::FORBIDDEN,
-                "POST /v1/mesh/dao/endorsements must reject {label}"
-            );
-        }
-        assert_eq!(
-            call(
-                &app,
-                "POST",
-                "/v1/mesh/dao/endorsements",
-                Some((admin_hdr.0, admin_hdr.1.as_str())),
-                Some(endorse_body)
-            )
-            .await
-            .status(),
-            StatusCode::CREATED
-        );
-
-        // 9. Read-only listing routes remain accessible to Readonly and User JWTs
-        for (label, hdr) in [("readonly", &ro_hdr), ("user", &user_hdr)] {
-            for path in [
+        // Read-only listing routes remain accessible to Readonly and User JWTs
+        for tok in [&ro, &user] {
+            for p in [
                 "/v1/mesh/networks",
                 "/v1/f12/networks",
                 "/v1/mesh/dao/proposals",
                 "/v1/mesh/dao/endorsements",
             ] {
-                assert_eq!(
-                    call(&app, "GET", path, Some((hdr.0, hdr.1.as_str())), None)
-                        .await
-                        .status(),
-                    StatusCode::OK,
-                    "GET {path} must remain accessible for {label}"
-                );
+                let st = req(&app, "GET", p, Some(tok), None).await.0;
+                assert_eq!(st, S::OK, "GET {p}");
             }
         }
     }
