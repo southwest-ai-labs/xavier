@@ -2663,6 +2663,20 @@ pub async fn v1_memories_outline(
     }
 }
 
+fn memory_err_response(err: E, prune: bool) -> axum::response::Response {
+    match err {
+        E::Validation(m) if prune => ApiError::validation(m).into_response(),
+        E::Validation(m) => ApiError::bad_request(m).into_response(),
+        E::NotFound(m) if prune => ApiError::not_found(m).into_response(),
+        E::NotFound(_) => ApiError::not_found("Memory not found").into_response(),
+        E::Forbidden(m) if prune => ApiError::forbidden(m).into_response(),
+        E::Forbidden(_) => {
+            ApiError::forbidden("Access denied by classification clearance").into_response()
+        }
+        E::Internal(m) => ApiError::internal(m).into_response(),
+    }
+}
+
 /// V1 memories prune.
 pub async fn v1_memories_prune(
     Extension(workspace): Extension<WorkspaceContext>,
@@ -2682,10 +2696,7 @@ pub async fn v1_memories_prune(
             dry_run: res.dry_run,
         })
         .into_response(),
-        Err(E::Validation(m)) => ApiError::validation(m).into_response(),
-        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_response(),
-        Err(E::NotFound(m)) => ApiError::not_found(m).into_response(),
-        Err(E::Internal(m)) => ApiError::internal(m).into_response(),
+        Err(err) => memory_err_response(err, true),
     }
 }
 
@@ -2722,10 +2733,7 @@ pub async fn v1_memories_update(
             "id": res.id,
         }))
         .into_response(),
-        Err(E::Validation(m)) => ApiError::bad_request(m).into_response(),
-        Err(E::NotFound(_)) => ApiError::not_found("Memory not found").into_response(),
-        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_response(),
-        Err(E::Internal(m)) => ApiError::internal(m).into_response(),
+        Err(err) => memory_err_response(err, false),
     }
 }
 
@@ -2744,12 +2752,7 @@ pub async fn v1_memories_delete(
             "message": "Memory deleted successfully"
         }))
         .into_response(),
-        Err(E::Validation(m)) => ApiError::bad_request(m).into_response(),
-        Err(E::NotFound(_)) => ApiError::not_found("Memory not found").into_response(),
-        Err(E::Forbidden(_)) => {
-            ApiError::forbidden("Access denied by classification clearance").into_response()
-        }
-        Err(E::Internal(m)) => ApiError::internal(m).into_response(),
+        Err(err) => memory_err_response(err, false),
     }
 }
 

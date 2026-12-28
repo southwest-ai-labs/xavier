@@ -1,11 +1,9 @@
 //! Shared in-process memory CRUD and prune service for REST (`/v1/memories/*`) and MCP handlers.
 
-use crate::memory::{
-    qmd_memory::MemoryDocument,
-    schema::{
-        resolve_metadata, EvidenceKind, MemoryKind, MemoryNamespace, MemoryProvenance,
-        TypedMemoryPayload,
-    },
+use crate::memory::qmd_memory::MemoryDocument;
+use crate::memory::schema::{
+    resolve_metadata, EvidenceKind, MemoryKind, MemoryNamespace, MemoryProvenance,
+    TypedMemoryPayload,
 };
 use crate::security::clearance::{check_write_clearance, level_from_metadata, ClearanceLevel};
 use crate::workspace::WorkspaceContext;
@@ -73,9 +71,6 @@ pub struct MemoryPruneResult {
 fn internal(e: impl ToString) -> E {
     E::Internal(e.to_string())
 }
-fn not_found(id: &str) -> E {
-    E::NotFound(format!("Memory not found: {id}"))
-}
 
 pub fn validate_memory_id(id: &str) -> Result<()> {
     let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
@@ -102,12 +97,14 @@ fn check_clearance(metadata: &Value, ceiling: Option<ClearanceLevel>) -> Result<
 }
 
 async fn load_memory(ws: &WorkspaceContext, id: &str) -> Result<MemoryDocument> {
-    ws.workspace
-        .memory
-        .get(id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found(id))
+    let doc = ws.workspace.memory.get(id).await.map_err(internal)?;
+    doc.ok_or_else(|| E::NotFound(format!("Memory not found: {id}")))
+}
+
+async fn cleanup_entities(ws: &WorkspaceContext, id: &str) {
+    if let Err(error) = ws.workspace.remove_memory_entities(id).await {
+        tracing::warn!(%error, memory_id = %id, "failed to remove entity graph memory index");
+    }
 }
 
 pub async fn update_memory(
@@ -138,8 +135,10 @@ pub async fn update_memory(
     let mut namespace = req.namespace;
     if let Some(uid) = req.user_id {
         metadata["user_id"] = uid.clone().into();
-        let ns = namespace.get_or_insert_with(Default::default);
-        ns.user_id.get_or_insert(uid);
+        namespace
+            .get_or_insert_with(Default::default)
+            .user_id
+            .get_or_insert(uid);
     }
     let typed = TypedMemoryPayload {
         kind: req.kind,
@@ -154,12 +153,12 @@ pub async fn update_memory(
             .map_err(|e| E::Validation(e.to_string()))?;
         check_write_clearance(resolved.clearance, ceiling).map_err(|m| E::Forbidden(m.into()))?;
     }
-    let id = ws
+    let updated = ws
         .workspace
         .update_primary_memory(&req.id, path.clone(), content, metadata, Some(typed))
         .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found(&req.id))?;
+        .map_err(internal)?;
+    let id = updated.ok_or_else(|| E::NotFound(format!("Memory not found: {}", req.id)))?;
     Ok(MemoryUpdateResult { id, path, revision })
 }
 
@@ -172,17 +171,10 @@ pub async fn delete_memory(
     if caller_clearance.is_some() {
         check_clearance(&load_memory(ws, id).await?.metadata, caller_clearance)?;
     }
-    let doc = ws
-        .workspace
-        .memory
-        .delete(id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found(id))?;
+    let doc = ws.workspace.memory.delete(id).await.map_err(internal)?;
+    let doc = doc.ok_or_else(|| E::NotFound(format!("Memory not found: {id}")))?;
     let id = doc.id.unwrap_or_else(|| doc.path.clone());
-    if let Err(error) = ws.workspace.remove_memory_entities(&id).await {
-        tracing::warn!(%error, memory_id = %id, "failed to remove entity graph memory index");
-    }
+    cleanup_entities(ws, &id).await;
     Ok(MemoryDeleteResult { id, path: doc.path })
 }
 
@@ -193,26 +185,25 @@ pub async fn prune_memories(
 ) -> Result<MemoryPruneResult> {
     let kind = req.kind.filter(|s| !s.trim().is_empty());
     let path_prefix = req.path_prefix.filter(|s| !s.trim().is_empty());
-    if kind.is_none() && path_prefix.is_none() && req.older_than_days <= 0 {
+    let older_than_days = req.older_than_days;
+    if kind.is_none() && path_prefix.is_none() && older_than_days <= 0 {
         return Err(E::Validation("At least one filter required".into()));
     }
     let memory = &ws.workspace.memory;
     memory.ensure_loaded().await.map_err(internal)?;
     let docs = std::sync::Arc::clone(&memory.docs).read_owned().await;
-    let older_than_days = req.older_than_days;
-
     let matched_ids = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
         let threshold = Timestamp::now()
             .checked_sub(Span::new().hours(older_than_days.max(0) * 24))
             .unwrap_or(Timestamp::UNIX_EPOCH);
-        let mut ids = Vec::new();
         let (kind, prefix) = (kind.as_deref(), path_prefix.as_deref());
+        let mut ids = Vec::new();
         for doc in docs.iter() {
             let dk = doc.metadata["kind"].as_str().unwrap_or("");
-            let skip = kind.is_some_and(|k| !dk.eq_ignore_ascii_case(k))
+            if kind.is_some_and(|k| !dk.eq_ignore_ascii_case(k))
                 || prefix.is_some_and(|p| !doc.path.starts_with(p))
-                || (older_than_days > 0 && get_doc_last_accessed(doc) >= threshold);
-            if skip {
+                || (older_than_days > 0 && get_doc_last_accessed(doc) >= threshold)
+            {
                 continue;
             }
             check_clearance(&doc.metadata, caller_clearance)?;
@@ -222,22 +213,14 @@ pub async fn prune_memories(
     })
     .await
     .map_err(|e| E::Internal(format!("memory_prune scan task failed: {e}")))??;
-
     let (matched, dry_run) = (matched_ids.len(), req.dry_run);
-    let deleted = if !dry_run && !matched_ids.is_empty() {
-        let count = memory.delete_many(&matched_ids).await.map_err(|err| {
-            tracing::error!(error = %err, matched, "Failed to batch prune memories");
-            internal(err)
-        })?;
+    let mut deleted = 0;
+    if !dry_run && !matched_ids.is_empty() {
+        deleted = memory.delete_many(&matched_ids).await.map_err(internal)?;
         for id in &matched_ids {
-            if let Err(error) = ws.workspace.remove_memory_entities(id).await {
-                tracing::warn!(%error, memory_id = %id, "failed to remove entity graph memory index during prune");
-            }
+            cleanup_entities(ws, id).await;
         }
-        count
-    } else {
-        0
-    };
+    }
     Ok(MemoryPruneResult {
         matched,
         deleted,
