@@ -99,6 +99,16 @@ pub async fn search_hybrid_optimized_with_mode(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<(Vec<MemoryDocument>, bool)> {
+    search_hybrid_opt(memory, query_text, limit, filters, true).await
+}
+
+pub(crate) async fn search_hybrid_opt(
+    memory: &QmdMemory,
+    query_text: &str,
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+    apply_lifecycle: bool,
+) -> Result<(Vec<MemoryDocument>, bool)> {
     let expansion_budget = expansion_budget();
     let expansion_budget_ms = expansion_budget.as_millis() as u64;
     let total_budget = search_deadline();
@@ -284,7 +294,8 @@ pub async fn search_hybrid_optimized_with_mode(
             });
     }
 
-    let mut reranked = rank_candidates(candidate_scores.into_values().collect(), limit);
+    let p = apply_lifecycle.then(crate::retrieval::scoring::LifecyclePenalties::from_env);
+    let mut reranked = rank_with(candidate_scores.into_values().collect(), limit, p);
     promote_identifier_matches(query_text, &mut reranked, |candidate| &candidate.doc);
 
     Ok((
@@ -395,11 +406,20 @@ pub fn compute_dynamic_decay_multiplier(doc: &MemoryDocument, now: jiff::Timesta
 /// Sorting before truncating is the point: truncating first drops the best
 /// document whenever it is not among the first values of a HashMap
 /// iteration.
-pub fn rank_candidates(mut candidates: Vec<ScoredCandidate>, limit: usize) -> Vec<ScoredCandidate> {
+pub fn rank_candidates(candidates: Vec<ScoredCandidate>, limit: usize) -> Vec<ScoredCandidate> {
+    let p = crate::retrieval::scoring::LifecyclePenalties::from_env();
+    rank_with(candidates, limit, Some(p))
+}
+
+fn rank_with(
+    mut candidates: Vec<ScoredCandidate>,
+    limit: usize,
+    penalties: Option<crate::retrieval::scoring::LifecyclePenalties>,
+) -> Vec<ScoredCandidate> {
     let now = jiff::Timestamp::now();
-    for candidate in candidates.iter_mut() {
-        let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        candidate.fused *= decay;
+    for c in candidates.iter_mut() {
+        let decay = compute_dynamic_decay_multiplier(&c.doc, now);
+        c.fused *= decay * penalties.map_or(1.0, |p| p.penalty_for_doc(&c.doc));
     }
     candidates.sort_by(|left, right| {
         right
@@ -495,9 +515,10 @@ pub async fn query_with_hybrid_search(
     // discard genuine direct matches whenever any vector hit survives.
     let mut fused: Vec<ScoredCandidate> = scores.into_values().collect();
     let now = jiff::Timestamp::now();
+    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
     for candidate in fused.iter_mut() {
         let decay = compute_dynamic_decay_multiplier(&candidate.doc, now);
-        candidate.fused *= decay;
+        candidate.fused *= decay * penalties.penalty_for_doc(&candidate.doc);
     }
     fused.sort_by(|left, right| {
         right
@@ -1495,5 +1516,28 @@ mod latency_regression {
                 cache.remove(&key);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn issue_4330_superseded_skill_demoted_in_hybrid_search_and_historical_still_reachable() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        let mk = |id: &str, body: &str| MemoryDocument {
+            id: Some(id.into()),
+            path: format!("skills/{id}"),
+            content: body.into(),
+            ..Default::default()
+        };
+        let old = mk("old", "---\nstatus: SUPERSEDED\n---\nrust cache janitor");
+        let new = mk("new", "# The one rule\nrust cache");
+        let m = QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![old, new])));
+        let h = search_hybrid_opt(&m, "rust cache", 5, None, true)
+            .await
+            .unwrap();
+        assert_eq!(h.0[0].id.as_deref(), Some("new"));
+        let r = search_hybrid_opt(&m, "janitor", 5, None, true)
+            .await
+            .unwrap();
+        assert_eq!(r.0[0].id.as_deref(), Some("old"));
     }
 }

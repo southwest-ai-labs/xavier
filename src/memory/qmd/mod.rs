@@ -398,9 +398,20 @@ impl QmdMemory {
         limit: usize,
         filters: Option<&MemoryQueryFilters>,
     ) -> Result<(Vec<MemoryDocument>, SearchMode)> {
-        let (optimized, vector_used) = self
-            .search_hybrid_optimized_with_mode(query_text, limit, filters)
-            .await?;
+        self.search_filtered_opt(query_text, limit, filters, true)
+            .await
+    }
+
+    pub(crate) async fn search_filtered_opt(
+        &self,
+        query_text: &str,
+        limit: usize,
+        filters: Option<&MemoryQueryFilters>,
+        apply_lifecycle: bool,
+    ) -> Result<(Vec<MemoryDocument>, SearchMode)> {
+        let (optimized, vector_used) =
+            search::hybrid::search_hybrid_opt(self, query_text, limit, filters, apply_lifecycle)
+                .await?;
         if !optimized.is_empty() {
             return Ok((optimized, SearchMode::from_vector_used(vector_used)));
         }

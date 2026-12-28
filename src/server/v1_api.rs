@@ -512,7 +512,7 @@ pub async fn v1_memories_add(
         .ensure_within_storage_limit(&path, &content, &meta)
         .await
     {
-        return crate::error::ApiError::validation(error.to_string()).into_ok_response();
+        return crate::error::ApiError::validation(error.to_string()).into_response();
     }
 
     let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
@@ -584,7 +584,7 @@ pub async fn v1_memories_add(
             }))
             .into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -2280,7 +2280,7 @@ pub async fn v1_memory_recall_eval(
         }]
     } else {
         return crate::error::ApiError::validation("query, queries, or cases required")
-            .into_ok_response();
+            .into_response();
     };
 
     let mut case_results = Vec::new();
@@ -2631,7 +2631,7 @@ pub async fn v1_memories_outline(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     match workspace.workspace.memory.get(&id).await {
@@ -2658,7 +2658,7 @@ pub async fn v1_memories_outline(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
     }
 }
 
@@ -2721,10 +2721,10 @@ pub async fn v1_memories_update(
             "id": res.id,
         }))
         .into_response(),
-        Err(E::Validation(m)) => ApiError::bad_request(m).into_ok_response(),
-        Err(E::NotFound(_)) => ApiError::not_found("Memory not found").into_ok_response(),
-        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_ok_response(),
-        Err(E::Internal(m)) => ApiError::internal(m).into_ok_response(),
+        Err(E::Validation(m)) => ApiError::bad_request(m).into_response(),
+        Err(E::NotFound(_)) => ApiError::not_found("Memory not found").into_response(),
+        Err(E::Forbidden(m)) => ApiError::forbidden(m).into_response(),
+        Err(E::Internal(m)) => ApiError::internal(m).into_response(),
     }
 }
 
