@@ -49,8 +49,10 @@ use std::sync::{RwLock as StdRwLock, Weak};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchMode {
-    /// Results include a contribution from vector/embedding similarity.
+    /// Results include a contribution from vector/embedding similarity and lexical/BM25.
     Hybrid,
+    /// Results are purely from vector/embedding cosine similarity.
+    Semantic,
     /// Results are lexical/FTS/BM25 only (no embedder configured, or the
     /// embedding call failed/timed out and search degraded gracefully).
     Lexical,
@@ -65,10 +67,11 @@ impl SearchMode {
         }
     }
 
-    /// String form used in JSON API responses ("hybrid" / "lexical").
+    /// String form used in JSON API responses ("hybrid" / "semantic" / "lexical").
     pub fn as_str(&self) -> &'static str {
         match self {
             SearchMode::Hybrid => "hybrid",
+            SearchMode::Semantic => "semantic",
             SearchMode::Lexical => "lexical",
         }
     }
