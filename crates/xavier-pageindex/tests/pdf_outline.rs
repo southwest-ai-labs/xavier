@@ -1,5 +1,7 @@
 #![cfg(feature = "pdf-outline")]
 
+xavier_test_sandbox::isolate_test_process!();
+
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use xavier_pageindex::pdf::outline::{
