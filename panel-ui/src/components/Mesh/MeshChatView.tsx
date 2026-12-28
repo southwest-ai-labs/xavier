@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from "react";
+import React, { useCallback, useState, useRef, useEffect, useMemo } from "react";
+import { useEscapeDismiss } from "../../hooks/useEscapeDismiss";
 import {
   Lock,
   Paperclip,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Wifi,
 } from "lucide-react";
+import { StatusIndicator } from "../ui/StatusIndicator";
 
 /**
  * Interface representing a P2P chat channel (Direct Peer Chat or Network Room).
@@ -225,6 +227,8 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isSidebarOpenMobile, setIsSidebarOpenMobile] = useState<boolean>(false);
+  const handleCloseMobileSidebar = useCallback(() => setIsSidebarOpenMobile(false), []);
+  useEscapeDismiss(isSidebarOpenMobile, handleCloseMobileSidebar);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -242,7 +246,12 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
 
   // Auto-scroll message stream to bottom when active messages change
   useEffect(() => {
-    if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === "function") {
+    if (
+      activeChannelId &&
+      messageList.length >= 0 &&
+      messagesEndRef.current &&
+      typeof messagesEndRef.current.scrollIntoView === "function"
+    ) {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
   }, [messageList, activeChannelId]);
@@ -329,8 +338,10 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
       {/* Sidebar Overlay for Mobile Layout */}
       {isSidebarOpenMobile && (
         <div
+          aria-hidden="true"
+          data-testid="mesh-sidebar-backdrop"
           className="fixed inset-0 bg-black/60 z-30 md:hidden"
-          onClick={() => setIsSidebarOpenMobile(false)}
+          onClick={handleCloseMobileSidebar}
         />
       )}
 
@@ -646,11 +657,12 @@ const DirectPeerItem = React.memo(function DirectPeerItem({
     >
       <div className="flex items-center gap-2 truncate">
         <div className="relative flex-shrink-0">
-          <User className={`w-3.5 h-3.5 ${isActive ? "text-emerald-400" : "text-zinc-500"}`} />
-          <span
-            className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#0c0c0e] ${
-              peer.online ? "bg-emerald-400" : "bg-zinc-600"
-            }`}
+          <User className={`w-3.5 h-3.5 ${isActive ? "text-emerald-400" : "text-zinc-500"}`} aria-hidden="true" />
+          <StatusIndicator
+            status={peer.online ? "online" : "offline"}
+            showLabel={false}
+            size="xs"
+            className="absolute -bottom-1 -right-1 rounded-full bg-[var(--surface)]"
           />
         </div>
         <div className="truncate text-left">

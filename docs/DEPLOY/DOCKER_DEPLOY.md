@@ -1,7 +1,7 @@
 # Xavier Docker Deployment
 
 > Rewritten 2026-09-24 as part of GH #2545 (docs accuracy pass). The previous version of this
-> file described a Windows path (`E:\scripts-python\xavier`) from an unrelated old setup, an
+> file described a hardcoded Windows path from an unrelated old setup, an
 > obsolete `docker/` Dockerfile, and a "push to Docker Hub" plan that was never what CI
 > actually does. This version reflects what is in the repo and in CI today.
 

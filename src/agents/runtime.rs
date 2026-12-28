@@ -187,7 +187,9 @@ impl AgentRuntime {
         config: RuntimeConfig,
         orchestrator: Arc<dyn ContextOrchestratorPort>,
     ) -> Result<Self> {
-        let semantic_cache = Arc::new(SemanticCache::new(0.95)?);
+        let semantic_cache =
+            Arc::new(SemanticCache::new(0.95)?.with_mutation_epoch(memory.shared_mutation_epoch()));
+        memory.attach_semantic_cache(&semantic_cache);
         Ok(Self {
             system1: System1Retriever::new(
                 Arc::clone(&memory),
@@ -389,6 +391,7 @@ impl AgentRuntime {
         let mut retries = 0;
         let mut s1_total_ms = 0;
         let mut s2_total_ms = 0;
+        let request_epoch = self.memory.mutation_epoch();
 
         // 1. Check Semantic Cache
         if let Ok(Some(cached_response)) = self.semantic_cache.get(query).await {
@@ -724,6 +727,7 @@ impl AgentRuntime {
                 );
                 let mut actor_config = ActorConfig {
                     semantic_cache: Some(Arc::clone(&self.semantic_cache)),
+                    expected_mutation_epoch: Some(request_epoch),
                     model_override: p_config.model.clone().into(),
                     ..ActorConfig::default()
                 };
@@ -737,6 +741,7 @@ impl AgentRuntime {
             } else {
                 let mut actor_config = ActorConfig {
                     semantic_cache: Some(Arc::clone(&self.semantic_cache)),
+                    expected_mutation_epoch: Some(request_epoch),
                     model_override: selected_model_override,
                     ..ActorConfig::default()
                 };

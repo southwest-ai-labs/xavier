@@ -118,8 +118,8 @@ disk_preflight() {
     local bin=""
     if [[ -n "${SWAL_RUST_CACHE_BIN:-}" ]]; then
         bin="$SWAL_RUST_CACHE_BIN"
-    elif [[ -x /home/belal/.local/bin/rust-cache ]]; then
-        bin="/home/belal/.local/bin/rust-cache"
+    elif [[ -x "${HOME}/.local/bin/rust-cache" ]]; then
+        bin="${HOME}/.local/bin/rust-cache"
     elif command -v rust-cache >/dev/null 2>&1; then
         bin="$(command -v rust-cache)"
     fi
@@ -132,7 +132,7 @@ disk_preflight() {
         fi
         free_gib=$(( DISK_FREE_KB / 1024 / 1024 ))
     fi
-    echo "FAIL: disk preflight: only ${DISK_FREE_KB} KiB free (${free_gib} GiB, ${DISK_FREE_PCT}%) at ${DISK_CHECK_PATH}; need >= ${MIN_FREE_GB} GiB and >= ${MIN_FREE_PCT}%. Free space first (e.g. /home/belal/.local/bin/rust-cache gc --need ${need_gb}) or lower SWAL_MIN_FREE_GB/SWAL_MIN_FREE_PCT deliberately." >&2
+    echo "FAIL: disk preflight: only ${DISK_FREE_KB} KiB free (${free_gib} GiB, ${DISK_FREE_PCT}%) at ${DISK_CHECK_PATH}; need >= ${MIN_FREE_GB} GiB and >= ${MIN_FREE_PCT}%. Free space first (e.g. ~/.local/bin/rust-cache gc --need ${need_gb}) or lower SWAL_MIN_FREE_GB/SWAL_MIN_FREE_PCT deliberately." >&2
     exit 28
 }
 
@@ -202,14 +202,23 @@ extract_diagnostics() {
             grep -E '(^error(\[|:)|: error(\[|:)|^warning:|\| )' "$log" | head -n 40 || tail -n 25 "$log"
             ;;
         test)
-            if grep -qE '^error(\[|:)|: error(\[|:)' "$log"; then
-                grep -E '(^error(\[|:)|: error(\[|:))' "$log" | head -n 40
+            # Both runners close a failed run with an "error: test ... failed"
+            # line, which is not a compile error.
+            local errors
+            errors="$(grep -E '(^error(\[|:)|: error(\[|:))' "$log" \
+                | grep -vE '^error: (test (run )?failed|[0-9]+ targets? failed)' || true)"
+            if [[ -n "$errors" ]]; then
+                head -n 40 <<< "$errors"
             else
+                # nextest: one line per failed test, repeated after the summary.
+                grep -E '^[[:space:]]+(FAIL|TIMEOUT|LEAK-FAIL|ABORT|SIG[A-Z]+) \[' "$log" \
+                    | sed -E 's/^[[:space:]]+//' | sort -u -k 4 | head -n 20 || true
+                # libtest details; nextest prints one such block per failed test.
                 awk '
-                    /^failures:$/ { in_fail=1 }
-                    /^---- .* stdout ----$/ { in_fail=1 }
-                    in_fail { print }
-                    /^test result: FAILED/ { exit }
+                    { line = $0; sub(/^[[:space:]]+/, "", line) }
+                    line ~ /^failures:$/ || line ~ /^---- .* stdout ----$/ { in_fail=1 }
+                    in_fail { print line }
+                    line ~ /^test result: FAILED/ { in_fail=0 }
                 ' "$log" | head -n 60
             fi
             ;;
@@ -242,7 +251,7 @@ run_step() {
         local ok_msg="OK: ${kind} (${dur}s)"
         if [[ "$kind" == "test" ]]; then
             local summary
-            summary="$(grep -E '^test result:' "$log" | tail -n 1 || true)"
+            summary="$(grep -E '(^test result:|^[[:space:]]*Summary \[)' "$log" | tail -n 1 || true)"
             [[ -n "$summary" ]] && ok_msg="${ok_msg} — ${summary}"
         fi
         if [[ "${SWAL_KEEP_LOGS:-}" == "1" ]]; then
@@ -351,7 +360,11 @@ case "$CMD" in
             fi
         done
         disk_preflight
-        run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" "${pre_args[@]}" -- "${post_args[@]}"
+        if [[ "${SWAL_USE_NEXTEST:-1}" != "0" && $seen_sep -eq 0 ]] && command -v cargo-nextest >/dev/null 2>&1; then
+            run_step test cargo nextest run --package "$PKG" --lib "${FEATURES[@]}" --profile ci "${pre_args[@]}"
+        else
+            run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" "${pre_args[@]}" -- "${post_args[@]}"
+        fi
         ;;
     all)
         disk_preflight
@@ -359,10 +372,18 @@ case "$CMD" in
         run_step fmt cargo fmt --all -- --check || exit $?
         run_step check cargo check --package "$PKG" --all-targets "${FEATURES[@]}" --message-format=short || exit $?
         run_step clippy cargo clippy --package "$PKG" --all-targets "${FEATURES[@]}" --message-format=short -- -D warnings || exit $?
-        if [[ -n "$filter" ]]; then
-            run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" "$filter" -- --test-threads=1 || exit $?
+        if [[ "${SWAL_USE_NEXTEST:-1}" != "0" ]] && command -v cargo-nextest >/dev/null 2>&1; then
+            if [[ -n "$filter" ]]; then
+                run_step test cargo nextest run --package "$PKG" --lib "${FEATURES[@]}" --profile ci "$filter" || exit $?
+            else
+                run_step test cargo nextest run --package "$PKG" --lib "${FEATURES[@]}" --profile ci || exit $?
+            fi
         else
-            run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" -- --test-threads=1 || exit $?
+            if [[ -n "$filter" ]]; then
+                run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" "$filter" -- --test-threads=1 || exit $?
+            else
+                run_step test cargo test --package "$PKG" --lib "${FEATURES[@]}" -- --test-threads=1 || exit $?
+            fi
         fi
         ;;
     -h|--help|help)

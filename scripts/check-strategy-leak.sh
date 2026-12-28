@@ -34,10 +34,10 @@ NAME_ALLOW='^(docs/templates/plan\.md|docs/site/GITHUB_PAGES_PLAN\.md|docs/adr/T
 hits_name=$(printf '%s\n' "$files" | grep -E "$DOC_SCOPE" | grep -iE "$NAME_RE" | grep -vE "$NAME_ALLOW" || true)
 
 # 2. PII: rutas de máquina y emails personales (en repo público esto es fuga siempre).
-PII_RE='(/home/belal|C:\\\\Users\\\\belal|E:\\\\proyectosSWAL|/mnt/ssd-2tb|beri22@gmail\.com|belal@swal\.dev|@gmail\.com)'
-PII_ALLOW='^(\.gitcore/MANIFEST\.json)'
-hits_pii=$(printf '%s\n' "$files" | grep -E "$DOC_SCOPE" | grep -vE "$PII_ALLOW" \
-  | grep -avE "$is_bin" | xargs -r grep -aInE "$PII_RE" 2>/dev/null || true)
+PII_RE='(/home/belal|/home/jules|C:\\Users\\belal|E:\\proyectosSWAL|E:\\scripts-python|/mnt/e/|/mnt/ssd-2tb|beri22@gmail\.com|belal@swal\.dev|@gmail\.com)'
+PII_ALLOW='^(\.gitcore/MANIFEST\.json|scripts/check-strategy-leak\.sh)$'
+hits_pii=$(printf '%s\n' "$files" | grep -vE "$PII_ALLOW" \
+  | grep -avE "$is_bin" | xargs -r grep -aInHE -i "$PII_RE" 2>/dev/null || true)
 
 # 3. Marcadores económicos INEQUÍVOCOS (no términos técnicos como "tokenomics" que nombran módulos).
 ECON_RE='(\$[0-9][0-9,]*(\.[0-9]+)?[[:space:]]*(/yr|/year|/mo|/month|/mes|per year)\b|bonding[ _]curve|revenue[ _]share|[[:space:]]pre-?sale[[:space:]]|\bTGE\b|\bAPY\b|burn[ _]rate|mint(ed)?[[:space:]]+[0-9,]+[[:space:]]*\$|\$XAV[[:space:]]*(token|wallet)|token[[:space:]]+(sale|allocation))'

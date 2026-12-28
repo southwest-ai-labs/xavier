@@ -19,6 +19,7 @@ pub mod hash;
 pub mod query_builder;
 pub mod reader;
 pub mod search;
+pub mod store_adapter;
 pub mod types;
 pub mod utils;
 pub mod writer;
@@ -29,6 +30,7 @@ pub use hash::*;
 pub use query_builder::*;
 pub use reader::*;
 pub use search::*;
+pub use store_adapter::CoordinatedMemoryStore;
 pub use types::*;
 pub use utils::*;
 pub use writer::*;
@@ -36,7 +38,8 @@ pub use writer::*;
 use crate::memory::hierarchy::MemoryHierarchyNode;
 use crate::memory::schema::{matches_filters, MemoryQueryFilters, TypedMemoryPayload};
 use crate::memory::store::MemoryStore;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{RwLock as StdRwLock, Weak};
 
 /// Which retrieval signal actually produced a search result set.
 ///
@@ -76,6 +79,9 @@ pub struct QmdMemory {
     pub(crate) workspace_id: String,
     pub(crate) docs: Arc<AsyncRwLock<Vec<MemoryDocument>>>,
     pub(crate) search_cache: Arc<AsyncRwLock<HashMap<SearchCacheKey, Vec<MemoryDocument>>>>,
+    pub(crate) mutation_epoch: Arc<AtomicU64>,
+    pub(crate) semantic_caches:
+        Arc<StdRwLock<Vec<Weak<crate::memory::semantic_cache::SemanticCache>>>>,
     pub(crate) cache_counters: Arc<CacheCounters>,
     pub(crate) store: Arc<AsyncRwLock<Option<Arc<dyn MemoryStore>>>>,
     pub(crate) cache_warmup: Option<Arc<PredictiveCacheWarmup>>,
@@ -156,6 +162,8 @@ impl QmdMemory {
             workspace_id: workspace_id.into(),
             docs,
             search_cache: Arc::new(AsyncRwLock::new(HashMap::new())),
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
+            semantic_caches: Arc::new(StdRwLock::new(Vec::new())),
             cache_counters: Arc::new(CacheCounters::default()),
             store: Arc::new(AsyncRwLock::new(None)),
             cache_warmup: Some(Arc::new(PredictiveCacheWarmup::new())),
@@ -174,6 +182,8 @@ impl QmdMemory {
             workspace_id: workspace_id.into(),
             docs: Arc::new(AsyncRwLock::new(Vec::new())),
             search_cache: Arc::new(AsyncRwLock::new(HashMap::new())),
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
+            semantic_caches: Arc::new(StdRwLock::new(Vec::new())),
             cache_counters: Arc::new(CacheCounters::default()),
             store: Arc::new(AsyncRwLock::new(None)),
             cache_warmup: Some(Arc::new(PredictiveCacheWarmup::new())),
@@ -204,6 +214,15 @@ impl QmdMemory {
     /// Store.
     pub async fn store(&self) -> Option<Arc<dyn MemoryStore>> {
         self.store.read().await.clone()
+    }
+
+    /// Synchronized `MemoryStore` facade that delegates reads to the backing
+    /// store and mirrors every write/delete into this `QmdMemory`'s in-memory
+    /// document pool and search cache.
+    pub async fn coordinated_store(&self) -> Option<Arc<dyn MemoryStore>> {
+        self.store().await.map(|inner| {
+            Arc::new(CoordinatedMemoryStore::new(self.clone(), inner)) as Arc<dyn MemoryStore>
+        })
     }
 
     /// Load workspace state from persistent store on startup.
@@ -753,6 +772,53 @@ impl QmdMemory {
     /// Invalidate cache.
     pub async fn invalidate_cache(&self) {
         reader::invalidate_cache(self).await
+    }
+
+    /// Current monotonic mutation epoch incremented on every write, update, or delete.
+    pub fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.load(AtomicOrdering::SeqCst)
+    }
+
+    /// Shared handle to this memory's mutation epoch for coordinated cache invalidation.
+    pub fn shared_mutation_epoch(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.mutation_epoch)
+    }
+
+    /// Register a `SemanticCache` so every mutation automatically clears it.
+    pub fn attach_semantic_cache(&self, cache: &Arc<crate::memory::semantic_cache::SemanticCache>) {
+        let weak = Arc::downgrade(cache);
+        let mut caches = self
+            .semantic_caches
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        caches.retain(|existing| existing.strong_count() > 0);
+        if !caches.iter().any(|existing| existing.ptr_eq(&weak)) {
+            caches.push(weak);
+        }
+    }
+
+    /// Clear all live attached `SemanticCache` instances and prune dropped ones.
+    pub(crate) async fn clear_semantic_caches(&self) {
+        let live_caches: Vec<Arc<crate::memory::semantic_cache::SemanticCache>> = {
+            let mut caches = self
+                .semantic_caches
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut live = Vec::with_capacity(caches.len());
+            caches.retain(|weak| {
+                if let Some(cache) = weak.upgrade() {
+                    live.push(cache);
+                    true
+                } else {
+                    false
+                }
+            });
+            live
+        };
+
+        for cache in live_caches {
+            cache.clear().await;
+        }
     }
 
     /// List directory.
