@@ -13,21 +13,16 @@ name: Windows Installers (verify only)
 # what this produces is what a release would ship.
 
 on:
-  workflow_dispatch:
-  push:
-    branches: [main]
+  # Not a required check: runs nightly on main, on demand, and on PRs that touch
+  # installer packaging. Release tags build installers via release.yml.
+  pull_request:
+    branches: [main, 'sprint/**']
     paths:
       - installer/**
-      - panel-ui/**
-      - Cargo.toml
-      - Cargo.lock
-      - src/**
-      - crates/**
-      - code-graph/**
-      - codegraph-types/**
-      - vendor/maloca-core/**
-      - config/**
       - .github/workflows/windows-installers.yml
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,7 +30,7 @@ permissions:
 
 concurrency:
   group: windows-installers-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always

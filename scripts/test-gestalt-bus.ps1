@@ -19,7 +19,7 @@ try {
     }
 } catch {
     Write-Host "Event Bus is not running at $BusUrl" -ForegroundColor Red
-    Write-Host "Start it with: cd e:\proyectosSWAL\gestalt; cargo run --bin gestalt_cli -- bus serve --port 8081" -ForegroundColor Blue
+    Write-Host "Start it with: cd <gestalt-dir>; cargo run --bin gestalt_cli -- bus serve --port 8081" -ForegroundColor Blue
     exit 1
 }
 

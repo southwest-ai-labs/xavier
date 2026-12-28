@@ -36,7 +36,6 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `agent_unregister` | Yes | No | Unregister an agent |
 | `ask_expert` | No | Yes | Ask a local mini-expert. Routes the prompt to the active expert whose \ domai... |
 | `code_context` | Yes | No | Get surrounding context for a code symbol |
-| `code_find` | Yes | No | Find code symbols by name, kind, or file path |
 | `code_scan` | Yes | No | Scan a codebase and index symbols into the code graph |
 | `code_stats` | Yes | No | Get code graph statistics |
 | `codegraph_explore` | No | Yes | Search the code graph for symbols matching a query |

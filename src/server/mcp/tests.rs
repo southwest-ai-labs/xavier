@@ -748,6 +748,7 @@ async fn http_memory_delete_evicts_mcp_get_and_search() {
 
     let response = crate::server::v1_api::v1_memories_delete(
         axum::Extension(workspace),
+        None,
         axum::extract::Path(id.clone()),
     )
     .await;

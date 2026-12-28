@@ -9,6 +9,23 @@ use serde_json::Value;
 
 use crate::memory::qmd_memory::config::*;
 use crate::memory::qmd_memory::types::MemoryDocument;
+use unicode_normalization::UnicodeNormalization;
+
+// ── Text normalization ───────────────────────────────────────────────
+
+/// Fold text to lowercase and strip Unicode combining diacritical marks (NFD).
+///
+/// Fast-paths pure ASCII strings to avoid NFD iterator overhead when no
+/// non-ASCII bytes are present.
+pub fn fold_diacritics_lowercase(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.to_lowercase()
+        .nfd()
+        .filter(|ch| !unicode_normalization::char::is_combining_mark(*ch))
+        .collect()
+}
 
 // ── Document classification ──────────────────────────────────────────
 
@@ -23,23 +40,7 @@ pub fn is_locomo_document(path: &str, metadata: &Value) -> bool {
 
 /// Cosine similarity.
 pub fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
-    if left.is_empty() || right.is_empty() || left.len() != right.len() {
-        return 0.0;
-    }
-
-    let dot = left
-        .iter()
-        .zip(right.iter())
-        .map(|(a, b)| a * b)
-        .sum::<f32>();
-    let left_magnitude = left.iter().map(|value| value * value).sum::<f32>().sqrt();
-    let right_magnitude = right.iter().map(|value| value * value).sum::<f32>().sqrt();
-
-    if left_magnitude == 0.0 || right_magnitude == 0.0 {
-        return 0.0;
-    }
-
-    dot / (left_magnitude * right_magnitude)
+    xavier_core_logic::cosine_similarity(left, right)
 }
 
 // ── Speaker utilities ────────────────────────────────────────────────
