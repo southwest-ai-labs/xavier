@@ -104,9 +104,11 @@ impl EncryptedChannel {
 }
 ```
 
-### API Changes
+### API Changes (Unimplemented Design Proposal)
 
-#### Encrypted Request
+> **Status — Unimplemented Design Proposal:** The node-encryption protocol and the `POST /auth/handshake`, `POST /secure/search`, and `POST /secure/add` routes below are **not implemented or mounted** on `main`. On `main`, `POST /auth/register` (`src/auth2/mod.rs`) registers **user accounts** (email/password + JWT sessions), not node tokens. See [`docs/api/README.md`](./api/README.md#2-authentication-protocol) for the live authentication routes.
+
+#### Encrypted Request (Proposed)
 ```json
 {
   "encrypted": true,
@@ -117,12 +119,15 @@ impl EncryptedChannel {
 }
 ```
 
-#### New Endpoints
+#### Proposed Endpoints (Unimplemented)
 ```
-POST /auth/register     → Register node, get node_token
-POST /auth/handshake   → Exchange session key
-POST /secure/search     → Encrypted search
-POST /secure/add        → Encrypted add memory
+# NOTE: Design proposal only — none of these node-encryption routes are mounted on `main`.
+# Live `POST /auth/register` in `src/auth2/mod.rs` registers user accounts, not node tokens.
+# See docs/api/README.md for live authentication routes.
+POST /auth/register     → [PROPOSED: node registration; LIVE route registers user accounts]
+POST /auth/handshake    → [UNIMPLEMENTED PROPOSAL] Exchange session key
+POST /secure/search     → [UNIMPLEMENTED PROPOSAL] Encrypted search
+POST /secure/add        → [UNIMPLEMENTED PROPOSAL] Encrypted add memory
 ```
 
 ---
