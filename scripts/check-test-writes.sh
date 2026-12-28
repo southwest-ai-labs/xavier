@@ -20,12 +20,7 @@ snapshot() {
 snapshot >"$SBX/before.txt"
 
 # Every integration-test / bench crate root must install the sandbox hook.
-missing=$(grep -L 'isolate_test_process!' tests/*.rs benches/*.rs || true)
-if [ -n "$missing" ]; then
-  echo "FAIL: missing xavier::isolate_test_process!(); in:" >&2
-  echo "$missing" >&2
-  exit 1
-fi
+bash "$(dirname -- "${BASH_SOURCE[0]}")/check-test-sandbox.sh"
 
 export RUSTUP_HOME="${RUSTUP_HOME:-$REAL_HOME/.rustup}"
 export CARGO_HOME="${CARGO_HOME:-$REAL_HOME/.cargo}"
