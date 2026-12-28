@@ -17,7 +17,7 @@ DECISION_KEYS = {"target_id", "kind", "deployment_id", "decided_at", "action",
 
 class TestGuardianDecide(unittest.TestCase):
     def setUp(self):
-        self.now = datetime.datetime(2023, 10, 20, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        self.now = datetime.datetime(2023, 10, 20, 12, 0, 0, tzinfo=datetime.UTC)
         # Contract-shaped FailureEvidence (PLAN.md §Interface contracts).
         self.base_evidence = {
             "target_id": "target_1",

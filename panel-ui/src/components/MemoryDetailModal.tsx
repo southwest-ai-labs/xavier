@@ -1,5 +1,6 @@
 import { Edit3, ExternalLink, Save, Tag, X } from "lucide-react";
-import React, { useState } from "react";
+import { useState } from "react";
+import { useEscapeDismiss } from "../hooks/useEscapeDismiss";
 import type { MemoryEntry } from "../types";
 
 interface MemoryDetailModalProps {
@@ -19,18 +20,22 @@ export default function MemoryDetailModal({
   const [content, setContent] = useState(memory.content);
   const [saving, setSaving] = useState(false);
 
+  useEscapeDismiss(true, onClose);
+
   // Parse inline wikilinks: [[Target]] or [[Target|Display]]
   const renderFormattedMarkdown = (raw: string) => {
     const parts = raw.split(/(\[\[[^\]]+\]\])/g);
-    return parts.map((part, index) => {
-      const match = part.match(/^\[\[([^\]\|]+)(?:\|([^\]]+))?\]\]$/);
+    let offset = 0;
+    return parts.map((part) => {
+      const startOffset = offset;
+      offset += part.length;
+      const match = part.match(/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/);
       if (match) {
         const target = match[1].trim();
         const display = (match[2] || target).trim();
         return (
           <button
-            // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
-            key={index}
+            key={`wikilink-${startOffset}`}
             type="button"
             onClick={() => onNavigateWikilink?.(target)}
             className="inline-flex items-center gap-1 text-emerald-600 dark:text-[#39ff14] hover:underline font-mono bg-emerald-500/10 dark:bg-[#39ff14]/10 px-1.5 py-0.5 rounded border border-emerald-500/20 dark:border-[#39ff14]/30 cursor-pointer text-xs align-baseline mx-0.5"
@@ -41,8 +46,7 @@ export default function MemoryDetailModal({
           </button>
         );
       }
-      // biome-ignore lint/suspicious/noArrayIndexKey: pre-existing lint in migrated file
-      return <span key={index}>{part}</span>;
+      return <span key={`text-${startOffset}`}>{part}</span>;
     });
   };
 
@@ -60,18 +64,19 @@ export default function MemoryDetailModal({
   };
 
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: pre-existing lint in migrated file
-    // biome-ignore lint/a11y/noStaticElementInteractions: pre-existing lint in migrated file
     <div
-      className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto font-sans"
-      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Memory details"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-4 pointer-events-auto font-sans"
     >
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: pre-existing lint in migrated file */}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: pre-existing lint in migrated file */}
       <div
-        className="bg-white dark:bg-[#0a0a0a] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+        aria-hidden="true"
+        data-testid="memory-detail-backdrop"
+        className="fixed inset-0 bg-black/70 backdrop-blur-md"
+        onClick={onClose}
+      />
+      <div className="relative z-10 bg-white dark:bg-[#0a0a0a] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02]">
           <div className="flex items-center gap-2.5">
