@@ -69,6 +69,24 @@ pub async fn search_hybrid_optimized(
         .map(|(docs, _vector_used)| docs)
 }
 
+fn budget_from_env(key: &str, default_ms: u64) -> std::time::Duration {
+    let ms = std::env::var(key)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default_ms);
+    std::time::Duration::from_millis(ms)
+}
+
+/// Time a whole search may take.
+pub(super) fn search_deadline() -> std::time::Duration {
+    budget_from_env("XAVIER_SEARCH_DEADLINE_MS", 2000)
+}
+
+/// Time for the searches that only add results to a complete answer.
+pub(super) fn expansion_budget() -> std::time::Duration {
+    budget_from_env("XAVIER_SEARCH_EXPANSION_BUDGET_MS", 250)
+}
+
 /// Same as [`search_hybrid_optimized`] but also reports whether the vector
 /// (embedding) signal actually contributed to the result set. `false` means
 /// the result is lexical/FTS-only, either because no embedder is configured
@@ -81,16 +99,9 @@ pub async fn search_hybrid_optimized_with_mode(
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> Result<(Vec<MemoryDocument>, bool)> {
-    let deadline_ms = std::env::var("XAVIER_SEARCH_DEADLINE_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2000);
-    let expansion_budget_ms = std::env::var("XAVIER_SEARCH_EXPANSION_BUDGET_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(250);
-    let expansion_budget = std::time::Duration::from_millis(expansion_budget_ms);
-    let total_budget = std::time::Duration::from_millis(deadline_ms);
+    let expansion_budget = expansion_budget();
+    let expansion_budget_ms = expansion_budget.as_millis() as u64;
+    let total_budget = search_deadline();
     let query_bundle = query_builder::build_query_bundle_internal(query_text);
     let mut candidate_scores: HashMap<String, ScoredCandidate> = HashMap::new();
     let mut vector_used = false;
@@ -570,14 +581,24 @@ pub(super) async fn query_filtered_with_vector_results(
         expanded_terms.truncate(5);
     }
 
+    // Each term reads the whole corpus, so together they are bounded.
+    let expansion_deadline = tokio::time::Instant::now() + expansion_budget();
     for entity in expanded_terms {
-        if let Ok(expanded) = memory.search_with_cache_filtered(&entity, 2, filters).await {
-            for doc in expanded.documents {
-                if keyword_results.len() > 1 {
-                    keyword_results.insert(1, doc);
-                } else {
-                    keyword_results.push(doc);
+        let search = memory.search_with_cache_filtered(&entity, 2, filters);
+        match tokio::time::timeout_at(expansion_deadline, search).await {
+            Ok(Ok(expanded)) => {
+                for doc in expanded.documents {
+                    if keyword_results.len() > 1 {
+                        keyword_results.insert(1, doc);
+                    } else {
+                        keyword_results.push(doc);
+                    }
                 }
+            }
+            Ok(Err(_)) => {}
+            Err(_) => {
+                tracing::debug!("hybrid search: term expansion stopped by its budget");
+                break;
             }
         }
     }
