@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 import re
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 def default_gh_runner(cmd, as_text=False):
     """Executes a gh command and parses JSON output if applicable."""
@@ -168,11 +168,11 @@ def main(args, gh_runner=default_gh_runner):
             continue
 
         # Sort shadow runs by createdAt descending (latest first)
-        s_runs.sort(key=lambda x: parse_time(x.get("createdAt", "1970-01-01T00:00:00Z")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        s_runs.sort(key=lambda x: parse_time(x.get("createdAt", "1970-01-01T00:00:00Z")) or datetime.min.replace(tzinfo=UTC), reverse=True)
         latest_shadow = s_runs[0]
 
         # Sort ci runs
-        c_runs.sort(key=lambda x: parse_time(x.get("createdAt", "1970-01-01T00:00:00Z")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        c_runs.sort(key=lambda x: parse_time(x.get("createdAt", "1970-01-01T00:00:00Z")) or datetime.min.replace(tzinfo=UTC), reverse=True)
         latest_ci = c_runs[0] if c_runs else None
 
         run_id = latest_shadow.get("databaseId")
@@ -245,7 +245,7 @@ def main(args, gh_runner=default_gh_runner):
     p90_cold = percentile(cold_cache_cohort, 90)
 
     # Determine PANEL_INPUT
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     since = parse_time(args.since + "T00:00:00Z")
 
     window_days = (now - since).days
