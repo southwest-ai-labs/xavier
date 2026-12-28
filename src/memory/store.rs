@@ -1472,54 +1472,34 @@ pub(crate) fn record_matches_filters(
     if !crate::memory::schema::matches_lifecycle_filter(&record.metadata, filters) {
         return false;
     }
-    filters.is_none_or(|filters| {
-        let matches_hierarchical = filters.cluster_ids.as_ref().is_none_or(|ids| {
-            record
-                .cluster_id
-                .as_ref()
-                .map(|id| ids.contains(id))
-                .unwrap_or(false)
-        }) && filters
-            .levels
+    let Some(filters) = filters else {
+        return true;
+    };
+
+    let matches_hierarchical = filters.cluster_ids.as_ref().is_none_or(|ids| {
+        record
+            .cluster_id
             .as_ref()
-            .is_none_or(|levels| levels.contains(&record.level));
-
-        if !matches_hierarchical {
-            return false;
-        }
-
-        resolve_metadata(&record.path, &record.metadata, workspace_id, None)
-            .map(|resolved| {
-                filters
-                    .org_id
-                    .as_deref()
-                    .is_none_or(|value| resolved.namespace.org_id.as_deref() == Some(value))
-                    && filters
-                        .user_id
-                        .as_deref()
-                        .is_none_or(|value| resolved.namespace.user_id.as_deref() == Some(value))
-                    && filters
-                        .agent_id
-                        .as_deref()
-                        .is_none_or(|value| resolved.namespace.agent_id.as_deref() == Some(value))
-                    && filters.workspace_id.as_deref().is_none_or(|value| {
-                        resolved.namespace.workspace_id.as_deref() == Some(value)
-                    })
-                    && filters
-                        .project
-                        .as_deref()
-                        .is_none_or(|value| resolved.namespace.project.as_deref() == Some(value))
-                    && filters
-                        .scope
-                        .as_deref()
-                        .is_none_or(|value| resolved.namespace.scope.as_deref() == Some(value))
-                    && filters
-                        .session_id
-                        .as_deref()
-                        .is_none_or(|value| resolved.namespace.session_id.as_deref() == Some(value))
-            })
+            .map(|id| ids.contains(id))
             .unwrap_or(false)
-    })
+    }) && filters
+        .levels
+        .as_ref()
+        .is_none_or(|levels| levels.contains(&record.level));
+
+    if !matches_hierarchical {
+        return false;
+    }
+
+    let mut metadata_filters = filters.clone();
+    metadata_filters.cluster_ids = None;
+    metadata_filters.levels = None;
+    crate::memory::schema::matches_filters(
+        &record.path,
+        &record.metadata,
+        workspace_id,
+        Some(&metadata_filters),
+    )
 }
 
 pub(crate) fn filter_records(
@@ -1570,6 +1550,10 @@ pub(crate) fn filters_require_post_decrypt_match(filters: &MemoryQueryFilters) -
         || filters.zones.is_some()
         || filters.clearances.is_some()
         || filters.lifecycle_states.is_some()
+        || filters.tags_any.as_ref().is_some_and(|t| !t.is_empty())
+        || filters.fragments_only == Some(true)
+        || filters.primary_only == Some(true)
+        || filters.include_activity.is_some()
 }
 
 #[async_trait]

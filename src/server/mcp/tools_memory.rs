@@ -810,15 +810,7 @@ async fn handle_mem_search_inner(
         filters.include_activity = Some(include_activity);
     }
 
-    let has_filters = filters.project.is_some()
-        || filters.agent_id.is_some()
-        || filters.scope.is_some()
-        || filters.session_id.is_some()
-        || filters.user_id.is_some()
-        || filters.kinds.is_some()
-        || filters.path_prefix.is_some()
-        || filters.include_activity.is_some();
-    let filter_ref = if has_filters { Some(&filters) } else { None };
+    let filter_ref = filters.has_any_filter().then_some(&filters);
 
     // Over-fetch 3x the page window: clearance filtering and near-duplicate
     // dedupe run after the search, so fetching only the page would under-fill
@@ -3679,6 +3671,22 @@ mod tests {
             )
             .await
             .unwrap_or_else(|e| panic!("{tool}: {e}"));
+        }
+    }
+
+    #[test]
+    fn memory_query_filters_has_any_filter_covers_non_legacy_fields() {
+        assert!(!MemoryQueryFilters::default().has_any_filter());
+        for v in [
+            json!({"tags_any": ["alpha"]}),
+            json!({"clearances": ["internal"]}),
+            json!({"cluster_ids": ["cluster-a"]}),
+            json!({"file_path": "src/a.rs"}),
+            json!({"symbol": "sym_a"}),
+            json!({"include_activity": false}),
+        ] {
+            let f: MemoryQueryFilters = serde_json::from_value(v.clone()).unwrap();
+            assert!(f.has_any_filter(), "expected has_any_filter for {v}");
         }
     }
 
