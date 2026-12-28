@@ -143,18 +143,18 @@ export function XavierLandingView() {
                 onClick={() => setIsLangMenuOpen(!isLangMenuOpen)}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--surface-card,#131b2e)] hover:bg-[var(--surface-card)]/80 border border-[var(--border-subtle,#1e293b)] text-xs font-mono text-[var(--foreground)] transition-all"
                 title="Select language / Seleccionar idioma"
-                aria-label="Language selector"
                 aria-expanded={isLangMenuOpen}
                 aria-haspopup="menu"
               >
-                <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                <Globe className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
                 <span className="font-bold">{currentLangObj.native}</span>
                 {isAutoDetected && (
                   <span className="hidden sm:inline-block text-[9px] px-1 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                     Auto
                   </span>
                 )}
-                <ChevronDown className="w-3 h-3 opacity-60" />
+                <span className="sr-only">, select language</span>
+                <ChevronDown className="w-3 h-3 opacity-60" aria-hidden="true" />
               </button>
 
               {isLangMenuOpen && (
@@ -370,8 +370,8 @@ export function XavierLandingView() {
                   </p>
 
                   <div className="space-y-2 mb-6">
-                    {milestone.highlights.map((h, i) => (
-                      <div key={i} className="flex items-start gap-2 text-xs text-[var(--foreground)]/80">
+                    {milestone.highlights.map((h) => (
+                      <div key={h} className="flex items-start gap-2 text-xs text-[var(--foreground)]/80">
                         <CheckCircle2
                           className={`w-4 h-4 shrink-0 mt-0.5 ${
                             isCompleted || isActive ? "text-emerald-400" : "text-[var(--foreground)]/40"
@@ -628,9 +628,9 @@ export function XavierLandingView() {
               {t("tools.restDesc")}
             </div>
 
-            <div
+            <section
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable table region must be keyboard-focusable for WCAG 2.1.1
               tabIndex={0}
-              role="region"
               aria-label="REST API Endpoints"
               className="overflow-x-auto rounded-xl border border-[var(--border-subtle,#1e293b)] focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]"
             >
@@ -673,7 +673,7 @@ export function XavierLandingView() {
                   </tr>
                 </tbody>
               </table>
-            </div>
+            </section>
           </div>
         )}
       </section>

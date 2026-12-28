@@ -52,19 +52,22 @@ function highlightMatch(text: string, query: string): React.ReactNode {
 
   const regex = new RegExp(`(${terms.join("|")})`, "gi");
   const parts = text.split(regex);
+  let offset = 0;
 
-  return parts.map((part, i) =>
-    regex.test(part) ? (
+  return parts.map((part) => {
+    const startOffset = offset;
+    offset += part.length;
+    return regex.test(part) ? (
       <mark
-        key={i}
+        key={`match-${startOffset}`}
         className="bg-emerald-500/25 text-[#39ff14] px-1 rounded font-mono font-bold"
       >
         {part}
       </mark>
     ) : (
       part
-    )
-  );
+    );
+  });
 }
 
 export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
@@ -90,19 +93,21 @@ export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
         const isFirst = index === 0;
 
         return (
-          <div
+          <button
             key={item.id}
+            type="button"
             data-testid="purerag-result-item"
+            aria-pressed={isSelected}
             onClick={() => onSelectItem(item)}
-            className={`group relative p-3.5 rounded-xl border transition-all cursor-pointer ${
+            className={`group relative block w-full text-left font-normal p-3.5 rounded-xl border transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#39ff14]/70 ${
               isSelected
                 ? "bg-white/10 text-[var(--foreground)] shadow-[inset_3px_0_0_#39ff14] border-emerald-500/40"
                 : "bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-white/20 hover:bg-white/5 text-[var(--foreground)]/80"
             }`}
           >
             {/* Header: Rank + Similarity Badge + Match Count + Modality */}
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-2">
+            <span className="flex items-center justify-between gap-2 mb-2">
+              <span className="flex items-center gap-2">
                 <span
                   className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md ${
                     isFirst
@@ -123,14 +128,14 @@ export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
                   </span>
                 ) : null}
 
-                <div className="flex items-center gap-1.5 text-xs text-[var(--foreground)] font-mono font-semibold truncate max-w-[170px] sm:max-w-[240px]">
+                <span className="flex items-center gap-1.5 text-xs text-[var(--foreground)] font-mono font-semibold truncate max-w-[170px] sm:max-w-[240px]">
                   {getModalityIcon(item.modality)}
                   <span className="truncate">{item.title || item.path}</span>
-                </div>
-              </div>
+                </span>
+              </span>
 
               {/* Badges: Match Count + Similarity */}
-              <div className="flex items-center gap-1.5 shrink-0">
+              <span className="flex items-center gap-1.5 shrink-0">
                 {typeof item.matchCount === "number" && item.matchCount > 0 && (
                   <span
                     className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm"
@@ -139,29 +144,29 @@ export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
                     🔥 {item.matchCount}x
                   </span>
                 )}
-                <div
+                <span
                   className={`text-xs font-mono font-bold px-2.5 py-0.5 rounded-full border shadow-sm ${getBadgeStyle(
                     item.similarityPercent
                   )}`}
                 >
                   {item.similarityPercent.toFixed(1)}% Similitud
-                </div>
-              </div>
-            </div>
+                </span>
+              </span>
+            </span>
 
             {/* Path / Reference (Cleaned location) */}
-            <div className="text-[11px] font-mono text-[var(--foreground)]/50 truncate mb-2 flex items-center gap-1">
+            <span className="text-[11px] font-mono text-[var(--foreground)]/50 truncate mb-2 flex items-center gap-1">
               <span className="opacity-60">📁</span>
               <span className="truncate">{item.path}</span>
-            </div>
+            </span>
 
             {/* Content snippet focused on keyword */}
-            <p className="text-xs text-[var(--foreground)]/80 line-clamp-3 font-sans leading-relaxed">
+            <span className="block text-xs text-[var(--foreground)]/80 line-clamp-3 font-sans leading-relaxed">
               {highlightMatch(item.cleanExcerpt || item.excerpt || item.content, query)}
-            </p>
+            </span>
 
             {/* Footer tags */}
-            <div className="flex items-center gap-2 mt-3 pt-2 border-t border-[var(--border-subtle)] text-[10px] font-mono text-[var(--foreground)]/50">
+            <span className="flex items-center gap-2 mt-3 pt-2 border-t border-[var(--border-subtle)] text-[10px] font-mono text-[var(--foreground)]/50">
               {item.kind && (
                 <span className="px-1.5 py-0.5 rounded bg-white/5 border border-[var(--border-subtle)] text-[var(--foreground)]/70">
                   {item.kind}
@@ -176,8 +181,8 @@ export const PureRagResultsList: React.FC<PureRagResultsListProps> = ({
                 <span>{item.author ? `por ${item.author}` : ""}</span>
                 <span className="text-[#39ff14]/90 font-medium">· Abierto/Tocado: {item.lastAccessedAt || item.createdAt || "Reciente"}</span>
               </span>
-            </div>
-          </div>
+            </span>
+          </button>
         );
       })}
     </div>
