@@ -1,7 +1,8 @@
 import { Globe, RefreshCw, Server, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { useEffect, useState } from "react";
 import { getApiUrl, normalizeApiBaseUrl } from "../../api/client";
-import { ModalDialog } from "../ui/ModalDialog";
+import { useEscapeDismiss } from "../../hooks/useEscapeDismiss";
 
 export interface NodeConnectionModalProps {
   isOpen: boolean;
@@ -20,10 +21,11 @@ export function NodeConnectionModal({
   remoteUrl,
   onSaveRemoteUrl,
 }: NodeConnectionModalProps) {
-  const titleId = useId();
   const [inputRemoteUrl, setInputRemoteUrl] = useState<string>(remoteUrl);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  useEscapeDismiss(isOpen, onClose);
 
   useEffect(() => {
     if (isOpen) {
@@ -88,20 +90,34 @@ export function NodeConnectionModal({
   };
 
   return (
-    <ModalDialog
-      open={isOpen}
-      onClose={onClose}
-      ariaLabelledBy={titleId}
-      animate={true}
-      backdropTestId="node-connection-backdrop"
-      backdropClassName="z-[100] bg-black/20 dark:bg-black/70 backdrop-blur-md p-4 pointer-events-auto"
-      panelClassName="bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-5"
-    >
+    <AnimatePresence>
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xavier Node Connectivity"
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 pointer-events-auto"
+        >
+          <motion.div
+            aria-hidden="true"
+            data-testid="node-connection-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/20 dark:bg-black/70 backdrop-blur-md"
+            onClick={onClose}
+          />
+          <motion.div
+            initial={{ scale: 0.95, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            exit={{ scale: 0.95, opacity: 0 }}
+            className="relative z-10 bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-5"
+          >
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
               <div className="flex items-center gap-2">
                 <Server className="w-5 h-5 text-emerald-400" />
                 <div>
-                  <h3 id={titleId} className="text-sm font-bold text-[var(--foreground)] uppercase tracking-wider font-mono">
+                  <h3 className="text-sm font-bold text-[var(--foreground)] uppercase tracking-wider font-mono">
                     Xavier Node Connectivity
                   </h3>
                   <p className="text-[10px] text-[var(--foreground)]/50">
@@ -213,7 +229,10 @@ export function NodeConnectionModal({
                 </div>
               </div>
             </div>
-    </ModalDialog>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
   );
 }
 

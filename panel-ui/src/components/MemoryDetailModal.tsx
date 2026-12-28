@@ -1,7 +1,7 @@
 import { Edit3, ExternalLink, Save, Tag, X } from "lucide-react";
 import { useState } from "react";
+import { useEscapeDismiss } from "../hooks/useEscapeDismiss";
 import type { MemoryEntry } from "../types";
-import { ModalDialog } from "./ui/ModalDialog";
 
 interface MemoryDetailModalProps {
   memory: MemoryEntry;
@@ -19,6 +19,8 @@ export default function MemoryDetailModal({
   const [isEditing, setIsEditing] = useState(false);
   const [content, setContent] = useState(memory.content);
   const [saving, setSaving] = useState(false);
+
+  useEscapeDismiss(true, onClose);
 
   // Parse inline wikilinks: [[Target]] or [[Target|Display]]
   const renderFormattedMarkdown = (raw: string) => {
@@ -62,14 +64,19 @@ export default function MemoryDetailModal({
   };
 
   return (
-    <ModalDialog
-      open={true}
-      onClose={onClose}
-      ariaLabel="Memory details"
-      backdropTestId="memory-detail-backdrop"
-      backdropClassName="z-[120] bg-black/70 backdrop-blur-md p-4 pointer-events-auto font-sans"
-      panelClassName="bg-white dark:bg-[#0a0a0a] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Memory details"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-4 pointer-events-auto font-sans"
     >
+      <div
+        aria-hidden="true"
+        data-testid="memory-detail-backdrop"
+        className="fixed inset-0 bg-black/70 backdrop-blur-md"
+        onClick={onClose}
+      />
+      <div className="relative z-10 bg-white dark:bg-[#0a0a0a] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02]">
           <div className="flex items-center gap-2.5">
@@ -146,6 +153,7 @@ export default function MemoryDetailModal({
           <span>Obsidian-compatible Wikilinks: [[Note Name]]</span>
           <span>Markdown + YAML Frontmatter supported</span>
         </div>
-    </ModalDialog>
+      </div>
+    </div>
   );
 }

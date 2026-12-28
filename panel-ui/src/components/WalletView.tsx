@@ -17,10 +17,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useAuthStore } from "../auth/AuthProvider";
 import { XAVIER_CLOUD_HOSTNAME } from "../config/cloud";
-import { ModalDialog } from "./ui/ModalDialog";
 
 interface WalletViewProps {
   onClose: () => void;
@@ -104,16 +103,10 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
     setSyncSuccess(true);
   };
 
-  const titleId = useId();
-
   return (
-    <ModalDialog
-      open={true}
-      onClose={onClose}
-      ariaLabelledBy={titleId}
-      backdropClassName="z-50 bg-slate-900/50 dark:bg-black/85 backdrop-blur-md p-3 sm:p-6 overflow-y-auto font-sans"
-      panelClassName="relative w-full max-w-4xl bg-white dark:bg-[#0a0c10] border border-slate-200 dark:border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/85 backdrop-blur-md p-3 sm:p-6 overflow-y-auto font-sans">
+      <div className="relative w-full max-w-4xl bg-white dark:bg-[#0a0c10] border border-slate-200 dark:border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+        
         {/* Modal Top Bar */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02]">
           <div className="flex items-center gap-3">
@@ -121,7 +114,7 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
               <Wallet className="w-5 h-5" />
             </div>
             <div>
-              <h2 id={titleId} className="text-lg font-bold text-slate-900 dark:text-white tracking-wide flex items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-wide flex items-center gap-2">
                 Billetera Soberana SWAL
                 <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
                   Capa 0 Mesh Activa
@@ -262,12 +255,11 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
             {agentDelegationEnabled && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-white/5">
                 <div>
-                  <label htmlFor="agent-daily-cap-input" className="block text-xs font-mono text-slate-600 dark:text-white/70 mb-1">
+                  <label className="block text-xs font-mono text-slate-600 dark:text-white/70 mb-1">
                     Tope de Gasto Diario del Agente (SWAL / día)
                   </label>
                   <div className="flex items-center gap-2">
                     <input
-                      id="agent-daily-cap-input"
                       type="number"
                       value={dailyLimit}
                       onChange={(e) => handleUpdateLimit(e.target.value)}
@@ -398,7 +390,8 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
           <span>SWAL Decentralized Mesh v1.0</span>
         </div>
 
-    </ModalDialog>
+      </div>
+    </div>
   );
 });
 

@@ -1,5 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from "react";
-import { ModalDialog } from "../../components/ui/ModalDialog";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   cancelMalocaToken,
   getPendingMalocaOrigin,
@@ -36,9 +35,15 @@ export function MalocaAuthPrompt() {
       }),
     [],
   );
+  // Layout effect: a deferred focus() can run on the first keystroke and drop it.
+  useLayoutEffect(() => {
+    if (origin) inputRef.current?.focus();
+  }, [origin]);
+
+  if (!origin) return null;
+
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!origin) return;
     // Reject synchronously if the pending/displayed origin no longer matches
     // the origin this draft belongs to.
     if (getPendingMalocaOrigin() !== origin) return;
@@ -46,23 +51,17 @@ export function MalocaAuthPrompt() {
   };
 
   return (
-    <ModalDialog
-      open={Boolean(origin)}
-      onClose={() => {
-        if (origin) cancelMalocaToken(origin);
-      }}
-      ariaLabelledBy={titleId}
-      ariaDescribedBy={descId}
-      position="absolute"
-      initialFocusRef={inputRef}
-      closeOnBackdropClick={false}
-      animate={false}
-      backdropClassName="z-50 bg-[var(--surface)] p-4"
-      panelClassName="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-6"
-    >
+    <div className="absolute inset-0 z-50 flex items-center justify-center bg-[var(--surface)] p-4">
       <form
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         onSubmit={onSubmit}
-        className="flex flex-col gap-4"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") cancelMalocaToken(origin);
+        }}
+        className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-6 flex flex-col gap-4"
       >
         <h2 id={titleId} className="text-lg font-bold text-[var(--foreground)]">
           Token required
@@ -91,9 +90,7 @@ export function MalocaAuthPrompt() {
         <div className="flex justify-end gap-2">
           <button
             type="button"
-            onClick={() => {
-              if (origin) cancelMalocaToken(origin);
-            }}
+            onClick={() => cancelMalocaToken(origin)}
             className="px-4 py-2 text-xs font-mono rounded-lg text-[var(--foreground)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           >
             Cancel
@@ -107,6 +104,6 @@ export function MalocaAuthPrompt() {
           </button>
         </div>
       </form>
-    </ModalDialog>
+    </div>
   );
 }

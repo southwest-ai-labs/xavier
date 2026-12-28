@@ -1,7 +1,7 @@
 import { Check, Download, MessageSquare, Send, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
-import { useId, useState } from "react";
-import { ModalDialog } from "../ui/ModalDialog";
+import { useEffect, useId, useState } from "react";
 
 export interface FeedbackModalProps {
   isOpen: boolean;
@@ -14,6 +14,19 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
   const [feedbackText, setFeedbackText] = useState("");
   const [category, setCategory] = useState<"bug" | "feature" | "general">("general");
   const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,14 +70,18 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
   };
 
   return (
-    <ModalDialog
-      open={isOpen}
-      onClose={onClose}
-      ariaLabelledBy={titleId}
-      animate={true}
-      backdropClassName="z-50 p-4 bg-gray-900/50 dark:bg-black/70 backdrop-blur-sm"
-      panelClassName="relative w-full max-w-lg bg-white dark:bg-[#141518] border border-gray-200 dark:border-white/10 rounded-2xl shadow-2xl p-6 text-foreground overflow-hidden"
-    >
+    <AnimatePresence>
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 dark:bg-black/70 backdrop-blur-sm">
+        <motion.section
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          initial={{ opacity: 0, scale: 0.95, y: 10 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.95, y: 10 }}
+          transition={{ duration: 0.2 }}
+          className="relative w-full max-w-lg bg-white dark:bg-[#141518] border border-gray-200 dark:border-white/10 rounded-2xl shadow-2xl p-6 text-foreground overflow-hidden"
+        >
           {/* Header */}
           <div className="flex items-center justify-between pb-4 border-b border-gray-200 dark:border-white/[0.08]">
             <div className="flex items-center gap-2.5">
@@ -126,7 +143,7 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
           ) : (
             <form onSubmit={handleSubmit} className="py-4 space-y-4">
               {/* Category selector */}
-              <fieldset className="flex gap-2 border-0 p-0 m-0" aria-label="Feedback category">
+              <div className="flex gap-2" role="group" aria-label="Feedback category">
                 {(["general", "bug", "feature"] as const).map((cat) => (
                   <button
                     key={cat}
@@ -142,7 +159,7 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
                     {cat === "bug" ? "Bug Report" : cat === "feature" ? "Feature Request" : "General"}
                   </button>
                 ))}
-              </fieldset>
+              </div>
 
               {/* Text Area */}
               <div>
@@ -191,7 +208,9 @@ export function FeedbackModal({ isOpen, onClose }: FeedbackModalProps) {
               </div>
             </form>
           )}
-    </ModalDialog>
+        </motion.section>
+      </div>
+    </AnimatePresence>
   );
 }
 export default FeedbackModal;

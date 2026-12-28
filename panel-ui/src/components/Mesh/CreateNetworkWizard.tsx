@@ -1,4 +1,4 @@
-import React, { useId, useState, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import {
   Building2,
   Landmark,
@@ -15,7 +15,6 @@ import {
   Zap,
 } from "lucide-react";
 import { QrCodeDisplay } from "../QrCodeDisplay";
-import { ModalDialog } from "../ui/ModalDialog";
 
 export type NetworkTemplate = "enterprise" | "dao" | "health";
 export type EncryptionLevel = "standard" | "high" | "maximum";
@@ -99,8 +98,6 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
     return `XAVIER-MESH-${prefix}-${sanitizedName}-8F92`;
   }, [selectedTemplate, networkName]);
 
-  const titleId = useId();
-
   if (!isOpen) return null;
 
   const handleTemplateSelect = (templateId: NetworkTemplate) => {
@@ -138,17 +135,12 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
   };
 
   return (
-    <ModalDialog
-      open={true}
-      onClose={onClose}
-      ariaLabelledBy={titleId}
-      backdropClassName="z-50 bg-black/70 backdrop-blur-sm p-4"
-      panelClassName="bg-[#12141a] border border-white/10 rounded-2xl w-full max-w-2xl shadow-2xl flex flex-col overflow-hidden text-white"
-    >
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-[#12141a] border border-white/10 rounded-2xl w-full max-w-2xl shadow-2xl flex flex-col overflow-hidden text-white">
         {/* Header */}
         <div className="px-6 py-5 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
           <div>
-            <h2 id={titleId} className="text-xl font-medium tracking-tight flex items-center gap-2">
+            <h2 className="text-xl font-medium tracking-tight flex items-center gap-2">
               <Zap className="w-5 h-5 text-[#39ff14]" />
               Create New Mesh Network
             </h2>
@@ -211,9 +203,9 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
               </div>
 
               <div className="space-y-3">
-                <span className="text-xs font-medium uppercase tracking-wider text-white/70 block">
+                <label className="text-xs font-medium uppercase tracking-wider text-white/70 block">
                   Select Network Template
-                </span>
+                </label>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {TEMPLATE_OPTIONS.map((tmpl) => {
                     const Icon = tmpl.icon;
@@ -254,9 +246,9 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
           {step === 2 && (
             <div className="space-y-6">
               <div className="space-y-3">
-                <span className="text-xs font-medium uppercase tracking-wider text-white/70 block">
+                <label className="text-xs font-medium uppercase tracking-wider text-white/70 block">
                   Node Operating Mode
-                </span>
+                </label>
                 <div className="grid grid-cols-1 gap-4">
                   {/* Option 1: Master Host */}
                   <button
@@ -418,9 +410,9 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
                   <QrCodeDisplay value={inviteCode} />
                   <div className="flex-1 w-full space-y-3">
                     <div>
-                      <span className="text-[10px] uppercase tracking-wider text-white/40 block mb-1">
+                      <label className="text-[10px] uppercase tracking-wider text-white/40 block mb-1">
                         Network Invite Token
-                      </span>
+                      </label>
                       <div className="flex items-center gap-2">
                         <code className="flex-1 bg-black/50 border border-white/10 p-2.5 rounded-lg text-xs font-mono text-[#39ff14] break-all select-all">
                           {inviteCode}
@@ -481,6 +473,7 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
             </button>
           )}
         </div>
-    </ModalDialog>
+      </div>
+    </div>
   );
 };

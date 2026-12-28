@@ -1144,15 +1144,24 @@ function AppContent() {
 			</div>
 
 			{/* Modal Layer: Focused 8-tab Settings Modal */}
-			{isConfigOpen && (
-				<ConfigModal
-					key="modal"
-					initialTab={configModalTab}
-					onClose={handleCloseConfig}
-					graphData={graphData}
-					token={token || undefined}
-				/>
-			)}
+			<AnimatePresence mode="wait">
+				{isConfigOpen && (
+					<motion.div
+						initial={{ opacity: 0 }}
+						animate={{ opacity: 1 }}
+						exit={{ opacity: 0 }}
+						className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-2 sm:p-4 md:p-6"
+					>
+						<ConfigModal
+							key="modal"
+							initialTab={configModalTab}
+							onClose={handleCloseConfig}
+							graphData={graphData}
+							token={token || undefined}
+						/>
+					</motion.div>
+				)}
+			</AnimatePresence>
 			{shouldShowOnboarding && (
 				<OnboardingFlow onComplete={handleCompleteOnboarding} />
 			)}

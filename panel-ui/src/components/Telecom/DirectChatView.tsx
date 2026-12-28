@@ -27,7 +27,6 @@ import React, {
 	useRef,
 	useState,
 } from "react";
-import { ModalDialog } from "../ui/ModalDialog";
 import FileTransferDrawer from "./FileTransferDrawer";
 import FileSandboxModal from "./FileSandboxModal";
 import ShareContextModal from "./ShareContextModal";
@@ -198,7 +197,7 @@ export const MessageItem = React.memo(function MessageItem({
 				);
 			case "read":
 				return (
-					<span role="img" title="Read" aria-label="Read receipt confirmed">
+					<span title="Read" aria-label="Read receipt confirmed">
 						<CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
 					</span>
 				);
@@ -811,13 +810,14 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 			/>
 
 			{/* Bilateral Mesh Vault Governance Modal */}
-			<ModalDialog
-				open={isVaultInfoOpen}
-				onClose={() => setIsVaultInfoOpen(false)}
-				ariaLabelledBy="vault-gov-title"
-				backdropClassName="z-50 p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
-				panelClassName="w-full max-w-lg bg-slate-900 border border-emerald-500/30 rounded-2xl p-6 shadow-2xl space-y-4"
-			>
+			{isVaultInfoOpen && (
+				<div
+					className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby="vault-gov-title"
+				>
+					<div className="w-full max-w-lg bg-slate-900 border border-emerald-500/30 rounded-2xl p-6 shadow-2xl space-y-4">
 						<div className="flex items-center justify-between pb-3 border-b border-white/10">
 							<div className="flex items-center gap-2.5 text-emerald-400">
 								<Database className="w-5 h-5" />
@@ -881,7 +881,9 @@ export const DirectChatView: React.FC<DirectChatViewProps> = ({
 								Entendido
 							</button>
 						</div>
-			</ModalDialog>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 };

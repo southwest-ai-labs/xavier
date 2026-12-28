@@ -17,7 +17,6 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { authorizedFetch, getEffectiveApiOrigin } from "../api/client";
 import { XAVIER_CLOUD_HOSTNAME, XAVIER_CLOUD_URL } from "../config/cloud";
 import { MAGIC_LINK_ORIGIN } from "../config/magicLink";
-import { ModalDialog } from "./ui/ModalDialog";
 
 export interface CloudSyncStatus {
   connected: boolean;
@@ -541,13 +540,17 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
       </div>
 
       {/* 1-Click Login with Magic Link Modal */}
-      <ModalDialog
-        open={isLoginModalOpen && magicLinkAvailable}
-        onClose={() => setIsLoginModalOpen(false)}
-        ariaLabelledBy="magic-link-modal-title"
-        backdropClassName="z-50 p-4 bg-black/70 backdrop-blur-sm"
-        panelClassName="w-full max-w-md bg-white dark:bg-[#0f1013] border border-slate-200 dark:border-white/10 rounded-2xl p-6 shadow-2xl relative text-slate-900 dark:text-white"
-      >
+      {isLoginModalOpen && magicLinkAvailable && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="magic-link-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setIsLoginModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md bg-white dark:bg-[#0f1013] border border-slate-200 dark:border-white/10 rounded-2xl p-6 shadow-2xl relative text-slate-900 dark:text-white">
             <button
               type="button"
               onClick={() => setIsLoginModalOpen(false)}
@@ -630,7 +633,9 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
                 </button>
               </div>
             </form>
-      </ModalDialog>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

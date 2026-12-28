@@ -46,7 +46,6 @@ import MeshConfig from "./MeshConfig";
 import { MessagingConfigInner } from "./MessagingConfigModal";
 import FeedbackModal from "./modals/FeedbackModal";
 import ShortcutsModal from "./modals/ShortcutsModal";
-import { ModalDialog } from "./ui/ModalDialog";
 
 export type MainTab =
 	| "config"
@@ -146,18 +145,32 @@ export default function ConfigModal({
 		}
 	}, [initialTab]);
 
+	useEffect(() => {
+		const handleKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				onClose();
+			}
+		};
+		window.addEventListener("keydown", handleKeyDown);
+		return () => {
+			window.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [onClose]);
+
 	const activeTabMeta =
 		SETTINGS_TABS.find((t) => t.id === mainTab) ?? SETTINGS_TABS[0];
 
 	return (
-		<ModalDialog
-			open={true}
-			onClose={onClose}
-			ariaLabel="Settings"
-			animate={true}
-			panelTestId="config-modal"
-			backdropClassName="z-[80] bg-black/60 backdrop-blur-sm p-2 sm:p-4 md:p-6"
-			panelClassName="relative z-20 w-full max-w-[1000px] h-[90vh] md:h-[680px] max-h-[94vh] rounded-2xl flex flex-col md:flex-row overflow-hidden shadow-2xl bg-[var(--surface)] border border-[var(--border-subtle)] backdrop-blur-2xl text-[var(--foreground)]"
+		<motion.div
+			initial={{ opacity: 0, scale: 0.96, y: 8 }}
+			animate={{ opacity: 1, scale: 1, y: 0 }}
+			exit={{ opacity: 0, scale: 0.96, y: 8 }}
+			transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+			role="dialog"
+			aria-modal="true"
+			aria-label="Settings"
+			data-testid="config-modal"
+			className="relative z-20 w-full max-w-[1000px] h-[90vh] md:h-[680px] max-h-[94vh] rounded-2xl flex flex-col md:flex-row overflow-hidden shadow-2xl bg-[var(--surface)] border border-[var(--border-subtle)] backdrop-blur-2xl text-[var(--foreground)]"
 		>
 			{/* Left Sidebar (Desktop, >= 768px) */}
 			<div
@@ -346,7 +359,7 @@ export default function ConfigModal({
 				isOpen={showFeedback}
 				onClose={() => setShowFeedback(false)}
 			/>
-		</ModalDialog>
+		</motion.div>
 	);
 }
 
