@@ -4,7 +4,22 @@
 //! responsibilities within the Xavier cognitive memory system.
 use crate::memory::qmd_memory::config::{MAX_EXPANSIONS, SYNONYM_MAP};
 use crate::memory::qmd_memory::types::{MemoryDocument, QueryBundle};
+use crate::memory::qmd_memory::utils::fold_diacritics_lowercase;
 use std::collections::HashMap;
+
+/// Diacritic-folded Spanish stopwords (sorted for binary search; avoids English
+/// content words and short technical identifiers).
+#[rustfmt::skip]
+const SPANISH_STOP_WORDS: &[&str] = &[
+    "ahora", "al", "algun", "alguna", "algunas", "algunos", "alli", "antes", "aqui", "aunque",
+    "cada", "como", "con", "cual", "cuales", "cualquier", "cuando", "cuanta", "cuantas", "cuanto",
+    "cuantos", "cuya", "cuyo", "de", "del", "desde", "despues", "donde", "el", "en", "entre", "es",
+    "esa", "esas", "ese", "eso", "esos", "esta", "estaba", "estan", "estas", "este", "esto",
+    "estos", "fue", "fueron", "hace", "hacer", "hacia", "hasta", "la", "las", "le", "les", "lo",
+    "los", "misma", "mismo", "muy", "nos", "otra", "otras", "otro", "otros", "para", "pero", "por",
+    "porque", "puede", "pueden", "puedo", "que", "quien", "quienes", "se", "sino", "sobre", "sus",
+    "tambien", "tiene", "tienen", "todas", "todo", "todos", "un", "una", "unas", "unos", "y",
+];
 
 /// Words that carry no signal in a query.
 fn is_stop_word(token: &str) -> bool {
@@ -33,7 +48,7 @@ fn is_stop_word(token: &str) -> bool {
             | "your"
             | "have"
             | "had"
-    )
+    ) || SPANISH_STOP_WORDS.binary_search(&token).is_ok()
 }
 
 /// Shortest part of an identifier that is searched on its own.
@@ -50,9 +65,7 @@ const MAX_IDENTIFIER_PARTS: usize = 6;
 /// because documents contain it literally and removing the separators would
 /// search for text that exists nowhere, and then its longer parts.
 fn token_terms(token: &str) -> Vec<String> {
-    let literal = token
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase();
+    let literal = fold_diacritics_lowercase(token.trim_matches(|c: char| !c.is_alphanumeric()));
     // An apostrophe belongs to the word ("don't"), it does not separate parts.
     let is_separator = |c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}';
     if !literal.contains(is_separator) {
@@ -91,9 +104,7 @@ fn is_identifier(token: &str) -> bool {
 pub fn query_identifiers(query_text: &str) -> Vec<String> {
     let mut identifiers: Vec<String> = Vec::new();
     for token in query_text.split_whitespace() {
-        let token = token
-            .trim_matches(|c: char| !c.is_alphanumeric())
-            .to_lowercase();
+        let token = fold_diacritics_lowercase(token.trim_matches(|c: char| !c.is_alphanumeric()));
         if is_identifier(&token) && !identifiers.iter().any(|known| known.contains(&token)) {
             identifiers.push(token);
         }
@@ -140,8 +151,8 @@ pub fn promote_identifier_matches<T>(
         let doc = document(item);
         std::cmp::Reverse(count_identifiers(
             &identifiers,
-            &doc.path.to_lowercase(),
-            &doc.content.to_lowercase(),
+            &fold_diacritics_lowercase(&doc.path),
+            &fold_diacritics_lowercase(&doc.content),
         ))
     });
 }
@@ -159,11 +170,10 @@ pub fn normalize_query(query_text: &str) -> String {
 
 /// Clean a single token to lowercase alphanumeric.
 pub fn normalize_token(token: &str) -> String {
-    token
+    fold_diacritics_lowercase(token)
         .chars()
         .filter(|char| char.is_alphanumeric())
-        .collect::<String>()
-        .to_lowercase()
+        .collect()
 }
 
 /// Natural-language question heuristic: stop words were stripped or the query is long.
@@ -235,23 +245,7 @@ pub fn extract_candidate_terms_internal(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(normalize_token)
         .filter(|token| token.len() >= 4)
-        .filter(|token| {
-            !matches!(
-                token.as_str(),
-                "with"
-                    | "that"
-                    | "this"
-                    | "from"
-                    | "have"
-                    | "were"
-                    | "when"
-                    | "what"
-                    | "where"
-                    | "which"
-                    | "would"
-                    | "could"
-            )
-        })
+        .filter(|token| !is_stop_word(token) && !matches!(token.as_str(), "would" | "could"))
         .collect()
 }
 
@@ -265,7 +259,7 @@ mod latency_regression {
             build_query_bundle_internal("como configurar el runtime de memoria cognitiva en rust");
         assert_eq!(
             bundle.variants,
-            ["como configurar el runtime de memoria cognitiva en rust"]
+            ["configurar runtime memoria cognitiva rust"]
         );
     }
 
@@ -350,5 +344,35 @@ mod latency_regression {
         assert_eq!(count_identifiers(&identifiers, "", "released 1.4.1."), 1);
         assert_eq!(count_identifiers(&identifiers, "notes/1.4.1", ""), 1);
         assert_eq!(count_identifiers(&identifiers, "", "released 11.4.10"), 0);
+    }
+
+    #[test]
+    fn spanish_diacritics_and_uppercase_accents_fold_consistently() {
+        assert_eq!(normalize_token("Configuración"), "configuracion");
+        assert_eq!(normalize_token("DECISIÓN"), "decision");
+        assert_eq!(normalize_token("ÁÉÍÓÚÑÜ"), "aeiounu");
+        assert_eq!(
+            normalize_query("¿Cuál es la Configuración de Decisión?"),
+            "configuracion decision"
+        );
+    }
+
+    #[test]
+    fn spanish_stopwords_filtered_without_dropping_english_or_identifiers() {
+        assert!(SPANISH_STOP_WORDS.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(
+            normalize_query("por para que como cual de la el en rust code when model"),
+            "rust code model"
+        );
+        assert_eq!(
+            normalize_query("sin son era dos ver sol red"),
+            "sin son era dos ver sol red"
+        );
+        assert_eq!(
+            extract_candidate_terms_internal(
+                "Como configurar para cual donde memoria cognitiva porque desde rust",
+            ),
+            vec!["configurar", "memoria", "cognitiva", "rust"]
+        );
     }
 }

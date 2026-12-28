@@ -390,18 +390,8 @@ impl MeshNetworkState {
 /// Handler for POST /v1/mesh/networks.
 pub async fn create_network(
     State(state): State<MeshNetworkState>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Json(payload): Json<CreateMeshNetworkRequest>,
 ) -> impl IntoResponse {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "Insufficient permissions to create network" })),
-            )
-                .into_response();
-        }
-    }
     if payload.name.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -459,18 +449,8 @@ pub async fn list_networks(State(state): State<MeshNetworkState>) -> impl IntoRe
 /// Handler for GET /v1/mesh/networks/:id/invite.
 pub async fn generate_invite(
     State(state): State<MeshNetworkState>,
-    requester: Option<axum::extract::Extension<crate::security::auth::UserRole>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if let Some(axum::extract::Extension(role)) = requester {
-        if !role.can_edit_config() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "Insufficient permissions to generate invite" })),
-            )
-                .into_response();
-        }
-    }
     let Some(record) = state.store.get_network(&id) else {
         return (
             StatusCode::NOT_FOUND,
@@ -652,9 +632,21 @@ pub async fn accept_invite(
 
 /// Build router for mesh network REST endpoints.
 pub fn router(state: MeshNetworkState) -> Router {
+    let edit_gate = axum::middleware::from_fn(
+        crate::adapters::inbound::http::middleware::rbac::require_permission(|r| {
+            r.can_edit_config()
+        }),
+    );
     Router::new()
-        .route("/v1/mesh/networks", post(create_network).get(list_networks))
-        .route("/v1/mesh/networks/{id}/invite", get(generate_invite))
+        .route(
+            "/v1/mesh/networks",
+            post(create_network).layer(edit_gate.clone()),
+        )
+        .route("/v1/mesh/networks", get(list_networks))
+        .route(
+            "/v1/mesh/networks/{id}/invite",
+            get(generate_invite).layer(edit_gate),
+        )
         .route("/v1/mesh/networks/join", post(join_network))
         .route("/v1/mesh/networks/{id}/join", post(join_network_by_id))
         .route("/v1/mesh/networks/accept", post(accept_invite))
@@ -664,16 +656,26 @@ pub fn router(state: MeshNetworkState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::auth::{Claims, UserRole};
     use axum::{
         body::{to_bytes, Body},
         http::{Request, StatusCode},
     };
     use tower::util::ServiceExt;
 
+    fn claims_for(role: UserRole) -> Claims {
+        Claims::new(
+            format!("test-{role:?}"),
+            format!("test-{role:?}@example.invalid"),
+            role,
+            jiff::Span::new().hours(1),
+        )
+    }
+
     #[tokio::test]
     async fn test_mesh_network_crud_and_templates() {
         let state = MeshNetworkState::in_memory();
-        let app = router(state);
+        let app = router(state).layer(axum::Extension(claims_for(UserRole::Admin)));
 
         // 1. List networks initially empty
         let req = Request::builder()
@@ -931,7 +933,7 @@ mod tests {
     async fn offloaded_create_and_join_persist_to_tempdir() {
         let dir = tempfile::tempdir().unwrap();
         let state = MeshNetworkState::new(dir.path().to_path_buf());
-        let app = router(state);
+        let app = router(state).layer(axum::Extension(claims_for(UserRole::Admin)));
 
         let create_req = Request::builder()
             .method("POST")
@@ -994,5 +996,53 @@ mod tests {
             .get_network("net-offload-01")
             .expect("persisted network reloads from disk");
         assert!(record.members.contains(&"node-offload-peer".to_string()));
+    }
+
+    #[tokio::test]
+    async fn admin_routes_fail_closed_without_admin_claims() {
+        use StatusCode as S;
+        let app = router(MeshNetworkState::in_memory());
+        async fn send(
+            app: &Router,
+            m: &str,
+            u: &str,
+            body: Option<&str>,
+            role: Option<UserRole>,
+        ) -> StatusCode {
+            let b = Request::builder().method(m).uri(u);
+            let mut req = match body {
+                Some(s) => b
+                    .header("content-type", "application/json")
+                    .body(Body::from(s.to_string())),
+                None => b.body(Body::empty()),
+            }
+            .unwrap();
+            if let Some(r) = role {
+                req.extensions_mut().insert(claims_for(r));
+            }
+            app.clone().oneshot(req).await.unwrap().status()
+        }
+
+        let body =
+            r#"{"id":"net-rbac-1","name":"RBAC Mesh","template":"enterprise","is_host":true}"#;
+        for (m, u, b, ok) in [
+            ("POST", "/v1/mesh/networks", Some(body), S::CREATED),
+            ("GET", "/v1/mesh/networks/net-rbac-1/invite", None, S::OK),
+        ] {
+            for r in [None, Some(UserRole::Readonly), Some(UserRole::User)] {
+                assert_eq!(send(&app, m, u, b, r).await, S::FORBIDDEN, "{m} {u} {r:?}");
+            }
+            assert_eq!(
+                send(&app, m, u, b, Some(UserRole::Admin)).await,
+                ok,
+                "{m} {u}"
+            );
+        }
+        for r in [UserRole::Readonly, UserRole::User] {
+            assert_eq!(
+                send(&app, "GET", "/v1/mesh/networks", None, Some(r)).await,
+                S::OK
+            );
+        }
     }
 }

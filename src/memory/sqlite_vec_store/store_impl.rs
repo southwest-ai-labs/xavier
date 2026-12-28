@@ -204,30 +204,7 @@ impl MemoryStore for VecSqliteMemoryStore {
                     );
                     return Ok(());
                 }
-                tx.execute(
-                    "DELETE FROM memory_embeddings WHERE id = ?1",
-                    params![record_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM memory_embeddings_768 WHERE id = ?1",
-                    params![record_id],
-                )?;
-                let table_name = if embedding.len() == 768 {
-                    "memory_embeddings_768"
-                } else {
-                    "memory_embeddings"
-                };
-                tx.execute(
-                    &format!(
-                        "INSERT INTO {}(id, workspace_id, embedding) VALUES (?1, ?2, vec_f32(?3))",
-                        table_name
-                    ),
-                    params![
-                        record_id,
-                        workspace_id,
-                        serde_json::to_string(&embedding).unwrap_or_default()
-                    ],
-                )?;
+                Self::replace_vector_index_row(&tx, &record_id, &workspace_id, &embedding)?;
                 tx.commit()?;
                 Ok(())
             })
@@ -850,6 +827,9 @@ impl MemoryStore for VecSqliteMemoryStore {
                         .get::<_, String>(12)?
                         .parse::<jiff::Timestamp>()
                         .unwrap_or_else(|_| jiff::Timestamp::now()),
+                    valid_at: None,
+                    invalid_at: None,
+                    expired_at: None,
                 });
             }
 
@@ -1985,6 +1965,40 @@ impl VecSqliteMemoryStore {
         Ok(())
     }
 
+    /// Atomically replace a record's vector index rows across both vector tables.
+    /// Deletes any prior rows for `record_id` from both `memory_embeddings` and
+    /// `memory_embeddings_768`, then inserts into the dimension-matched table when
+    /// `embedding` is non-empty.
+    pub(crate) fn replace_vector_index_row(
+        conn: &rusqlite::Connection,
+        record_id: &str,
+        workspace_id: &str,
+        embedding: &[f32],
+    ) -> Result<()> {
+        conn.execute(
+            "DELETE FROM memory_embeddings WHERE id = ?1",
+            params![record_id],
+        )?;
+        conn.execute(
+            "DELETE FROM memory_embeddings_768 WHERE id = ?1",
+            params![record_id],
+        )?;
+        if !embedding.is_empty() {
+            let table_name = if embedding.len() == 768 {
+                "memory_embeddings_768"
+            } else {
+                "memory_embeddings"
+            };
+            let embedding_json = serde_json::to_string(embedding).unwrap_or_default();
+            let sql = format!(
+                "INSERT INTO {}(id, workspace_id, embedding) VALUES (?1, ?2, vec_f32(?3))",
+                table_name
+            );
+            conn.execute(&sql, params![record_id, workspace_id, embedding_json])?;
+        }
+        Ok(())
+    }
+
     /// Decomposed put step 4: FTS5 and vector index updates.
     pub fn put_index(&self, conn: &rusqlite::Connection, record: &MemoryRecord) -> Result<()> {
         conn.execute("DELETE FROM memory_fts WHERE id = ?", params![record.id])?;
@@ -2007,22 +2021,7 @@ impl VecSqliteMemoryStore {
             params![record.id, record.path, fts_content, code_tokens],
         )?;
 
-        if !record.embedding.is_empty() {
-            let embedding_json = serde_json::to_string(&record.embedding).unwrap_or_default();
-            let table_name = if record.embedding.len() == 768 {
-                "memory_embeddings_768"
-            } else {
-                "memory_embeddings"
-            };
-            let sql = format!(
-                "INSERT OR REPLACE INTO {}(id, workspace_id, embedding) VALUES (?1, ?2, vec_f32(?3))",
-                table_name
-            );
-            conn.execute(
-                &sql,
-                params![record.id, record.workspace_id, embedding_json],
-            )?;
-        }
+        Self::replace_vector_index_row(conn, &record.id, &record.workspace_id, &record.embedding)?;
 
         Ok(())
     }
@@ -3756,5 +3755,189 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ok_status, "retry");
+    }
+
+    #[tokio::test]
+    async fn put_without_embedding_clears_stale_768d_vector_across_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("clear_768d_restart.sqlite3");
+        let cfg = super::super::VecSqliteStoreConfig {
+            path: db_path,
+            embedding_dimensions: 768,
+        };
+        let vec768 = vec![0.25f32; 768];
+
+        {
+            let store = VecSqliteMemoryStore::new(cfg.clone()).await.unwrap();
+            let mut rec = public_record("rec_768_clear", "p/clear", "initial content");
+            rec.embedding = vec768.clone();
+            store.put_without_embedding(rec).await.unwrap();
+
+            let hits = store
+                .perform_hybrid_search(
+                    "ws",
+                    "",
+                    HybridSearchMode::Vector,
+                    None,
+                    10,
+                    Some(vec768.clone()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].record.id, "rec_768_clear");
+
+            // Clear embedding via put_without_embedding.
+            store
+                .put_without_embedding(public_record("rec_768_clear", "p/clear", "cleared content"))
+                .await
+                .unwrap();
+
+            let hits_after = store
+                .perform_hybrid_search(
+                    "ws",
+                    "",
+                    HybridSearchMode::Vector,
+                    None,
+                    10,
+                    Some(vec768.clone()),
+                )
+                .await
+                .unwrap();
+            assert!(hits_after.is_empty(), "expected 0 vector hits after clear");
+
+            store
+                .conn_provider
+                .with_conn(&store.project_id, |conn| {
+                    let c1: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM memory_embeddings WHERE id = 'rec_768_clear'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    let c768: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM memory_embeddings_768 WHERE id = 'rec_768_clear'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!((c1, c768), (0, 0));
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+
+        // Reopen store from disk (restart) and verify zero stale hits remain.
+        let reopened = VecSqliteMemoryStore::new(cfg).await.unwrap();
+        let hits_restart = reopened
+            .perform_hybrid_search("ws", "", HybridSearchMode::Vector, None, 10, Some(vec768))
+            .await
+            .unwrap();
+        assert!(
+            hits_restart.is_empty(),
+            "expected 0 vector hits after restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn dimension_switch_768d_to_128d_leaves_no_ghost_vectors_across_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = super::super::VecSqliteStoreConfig {
+            path: temp.path().join("dim_switch_restart.sqlite3"),
+            embedding_dimensions: 768,
+        };
+        let vec768 = vec![0.4f32; 768];
+        let vec128 = vec![0.6f32; 128];
+
+        {
+            let store = VecSqliteMemoryStore::new(cfg.clone()).await.unwrap();
+            let mut rec = public_record("rec_dim_switch", "p/switch", "v1 768d");
+            rec.embedding = vec768.clone();
+            store.put_without_embedding(rec).await.unwrap();
+
+            let initial = store
+                .perform_hybrid_search(
+                    "ws",
+                    "",
+                    HybridSearchMode::Vector,
+                    None,
+                    10,
+                    Some(vec768.clone()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(initial.len(), 1);
+
+            // Switch the same record from 768d to 128d.
+            let mut rec_128 = public_record("rec_dim_switch", "p/switch", "v2 128d");
+            rec_128.embedding = vec128.clone();
+            store.put_without_embedding(rec_128).await.unwrap();
+
+            let hits_768 = store
+                .perform_hybrid_search(
+                    "ws",
+                    "",
+                    HybridSearchMode::Vector,
+                    None,
+                    10,
+                    Some(vec768.clone()),
+                )
+                .await
+                .unwrap();
+            assert!(
+                hits_768.is_empty(),
+                "stale 768d vector must not match after 128d switch"
+            );
+
+            let hits_128 = store
+                .perform_hybrid_search(
+                    "ws",
+                    "",
+                    HybridSearchMode::Vector,
+                    None,
+                    10,
+                    Some(vec128.clone()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(hits_128.len(), 1);
+            assert_eq!(hits_128[0].record.id, "rec_dim_switch");
+        }
+
+        // Reopen store from disk (restart) and verify zero ghost rows in memory_embeddings_768.
+        let reopened = VecSqliteMemoryStore::new(cfg).await.unwrap();
+        let hits_768 = reopened
+            .perform_hybrid_search("ws", "", HybridSearchMode::Vector, None, 10, Some(vec768))
+            .await
+            .unwrap();
+        assert!(
+            hits_768.is_empty(),
+            "stale 768d vector must not reappear after restart"
+        );
+
+        let hits_128 = reopened
+            .perform_hybrid_search("ws", "", HybridSearchMode::Vector, None, 10, Some(vec128))
+            .await
+            .unwrap();
+        assert_eq!(hits_128.len(), 1);
+        assert_eq!(hits_128[0].record.id, "rec_dim_switch");
+
+        reopened
+            .conn_provider
+            .with_conn(&reopened.project_id, |conn| {
+                let c768: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM memory_embeddings_768 WHERE id = 'rec_dim_switch'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let c128: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM memory_embeddings WHERE id = 'rec_dim_switch'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!((c768, c128), (0, 1));
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 }

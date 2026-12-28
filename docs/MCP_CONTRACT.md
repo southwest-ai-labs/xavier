@@ -36,7 +36,6 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `agent_unregister` | Yes | No | Unregister an agent |
 | `ask_expert` | No | Yes | Ask a local mini-expert. Routes the prompt to the active expert whose \ domai... |
 | `code_context` | Yes | No | Get surrounding context for a code symbol |
-| `code_find` | Yes | No | Find code symbols by name, kind, or file path |
 | `code_scan` | Yes | No | Scan a codebase and index symbols into the code graph |
 | `code_stats` | Yes | No | Get code graph statistics |
 | `codegraph_explore` | No | Yes | Search the code graph for symbols matching a query |
@@ -90,7 +89,7 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `telecom_send_packet` | No | Yes | Store a text message for a telecom room on this node. Payloads are saved as p... |
 | `ticket_create` | No | Yes | Create GitHub issue or Maloca backlog entry safely with fingerprint-based ded... |
 | `trace_path` | No | Yes | Trace the dependency path or call chain of a given symbol |
-| `xavier_context_restore` | No | Yes | Retrieve an optimized context block for a session (wraps regenerate) |
+| `xavier_context_restore` | No | Yes | Retrieve an optimized context block for a session via `ContextRestoreService` (budgets: `shallow=150`, `medium=800`, `deep=2400`, deep skill fusion with clearance) |
 | `xavier_context_save` | No | Yes | Save current session context as a checkpoint in Xavier |
 | `xavier_context_search` | No | Yes | Search within saved session contexts |
 | `xavier_dispatch_skill` | No | Yes | Dispatch a task to the best skill |
@@ -507,6 +506,10 @@ Clients that treat only a top-level JSON-RPC `error` as a failure will read not-
 | `-32002` | `XAVIER_ERROR_NOT_FOUND` | Requested resource (memory, project) not found |
 | `-32601` | `Method not found` | Standard JSON-RPC error for unknown methods |
 | `-32603` | `Internal error` | Unhandled internal exception |
+
+## Context Restoration Contract (`xavier_context_restore`)
+
+MCP `xavier_context_restore` delegates to `ContextRestoreService` (`src/context/restore_service.rs`): `shallow` (`Minimal`, `150` tokens / `2` docs), `medium` (`Medium`, `800` / `5`), and `deep` (`Maximum`, `2400` / `10`, with `SkillDispatcher` fusion at confidence >= `0.50` using requester clearance). Output tokens use `crate::context::estimate_tokens`; unknown `depth` returns an invalid-argument error, unknown `session_id` fails fast (`SESSION_LOOKUP_TIMEOUT = 5s`) with `no saved context`, and `checkpoint_id` snapshots clip to the same depth token budget (`4` chars/token).
 
 ## Migration Guide: Deprecated `/mcp/tools` REST Endpoint -> JSON-RPC MCP (:8100)
 

@@ -510,7 +510,7 @@ pub async fn v1_memories_add(
         .ensure_within_storage_limit(&path, &content, &meta)
         .await
     {
-        return crate::error::ApiError::validation(error.to_string()).into_ok_response();
+        return crate::error::ApiError::validation(error.to_string()).into_response();
     }
 
     let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
@@ -582,7 +582,7 @@ pub async fn v1_memories_add(
             }))
             .into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -1743,7 +1743,7 @@ pub async fn v1_memories_search(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<V1SearchRequest>,
 ) -> impl IntoResponse {
-    let limit = payload.limit.unwrap_or(10);
+    let limit = payload.limit.unwrap_or(10).clamp(1, 100);
 
     let mut filters = payload.filters.clone().unwrap_or_default();
     // Filtered inside the search: dropping derived documents from an already
@@ -2278,7 +2278,7 @@ pub async fn v1_memory_recall_eval(
         }]
     } else {
         return crate::error::ApiError::validation("query, queries, or cases required")
-            .into_ok_response();
+            .into_response();
     };
 
     let mut case_results = Vec::new();
@@ -2542,7 +2542,7 @@ pub async fn v1_memories_get(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     let requester_level = requester
@@ -2558,7 +2558,7 @@ pub async fn v1_memories_get(
                 return crate::error::ApiError::forbidden(
                     "Access denied by classification clearance",
                 )
-                .into_ok_response();
+                .into_response();
             }
             let mut final_content = doc.content.clone();
             if let Some(ref s) = params.sections {
@@ -2605,7 +2605,8 @@ pub async fn v1_memories_get(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
     }
 }
 
@@ -2629,7 +2630,7 @@ pub async fn v1_memories_outline(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     match workspace.workspace.memory.get(&id).await {
@@ -2656,7 +2657,7 @@ pub async fn v1_memories_outline(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
     }
 }
 
@@ -2772,11 +2773,11 @@ pub async fn v1_memories_update(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     let Some(existing) = workspace.workspace.memory.get(&id).await.ok().flatten() else {
-        return crate::error::ApiError::not_found("Memory not found").into_ok_response();
+        return crate::error::ApiError::not_found("Memory not found").into_response();
     };
 
     let content = if let Some(text) = payload.text {
@@ -2848,21 +2849,44 @@ pub async fn v1_memories_update(
             "id": updated_id,
         }))
         .into_response(),
-        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_ok_response(),
+        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
     }
 }
 
 /// V1 memories delete.
 pub async fn v1_memories_delete(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
+    }
+
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+
+    match workspace.workspace.memory.get(&id).await {
+        Ok(Some(doc)) => {
+            if !crate::security::clearance::can_access(
+                requester_level,
+                crate::security::clearance::level_from_metadata(&doc.metadata),
+            ) {
+                return crate::error::ApiError::forbidden(
+                    "Access denied by classification clearance",
+                )
+                .into_response();
+            }
+        }
+        Ok(None) => return crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => {
+            return crate::error::ApiError::internal(error.to_string()).into_response();
+        }
     }
 
     match workspace.workspace.memory.delete(&id).await {
@@ -2878,7 +2902,8 @@ pub async fn v1_memories_delete(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
     }
 }
 

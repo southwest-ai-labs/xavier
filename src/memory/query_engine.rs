@@ -165,6 +165,8 @@ impl MemoryQueryEngine {
         let (raw_docs, search_mode, degraded, degraded_reason, reranker_adapter, intent) =
             if custom_weights {
                 let mut searcher = HybridSearcher::new();
+                // `rerank_with_pipeline` runs immediately after and owns the single lifecycle penalty.
+                searcher.hooks = crate::search::hooks::HookRegistry::new();
                 searcher.keyword_weight = req.keyword_weight;
                 searcher.vector_weight = req.vector_weight;
                 if let Some(rrf_k) = req.rrf_k {

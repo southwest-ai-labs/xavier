@@ -208,7 +208,7 @@ async fn scan_route_rejects_viewer_and_paths_outside_workspace() {
         Some(json!({ "path": outside.path().to_string_lossy() })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["status"], "error", "{body}");
     assert_eq!(
         body["message"], "path outside workspace not allowed",
@@ -330,7 +330,7 @@ async fn blast_radius_route_refuses_unknown_symbol_and_requires_auth() {
         Some(json!({ "name": "no_such_symbol_xyz", "depth": 2, "repo": repo_scope(&repo) })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["status"], "error", "{body}");
     assert!(
         body["message"].as_str().is_some_and(|m| !m.is_empty()),
@@ -645,7 +645,7 @@ async fn explicit_unindexed_repo_scope_returns_error_without_shared_fallback() {
         Some(json!({ "name": "validate_token", "depth": 1, "repo": scope })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["status"], "error", "{body}");
 
     let (status, body) = send(
@@ -656,7 +656,7 @@ async fn explicit_unindexed_repo_scope_returns_error_without_shared_fallback() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["status"], "error", "{body}");
 }
 
