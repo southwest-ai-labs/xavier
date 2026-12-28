@@ -3,6 +3,8 @@
 //! BEFORE any request is built (the mock client records every call, so zero
 //! recorded requests proves no bearer token was ever attached for a bad URL).
 
+xavier_test_sandbox::isolate_test_process!();
+
 use std::sync::{Arc, Mutex};
 
 use xavier_adapter_remote::{HttpClientPort, HttpDeadDropStoreAdapter, HttpResponse};

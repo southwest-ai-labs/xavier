@@ -3,6 +3,7 @@
 //! Aggregates and re-exports the sub-modules within this module,
 //! providing the public API surface for module consumers.
 pub mod config;
+mod graph_snapshot;
 pub mod ops;
 pub mod protocol;
 pub mod registry;

@@ -8,3 +8,6 @@ description = "Startup-cached constant-time XAVIER_TOKEN verifier (#4147) and st
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+xavier-test-sandbox = { path = "../xavier-test-sandbox" }
