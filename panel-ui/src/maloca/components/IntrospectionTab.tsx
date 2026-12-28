@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Brain,
@@ -77,38 +77,18 @@ const RECOMMENDED_TECHNIQUE: Record<ChallengeType, Technique> = {
   clarification: "pattern_recognition",
 };
 
-const DEPTH_STEPS = [1, 2, 3, 4, 5] as const;
-
 function DepthDots({ score }: { score: number }) {
-  const filled = Math.max(0, Math.min(5, Math.round(score * 5)));
+  const filled = Math.round(score * 5);
   return (
-    <div className="inline-flex gap-1.5 items-center">
-      <meter
-        className="sr-only"
-        min={0}
-        max={5}
-        value={filled}
-        aria-label="Profundidad de introspección"
-        aria-valuemin={0}
-        aria-valuemax={5}
-        aria-valuenow={filled}
-        aria-valuetext={`${filled}/5`}
-      />
-      <div className="flex gap-1 items-center" aria-hidden="true">
-        {DEPTH_STEPS.map((step) => (
-          <div
-            key={step}
-            className={`w-2 h-2 rounded-full border transition-colors ${
-              step <= filled
-                ? "bg-emerald-500 dark:bg-emerald-400 border-emerald-500 dark:border-emerald-400"
-                : "bg-transparent border-[var(--foreground-muted)]/60"
-            }`}
-          />
-        ))}
-      </div>
-      <span className="text-[10px] font-mono font-medium text-[var(--foreground-muted)]">
-        {filled}/5
-      </span>
+    <div className="flex gap-1 items-center">
+      {Array.from({ length: 5 }).map((_, i) => (
+        <div
+          key={i}
+          className={`w-2 h-2 rounded-full transition-colors ${
+            i < filled ? "bg-emerald-400" : "bg-white/15"
+          }`}
+        />
+      ))}
     </div>
   );
 }
@@ -210,7 +190,7 @@ function IntrospectionChat({
   const bottomRef = useRef<HTMLDivElement>(null);
   const turns = session?.turns ?? [];
 
-  const startSession = useCallback(async () => {
+  async function startSession() {
     setLoading(true);
     setError(null);
     try {
@@ -226,17 +206,16 @@ function IntrospectionChat({
     } finally {
       setLoading(false);
     }
-  }, [challenge, technique]);
+  }
 
   // Start session on mount
   useEffect(() => {
     void startSession();
-  }, [startSession]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    if (turns.length >= 0) {
-      bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
-    }
+    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [turns.length]);
 
   async function sendTurn() {
@@ -322,9 +301,9 @@ function IntrospectionChat({
       {/* Messages */}
       <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
         <AnimatePresence initial={false}>
-          {turns.map((turn) => (
+          {turns.map((turn, i) => (
             <motion.div
-              key={`${turn.timestamp}-${turn.role}-${turn.content.slice(0, 24)}`}
+              key={i}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.2 }}
@@ -379,7 +358,7 @@ function IntrospectionChat({
             </div>
             <ul className="space-y-2">
               {session.insights.map((insight, i) => (
-                <li key={insight} className="flex items-start gap-2">
+                <li key={i} className="flex items-start gap-2">
                   <span className="text-emerald-400/50 text-xs mt-0.5 font-mono">{i + 1}.</span>
                   <p className="text-xs text-[var(--foreground)] leading-relaxed">{insight}</p>
                 </li>
@@ -461,7 +440,11 @@ export function IntrospectionTab() {
   const [selectedTechnique, setSelectedTechnique] = useState<Technique | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchAvailable = useCallback(async () => {
+  useEffect(() => {
+    void fetchAvailable();
+  }, []);
+
+  async function fetchAvailable() {
     setLoading(true);
     setError(null);
     try {
@@ -473,11 +456,7 @@ export function IntrospectionTab() {
     } finally {
       setLoading(false);
     }
-  }, []);
-
-  useEffect(() => {
-    void fetchAvailable();
-  }, [fetchAvailable]);
+  }
 
   function techniqueFor(challenge: Challenge): Technique {
     return techniqueOverride ?? RECOMMENDED_TECHNIQUE[challenge.challenge_type] ?? "socratic_questioning";

@@ -29,61 +29,33 @@ interface VariantConfig {
   pulseClass: string;
 }
 
+const POSITIVE_TONE = {
+  icon: CheckCircle2,
+  colorClass: "text-emerald-600 dark:text-emerald-400",
+  pulseClass: "bg-emerald-500/40",
+} as const;
+
+const WARNING_TONE = {
+  icon: AlertTriangle,
+  colorClass: "text-amber-600 dark:text-amber-400",
+  pulseClass: "bg-amber-500/40",
+} as const;
+
+const DANGER_COLOR = {
+  colorClass: "text-rose-600 dark:text-rose-400",
+  pulseClass: "bg-rose-500/40",
+} as const;
+
 export const STATUS_VARIANT_CONFIG: Record<StatusVariant, VariantConfig> = {
-  online: {
-    icon: CheckCircle2,
-    defaultLabel: "Online",
-    colorClass: "text-emerald-600 dark:text-emerald-400",
-    pulseClass: "bg-emerald-500/40",
-  },
-  running: {
-    icon: CheckCircle2,
-    defaultLabel: "Running",
-    colorClass: "text-emerald-600 dark:text-emerald-400",
-    pulseClass: "bg-emerald-500/40",
-  },
-  healthy: {
-    icon: CheckCircle2,
-    defaultLabel: "Healthy",
-    colorClass: "text-emerald-600 dark:text-emerald-400",
-    pulseClass: "bg-emerald-500/40",
-  },
-  connected: {
-    icon: CheckCircle2,
-    defaultLabel: "Connected",
-    colorClass: "text-emerald-600 dark:text-emerald-400",
-    pulseClass: "bg-emerald-500/40",
-  },
-  active: {
-    icon: CheckCircle2,
-    defaultLabel: "Active",
-    colorClass: "text-emerald-600 dark:text-emerald-400",
-    pulseClass: "bg-emerald-500/40",
-  },
-  degraded: {
-    icon: AlertTriangle,
-    defaultLabel: "Degraded",
-    colorClass: "text-amber-600 dark:text-amber-400",
-    pulseClass: "bg-amber-500/40",
-  },
-  warning: {
-    icon: AlertTriangle,
-    defaultLabel: "Warning",
-    colorClass: "text-amber-600 dark:text-amber-400",
-    pulseClass: "bg-amber-500/40",
-  },
-  offline: {
-    icon: MinusCircle,
-    defaultLabel: "Offline",
-    colorClass: "text-rose-600 dark:text-rose-400",
-    pulseClass: "bg-rose-500/40",
-  },
-  error: {
-    icon: XCircle,
-    defaultLabel: "Error",
-    colorClass: "text-rose-600 dark:text-rose-400",
-    pulseClass: "bg-rose-500/40",
-  },
+  online: { ...POSITIVE_TONE, defaultLabel: "Online" },
+  running: { ...POSITIVE_TONE, defaultLabel: "Running" },
+  healthy: { ...POSITIVE_TONE, defaultLabel: "Healthy" },
+  connected: { ...POSITIVE_TONE, defaultLabel: "Connected" },
+  active: { ...POSITIVE_TONE, defaultLabel: "Active" },
+  degraded: { ...WARNING_TONE, defaultLabel: "Degraded" },
+  warning: { ...WARNING_TONE, defaultLabel: "Warning" },
+  offline: { icon: MinusCircle, ...DANGER_COLOR, defaultLabel: "Offline" },
+  error: { icon: XCircle, ...DANGER_COLOR, defaultLabel: "Error" },
   standby: {
     icon: MinusCircle,
     defaultLabel: "Standby",
