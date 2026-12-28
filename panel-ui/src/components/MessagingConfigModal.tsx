@@ -214,11 +214,7 @@ function PermissionsPanel() {
             onCheckedChange={(checked) => setPerms((p) => ({ ...p, [key]: checked }))}
             aria-label={labels[key]?.label ?? key}
             className="ml-3"
-            trackClassName={
-              val
-                ? "bg-[#39ff14]/20 border border-[#39ff14]/30"
-                : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"
-            }
+            trackClassName={val ? "bg-[#39ff14]/20 border border-[#39ff14]/30" : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"}
             thumbClassName={val ? "bg-[#39ff14]" : "bg-white dark:bg-white/30"}
           />
         </div>
@@ -435,11 +431,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                     <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                       {field.type === "password" && (
                         <IconButton
-                          aria-label={
-                            revealed[field.key]
-                              ? `Hide ${field.label}`
-                              : `Show ${field.label}`
-                          }
+                          aria-label={revealed[field.key] ? `Hide ${field.label}` : `Show ${field.label}`}
                           aria-pressed={Boolean(revealed[field.key])}
                           onClick={() =>
                             setRevealed((r) => ({
