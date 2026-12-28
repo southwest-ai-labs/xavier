@@ -54,6 +54,9 @@ mod test_notifications_db;
 #[path = "test_search_noise_and_get.rs"]
 mod test_search_noise_and_get;
 
+#[path = "search_filter_parity_e2e.rs"]
+mod search_filter_parity_e2e;
+
 #[path = "server_health_routes_e2e.rs"]
 mod server_health_routes_e2e;
 

@@ -93,6 +93,22 @@ fn candidate_names(base_names: &[&str]) -> Vec<String> {
     names
 }
 
+fn default_target_dir(cwd: &Path, temp_dir: &Path) -> PathBuf {
+    let tmp = temp_dir.join("xavier-target");
+    if tmp.exists() {
+        tmp
+    } else {
+        cwd.join("target")
+    }
+}
+
+fn sidecar_install_paths(local_bin_dir: &Path, exe_suffix: &str) -> (PathBuf, PathBuf) {
+    (
+        local_bin_dir.join(format!("codegraph{exe_suffix}")),
+        local_bin_dir.join(format!("code-graph{exe_suffix}")),
+    )
+}
+
 fn sidecar_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(path) = std::env::var_os("XAVIER_CODEGRAPH_BIN") {
@@ -105,14 +121,7 @@ fn sidecar_candidates() -> Vec<PathBuf> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let tmp = PathBuf::from("/tmp/xavier-target");
-            if tmp.exists() {
-                tmp
-            } else {
-                cwd.join("target")
-            }
-        });
+        .unwrap_or_else(|| default_target_dir(&cwd, &std::env::temp_dir()));
     for root in [target_dir, cwd.join("target")] {
         for profile in ["release", "debug"] {
             for name in candidate_names(&["code-graph"]) {
@@ -375,14 +384,7 @@ pub async fn install_codegraph_sidecar(from_source: bool) -> Result<PathBuf> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let target_dir = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let tmp_xavier = PathBuf::from("/tmp/xavier-target");
-                if tmp_xavier.exists() {
-                    tmp_xavier
-                } else {
-                    cwd.join("target")
-                }
-            });
+            .unwrap_or_else(|| default_target_dir(&cwd, &std::env::temp_dir()));
 
         let find_built_binary = |dir: &Path| -> Option<PathBuf> {
             for profile in ["release", "debug"] {
@@ -411,8 +413,8 @@ pub async fn install_codegraph_sidecar(from_source: bool) -> Result<PathBuf> {
             target_dir.join("release").join("code-graph").display()
         );
 
-        let target_bin = local_bin_dir.join("codegraph");
-        let alt_bin = local_bin_dir.join("code-graph");
+        let (target_bin, alt_bin) =
+            sidecar_install_paths(&local_bin_dir, std::env::consts::EXE_SUFFIX);
 
         validate_binary(&built_binary).context("Invalid built code-graph binary")?;
         let bytes = std::fs::read(&built_binary)?;
@@ -437,12 +439,12 @@ pub async fn install_codegraph_sidecar(from_source: bool) -> Result<PathBuf> {
 
     // Precompiled download fallback
     tracing::info!("Downloading precompiled code-graph sidecar binary...");
-    let target_triple = get_host_target_triple();
+    let target_triple = get_host_target_triple()?;
     let download_url = format!(
         "https://raw.githubusercontent.com/swal/xavier-plugins/main/binaries/code-graph-{}",
         target_triple
     );
-    let target_bin = local_bin_dir.join("codegraph");
+    let (target_bin, _) = sidecar_install_paths(&local_bin_dir, std::env::consts::EXE_SUFFIX);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .build()?;
@@ -498,6 +500,27 @@ where
     V: FnOnce(PathBuf) -> VFut,
     VFut: std::future::Future<Output = Result<String>>,
 {
+    install_bytes_with_suffix(
+        bytes,
+        checksum,
+        destination,
+        std::env::consts::EXE_SUFFIX,
+        version_check,
+    )
+    .await
+}
+
+async fn install_bytes_with_suffix<V, VFut>(
+    bytes: &[u8],
+    checksum: Option<&[u8]>,
+    destination: &Path,
+    exe_suffix: &str,
+    version_check: V,
+) -> Result<PathBuf>
+where
+    V: FnOnce(PathBuf) -> VFut,
+    VFut: std::future::Future<Output = Result<String>>,
+{
     if let Some(checksum) = checksum {
         let text = std::str::from_utf8(checksum).context("Invalid SHA-256 checksum file")?;
         let digest = text.split_whitespace().next().unwrap_or_default();
@@ -516,6 +539,7 @@ where
     std::fs::create_dir_all(directory)?;
     let mut staged = tempfile::Builder::new()
         .prefix(".codegraph-")
+        .suffix(exe_suffix)
         .tempfile_in(directory)?;
     staged.write_all(bytes)?;
     set_executable_permissions(staged.path())?;
@@ -540,18 +564,24 @@ fn set_executable_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn get_host_target_triple() -> &'static str {
-    if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") {
-            "macos-aarch64"
-        } else {
-            "macos-x86_64"
-        }
-    } else if cfg!(target_os = "linux") {
-        "linux-x86_64"
-    } else {
-        "unknown"
+fn target_triple_for(os: &str, arch: &str) -> Result<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok("macos-aarch64"),
+        ("macos", "x86_64") => Ok("macos-x86_64"),
+        ("linux", "aarch64") => Ok("linux-aarch64"),
+        ("linux", "x86_64") => Ok("linux-x86_64"),
+        ("windows", "x86_64") => Ok("windows-x86_64"),
+        ("windows", "aarch64") => Ok("windows-aarch64"),
+        _ => Err(anyhow!(
+            "No precompiled code-graph sidecar binary is available for {os}-{arch}. \
+             Build `code-graph` locally (`cargo build --release -p code-graph --bin code-graph`) \
+             or set XAVIER_CODEGRAPH_BIN to an existing binary."
+        )),
     }
+}
+
+fn get_host_target_triple() -> Result<&'static str> {
+    target_triple_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub fn ensure_codegraph_sidecar(_workspace: &Path, opts: EnsureOptions) -> EnsureOutcome {
@@ -905,6 +935,98 @@ mod tests {
             "el guard debe explicar el bloqueo de recursión, mensaje: {}",
             msg
         );
+    }
+
+    #[test]
+    fn test_target_triple_for_supported_and_unsupported_targets() {
+        assert_eq!(
+            target_triple_for("macos", "aarch64").unwrap(),
+            "macos-aarch64"
+        );
+        assert_eq!(
+            target_triple_for("macos", "x86_64").unwrap(),
+            "macos-x86_64"
+        );
+        assert_eq!(
+            target_triple_for("linux", "aarch64").unwrap(),
+            "linux-aarch64"
+        );
+        assert_eq!(
+            target_triple_for("linux", "x86_64").unwrap(),
+            "linux-x86_64"
+        );
+        assert_eq!(
+            target_triple_for("windows", "x86_64").unwrap(),
+            "windows-x86_64"
+        );
+        assert_eq!(
+            target_triple_for("windows", "aarch64").unwrap(),
+            "windows-aarch64"
+        );
+
+        for (os, arch) in [
+            ("freebsd", "x86_64"),
+            ("linux", "riscv64"),
+            ("windows", "x86"),
+        ] {
+            let err = target_triple_for(os, arch).unwrap_err().to_string();
+            assert!(
+                err.contains("code-graph") && err.contains("XAVIER_CODEGRAPH_BIN"),
+                "unsupported target error should be actionable for {os}-{arch}, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_default_target_dir_uses_injected_temp_dir() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let cwd = sandbox.path().join("workspace");
+        let temp_dir = sandbox.path().join("tmp");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        assert_eq!(default_target_dir(&cwd, &temp_dir), cwd.join("target"));
+
+        let xavier_target = temp_dir.join("xavier-target");
+        std::fs::create_dir_all(&xavier_target).unwrap();
+        assert_eq!(default_target_dir(&cwd, &temp_dir), xavier_target);
+    }
+
+    #[test]
+    fn test_sidecar_install_paths_respect_exe_suffix() {
+        let bin_dir = tempfile::tempdir().unwrap();
+        let (unix_bin, unix_alt) = sidecar_install_paths(bin_dir.path(), "");
+        assert_eq!(unix_bin, bin_dir.path().join("codegraph"));
+        assert_eq!(unix_alt, bin_dir.path().join("code-graph"));
+
+        let (win_bin, win_alt) = sidecar_install_paths(bin_dir.path(), ".exe");
+        assert_eq!(win_bin, bin_dir.path().join("codegraph.exe"));
+        assert_eq!(win_alt, bin_dir.path().join("code-graph.exe"));
+    }
+
+    #[tokio::test]
+    async fn test_install_bytes_stages_with_exe_suffix() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let destination = temp_dir.path().join("codegraph.exe");
+        let bytes = b"\x7fELFfixture";
+        let mut staged_name = String::new();
+        let installed = install_bytes_with_suffix(bytes, None, &destination, ".exe", |staged| {
+            staged_name = staged
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            async { Ok("codegraph fixture".to_string()) }
+        })
+        .await
+        .unwrap();
+
+        assert!(
+            staged_name.starts_with(".codegraph-") && staged_name.ends_with(".exe"),
+            "staged file must preserve .exe suffix, got: {staged_name}"
+        );
+        assert_eq!(installed, destination);
+        assert_eq!(std::fs::read(&destination).unwrap(), bytes);
     }
 }
 
