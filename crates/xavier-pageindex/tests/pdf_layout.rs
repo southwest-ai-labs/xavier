@@ -1,5 +1,7 @@
 #![cfg(feature = "pdf-layout")]
 
+xavier_test_sandbox::isolate_test_process!();
+
 use std::path::{Path, PathBuf};
 use xavier_pageindex::error::PageIndexError;
 use xavier_pageindex::pdf::layout::{

@@ -221,7 +221,10 @@ pub async fn start_mcp_stdio() -> Result<()> {
     let _watcher = root.map(|root| {
         xavier::codebase::sync::GitHeadWatcher::start(root, Some(MCP_AUTOSYNC_INTERVAL))
     });
-    run_stdio_loop(state, workspace).await
+    let workspace_state = Arc::clone(&workspace.workspace);
+    let result = run_stdio_loop(state, workspace).await;
+    workspace_state.flush_entity_graph().await;
+    result
 }
 
 /// Start the MCP HTTP+SSE (Streamable HTTP) transport on `port`.

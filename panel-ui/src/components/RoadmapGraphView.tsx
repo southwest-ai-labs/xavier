@@ -451,7 +451,7 @@ export default function RoadmapGraphView({
 									<button
 										type="button"
 										onClick={handleScanCodebase}
-										className="flex items-center justify-center gap-2 px-6 py-2.5 bg-emerald-500 text-slate-950 font-semibold tracking-wider uppercase text-xs rounded-xl hover:bg-emerald-400 focus:outline-none transition-all duration-200 cursor-pointer"
+										className="flex items-center justify-center gap-2 px-6 py-2.5 bg-emerald-500 text-slate-950 font-semibold tracking-wider uppercase text-xs rounded-xl hover:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] transition-all duration-200 cursor-pointer"
 									>
 										<Play className="w-4 h-4 fill-current" />
 										Scan Now
