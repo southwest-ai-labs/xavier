@@ -3927,7 +3927,7 @@ mod tests {
         if let Some(role) = role {
             req.extensions_mut().insert(Claims::new(
                 format!("test-{role:?}"),
-                format!("test-{role:?}@swal.dev"),
+                format!("test-{role:?}@example.com"),
                 role,
                 jiff::Span::new().hours(1),
             ));
@@ -4204,7 +4204,7 @@ mod tests {
             if let Some(r) = role {
                 req.extensions_mut().insert(Claims::new(
                     format!("test-{r:?}"),
-                    format!("test-{r:?}@swal.dev"),
+                    format!("test-{r:?}@example.com"),
                     r,
                     jiff::Span::new().hours(1),
                 ));
@@ -4223,7 +4223,7 @@ mod tests {
             .unwrap();
         admin_revoke.extensions_mut().insert(Claims::new(
             "test-admin".to_string(),
-            "admin@swal.dev".to_string(),
+            "admin@example.com".to_string(),
             UserRole::Admin,
             jiff::Span::new().hours(1),
         ));
