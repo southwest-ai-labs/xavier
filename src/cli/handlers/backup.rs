@@ -1,5 +1,6 @@
 use crate::cli::commands::BackupCommand;
 use crate::settings::XavierSettings;
+use crate::storage::backup::{format_posix_relative_path, normalize_relative_manifest_path};
 use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::json;
@@ -329,7 +330,7 @@ async fn handle_backup_create(out: Option<PathBuf>, json_output: bool) -> Result
             .collect::<String>();
 
         files_copied.push(json!({
-            "path": rel_path.to_string_lossy().to_string(),
+            "path": format_posix_relative_path(rel_path),
             "size": dest_meta.len(),
             "sha256": hash
         }));
@@ -439,12 +440,7 @@ fn daemon_listening(port: u16) -> bool {
 
 /// A manifest path must stay inside the directory it is joined to.
 fn validated_relative_path(raw: &str) -> Result<PathBuf> {
-    use std::path::Component;
-    let path = Path::new(raw);
-    if raw.is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
-        anyhow::bail!("Corrupted backup: invalid file path in manifest: {raw}");
-    }
-    Ok(path.to_path_buf())
+    normalize_relative_manifest_path(raw)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -736,5 +732,83 @@ mod tests {
         let error = reserve_destination(&base, true).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_dir(base).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn manifest_path_serialization_uses_forward_slashes() {
+        let nested = Path::new("db").join("nested").join("memory.sqlite3");
+        assert_eq!(
+            format_posix_relative_path(&nested),
+            "db/nested/memory.sqlite3"
+        );
+        assert_eq!(
+            format_posix_relative_path(Path::new(r"db\nested\memory.sqlite3")),
+            "db/nested/memory.sqlite3"
+        );
+    }
+
+    #[test]
+    fn restore_accepts_windows_backslash_manifest_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = seeded_data_dir(temp.path());
+        let backup = temp.path().join("backup");
+        let nested_file = backup.join("db").join("nested").join("memory.sqlite3");
+        fs::create_dir_all(nested_file.parent().unwrap()).unwrap();
+        let payload = b"windows-backup-payload";
+        fs::write(&nested_file, payload).unwrap();
+        let manifest = json!({
+            "files": [{
+                "path": r"db\nested\memory.sqlite3",
+                "sha256": sha256_hex(payload),
+            }]
+        });
+        fs::write(
+            backup.join("manifest.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let previous = restore_backup(&backup, &data).unwrap().unwrap();
+        assert_eq!(
+            fs::read(data.join("db").join("nested").join("memory.sqlite3")).unwrap(),
+            payload
+        );
+        assert!(previous.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn validated_relative_path_rejects_traversal_empty_leading_and_drive_prefixes() {
+        let invalid_paths = [
+            "",
+            "/etc/passwd",
+            r"\etc\passwd",
+            r"\\server\share\db.sqlite3",
+            "../evil",
+            r"..\evil",
+            r"db\..\evil",
+            "db/./file.db",
+            "db//file.db",
+            r"db\\file.db",
+            "db/",
+            r"db\",
+            "C:memory.db",
+            r"C:\backups\memory.db",
+            "c:/backups/memory.db",
+        ];
+        for raw in invalid_paths {
+            assert!(
+                validated_relative_path(raw).is_err(),
+                "expected invalid manifest path to be rejected: {raw:?}"
+            );
+        }
+
+        assert_eq!(
+            validated_relative_path(r"db\nested\memory.sqlite3").unwrap(),
+            PathBuf::from("db").join("nested").join("memory.sqlite3")
+        );
+        assert_eq!(
+            validated_relative_path("db/nested/memory.sqlite3").unwrap(),
+            PathBuf::from("db").join("nested").join("memory.sqlite3")
+        );
     }
 }

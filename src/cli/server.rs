@@ -2705,6 +2705,7 @@ async fn start_http_server_inner(
         xavier::memory::working::snapshot_interval_from_env(),
     );
     let working_memory_for_shutdown = Arc::clone(&workspace_state.working_memory);
+    let workspace_for_shutdown = Arc::clone(&workspace_state);
 
     let maloca_wiring = crate::cli::maloca_wiring::build_maloca_router(&state, shutdown.clone());
     let maloca_router = maloca_wiring.router;
@@ -3205,6 +3206,7 @@ async fn start_http_server_inner(
             &working_snapshot_path,
         )
         .await;
+        workspace_for_shutdown.flush_entity_graph().await;
         if let Some(harvester) = hc_harvester {
             harvester.abort();
         }
