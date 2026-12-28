@@ -19,6 +19,214 @@ pub const ENTITY_DESCRIPTION_TERM_BONUS: f32 = 0.1;
 pub const ENTITY_ALIAS_MATCH_SCORE: f32 = 0.6;
 pub const SEMANTIC_CONFIDENCE_MULTIPLIER: f32 = 0.5;
 
+pub const DEFAULT_SUPERSEDED_PENALTY: f32 = 0.35;
+pub const DEFAULT_DEPRECATED_PENALTY: f32 = 0.50;
+pub const MIN_LIFECYCLE_PENALTY: f32 = 0.01;
+pub const ENV_SUPERSEDED_PENALTY: &str = "XAVIER_SUPERSEDED_PENALTY";
+pub const ENV_DEPRECATED_PENALTY: &str = "XAVIER_DEPRECATED_PENALTY";
+const MAX_SCAN_LINES: usize = 64;
+const MAX_HEADER_NON_EMPTY_LINES: usize = 8;
+const SUP_B: &[&str] = &["[superseded]", "(superseded)", "**superseded"];
+const DEP_B: &[&str] = &[
+    "deprecated / archived",
+    "[deprecated]",
+    "(deprecated)",
+    "**deprecated",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LifecycleStatus {
+    Active,
+    Deprecated,
+    Superseded,
+}
+
+/// Lifecycle penalty multipliers read once per query and passed into scoring loops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LifecyclePenalties {
+    pub superseded: f32,
+    pub deprecated: f32,
+}
+
+impl Default for LifecyclePenalties {
+    fn default() -> Self {
+        Self::new(DEFAULT_SUPERSEDED_PENALTY, DEFAULT_DEPRECATED_PENALTY)
+    }
+}
+
+impl LifecyclePenalties {
+    pub const NONE: Self = Self {
+        superseded: 1.0,
+        deprecated: 1.0,
+    };
+    pub fn new(superseded: f32, deprecated: f32) -> Self {
+        let c = |v: f32, d: f32| {
+            if v.is_finite() {
+                v.clamp(MIN_LIFECYCLE_PENALTY, 1.0)
+            } else {
+                d
+            }
+        };
+        Self {
+            superseded: c(superseded, DEFAULT_SUPERSEDED_PENALTY),
+            deprecated: c(deprecated, DEFAULT_DEPRECATED_PENALTY),
+        }
+    }
+    pub fn from_env() -> Self {
+        let e = |k| {
+            std::env::var(k)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(f32::NAN)
+        };
+        Self::new(e(ENV_SUPERSEDED_PENALTY), e(ENV_DEPRECATED_PENALTY))
+    }
+    pub fn penalty_for(self, content: &str, metadata: Option<&serde_json::Value>) -> f32 {
+        match detect_lifecycle_status(content, metadata) {
+            LifecycleStatus::Active => 1.0,
+            LifecycleStatus::Deprecated => self.deprecated,
+            LifecycleStatus::Superseded => self.superseded,
+        }
+    }
+    pub fn penalty_for_doc(self, doc: &MemoryDocument) -> f32 {
+        self.penalty_for(&doc.content, Some(&doc.metadata))
+    }
+}
+
+fn clean_token(raw: &str) -> String {
+    let s = raw.trim().trim_matches(['"', '\'', '*', '_']);
+    s.trim().to_ascii_lowercase()
+}
+
+fn is_superseded_ref(raw: &str) -> bool {
+    let v = clean_token(raw);
+    !v.is_empty() && !matches!(v.as_str(), "null" | "~" | "none" | "false")
+}
+
+fn status_from_label(raw: &str) -> LifecycleStatus {
+    let v = clean_token(raw);
+    match (v.contains("superseded"), v.contains("deprecated")) {
+        (true, _) => LifecycleStatus::Superseded,
+        (_, true) => LifecycleStatus::Deprecated,
+        _ => LifecycleStatus::Active,
+    }
+}
+
+fn parse_kv_status(key: &str, val: &str) -> LifecycleStatus {
+    use LifecycleStatus::{Active, Deprecated, Superseded};
+    match clean_token(key).as_str() {
+        "status" | "lifecycle" | "lifecycle_status" => status_from_label(val),
+        "superseded_by" if is_superseded_ref(val) => Superseded,
+        "superseded" if val.trim().eq_ignore_ascii_case("true") => Superseded,
+        "deprecated" if val.trim().eq_ignore_ascii_case("true") => Deprecated,
+        _ => Active,
+    }
+}
+
+fn matches_marker_prefix(line: &str, word: &str) -> bool {
+    line.strip_prefix(word).is_some_and(|r| {
+        let r = r.trim_start();
+        r.is_empty()
+            || r.starts_with([':', '-', '—', '–', '/'])
+            || (word == "superseded" && r.starts_with("by"))
+    })
+}
+
+/// Detect `SUPERSEDED`, `DEPRECATED`, or `Active` from metadata, bounded YAML frontmatter,
+/// and leading header/banner lines only (normal body prose is ignored).
+pub fn detect_lifecycle_status(
+    content: &str,
+    metadata: Option<&serde_json::Value>,
+) -> LifecycleStatus {
+    use serde_json::Value;
+    use LifecycleStatus::{Active, Deprecated, Superseded};
+    let mut status = Active;
+
+    if let Some(meta) = metadata {
+        let sup_by = meta.get("superseded_by").is_some_and(|v| match v {
+            Value::String(s) => is_superseded_ref(s),
+            Value::Array(a) => !a.is_empty(),
+            Value::Bool(b) => *b,
+            _ => false,
+        });
+        if sup_by || meta.get("superseded").and_then(Value::as_bool) == Some(true) {
+            return Superseded;
+        }
+        for key in ["status", "lifecycle_status"] {
+            if let Some(val) = meta.get(key).and_then(Value::as_str) {
+                status = status.max(status_from_label(val));
+            }
+        }
+        if meta.get("deprecated").and_then(Value::as_bool) == Some(true) {
+            status = status.max(Deprecated);
+        }
+        if status == Superseded {
+            return Superseded;
+        }
+    }
+
+    let stripped = content.trim_start_matches('\u{feff}');
+    let (mut lines, mut body_lines) = (stripped.lines(), stripped.lines());
+    if lines.next().is_some_and(|l| l.trim() == "---") {
+        let (mut fm, mut closed) = (Active, false);
+        for line in lines.by_ref().take(MAX_SCAN_LINES) {
+            if matches!(line.trim(), "---" | "...") {
+                closed = true;
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                fm = fm.max(parse_kv_status(k, v));
+            }
+        }
+        if closed {
+            status = status.max(fm);
+            if status == Superseded {
+                return Superseded;
+            }
+            body_lines = lines;
+        }
+    }
+
+    for trimmed in body_lines
+        .take(MAX_SCAN_LINES)
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(MAX_HEADER_NON_EMPTY_LINES)
+    {
+        let lower = trimmed.to_ascii_lowercase();
+        if SUP_B.iter().any(|b| lower.contains(b)) {
+            return Superseded;
+        }
+        if DEP_B.iter().any(|b| lower.contains(b)) {
+            status = status.max(Deprecated);
+        }
+        let cleaned = trimmed.trim_start_matches([' ', '\t', '>', '#', '-', '*', '_']);
+        if let Some((k, v)) = cleaned.split_once(':') {
+            status = status.max(parse_kv_status(k, v));
+        }
+        let cl = cleaned.to_ascii_lowercase();
+        if matches_marker_prefix(&cl, "superseded") {
+            return Superseded;
+        }
+        if matches_marker_prefix(&cl, "deprecated") {
+            status = status.max(Deprecated);
+        }
+        if trimmed.starts_with(['#', '>']) {
+            for tok in trimmed.split(|c: char| !c.is_ascii_alphanumeric()) {
+                match tok {
+                    "SUPERSEDED" => return Superseded,
+                    "DEPRECATED" => status = status.max(Deprecated),
+                    _ => {}
+                }
+            }
+        }
+        if status == Superseded {
+            return Superseded;
+        }
+    }
+    status
+}
+
 pub struct WorkingScoringParams<'a> {
     pub query_lower: &'a str,
     pub query_terms: &'a [&'a str],
@@ -28,6 +236,7 @@ pub struct WorkingScoringParams<'a> {
     pub now: Timestamp,
     pub recency_weight: f32,
     pub half_life_hours: f32,
+    pub lifecycle_penalties: LifecyclePenalties,
 }
 
 /// Extract temporal anchor from string representation.
@@ -111,6 +320,7 @@ pub fn score_single_working(
             params.half_life_hours,
         );
         final_score *= recency;
+        final_score *= params.lifecycle_penalties.penalty_for_doc(doc);
         Some(ScoredResult {
             id: doc.id.clone().unwrap_or_default(),
             content: doc.content.clone(),
@@ -294,5 +504,60 @@ mod tests {
         let past = now.checked_sub(Span::new().hours(7 * 24)).unwrap();
         let decay_past = recency_decay(past.as_millisecond(), now, 7.0);
         assert!((decay_past - (-1.0_f32).exp()).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_lifecycle_detection_clamping_bounds_and_working_score() {
+        use serde_json::json;
+        let p = LifecyclePenalties::default();
+        for (c, m, exp) in [
+            ("body", Some(json!({"status": "SUPERSEDED"})), 0.35),
+            ("body", Some(json!({"superseded_by": "new"})), 0.35),
+            ("body", Some(json!({"status": "deprecated"})), 0.50),
+            ("---\nstatus: SUPERSEDED\n---\n# Old", None, 0.35),
+            ("---\n---\n> **DEPRECATED / ARCHIVED:** old", None, 0.50),
+            ("# Old\nSuperseded by rust-build-cache", None, 0.35),
+            ("# Guide\n\nDeprecated APIs superseded by v2.", None, 1.0),
+        ] {
+            assert_eq!(p.penalty_for(c, m.as_ref()), exp);
+        }
+        for (m, e) in [(0.0, MIN_LIFECYCLE_PENALTY), (2.5, 1.0), (f32::NAN, 0.35)] {
+            let p = LifecyclePenalties::new(m, 0.5);
+            assert_eq!(p.penalty_for("Superseded by v2", None), e);
+        }
+        let u = format!("---\n{}status: SUPERSEDED\n---\n", "k: v\n".repeat(120));
+        assert_eq!(detect_lifecycle_status(&u, None), LifecycleStatus::Active);
+        let prev =
+            [ENV_SUPERSEDED_PENALTY, ENV_DEPRECATED_PENALTY].map(|k| (k, std::env::var(k).ok()));
+        std::env::set_var(ENV_SUPERSEDED_PENALTY, "0.25");
+        std::env::set_var(ENV_DEPRECATED_PENALTY, "1.8");
+        let ep = LifecyclePenalties::from_env();
+        assert!((ep.penalty_for("Superseded by v2", None) - 0.25).abs() < 1e-6);
+        assert!((ep.penalty_for("**DEPRECATED / ARCHIVED:** old", None) - 1.0).abs() < 1e-6);
+        for (k, v) in prev {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        let params = WorkingScoringParams {
+            query_lower: "rust cache",
+            query_terms: &["rust", "cache"],
+            active_zones: None,
+            zone_boost_multiplier: 1.0,
+            zone_penalty_multiplier: 1.0,
+            now: Timestamp::now(),
+            recency_weight: 0.0,
+            half_life_hours: 24.0,
+            lifecycle_penalties: p,
+        };
+        let sc = |c: &str| {
+            let d = MemoryDocument {
+                content: c.into(),
+                ..Default::default()
+            };
+            score_single_working(&d, &params).unwrap().score
+        };
+        assert!(sc("rust cache rule") > sc("Status: SUPERSEDED\nrust cache rust cache"));
     }
 }
