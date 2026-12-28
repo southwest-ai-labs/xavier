@@ -2,7 +2,6 @@ import { ArrowLeft, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../i18n";
 import { useFeature } from "../../lib/buildFeatures";
-import { McpSetupCard } from "../McpSetupCard";
 import { HardwareStep } from "./HardwareStep";
 import { IntegrationsStep } from "./IntegrationsStep";
 import {
@@ -27,7 +26,7 @@ export type InitialConfig = {
 export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 	const { t } = useTranslation();
 	const hasTelegram = useFeature("telegram");
-	const totalSteps = hasTelegram ? 3 : 2;
+	const totalSteps = hasTelegram ? 2 : 1;
 
 	const [step, setStep] = useState(0);
 	const [systemInfo, setSystemInfo] = useState<SystemInfo>(() =>
@@ -73,8 +72,8 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 		};
 	}, []);
 
-	// Clamp activeStep if the optional Telegram step is toggled off.
-	const activeStep = Math.min(step, totalSteps - 1);
+	// If telegram feature flag turns off while on step 1, clamp back to step 0.
+	const activeStep = hasTelegram ? step : 0;
 	const isFinalStep = activeStep === totalSteps - 1;
 
 	const persistAndComplete = async (configToSave: InitialConfig) => {
@@ -114,7 +113,7 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 
 	const handlePrimaryAction = () => {
 		if (!isFinalStep) {
-			setStep((s) => Math.min(totalSteps - 1, s + 1));
+			setStep(1);
 			return;
 		}
 		void persistAndComplete(config);
@@ -127,9 +126,7 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 	const subtitle =
 		activeStep === 0
 			? t("onboarding.hardware.subtitle")
-			: activeStep === 1
-				? t("onboarding.mcp.subtitle")
-				: t("onboarding.telegram.subtitle");
+			: t("onboarding.telegram.subtitle");
 
 	const progressPercent = ((activeStep + 1) / totalSteps) * 100;
 
@@ -196,10 +193,6 @@ export function OnboardingFlow({ onComplete }: { onComplete: () => void }) {
 								setConfig((prev) => ({ ...prev, use_gpu_model: val }));
 							}}
 						/>
-					) : activeStep === 1 ? (
-						<div data-testid="onboarding-mcp-step">
-							<McpSetupCard compact />
-						</div>
 					) : (
 						<IntegrationsStep
 							token={config.telegram_token}

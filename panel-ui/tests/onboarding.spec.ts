@@ -78,9 +78,6 @@ test.describe("Onboarding Flow", () => {
 		await page.getByTestId("hardware-card-cpu").click();
 		await page.getByTestId("quickstart-primary-btn").click();
 
-		await expect(page.getByTestId("onboarding-mcp-step")).toBeVisible();
-		await page.getByTestId("quickstart-primary-btn").click();
-
 		await expect(
 			page.getByTestId("onboarding-telegram-token-input"),
 		).toBeVisible();

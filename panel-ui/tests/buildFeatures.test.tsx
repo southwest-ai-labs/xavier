@@ -158,8 +158,6 @@ describe("gated views, features present", () => {
 	it("keeps the Telegram onboarding step", async () => {
 		await renderLoaded(<OnboardingFlow onComplete={() => {}} />);
 		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
-		expect(screen.getByTestId("onboarding-mcp-step")).toBeInTheDocument();
-		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
 		expect(screen.getByLabelText(/Telegram Bot Token/)).toBeInTheDocument();
 	});
 });
@@ -199,11 +197,6 @@ describe.each(ABSENT)("gated views when %s", (_name, build) => {
 	it("skips the Telegram onboarding step", async () => {
 		const onComplete = vi.fn();
 		await renderLoaded(<OnboardingFlow onComplete={onComplete} />);
-		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
-		expect(screen.getByTestId("onboarding-mcp-step")).toBeInTheDocument();
-		expect(
-			screen.queryByLabelText(/Telegram Bot Token/),
-		).not.toBeInTheDocument();
 		fireEvent.click(screen.getByTestId("quickstart-primary-btn"));
 		expect(
 			screen.queryByLabelText(/Telegram Bot Token/),

@@ -1,7 +1,6 @@
-import { Activity, Cpu, HardDrive, ShieldCheck } from "lucide-react";
+import { Activity, Cpu, Database, HardDrive, ShieldCheck } from "lucide-react";
 import type React from "react";
 import { CloudSyncCard } from "../components/CloudSyncCard";
-import { McpSetupCard } from "../components/McpSetupCard";
 
 interface OverviewProps {
   token?: string;
@@ -28,9 +27,6 @@ export const Overview: React.FC<OverviewProps> = ({ token, className = "" }) => 
 
       {/* Cloud Sync Status Card */}
       <CloudSyncCard token={token} />
-
-      {/* Tabbed MCP Client Setup Card */}
-      <McpSetupCard token={token} />
 
       {/* Local System Summary Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
