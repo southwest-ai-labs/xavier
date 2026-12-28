@@ -1,5 +1,6 @@
 import { Sparkles, Terminal, X } from "lucide-react";
 import React, { useId } from "react";
+import { IconButton } from "../ui/IconButton";
 
 interface PureRagTopSearchBarProps {
   query: string;
@@ -36,19 +37,17 @@ export const PureRagTopSearchBar: React.FC<PureRagTopSearchBarProps> = ({
             onChange={(e) => onQueryChange(e.target.value)}
             placeholder="Buscar en la memoria RAG en tiempo real (Zero-AI: BM25 + Vector + PageIndex)..."
             className="w-full bg-black/40 text-[var(--foreground)] placeholder-[var(--foreground)]/40 text-sm sm:text-base px-4 py-2.5 rounded-xl border border-[var(--border-subtle)] focus:outline-none focus:border-emerald-500/60 focus:ring-1 focus:ring-emerald-500/40 transition-all font-mono"
-            // biome-ignore lint/a11y/noAutofocus: primary search bar focuses when opened
-            autoFocus
           />
           {query && (
-            <button
-              type="button"
+            <IconButton
+              aria-label="Limpiar búsqueda"
+              title="Limpiar búsqueda"
               onClick={onClear}
               data-testid="purerag-clear-button"
               className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--foreground)]/50 hover:text-[var(--foreground)] p-1 rounded-md transition-colors"
-              title="Limpiar búsqueda"
             >
-              <X className="w-4 h-4" />
-            </button>
+              <X className="w-4 h-4" aria-hidden="true" />
+            </IconButton>
           )}
         </div>
 

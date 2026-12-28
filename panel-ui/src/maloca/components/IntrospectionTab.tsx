@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Brain,
@@ -20,6 +20,7 @@ import {
   type IntrospectionSession,
   type IntrospectionTechnique as Technique,
 } from "../api";
+import { IconButton } from "../../components/ui/IconButton";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -190,7 +191,7 @@ function IntrospectionChat({
   const bottomRef = useRef<HTMLDivElement>(null);
   const turns = session?.turns ?? [];
 
-  async function startSession() {
+  const startSession = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -206,17 +207,18 @@ function IntrospectionChat({
     } finally {
       setLoading(false);
     }
-  }
+  }, [challenge, technique]);
 
   // Start session on mount
-  // biome-ignore lint/correctness/useExhaustiveDependencies: start introspection session once on mount
   useEffect(() => {
     void startSession();
-  }, []);
+  }, [startSession]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to bottom when new turns arrive
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
+    if (turns.length >= 0) {
+      bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
+    }
   }, [turns.length]);
 
   async function sendTurn() {
@@ -304,7 +306,7 @@ function IntrospectionChat({
         <AnimatePresence initial={false}>
           {turns.map((turn) => (
             <motion.div
-              key={`${turn.role}-${turn.content}`}
+              key={`${turn.role}-${turn.timestamp}-${turn.content.slice(0, 24)}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.2 }}
@@ -408,14 +410,14 @@ function IntrospectionChat({
               rows={2}
               disabled={loading}
             />
-            <button
-              type="button"
+            <IconButton
+              aria-label="Enviar mensaje"
               onClick={sendTurn}
               disabled={!input.trim() || loading}
               className="self-end p-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
             >
-              <Send size={16} />
-            </button>
+              <Send size={16} aria-hidden="true" />
+            </IconButton>
           </div>
         </div>
       ) : (
@@ -442,12 +444,7 @@ export function IntrospectionTab() {
   const [selectedTechnique, setSelectedTechnique] = useState<Technique | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: load available introspection sessions on mount
-  useEffect(() => {
-    void fetchAvailable();
-  }, []);
-
-  async function fetchAvailable() {
+  const fetchAvailable = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -459,7 +456,11 @@ export function IntrospectionTab() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void fetchAvailable();
+  }, [fetchAvailable]);
 
   function techniqueFor(challenge: Challenge): Technique {
     return techniqueOverride ?? RECOMMENDED_TECHNIQUE[challenge.challenge_type] ?? "socratic_questioning";

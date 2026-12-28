@@ -9,6 +9,23 @@ use serde_json::Value;
 
 use crate::memory::qmd_memory::config::*;
 use crate::memory::qmd_memory::types::MemoryDocument;
+use unicode_normalization::UnicodeNormalization;
+
+// ── Text normalization ───────────────────────────────────────────────
+
+/// Fold text to lowercase and strip Unicode combining diacritical marks (NFD).
+///
+/// Fast-paths pure ASCII strings to avoid NFD iterator overhead when no
+/// non-ASCII bytes are present.
+pub fn fold_diacritics_lowercase(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.to_lowercase()
+        .nfd()
+        .filter(|ch| !unicode_normalization::char::is_combining_mark(*ch))
+        .collect()
+}
 
 // ── Document classification ──────────────────────────────────────────
 

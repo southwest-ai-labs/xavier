@@ -207,7 +207,7 @@ Run `xavier code scan .` in the repository root."
                     println!("Searching memories via HTTP API on {}", base_url);
                 }
                 // Prefer --max-results / -n flag over positional limit
-                let lim = (*max_results).or(*limit).unwrap_or(10);
+                let lim = (*max_results).or(*limit).unwrap_or(10).clamp(1, 100);
                 search_memories_filtered(
                     query,
                     lim,

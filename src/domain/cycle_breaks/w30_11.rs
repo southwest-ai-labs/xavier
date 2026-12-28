@@ -68,6 +68,10 @@ mod tests {
         ),
         ("regen_loop", include_str!("../../context/regen_loop.rs")),
         (
+            "restore_service",
+            include_str!("../../context/restore_service.rs"),
+        ),
+        (
             "skill_dispatcher",
             include_str!("../../context/skill_dispatcher.rs"),
         ),

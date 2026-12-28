@@ -217,6 +217,7 @@ async fn router_security_tokens_auth_matrix() {
     let endpoints = vec![
         (Method::GET, "/security/tokens"),
         (Method::POST, "/security/tokens"),
+        (Method::PATCH, "/security/tokens/123"),
         (Method::DELETE, "/security/tokens/123"),
         (Method::POST, "/security/tokens/123/rotate"),
         (Method::GET, "/v1/auth/sessions"),
@@ -279,13 +280,13 @@ async fn router_security_tokens_auth_matrix() {
             path
         );
 
-        // 2. User JWT -> 403 on create/delete (POST/DELETE).
+        // 2. User JWT -> 403 on create/update/delete (POST/PATCH/DELETE).
         let resp_user = run_request(&app, method.clone(), Some(&user_jwt), path, true).await;
-        if method == Method::POST || method == Method::DELETE {
+        if method == Method::POST || method == Method::PATCH || method == Method::DELETE {
             assert_eq!(
                 resp_user.status(),
                 StatusCode::FORBIDDEN,
-                "Expected 403 for User JWT on create/delete {} {}",
+                "Expected 403 for User JWT on create/update/delete {} {}",
                 method,
                 path
             );

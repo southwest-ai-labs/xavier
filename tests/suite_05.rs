@@ -20,6 +20,9 @@ mod hormer_scale;
 #[path = "http_auth_edge_test.rs"]
 mod http_auth_edge_test;
 
+#[path = "http_error_status_parity_e2e.rs"]
+mod http_error_status_parity_e2e;
+
 #[path = "http_pressure_wave20.rs"]
 mod http_pressure_wave20;
 
