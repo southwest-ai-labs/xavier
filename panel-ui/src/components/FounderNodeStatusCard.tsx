@@ -14,6 +14,7 @@ import {
 import React, { useCallback, useEffect, useState } from "react";
 import { authorizedFetch } from "../api/client";
 import { getApiTokenSync } from "../hooks/useApiToken";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 export interface ConnectedPeerInfo {
   node_id: string;
@@ -318,9 +319,9 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
               No peer data
             </p>
           )}
-          {telemetry.peers.map((peer, idx) => (
+          {telemetry.peers.map((peer) => (
             <div
-              key={peer.node_id + idx}
+              key={`${peer.node_id}-${peer.provider}`}
               className="flex items-center justify-between p-2 rounded-lg bg-[var(--surface,#ebe8e1)] dark:bg-white/5 border border-[var(--border-subtle,rgba(0,0,0,0.08))] dark:border-white/5 font-mono text-[10px]"
             >
               <div className="flex items-center gap-2">
@@ -338,7 +339,7 @@ export const FounderNodeStatusCard: React.FC<FounderNodeStatusCardProps> = ({
                     {peer.latency_ms}ms
                   </span>
                 )}
-                <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-[#39ff14]" />
+                <StatusIndicator status="connected" size="xs" />
               </div>
             </div>
           ))}

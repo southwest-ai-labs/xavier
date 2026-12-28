@@ -55,7 +55,7 @@ if (Test-Path $lib) { . $lib } else {
 $root = if ($ProjectRoot) { (Resolve-Path $ProjectRoot).Path } else { Get-ProjectRoot }
 $gcSource = Get-GitCoreSource -Override $Source
 if (-not $gcSource) {
-    Write-GcLog "GitCore source not found. Set GITCORE_HOME to E:\proyectosSWAL\GitCore" "ERR"
+    Write-GcLog "GitCore source not found. Set GITCORE_HOME to your local GitCore checkout path" "ERR"
     exit 2
 }
 
@@ -96,13 +96,8 @@ $protoRef = Join-Path $gcSource "PROTOCOL_REFERENCE.md"
 if (Test-Path $protoRef) {
     Copy-Item $protoRef (Join-Path $gitcoreDir "PROTOCOL_REFERENCE.md") -Force
 }
-$era = Join-Path $gcSource "docs\SWAL_PRIVATE_ERA.md"
-if (Test-Path $era) {
-    Copy-Item $era (Join-Path $docsDir "SWAL_PRIVATE_ERA.md") -Force
-}
 # Prefer package consumer SWAL_GOAL (unified goal for all projects)
 $goalPkg = Join-Path $consumer "docs\SWAL_GOAL.md"
-$goalSrc = Join-Path $gcSource "docs\SWAL_PRIVATE_ERA.md"
 if (Test-Path $goalPkg) {
     Copy-Item $goalPkg (Join-Path $docsDir "SWAL_GOAL.md") -Force
 } elseif (Test-Path (Join-Path $gcSource "..\docs\SWAL\GOAL.md")) {

@@ -20,6 +20,7 @@ import { MeshClient } from "../../api/meshClient";
 import type { MeshPeer } from "../../types";
 import MeshConfig from "../MeshConfig";
 import TopStatusBar from "../TopStatusBar";
+import { StatusIndicator } from "../ui/StatusIndicator";
 import DaoGovernancePanel, {
   type Proposal,
   type VoteChoice,
@@ -414,7 +415,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   <span className="text-xs font-medium text-white/80">
                     Local Node (You)
                   </span>
-                  <span className="w-2 h-2 rounded-full bg-[#39ff14]" />
+                  <StatusIndicator status="online" size="xs" />
                 </div>
                 <p className="text-[11px] font-mono text-white/40">
                   Role: Primary Validator
@@ -429,7 +430,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   <span className="text-xs font-medium text-white/80">
                     node_alpha_8f
                   </span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <StatusIndicator status="online" size="xs" />
                 </div>
                 <p className="text-[11px] font-mono text-white/40">
                   Role: Gateway Node
@@ -444,7 +445,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
                   <span className="text-xs font-medium text-white/80">
                     node_beta_3a
                   </span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <StatusIndicator status="online" size="xs" />
                 </div>
                 <p className="text-[11px] font-mono text-white/40">
                   Role: Storage Relay

@@ -17,6 +17,7 @@ import React, {
 	useRef,
 	useState,
 } from "react";
+import { StatusIndicator } from "../ui/StatusIndicator";
 
 export type DispatchPolicyType =
 	| "AlwaysRespond"
@@ -233,13 +234,10 @@ const AgentOptionCard = React.memo(function AgentOptionCard({
 
 				<div className="flex items-center gap-2 shrink-0 pt-0.5">
 					{agent.online !== undefined && (
-						<span
-							className={`w-2 h-2 rounded-full ${
-								agent.online
-									? "bg-[#39ff14] shadow-[0_0_8px_#39ff14]"
-									: "bg-[var(--foreground)]/20"
-							}`}
-							title={agent.online ? "Agent Active" : "Agent Standby"}
+						<StatusIndicator
+							status={agent.online ? "active" : "standby"}
+							label={agent.online ? "Agent Active" : "Agent Standby"}
+							size="xs"
 						/>
 					)}
 					{isSelected && (

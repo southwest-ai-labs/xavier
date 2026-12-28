@@ -369,8 +369,8 @@ mod tests {
         );
     }
 
-    /// The home must be matched as a path component boundary, so `/home/belal`
-    /// does not capture `/home/belal-notes/...`.
+    /// The home must be matched as a path component boundary, so `/home/alice`
+    /// does not capture `/home/alice-notes/...`.
     #[test]
     fn lexical_normalize_collapses_dot_segments() {
         assert_eq!(
