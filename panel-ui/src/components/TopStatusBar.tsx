@@ -242,7 +242,6 @@ export default React.memo(function TopStatusBar({
 						data-testid="header-node-badge"
 						onClick={() => setShowNodeModal(true)}
 						title={`Node: ${remoteUrl || "Local"} | Status: ${nodeStatus}${retryCount > 0 ? ` (Retries: ${retryCount})` : ""}`}
-						aria-label="Node Connection Settings"
 						className={`flex items-center gap-2 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
 							nodeStatus === "connected"
 								? "bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
@@ -268,6 +267,7 @@ export default React.memo(function TopStatusBar({
 						<span className="sm:hidden whitespace-nowrap">
 							{nodeStatus === "connected" ? "Connected" : "Offline"}
 						</span>
+						<span className="sr-only">, open node connection settings</span>
 					</button>
 
 					{/* 2. System Health Button + Live Telemetry Popover */}
