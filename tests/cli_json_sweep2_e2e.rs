@@ -86,7 +86,7 @@ async fn test_tasks_list_json_request_errors() {
     let addr = listener.local_addr().unwrap();
     drop(listener);
 
-    for url in [format!("http://{addr}"), "http://[".to_string()] {
+    for (url, expected_json_exit) in [(format!("http://{addr}"), 4), ("http://[".to_string(), 1)] {
         let text = env
             .command()
             .env("XAVIER_URL", &url)
@@ -101,10 +101,11 @@ async fn test_tasks_list_json_request_errors() {
             .unwrap();
 
         assert_eq!(text.status.code(), Some(1));
-        assert_eq!(json.status.code(), text.status.code());
+        assert_eq!(json.status.code(), Some(expected_json_exit));
         let error: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-        assert_eq!(error.as_object().unwrap().len(), 1);
-        assert!(!error["error"].as_str().unwrap().is_empty());
+        assert_eq!(error["status"], "error");
+        assert_eq!(error["error"]["exit_code"], expected_json_exit);
+        assert!(!error["error"]["message"].as_str().unwrap().is_empty());
     }
 }
 

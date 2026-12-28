@@ -309,12 +309,19 @@ fn billing_usage_500_fails_checkout() {
     cmd.env("XAVIER_BILLING_URL", &url);
     cmd.env("XAVIER_CLOUD_URL", &url);
 
-    let (status, _, stderr) = wait_with_timeout(cmd);
+    let (status, stdout, stderr) = wait_with_timeout(cmd);
     mock_thread.join().unwrap();
 
     assert_ne!(status, Some(0));
-    assert!(stderr.contains("cannot resolve checkout tenant"));
-    assert!(stderr.contains("HTTP 500"));
+    let combined = format!("{stderr}\n{stdout}");
+    assert!(
+        combined.contains("cannot resolve checkout tenant"),
+        "missing tenant error in stderr={stderr} stdout={stdout}"
+    );
+    assert!(
+        combined.contains("HTTP 500"),
+        "missing HTTP 500 in stderr={stderr} stdout={stdout}"
+    );
 }
 
 #[test]
@@ -339,12 +346,19 @@ fn billing_usage_401_unauthorized() {
     cmd.env("XAVIER_BILLING_URL", &url);
     cmd.env("XAVIER_CLOUD_URL", &url);
 
-    let (status, _, stderr) = wait_with_timeout(cmd);
+    let (status, stdout, stderr) = wait_with_timeout(cmd);
     mock_thread.join().unwrap();
 
     assert_ne!(status, Some(0));
-    assert!(stderr.contains("cannot resolve checkout tenant"));
-    assert!(stderr.contains("rejected the credentials (HTTP 401)"));
+    let combined = format!("{stderr}\n{stdout}");
+    assert!(
+        combined.contains("cannot resolve checkout tenant"),
+        "missing tenant error in stderr={stderr} stdout={stdout}"
+    );
+    assert!(
+        combined.contains("rejected the credentials (HTTP 401)"),
+        "missing 401 error in stderr={stderr} stdout={stdout}"
+    );
 }
 
 #[test]
@@ -433,7 +447,11 @@ fn billing_usage_server_down() {
     cmd.env("XAVIER_BILLING_URL", &url);
     cmd.env("XAVIER_CLOUD_URL", &url);
 
-    let (status, _, stderr) = wait_with_timeout(cmd);
+    let (status, stdout, stderr) = wait_with_timeout(cmd);
     assert_ne!(status, Some(0));
-    assert!(stderr.contains("cannot reach xavier-cloud"));
+    let combined = format!("{stderr}\n{stdout}");
+    assert!(
+        combined.contains("cannot reach xavier-cloud"),
+        "missing unreachable error in stderr={stderr} stdout={stdout}"
+    );
 }
