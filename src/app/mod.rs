@@ -2,6 +2,7 @@
 //!
 //! Aggregates and re-exports the sub-modules within this module,
 //! providing the public API surface for module consumers.
+pub mod add_memory_service;
 pub mod health_service;
 pub mod memory_lifecycle_service;
 pub mod memory_usecase;
