@@ -2093,6 +2093,7 @@ pub async fn memory_query_handler(
 
     // 1. Local workspace search future
     let local_query = payload.query.clone();
+    let local_filters = payload.filters.clone();
     let store = state.store.clone();
     let default_workspace = state.workspace_id.clone();
     let local_node_id_clone = local_node_id.clone();
@@ -2103,9 +2104,10 @@ pub async fn memory_query_handler(
         } else {
             local_dbs
         };
+        let filters_ref = local_filters.as_ref().filter(|f| f.has_any_filter());
 
         for ws_id in target_dbs {
-            match store.search(&ws_id, &local_query, None).await {
+            match store.search(&ws_id, &local_query, filters_ref).await {
                 Ok(results) => {
                     for record in results {
                         let doc = record.to_document();
