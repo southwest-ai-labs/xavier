@@ -107,6 +107,8 @@ export default function WorkspaceSelector({
   };
 
   const isSidebar = variant === "sidebar";
+  const displayWorkspaceName =
+    activeWorkspace === "default" ? "Default Workspace" : activeWorkspace;
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -122,7 +124,7 @@ export default function WorkspaceSelector({
             : "bg-[var(--surface-card)]/80 dark:bg-[#0a0a0a]/80 backdrop-blur-md border border-[var(--border-subtle)] dark:border-white/10 shadow-lg rounded-full px-3 py-1 flex items-center gap-2 h-7 text-[var(--foreground)]/80 dark:text-white/80 shrink-0 hover:bg-[var(--foreground)]/5 dark:hover:bg-white/5 hover:border-[var(--foreground)]/20 dark:hover:border-white/20 transition-all text-xs font-mono group"
         }
         title={`Active Workspace: ${activeWorkspace}`}
-        aria-label={`Select workspace. Active: ${activeWorkspace}`}
+        aria-label={`${displayWorkspaceName}, switch workspace`}
       >
         {isSidebar ? (
           <>
@@ -130,7 +132,7 @@ export default function WorkspaceSelector({
               <Layers className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0" aria-hidden="true" />
               {!collapsed && (
                 <span className="truncate font-semibold text-[var(--foreground)] dark:text-white/90">
-                  {activeWorkspace === "default" ? "Default Workspace" : activeWorkspace}
+                  {displayWorkspaceName}
                 </span>
               )}
             </span>
@@ -212,8 +214,6 @@ export default function WorkspaceSelector({
                     value={newWorkspaceName}
                     onChange={(e) => setNewWorkspaceName(e.target.value)}
                     placeholder="workspace-name"
-                    // biome-ignore lint/a11y/noAutofocus: focus input immediately after clicking New Workspace
-                    autoFocus
                     className="flex-1 bg-[var(--background)]/60 dark:bg-black/60 border border-[var(--border-subtle)] dark:border-white/10 rounded-lg px-2 py-1 text-[11px] text-[var(--foreground)] dark:text-white font-mono placeholder:text-[var(--foreground)]/30 dark:placeholder:text-white/30 focus:outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
                   />
                   <button
