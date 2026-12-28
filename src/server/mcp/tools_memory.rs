@@ -598,7 +598,9 @@ fn require_content_or_text_arg<'a>(
     } else if arguments.get(alias).is_some_and(|v| !v.is_null()) {
         alias
     } else {
-        primary
+        return Err(anyhow::Error::new(McpToolError::validation(format!(
+            "Missing required parameter: {primary}"
+        ))));
     };
     let val = require_str_arg(arguments, key)?;
     if val.trim().is_empty() {
