@@ -173,10 +173,11 @@ test.describe("Telecom Hub Rooms E2E", () => {
     await expect(activeGroupRoom).toBeVisible();
 
     // Send an optimistic message in the room (with ephemeral toggle ON)
-    const ephemeralToggle = page.getByRole("button", { name: /Toggle Ephemeral Mode/i });
+    const ephemeralToggle = page.getByRole("button", { name: /Ephemeral:\s*OFF/i });
     await expect(ephemeralToggle).toBeVisible();
+    await expect(ephemeralToggle).toHaveAttribute("aria-pressed", "false");
     await ephemeralToggle.click();
-    await expect(page.getByText(/Ephemeral:\s*ON/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Ephemeral:\s*ON/i })).toHaveAttribute("aria-pressed", "true");
 
     const messageInput = page.locator('input[placeholder*="Send encrypted message"]');
     await expect(messageInput).toBeVisible();

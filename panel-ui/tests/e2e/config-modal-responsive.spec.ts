@@ -81,7 +81,7 @@ for (const vp of VIEWPORTS) {
       await page.goto("/");
       await page.waitForLoadState("domcontentloaded");
 
-      const settingsButton = page.locator('button[aria-label="Open Control Node"], button[title="Control Node"], button[data-testid="topbar-settings-btn"]');
+      const settingsButton = page.locator('button[data-testid="sidebar-settings-btn"], button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"], button[title="Control Node"], button[data-testid="topbar-settings-btn"]');
 
       // If login is shown, log in
       const loginButton = page.locator('button:has-text("Sign in")');
