@@ -4,20 +4,21 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 use thiserror::Error;
 
-use crate::codebase::conversations_db::validate_session_id;
-use crate::context::skill_dispatcher::SkillDispatchRequest;
-use crate::context::skill_registry::build_skill_registry;
-use crate::context::{
-    estimate_tokens, ContextBudgetConfig, ContextBuilder, ContextBuilderConfig, ContextDocument,
-    ContextLevel, Orchestrator, SkillDispatcher,
+use crate::{
+    codebase::conversations_db::validate_session_id,
+    context::{
+        estimate_tokens, skill_dispatcher::SkillDispatchRequest,
+        skill_registry::build_skill_registry, ContextBudgetConfig, ContextBuilder,
+        ContextBuilderConfig, ContextDocument, ContextLevel, Orchestrator, SkillDispatcher,
+    },
+    observability::token_accounting::TRACKER,
+    security::clearance::ClearanceLevel,
+    server::http::context::{
+        compact_skill_instructions, fusion_composition_document, is_trivial_prompt,
+        FUSION_SKILL_CONFIDENCE_THRESHOLD,
+    },
+    workspace::WorkspaceContext,
 };
-use crate::observability::token_accounting::TRACKER;
-use crate::security::clearance::ClearanceLevel;
-use crate::server::http::context::{
-    compact_skill_instructions, fusion_composition_document, is_trivial_prompt,
-    FUSION_SKILL_CONFIDENCE_THRESHOLD,
-};
-use crate::workspace::WorkspaceContext;
 
 pub const SESSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -51,14 +52,8 @@ impl RestoreDepth {
     pub const fn as_str(self) -> &'static str {
         self.spec().0
     }
-    pub const fn level(self) -> ContextLevel {
-        self.spec().1
-    }
     pub const fn token_budget(self) -> usize {
         self.spec().2
-    }
-    pub const fn max_docs(self) -> usize {
-        self.spec().3
     }
 }
 
@@ -78,7 +73,6 @@ pub struct ContextRestoreResult {
     pub original_tokens: usize,
     pub optimized_tokens: usize,
     pub savings_percentage: f32,
-    pub has_messages: bool,
 }
 
 #[derive(Debug, Error)]
@@ -110,25 +104,16 @@ impl ContextRestoreService {
         }
         validate_session_id(sid).map_err(|m| RestoreError::InvalidSessionId(m.to_string()))?;
 
-        match tokio::time::timeout(
-            SESSION_LOOKUP_TIMEOUT,
-            workspace.workspace.session_has_context(sid),
-        )
-        .await
-        {
+        let ws = &workspace.workspace;
+        let secs = SESSION_LOOKUP_TIMEOUT.as_secs();
+        match tokio::time::timeout(SESSION_LOOKUP_TIMEOUT, ws.session_has_context(sid)).await {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Err(RestoreError::SessionNotFound(sid.into())),
             Ok(Err(e)) => return Err(RestoreError::StoreUnavailable(sid.into(), e.to_string())),
-            Err(_) => {
-                return Err(RestoreError::SessionLookupTimeout(
-                    sid.into(),
-                    SESSION_LOOKUP_TIMEOUT.as_secs(),
-                ));
-            }
+            Err(_) => return Err(RestoreError::SessionLookupTimeout(sid.into(), secs)),
         }
 
-        let messages = workspace
-            .workspace
+        let messages = ws
             .conversations_db
             .get_thread_messages(sid)
             .await
@@ -151,31 +136,22 @@ impl ContextRestoreService {
             })
             .collect();
 
-        let (level, budget, max_docs) = (
-            request.depth.level(),
-            request.depth.token_budget(),
-            request.depth.max_docs(),
-        );
+        let (_, level, budget, max_docs) = request.depth.spec();
         let mut cfg = ContextBudgetConfig::default();
         match level {
             ContextLevel::Minimal => {
-                cfg.session_start_min_tokens = budget;
-                cfg.session_start_min_docs = max_docs;
+                (cfg.session_start_min_tokens, cfg.session_start_min_docs) = (budget, max_docs)
             }
             ContextLevel::Medium => {
-                cfg.session_start_med_tokens = budget;
-                cfg.session_start_med_docs = max_docs;
+                (cfg.session_start_med_tokens, cfg.session_start_med_docs) = (budget, max_docs)
             }
             ContextLevel::Maximum => {
-                cfg.session_start_max_tokens = budget;
-                cfg.session_start_max_docs = max_docs;
+                (cfg.session_start_max_tokens, cfg.session_start_max_docs) = (budget, max_docs)
             }
         }
 
-        let orch = Orchestrator::with_budgets(cfg).with_memory(
-            Arc::clone(&workspace.workspace.memory),
-            Some(Arc::clone(&workspace.workspace.belief_graph)),
-        );
+        let orch = Orchestrator::with_budgets(cfg)
+            .with_memory(Arc::clone(&ws.memory), Some(Arc::clone(&ws.belief_graph)));
         let plan = orch.session_start(sid, "restore context", &docs).await;
         let mut selected = orch.execute(&plan, &docs, sid).await;
         selected.retain(|d| own_ids.contains(&d.id));
@@ -187,13 +163,11 @@ impl ContextRestoreService {
                 .rev()
                 .find(|d| d.role == "user")
                 .or_else(|| docs.last())
-                .map(|d| d.content.as_str())
-                .unwrap_or("");
+                .map_or("", |d| d.content.as_str());
             if !is_trivial_prompt(prompt) {
                 let registry = build_skill_registry(&PathBuf::from(&workspace.workspace_id)).await;
-                let dispatcher =
-                    SkillDispatcher::new(registry, Some(Arc::clone(&workspace.workspace.memory)))
-                        .with_clearance(request.requester_clearance);
+                let dispatcher = SkillDispatcher::new(registry, Some(Arc::clone(&ws.memory)))
+                    .with_clearance(request.requester_clearance);
                 let mut rem = budget.saturating_sub(selected.iter().map(|d| d.token_count).sum());
                 let req = SkillDispatchRequest {
                     task: prompt.into(),
@@ -228,24 +202,22 @@ impl ContextRestoreService {
             context.push_str("# Recent Messages\n(no messages recorded for this session)\n");
         }
 
-        let optimized_tokens = estimate_tokens(&context);
-        let savings_percentage = if original_tokens > 0 {
-            (original_tokens as f32 - optimized_tokens as f32) / original_tokens as f32 * 100.0
+        let orig = original_tokens;
+        let opt = estimate_tokens(&context);
+        let sav = if orig > 0 {
+            (orig as f32 - opt as f32) / orig as f32 * 100.0
         } else {
             0.0
         };
-        TRACKER
-            .track(sid.into(), original_tokens, optimized_tokens, 0.01)
-            .await;
+        TRACKER.track(sid.into(), orig, opt, 0.01).await;
 
         Ok(ContextRestoreResult {
             session_id: sid.into(),
             depth: request.depth,
             context,
-            original_tokens,
-            optimized_tokens,
-            savings_percentage,
-            has_messages,
+            original_tokens: orig,
+            optimized_tokens: opt,
+            savings_percentage: sav,
         })
     }
 }

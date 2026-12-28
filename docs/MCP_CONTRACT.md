@@ -90,7 +90,7 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `telecom_send_packet` | No | Yes | Store a text message for a telecom room on this node. Payloads are saved as p... |
 | `ticket_create` | No | Yes | Create GitHub issue or Maloca backlog entry safely with fingerprint-based ded... |
 | `trace_path` | No | Yes | Trace the dependency path or call chain of a given symbol |
-| `xavier_context_restore` | No | Yes | Retrieve an optimized context block for a session via shared `ContextRestoreService` (parity with `POST /v1/context/regenerate`; budgets: `shallow=150`, `medium=800`, `deep=2400`) |
+| `xavier_context_restore` | No | Yes | Retrieve an optimized context block for a session via `ContextRestoreService` (budgets: `shallow=150`, `medium=800`, `deep=2400`, deep skill fusion with clearance) |
 | `xavier_context_save` | No | Yes | Save current session context as a checkpoint in Xavier |
 | `xavier_context_search` | No | Yes | Search within saved session contexts |
 | `xavier_dispatch_skill` | No | Yes | Dispatch a task to the best skill |
@@ -508,9 +508,9 @@ Clients that treat only a top-level JSON-RPC `error` as a failure will read not-
 | `-32601` | `Method not found` | Standard JSON-RPC error for unknown methods |
 | `-32603` | `Internal error` | Unhandled internal exception |
 
-## Context Restoration Contract (`xavier_context_restore` & `POST /v1/context/regenerate`)
+## Context Restoration Contract (`xavier_context_restore`)
 
-Both MCP `xavier_context_restore` and HTTP `POST /v1/context/regenerate` delegate to `ContextRestoreService` (`src/context/restore_service.rs`): `shallow` (`Minimal`, `150` tokens / `2` docs), `medium` (`Medium`, `800` / `5`), and `deep` (`Maximum`, `2400` / `10`, with `SkillDispatcher` fusion at confidence >= `0.50` using requester clearance). Output tokens use `crate::context::estimate_tokens`; unknown `depth` returns `400` / `invalid argument`, unknown `session_id` fails fast (`SESSION_LOOKUP_TIMEOUT = 5s`) with `404` / `no saved context`, and `checkpoint_id` snapshots clip to the same depth token budget (`4` chars/token).
+MCP `xavier_context_restore` delegates to `ContextRestoreService` (`src/context/restore_service.rs`): `shallow` (`Minimal`, `150` tokens / `2` docs), `medium` (`Medium`, `800` / `5`), and `deep` (`Maximum`, `2400` / `10`, with `SkillDispatcher` fusion at confidence >= `0.50` using requester clearance). Output tokens use `crate::context::estimate_tokens`; unknown `depth` returns an invalid-argument error, unknown `session_id` fails fast (`SESSION_LOOKUP_TIMEOUT = 5s`) with `no saved context`, and `checkpoint_id` snapshots clip to the same depth token budget (`4` chars/token).
 
 ## Migration Guide: Deprecated `/mcp/tools` REST Endpoint -> JSON-RPC MCP (:8100)
 
