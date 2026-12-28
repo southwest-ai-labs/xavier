@@ -2022,7 +2022,7 @@ pub async fn v1_context_assemble(
         .unwrap_or(crate::security::clearance::ClearanceLevel::Unclassified);
     let task = payload.task.trim();
     if task.is_empty() {
-        return crate::error::ApiError::validation("task is required").into_response();
+        return crate::error::ApiError::validation("task is required").into_ok_response();
     }
 
     let limit = payload.limit.clamp(1, 20);
@@ -2139,7 +2139,7 @@ pub async fn v1_context_package(
 ) -> impl IntoResponse {
     let query = payload.query.trim();
     if query.is_empty() {
-        return crate::error::ApiError::validation("query is required").into_response();
+        return crate::error::ApiError::validation("query is required").into_ok_response();
     }
 
     let limit = payload.limit.unwrap_or(10).clamp(1, 50);
@@ -2541,7 +2541,7 @@ pub async fn v1_memories_get(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
     }
 
     let requester_level = requester
@@ -2557,7 +2557,7 @@ pub async fn v1_memories_get(
                 return crate::error::ApiError::forbidden(
                     "Access denied by classification clearance",
                 )
-                .into_response();
+                .into_ok_response();
             }
             let mut final_content = doc.content.clone();
             if let Some(ref s) = params.sections {
@@ -2604,7 +2604,7 @@ pub async fn v1_memories_get(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
     }
 }
 
@@ -2861,7 +2861,7 @@ pub async fn v1_memories_delete(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
     }
 
     match workspace.workspace.memory.delete(&id).await {
@@ -2877,7 +2877,7 @@ pub async fn v1_memories_delete(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
     }
 }
 

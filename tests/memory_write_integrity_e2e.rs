@@ -117,18 +117,6 @@ impl Fixture {
         self.add_at(PATH, content, index).await
     }
 
-    async fn add_with_status(&self, content: &str, index: u32) -> (axum::http::StatusCode, Value) {
-        self.request_with_status(
-            "/v1/memories",
-            Some(json!({
-                "path": PATH,
-                "text": content,
-                "metadata": {"index": index, "clearance": "unclassified"}
-            })),
-        )
-        .await
-    }
-
     async fn add_at(&self, path: &str, content: &str, index: u32) -> Value {
         self.request(
             "/v1/memories",
@@ -202,11 +190,11 @@ async fn http_add_rejects_corrupt_content_without_persisting() {
             "The audit contains an embedded \u{0} control character.",
             "La全区 prioritario no es agregar features: es dejar de mentir.",
         ] {
-            let (status, response) = fixture.add_with_status(content, 0).await;
-            assert!(
-                status.is_client_error() || status.is_server_error(),
-                "expected semantic 4xx/5xx error status, got {status}: {response}"
-            );
+            let payload = json!({"path": PATH, "text": content, "metadata": {"index": 0, "clearance": "unclassified"}});
+            let (status, response) = fixture
+                .request_with_status("/v1/memories", Some(payload))
+                .await;
+            assert!(status.is_client_error() || status.is_server_error(), "got {status}: {response}");
             assert_eq!(response["status"], "error");
             // The error code is not asserted: validation failures are currently mapped to
             // INTERNAL_ERROR (src/server/v1_api.rs) instead of a 4xx; tracked as a follow-up.

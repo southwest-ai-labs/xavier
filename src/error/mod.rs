@@ -121,6 +121,36 @@ impl ApiError {
             }
         }
     }
+
+    /// Helper to convert this ApiError into a response with 200 OK status code,
+    /// which some legacy or backward-compatible endpoints require, while keeping
+    /// the standardized JSON error body.
+    pub fn into_ok_response(self) -> Response {
+        let (_, code_str, message) = self.details();
+        let timestamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+
+        // Structured logging
+        tracing::error!(
+            status_code = 200,
+            error_code = %code_str,
+            error_message = %message,
+            "api_error"
+        );
+
+        let payload = ErrorResponse {
+            status: "error".to_string(),
+            code: code_str.to_string(),
+            message: message.clone(),
+            error: Some(message),
+            details: None,
+            timestamp,
+        };
+
+        (StatusCode::OK, Json(payload)).into_response()
+    }
 }
 
 impl IntoResponse for ApiError {
