@@ -345,6 +345,7 @@
 | `XAVIER_LICENSE_PUBKEY` | `string` |  | Internal | ✅ |
 | `XAVIER_LOG` | `string` |  | Internal | ❌ |
 | `XAVIER_LOG_DIR` | `string` |  | Internal | ❌ |
+| `XAVIER_LOG_FILE` | `string` |  | Path to a specific Xavier log file read by `xavier logs` when `journalctl` is unavailable | ❌ |
 | `XAVIER_LOG_RETENTION_DAYS` | `string` |  | Internal | ❌ |
 | `XAVIER_MAINTAINER_PRIVATE_KEY_HEX` | `string` |  | Internal | ✅ |
 | `XAVIER_MARKET_ANCHOR_INTERVAL_SECS` | `string` |  | Internal | ❌ |

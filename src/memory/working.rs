@@ -235,6 +235,7 @@ impl WorkingMemory {
     pub fn access(&mut self, id: &str) -> Option<&MemoryItem> {
         if let Some(item) = self.items.get_mut(id) {
             item.record_access();
+            self.dirty = true;
         }
         self.items.get(id)
     }
@@ -974,5 +975,26 @@ mod tests {
         let mut legacy = WorkingMemory::new();
         assert_eq!(legacy.restore_snapshot_with_key(&path, Some(&dek)), 1);
         assert_eq!(legacy.get("a").expect("item").content, MARKER);
+    }
+
+    #[tokio::test]
+    async fn test_access_marks_dirty_and_persists_through_save_if_dirty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = snapshot_path(dir.path());
+        let mut wm = WorkingMemory::new();
+        wm.push(MemoryItem::new("item-1", "working memory persistence test"));
+        wm.save_snapshot(&path).expect("initial save");
+        assert!(!wm.is_dirty());
+        assert!(wm.access("missing-id").is_none() && !wm.is_dirty());
+        assert_eq!(wm.access("item-1").expect("item").access_count, 1);
+        assert!(wm.is_dirty());
+
+        let shared = std::sync::Arc::new(tokio::sync::RwLock::new(wm));
+        save_if_dirty(&shared, &path).await;
+        assert!(!shared.read().await.is_dirty());
+
+        let mut reloaded = WorkingMemory::new();
+        assert_eq!(reloaded.restore_snapshot(&path), 1);
+        assert_eq!(reloaded.get("item-1").expect("restored").access_count, 1);
     }
 }

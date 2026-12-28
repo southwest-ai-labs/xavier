@@ -1521,6 +1521,14 @@ category = "Uncategorized"
 secret = false
 
 [[variables]]
+name = "XAVIER_LOG_FILE"
+type = "string"
+default = ""
+description = "Path to a specific Xavier log file read by `xavier logs` when `journalctl` is unavailable"
+category = "Uncategorized"
+secret = false
+
+[[variables]]
 name = "XAVIER_LOG_RETENTION_DAYS"
 type = "string"
 default = ""
