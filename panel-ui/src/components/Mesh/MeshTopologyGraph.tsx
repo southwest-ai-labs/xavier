@@ -11,6 +11,7 @@ import {
 import React, { useMemo, useState } from "react";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../../types";
 import { IconButton } from "../ui/IconButton";
+import { StatusIndicator } from "../ui/StatusIndicator";
 
 export type NodeCategory = "master" | "storage" | "employee";
 
@@ -101,17 +102,6 @@ const getClearanceBadgeClass = (level: ClearanceLevel) => {
 	}
 };
 
-const getStatusDot = (status: "online" | "degraded" | "offline") => {
-	switch (status) {
-		case "online":
-			return "bg-[#39ff14] shadow-[0_0_8px_#39ff14]";
-		case "degraded":
-			return "bg-amber-400 shadow-[0_0_8px_#fbbf24]";
-		case "offline":
-			return "bg-rose-500 shadow-[0_0_8px_#f43f5e]";
-	}
-};
-
 /**
  * ⚡ Bolt Performance Optimization
  *
@@ -127,8 +117,8 @@ const MasterNodeCard = React.memo(function MasterNodeCard({ node }: { node: Topo
 			</div>
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
-					{node.alias}
-					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
+					<span>{node.alias}</span>
+					<StatusIndicator status={node.status} size="xs" />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -165,8 +155,8 @@ const StorageNodeCard = React.memo(function StorageNodeCard({ node }: { node: To
 			</div>
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
-					{node.alias}
-					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
+					<span>{node.alias}</span>
+					<StatusIndicator status={node.status} size="xs" />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}
@@ -209,8 +199,8 @@ const EmployeeNodeCard = React.memo(function EmployeeNodeCard({
 			</div>
 			<div className="text-center">
 				<div className="text-sm font-medium text-white flex items-center justify-center gap-2">
-					{node.alias}
-					<span className={`w-2 h-2 rounded-full ${getStatusDot(node.status)}`} />
+					<span>{node.alias}</span>
+					<StatusIndicator status={node.status} size="xs" />
 				</div>
 				<code className="text-[10px] text-white/40 font-mono block">
 					{node.id}

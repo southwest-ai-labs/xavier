@@ -21,6 +21,7 @@ import { useAuthStore } from "../auth/AuthProvider";
 import { useEscapeDismiss } from "../hooks/useEscapeDismiss";
 import { useFeature } from "../lib/buildFeatures";
 import { IconButton } from "./ui/IconButton";
+import { StatusIndicator } from "./ui/StatusIndicator";
 import { Switch } from "./ui/Switch";
 
 interface MessagingConfigModalProps {
@@ -676,15 +677,22 @@ export default function MessagingConfigModal({
                     {p.icon}
                   </span>
                   <span
-                    className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
+                    className={`text-xs font-medium truncate flex-1 ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
                   >
                     {p.label}
                   </span>
                   {mockConnected && (
-                    <div className="absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-green-400 shadow-[0_0_4px_rgba(74,222,128,0.5)]" />
+                    <StatusIndicator
+                      status="connected"
+                      size="xs"
+                      className="shrink-0"
+                    />
                   )}
                   {isActive && (
-                    <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-white/20" />
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="w-3 h-3 shrink-0 text-black/40 dark:text-white/20"
+                    />
                   )}
                 </button>
               );
@@ -757,15 +765,22 @@ export function MessagingConfigInner({
                 {p.icon}
               </span>
               <span
-                className={`text-xs font-medium ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
+                className={`text-xs font-medium truncate flex-1 ${isActive ? "text-black/90 dark:text-white/90" : "text-black/50 dark:text-white/40 group-hover:text-black/70 dark:text-white/70"} transition-colors`}
               >
                 {p.label}
               </span>
               {mockConnected && (
-                <div className="absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-green-400 shadow-[0_0_4px_rgba(74,222,128,0.5)]" />
+                <StatusIndicator
+                  status="connected"
+                  size="xs"
+                  className="shrink-0"
+                />
               )}
               {isActive && (
-                <ChevronRight className="absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 text-black/40 dark:text-white/20" />
+                <ChevronRight
+                  aria-hidden="true"
+                  className="w-3 h-3 shrink-0 text-black/40 dark:text-white/20"
+                />
               )}
             </button>
           );
