@@ -1003,21 +1003,6 @@ impl WorkspaceState {
         }
         result
     }
-
-    /// Delete a single entity relation and immediately persist the updated entity graph snapshot.
-    pub async fn delete_entity_relation(
-        &self,
-        relation_id: &str,
-    ) -> Result<Option<crate::memory::entity_graph::EntityRelationRecord>> {
-        let removed = self.entity_graph.delete_relation(relation_id).await;
-        if removed.is_some() {
-            let json = self.entity_graph.export_json().await?;
-            self.store
-                .save_entity_graph_snapshot(&self.config.id, &json)
-                .await?;
-        }
-        Ok(removed)
-    }
     /// List memory records.
     pub async fn list_memory_records(&self) -> Result<Vec<MemoryRecord>> {
         self.store.list(&self.config.id).await

@@ -2642,7 +2642,6 @@ pub async fn v1_memories_outline(
     }
 }
 
-/// Helper to extract the last accessed time for a `MemoryDocument`.
 /// V1 memories prune.
 pub async fn v1_memories_prune(
     Extension(workspace): Extension<WorkspaceContext>,
