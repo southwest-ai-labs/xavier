@@ -71,7 +71,6 @@ fn bench_v1_api(c: &mut Criterion) {
                 };
                 v1_memories_add(
                     Extension(context.clone()),
-                    None,
                     Query(V1AddParams { mode: None }),
                     Json(payload),
                 )
@@ -103,7 +102,7 @@ fn bench_v1_api(c: &mut Criterion) {
                     mode: None,
                 };
                 // F2.2: la búsqueda exige el techo del solicitante; el bench usa el default.
-                v1_memories_search(Extension(context.clone()), None, None, Json(payload)).await
+                v1_memories_search(Extension(context.clone()), None, Json(payload)).await
             })
         });
     });

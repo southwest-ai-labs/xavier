@@ -905,59 +905,6 @@ pub trait MemoryStore: crate::domain::cycle_breaks::w30_12::MemoryConsumerStore 
     async fn read_maintenance_meta(&self, _key: &str) -> Result<Option<jiff::Timestamp>> {
         Ok(None)
     }
-
-    /// Persist a batch of per-client read-access audit log entries.
-    #[allow(
-        clippy::unused_async,
-        reason = "MemoryStore trait requirement for async backends"
-    )]
-    async fn record_access_log_entries(
-        &self,
-        _workspace_id: &str,
-        _entries: &[crate::memory::access::MemoryAccessLogEntry],
-    ) -> Result<usize> {
-        Ok(0)
-    }
-
-    /// Load reverse-chronological client read-access audit entries for one memory.
-    #[allow(
-        clippy::unused_async,
-        reason = "MemoryStore trait requirement for async backends"
-    )]
-    async fn load_memory_access_logs(
-        &self,
-        _workspace_id: &str,
-        _memory_id: &str,
-        _limit: usize,
-    ) -> Result<Vec<crate::memory::access::MemoryAccessLogEntry>> {
-        Ok(Vec::new())
-    }
-
-    /// Load distinct accessed-memory counts per client in a workspace.
-    #[allow(
-        clippy::unused_async,
-        reason = "MemoryStore trait requirement for async backends"
-    )]
-    async fn load_client_access_counts(
-        &self,
-        _workspace_id: &str,
-    ) -> Result<Vec<crate::memory::access::ClientAccessCount>> {
-        Ok(Vec::new())
-    }
-
-    /// Load distinct memory IDs accessed by a specific client in a workspace.
-    #[allow(
-        clippy::unused_async,
-        reason = "MemoryStore trait requirement for async backends"
-    )]
-    async fn load_client_accessed_memory_ids(
-        &self,
-        _workspace_id: &str,
-        _client_name: &str,
-        _token_id: Option<&str>,
-    ) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 // ---------------------------------------------------------------------------

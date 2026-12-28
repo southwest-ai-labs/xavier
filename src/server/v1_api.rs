@@ -380,7 +380,6 @@ fn is_primary_memory(metadata: &serde_json::Value) -> bool {
 /// V1 memories add.
 pub async fn v1_memories_add(
     Extension(workspace): Extension<WorkspaceContext>,
-    client: Option<Extension<crate::memory::access::ClientIdentity>>,
     Query(params): Query<V1AddParams>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
@@ -463,19 +462,6 @@ pub async fn v1_memories_add(
         path = "default".to_string();
     }
     let mut meta = payload.metadata.unwrap_or(serde_json::json!({}));
-
-    if let Some(Extension(client)) = client {
-        if let Some(obj) = meta.as_object_mut() {
-            obj.entry("client_name".to_string())
-                .or_insert_with(|| serde_json::json!(client.client_name));
-            if let Some(tid) = client.token_id {
-                obj.entry("client_token_id".to_string())
-                    .or_insert_with(|| serde_json::json!(tid));
-            }
-            obj.entry("source".to_string())
-                .or_insert_with(|| serde_json::json!(client.client_name));
-        }
-    }
 
     let payload_kind_str = payload.kind.as_deref().unwrap_or("");
     let is_ssp = path.starts_with("stability/")
@@ -1755,7 +1741,6 @@ where
 pub async fn v1_memories_search(
     Extension(workspace): Extension<WorkspaceContext>,
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
-    client: Option<Extension<crate::memory::access::ClientIdentity>>,
     Json(payload): Json<V1SearchRequest>,
 ) -> impl IntoResponse {
     let limit = payload.limit.unwrap_or(10);
@@ -1862,16 +1847,6 @@ pub async fn v1_memories_search(
         &documents,
     )
     .await;
-    if let Some(Extension(client_identity)) = client {
-        let accessed_ids: Vec<String> = documents.iter().filter_map(|doc| doc.id.clone()).collect();
-        crate::memory::access::record_client_access(
-            &workspace.workspace.memory,
-            &client_identity,
-            &accessed_ids,
-            "search",
-        )
-        .await;
-    }
 
     let mode = payload.mode.as_deref().unwrap_or("full");
 
@@ -2559,7 +2534,6 @@ fn split_markdown_by_sections_with_levels(content: &str) -> Vec<(String, String,
 pub async fn v1_memories_get(
     Extension(workspace): Extension<WorkspaceContext>,
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
-    client: Option<Extension<crate::memory::access::ClientIdentity>>,
     Path(id): Path<String>,
     Query(params): Query<V1GetParams>,
 ) -> impl IntoResponse {
@@ -2616,24 +2590,6 @@ pub async fn v1_memories_get(
                 final_content = content_chars[start..end].iter().collect();
             }
 
-            let memory_id = doc.id.clone().unwrap_or_else(|| id.clone());
-            crate::memory::access::record_user_access_ids(
-                &workspace.workspace.memory_manager,
-                &workspace.workspace.memory,
-                workspace.workspace.memory.workspace_id(),
-                std::slice::from_ref(&memory_id),
-            )
-            .await;
-            if let Some(Extension(client_identity)) = client {
-                crate::memory::access::record_client_access(
-                    &workspace.workspace.memory,
-                    &client_identity,
-                    std::slice::from_ref(&memory_id),
-                    "read",
-                )
-                .await;
-            }
-
             Json(serde_json::json!({
                 "status": "ok",
                 "memory": V1MemoryResponse {
@@ -2650,278 +2606,6 @@ pub async fn v1_memories_get(
         }
         _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct V1AccessLogsParams {
-    pub limit: Option<usize>,
-}
-
-/// GET /v1/memories/{id}/access-logs — reverse-chronological client read-access log.
-pub async fn v1_memories_access_logs(
-    Extension(workspace): Extension<WorkspaceContext>,
-    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
-    Path(id): Path<String>,
-    Query(params): Query<V1AccessLogsParams>,
-) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
-    }
-
-    let requester_level = requester
-        .map(|Extension(level)| level)
-        .unwrap_or_else(crate::security::clearance::default_clearance);
-
-    match workspace.workspace.memory.get(&id).await {
-        Ok(Some(doc)) if is_primary_memory(&doc.metadata) => {
-            if !crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            ) {
-                return crate::error::ApiError::forbidden(
-                    "Access denied by classification clearance",
-                )
-                .into_ok_response();
-            }
-        }
-        _ => return crate::error::ApiError::not_found("Memory not found").into_ok_response(),
-    }
-
-    let limit = params.limit.unwrap_or(100).clamp(1, 500);
-    let logs =
-        crate::memory::access::get_memory_access_logs(&workspace.workspace.memory, &id, limit)
-            .await;
-
-    Json(serde_json::json!({
-        "status": "ok",
-        "memory_id": id,
-        "logs": logs,
-    }))
-    .into_response()
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct V1ClientMemoryCount {
-    pub client_name: String,
-    pub token_id: Option<String>,
-    pub created_count: u64,
-    pub accessed_count: u64,
-}
-
-fn doc_client_owner(metadata: &serde_json::Value) -> (Option<String>, Option<String>) {
-    let client_name = metadata
-        .get("client_name")
-        .and_then(|v| v.as_str())
-        .or_else(|| metadata.get("source").and_then(|v| v.as_str()))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let token_id = metadata
-        .get("client_token_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    (client_name, token_id)
-}
-
-/// GET /v1/memories/clients/counts — per-client created and accessed memory counts.
-pub async fn v1_memories_client_counts(
-    Extension(workspace): Extension<WorkspaceContext>,
-    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
-) -> impl IntoResponse {
-    let caller_clearance = requester
-        .map(|Extension(c)| c)
-        .unwrap_or_else(crate::security::clearance::default_clearance);
-
-    let created_map: std::collections::HashMap<String, (String, Option<String>, u64)> = workspace
-        .workspace
-        .memory
-        .with_documents(|docs| {
-            let mut counts: std::collections::HashMap<String, (String, Option<String>, u64)> =
-                std::collections::HashMap::new();
-            for doc in docs {
-                if !is_primary_memory(&doc.metadata) {
-                    continue;
-                }
-                if !crate::security::clearance::can_access(
-                    caller_clearance,
-                    crate::security::clearance::level_from_metadata(&doc.metadata),
-                ) {
-                    continue;
-                }
-                let (client_name, token_id) = doc_client_owner(&doc.metadata);
-                let Some(name) = client_name else {
-                    continue;
-                };
-                let key = name.to_ascii_lowercase();
-                let entry = counts
-                    .entry(key)
-                    .or_insert_with(|| (name.clone(), token_id.clone(), 0));
-                if entry.1.is_none() && token_id.is_some() {
-                    entry.1 = token_id;
-                }
-                entry.2 += 1;
-            }
-            counts
-        })
-        .await;
-
-    let access_counts =
-        crate::memory::access::get_client_access_counts(&workspace.workspace.memory).await;
-
-    let mut merged: std::collections::HashMap<String, V1ClientMemoryCount> =
-        std::collections::HashMap::new();
-    for (key, (client_name, token_id, created_count)) in created_map {
-        merged.insert(
-            key,
-            V1ClientMemoryCount {
-                client_name,
-                token_id,
-                created_count,
-                accessed_count: 0,
-            },
-        );
-    }
-    for acc in access_counts {
-        let key = acc.client_name.to_ascii_lowercase();
-        let entry = merged.entry(key).or_insert_with(|| V1ClientMemoryCount {
-            client_name: acc.client_name.clone(),
-            token_id: acc.token_id.clone(),
-            created_count: 0,
-            accessed_count: 0,
-        });
-        if entry.token_id.is_none() && acc.token_id.is_some() {
-            entry.token_id = acc.token_id;
-        }
-        entry.accessed_count = entry.accessed_count.saturating_add(acc.accessed_count);
-    }
-
-    let mut counts: Vec<V1ClientMemoryCount> = merged.into_values().collect();
-    counts.sort_by(|a, b| a.client_name.cmp(&b.client_name));
-
-    Json(serde_json::json!({
-        "status": "ok",
-        "counts": counts,
-    }))
-    .into_response()
-}
-
-#[derive(Debug, Deserialize)]
-pub struct V1ClientMemoriesParams {
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub token_id: Option<String>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-/// GET /v1/memories/clients/{client}/memories — memories created or accessed by a client.
-pub async fn v1_memories_by_client(
-    Extension(workspace): Extension<WorkspaceContext>,
-    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
-    Path(client): Path<String>,
-    Query(params): Query<V1ClientMemoriesParams>,
-) -> impl IntoResponse {
-    let caller_clearance = requester
-        .map(|Extension(c)| c)
-        .unwrap_or_else(crate::security::clearance::default_clearance);
-    let mode = params.mode.as_deref().unwrap_or("created");
-    let limit = params.limit.unwrap_or(100).clamp(1, 500);
-    let token_id = params.token_id.as_deref();
-
-    let memories: Vec<V1MemoryResponse> = if mode == "accessed" {
-        let accessed_ids = crate::memory::access::get_client_accessed_memory_ids(
-            &workspace.workspace.memory,
-            &client,
-            token_id,
-        )
-        .await;
-        let id_order: std::collections::HashMap<String, usize> = accessed_ids
-            .into_iter()
-            .enumerate()
-            .map(|(i, id)| (id, i))
-            .collect();
-
-        let mut matched: Vec<(usize, V1MemoryResponse)> = workspace
-            .workspace
-            .memory
-            .with_documents(|docs| {
-                docs.iter()
-                    .filter(|doc| is_primary_memory(&doc.metadata))
-                    .filter(|doc| {
-                        crate::security::clearance::can_access(
-                            caller_clearance,
-                            crate::security::clearance::level_from_metadata(&doc.metadata),
-                        )
-                    })
-                    .filter_map(|doc| {
-                        let doc_id = doc.id.as_deref()?;
-                        let rank = *id_order.get(doc_id)?;
-                        Some((
-                            rank,
-                            V1MemoryResponse {
-                                embedding_status: embedding_status_of(doc).to_string(),
-                                id: doc_id.to_string(),
-                                memory: doc.content.clone(),
-                                path: doc.path.clone(),
-                                user_id: Some(doc.path.clone()),
-                                score: None,
-                                metadata: doc.metadata.clone(),
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .await;
-        matched.sort_by_key(|(rank, _)| *rank);
-        matched.into_iter().take(limit).map(|(_, m)| m).collect()
-    } else {
-        workspace
-            .workspace
-            .memory
-            .with_documents(|docs| {
-                docs.iter()
-                    .filter(|doc| is_primary_memory(&doc.metadata))
-                    .filter(|doc| {
-                        crate::security::clearance::can_access(
-                            caller_clearance,
-                            crate::security::clearance::level_from_metadata(&doc.metadata),
-                        )
-                    })
-                    .filter(|doc| {
-                        let (owner_name, owner_tid) = doc_client_owner(&doc.metadata);
-                        let tid_match =
-                            token_id.is_some_and(|tid| owner_tid.as_deref() == Some(tid));
-                        let name_match = owner_name
-                            .as_deref()
-                            .is_some_and(|n| n.eq_ignore_ascii_case(&client));
-                        tid_match || name_match
-                    })
-                    .take(limit)
-                    .map(|doc| V1MemoryResponse {
-                        embedding_status: embedding_status_of(doc).to_string(),
-                        id: doc.id.clone().unwrap_or_default(),
-                        memory: doc.content.clone(),
-                        path: doc.path.clone(),
-                        user_id: Some(doc.path.clone()),
-                        score: None,
-                        metadata: doc.metadata.clone(),
-                    })
-                    .collect()
-            })
-            .await
-    };
-
-    Json(serde_json::json!({
-        "status": "ok",
-        "client": client,
-        "mode": mode,
-        "memories": memories,
-    }))
-    .into_response()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -4271,18 +3955,6 @@ mod tests {
                     .delete(v1_memories_delete),
             )
             .route("/v1/memories/{id}/outline", get(v1_memories_outline))
-            .route(
-                "/v1/memories/{id}/access-logs",
-                get(v1_memories_access_logs),
-            )
-            .route(
-                "/v1/memories/clients/counts",
-                get(v1_memories_client_counts),
-            )
-            .route(
-                "/v1/memories/clients/{client}/memories",
-                get(v1_memories_by_client),
-            )
             .route("/v1/memories/search", post(v1_memories_search))
             .route("/v1/memories/prune", post(v1_memories_prune))
             .route("/v1/memories/consolidate", post(v1_memories_consolidate))
@@ -7661,214 +7333,5 @@ mod tests {
         assert_eq!(lazy_live_json, pop_live_json);
         assert_eq!(lazy_live_json["matched"], 2);
         assert_eq!(lazy_live_json["deleted"], 2);
-    }
-
-    #[tokio::test]
-    async fn test_client_memory_counts_drilldown_and_read_access_logs() {
-        let (state, _unused_ws) = test_state().await;
-        let temp_dir = tempfile::tempdir().unwrap();
-        let db_path = temp_dir.path().join("access_log_test.db");
-        let backing_store: Arc<dyn crate::memory::store::MemoryStore> = Arc::new(
-            crate::memory::sqlite_vec_store::VecSqliteMemoryStore::new(
-                crate::memory::sqlite_vec_store::VecSqliteStoreConfig {
-                    path: db_path,
-                    embedding_dimensions: 1536,
-                },
-            )
-            .await
-            .expect("sqlite store"),
-        );
-
-        let ws_id = format!("ws-access-{}", uuid::Uuid::new_v4());
-        let docs = Arc::new(tokio::sync::RwLock::new(Vec::new()));
-        let qmd_mem = Arc::new(crate::memory::qmd_memory::QmdMemory::new_with_workspace(
-            docs,
-            ws_id.clone(),
-        ));
-        qmd_mem.set_store(backing_store.clone()).await;
-
-        let ws_state = Arc::new(
-            WorkspaceState::new_minimal(
-                ws_id.clone(),
-                temp_dir.path().to_path_buf(),
-                qmd_mem,
-                backing_store.clone(),
-            )
-            .await,
-        );
-        let ws_ctx = WorkspaceContext {
-            workspace_id: ws_id.clone(),
-            workspace: ws_state,
-        };
-        let app = test_router_with_clearance(
-            state,
-            ws_ctx,
-            crate::security::clearance::ClearanceLevel::TopSecret,
-        );
-
-        // 1. Add memory as claude-code
-        let mut add_req = Request::builder()
-            .method("POST")
-            .uri("/v1/memories")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "text": "Secretless benchmark parameters for client governance",
-                    "kind": "note"
-                })
-                .to_string(),
-            ))
-            .unwrap();
-        add_req
-            .extensions_mut()
-            .insert(crate::memory::access::ClientIdentity {
-                client_name: "claude-code".to_string(),
-                token_id: Some("tok-claude".to_string()),
-            });
-        let add_resp = app.clone().oneshot(add_req).await.unwrap();
-        assert_eq!(add_resp.status(), StatusCode::OK);
-        let add_json: serde_json::Value =
-            serde_json::from_slice(&to_bytes(add_resp.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        let memory_id = add_json["id"].as_str().expect("memory id").to_string();
-
-        // 2. Direct read as cursor-agent
-        let mut get_req = Request::builder()
-            .method("GET")
-            .uri(format!("/v1/memories/{}", memory_id))
-            .body(Body::empty())
-            .unwrap();
-        get_req
-            .extensions_mut()
-            .insert(crate::memory::access::ClientIdentity {
-                client_name: "cursor-agent".to_string(),
-                token_id: Some("tok-cursor".to_string()),
-            });
-        let get_resp = app.clone().oneshot(get_req).await.unwrap();
-        assert_eq!(get_resp.status(), StatusCode::OK);
-
-        // Brief yield to ensure distinct timestamps
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-
-        // 3. Search as windsurf-agent
-        let mut search_req = Request::builder()
-            .method("POST")
-            .uri("/v1/memories/search")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({
-                    "query": "benchmark parameters client governance",
-                    "limit": 5
-                })
-                .to_string(),
-            ))
-            .unwrap();
-        search_req
-            .extensions_mut()
-            .insert(crate::memory::access::ClientIdentity {
-                client_name: "windsurf-agent".to_string(),
-                token_id: Some("tok-windsurf".to_string()),
-            });
-        let search_resp = app.clone().oneshot(search_req).await.unwrap();
-        assert_eq!(search_resp.status(), StatusCode::OK);
-        let search_json: serde_json::Value =
-            serde_json::from_slice(&to_bytes(search_resp.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        assert!(
-            !search_json["results"]
-                .as_array()
-                .expect("search results array")
-                .is_empty(),
-            "expected search to return created memory, got: {search_json}"
-        );
-
-        // Flush async batched audit logs before asserting
-        crate::memory::access::flush_client_access_logs(backing_store.as_ref())
-            .await
-            .expect("flush audit logs");
-
-        // 4. Verify per-memory access logs
-        let logs_req = Request::builder()
-            .method("GET")
-            .uri(format!("/v1/memories/{}/access-logs", memory_id))
-            .body(Body::empty())
-            .unwrap();
-        let logs_resp = app.clone().oneshot(logs_req).await.unwrap();
-        assert_eq!(logs_resp.status(), StatusCode::OK);
-        let logs_bytes = to_bytes(logs_resp.into_body(), usize::MAX).await.unwrap();
-        let logs_str = String::from_utf8_lossy(&logs_bytes);
-        assert!(
-            !logs_str.contains("Secretless benchmark parameters"),
-            "Access log must not store memory content copies"
-        );
-        let logs_json: serde_json::Value = serde_json::from_slice(&logs_bytes).unwrap();
-        let logs = logs_json["logs"].as_array().expect("logs array");
-        assert_eq!(logs.len(), 2);
-        assert_eq!(logs[0]["client_name"], "windsurf-agent");
-        assert_eq!(logs[0]["access_type"], "search");
-        assert_eq!(logs[0]["token_id"], "tok-windsurf");
-        assert_eq!(logs[1]["client_name"], "cursor-agent");
-        assert_eq!(logs[1]["access_type"], "read");
-        assert_eq!(logs[1]["token_id"], "tok-cursor");
-
-        // 5. Verify per-client counts
-        let counts_req = Request::builder()
-            .method("GET")
-            .uri("/v1/memories/clients/counts")
-            .body(Body::empty())
-            .unwrap();
-        let counts_resp = app.clone().oneshot(counts_req).await.unwrap();
-        assert_eq!(counts_resp.status(), StatusCode::OK);
-        let counts_json: serde_json::Value =
-            serde_json::from_slice(&to_bytes(counts_resp.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        let counts = counts_json["counts"].as_array().expect("counts array");
-        let find_count = |name: &str| {
-            counts
-                .iter()
-                .find(|c| c["client_name"] == name)
-                .expect("client count present")
-        };
-        assert_eq!(find_count("claude-code")["created_count"], 1);
-        assert_eq!(find_count("claude-code")["accessed_count"], 0);
-        assert_eq!(find_count("cursor-agent")["created_count"], 0);
-        assert_eq!(find_count("cursor-agent")["accessed_count"], 1);
-        assert_eq!(find_count("windsurf-agent")["created_count"], 0);
-        assert_eq!(find_count("windsurf-agent")["accessed_count"], 1);
-
-        // 6. Verify drill-down endpoints (created & accessed)
-        let created_req = Request::builder()
-            .method("GET")
-            .uri("/v1/memories/clients/claude-code/memories?mode=created")
-            .body(Body::empty())
-            .unwrap();
-        let created_resp = app.clone().oneshot(created_req).await.unwrap();
-        assert_eq!(created_resp.status(), StatusCode::OK);
-        let created_json: serde_json::Value = serde_json::from_slice(
-            &to_bytes(created_resp.into_body(), usize::MAX)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let created_mems = created_json["memories"].as_array().unwrap();
-        assert_eq!(created_mems.len(), 1);
-        assert_eq!(created_mems[0]["id"], memory_id);
-
-        let accessed_req = Request::builder()
-            .method("GET")
-            .uri("/v1/memories/clients/cursor-agent/memories?mode=accessed")
-            .body(Body::empty())
-            .unwrap();
-        let accessed_resp = app.oneshot(accessed_req).await.unwrap();
-        assert_eq!(accessed_resp.status(), StatusCode::OK);
-        let accessed_json: serde_json::Value = serde_json::from_slice(
-            &to_bytes(accessed_resp.into_body(), usize::MAX)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let accessed_mems = accessed_json["memories"].as_array().unwrap();
-        assert_eq!(accessed_mems.len(), 1);
-        assert_eq!(accessed_mems[0]["id"], memory_id);
     }
 }

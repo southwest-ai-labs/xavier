@@ -403,18 +403,6 @@ pub fn memory_routes() -> Router<CliState> {
             get(xavier::server::v1_api::v1_memories_outline),
         )
         .route(
-            "/v1/memories/{id}/access-logs",
-            get(xavier::server::v1_api::v1_memories_access_logs),
-        )
-        .route(
-            "/v1/memories/clients/counts",
-            get(xavier::server::v1_api::v1_memories_client_counts),
-        )
-        .route(
-            "/v1/memories/clients/{client}/memories",
-            get(xavier::server::v1_api::v1_memories_by_client),
-        )
-        .route(
             "/v1/memories/graph",
             get(xavier::server::v1_api::v1_memories_graph),
         )

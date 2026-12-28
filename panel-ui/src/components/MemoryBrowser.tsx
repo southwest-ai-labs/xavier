@@ -11,7 +11,7 @@ import type React from "react";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useDebounce } from "../hooks/useDebounce";
-import type { ClientMemoryFilter, MemoryEntry } from "../types";
+import type { MemoryEntry } from "../types";
 import MemoryDetailModal from "./MemoryDetailModal";
 
 const PAGE_SIZE = 20;
@@ -28,15 +28,9 @@ const KIND_OPTIONS = [
 
 interface MemoryBrowserProps {
   token: string;
-  clientFilter?: ClientMemoryFilter | null;
-  onClearClientFilter?: () => void;
 }
 
-export default function MemoryBrowser({
-  token,
-  clientFilter,
-  onClearClientFilter,
-}: MemoryBrowserProps) {
+export default function MemoryBrowser({ token }: MemoryBrowserProps) {
   const api = useMemo(() => new ApiClient(token), [token]);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
@@ -58,29 +52,6 @@ export default function MemoryBrowser({
     (q: string, k: string, p: number) => {
       setLoading(true);
       setError(null);
-      if (clientFilter) {
-        api
-          .getClientMemories(
-            clientFilter.clientName,
-            clientFilter.mode,
-            clientFilter.tokenId,
-            PAGE_SIZE * p,
-          )
-          .then((results) => {
-            const filtered = results.filter((m) => {
-              const matchesQuery =
-                !q.trim() ||
-                m.content.toLowerCase().includes(q.trim().toLowerCase());
-              const matchesKind = !k || m.kind === k;
-              return matchesQuery && matchesKind;
-            });
-            const start = (p - 1) * PAGE_SIZE;
-            setMemories(filtered.slice(start, start + PAGE_SIZE));
-          })
-          .catch((e: Error) => setError(e.message))
-          .finally(() => setLoading(false));
-        return;
-      }
       api
         .searchMemories(q, k || undefined, PAGE_SIZE * p)
         .then((results) => {
@@ -90,7 +61,7 @@ export default function MemoryBrowser({
         .catch((e: Error) => setError(e.message))
         .finally(() => setLoading(false));
     },
-    [api, clientFilter],
+    [api],
   );
 
   useEffect(() => {
@@ -238,32 +209,6 @@ export default function MemoryBrowser({
         </form>
       )}
 
-      {/* Client Filter Banner */}
-      {clientFilter && (
-        <div
-          data-testid="client-memory-filter-banner"
-          className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-emerald-500/10 dark:bg-[#39ff14]/10 border border-emerald-500/20 dark:border-[#39ff14]/30 text-xs text-slate-800 dark:text-white"
-        >
-          <div className="flex items-center gap-2 font-mono">
-            <span className="font-bold">Client:</span>
-            <span>{clientFilter.clientName}</span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-[#39ff14]">
-              {clientFilter.mode}
-            </span>
-          </div>
-          {onClearClientFilter && (
-            <button
-              type="button"
-              onClick={onClearClientFilter}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/20 hover:bg-black/5 dark:hover:bg-white/10 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <ChevronLeft size={13} aria-hidden="true" />
-              Back to Agents
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Search & Filters */}
       <div className="flex flex-col sm:flex-row gap-3 md:gap-4 lg:gap-6">
         <div className="relative flex-1">
@@ -365,7 +310,6 @@ export default function MemoryBrowser({
       {selectedMemory && (
         <MemoryDetailModal
           memory={selectedMemory}
-          token={token}
           onClose={() => setSelectedMemory(null)}
           onSave={async (updatedContent) => {
             await api.updateMemory(selectedMemory.id, updatedContent);
