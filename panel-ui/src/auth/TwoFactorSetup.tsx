@@ -5,7 +5,6 @@ import { authClient } from "../api/authClient";
 import ParticleBackground from "../components/ParticleBackground";
 import { QrCodeDisplay } from "../components/QrCodeDisplay";
 import { TwoFactorInput } from "../components/TwoFactorInput";
-import { FormError } from "../components/ui/FormError";
 import { useAuthStore } from "./AuthProvider";
 
 export const TwoFactorSetup: React.FC = () => {
@@ -20,7 +19,6 @@ export const TwoFactorSetup: React.FC = () => {
     (state) => state.setPendingBackupCodes,
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: setup2FA must only run once on mount to avoid rotating the TOTP secret
   useEffect(() => {
     const init2FA = async () => {
       try {
@@ -96,19 +94,13 @@ export const TwoFactorSetup: React.FC = () => {
           </p>
         </div>
 
-        <TwoFactorInput
-          id="two-factor-setup-input"
-          value={code}
-          onChange={setCode}
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? "two-factor-setup-error" : undefined}
-        />
+        <TwoFactorInput value={code} onChange={setCode} />
 
-        <FormError
-          id="two-factor-setup-error"
-          message={error}
-          className="mt-4 text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg"
-        />
+        {error && (
+          <div className="mt-4 text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
+            {error}
+          </div>
+        )}
 
         <div className="mt-8 flex flex-col gap-3">
           <button

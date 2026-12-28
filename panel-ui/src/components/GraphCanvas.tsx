@@ -11,7 +11,6 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { InlineAlert } from "./ui/InlineAlert";
 import React, {
   useCallback,
   useEffect,
@@ -273,7 +272,7 @@ export default React.memo(function GraphCanvas({
         ctx.fillText(node.label || node.id, node.x, node.y + radius + 3);
       }
     },
-    [hoveredNode, selectedNode, linkCounts, maxLinks, isCodeMode, isLight],
+    [hoveredNode, selectedNode, linkCounts, maxLinks, isCodeMode],
   );
 
   const paintLink = useCallback(
@@ -300,7 +299,7 @@ export default React.memo(function GraphCanvas({
       ctx.lineTo(t.x, t.y);
       ctx.stroke();
     },
-    [hoveredNode, selectedNode, isLight],
+    [hoveredNode, selectedNode],
   );
 
   return (
@@ -320,21 +319,15 @@ export default React.memo(function GraphCanvas({
       {/* Error Overlay */}
       {error && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[var(--background)]/60 p-6">
-          <InlineAlert
-            variant="error"
-            className="flex flex-col items-center max-w-sm text-center bg-[var(--surface-card)]/90 border border-red-500/30 rounded-2xl p-6 shadow-2xl"
-          >
-            <AlertCircle
-              className="w-8 h-8 text-red-500 mb-3 animate-pulse"
-              aria-hidden="true"
-            />
+          <div className="flex flex-col items-center max-w-sm text-center bg-[var(--surface-card)]/90 border border-red-500/30 rounded-2xl p-6 shadow-2xl">
+            <AlertCircle className="w-8 h-8 text-red-500 mb-3 animate-pulse" />
             <h4 className="text-sm font-semibold text-[var(--foreground)] mb-2">
               Failed to load graph
             </h4>
             <p className="text-xs text-[var(--foreground)]/50 leading-relaxed mb-4">
               {error}
             </p>
-          </InlineAlert>
+          </div>
         </div>
       )}
 

@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
-import { InlineAlert } from "./ui/InlineAlert";
 
 interface OfflineModelManagerProps {
   token: string;
@@ -158,7 +157,6 @@ export function OfflineModelManager({ token }: OfflineModelManagerProps) {
           </h3>
         </div>
         <button
-          type="button"
           onClick={loadData}
           disabled={loading || downloading || savingConfig}
           aria-label="Refrescar modelos offline"
@@ -169,23 +167,17 @@ export function OfflineModelManager({ token }: OfflineModelManagerProps) {
       </div>
 
       {error && (
-        <InlineAlert
-          variant="error"
-          className="flex items-start gap-3 bg-red-950/30 border border-red-500/20 rounded-xl p-4 text-red-400"
-        >
-          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="flex items-start gap-3 bg-red-950/30 border border-red-500/20 rounded-xl p-4 text-red-400">
+          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
           <p className="text-xs font-semibold">{error}</p>
-        </InlineAlert>
+        </div>
       )}
 
       {successMsg && (
-        <InlineAlert
-          variant="status"
-          className="flex items-start gap-3 bg-emerald-950/30 border border-emerald-500/20 rounded-xl p-4 text-emerald-400"
-        >
-          <Check className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="flex items-start gap-3 bg-emerald-950/30 border border-emerald-500/20 rounded-xl p-4 text-emerald-400">
+          <Check className="w-5 h-5 shrink-0 mt-0.5" />
           <p className="text-xs font-semibold">{successMsg}</p>
-        </InlineAlert>
+        </div>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

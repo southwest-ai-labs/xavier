@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { InlineAlert } from "../../components/ui/InlineAlert";
-import { Map as MapIcon, ChevronDown, ChevronRight } from "lucide-react";
+import { Map, ChevronDown, ChevronRight } from "lucide-react";
 import { malocaApi, RoadmapResponse, RoadmapSummary, RoadmapWave } from "../api";
 
 /** Waves in ascending order. The server already sorts them; the panel does not rely on it. */
@@ -121,19 +120,16 @@ export function RoadmapTab() {
 
   if (error) {
     return (
-      <InlineAlert
-        variant="error"
-        className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono"
-      >
+      <div className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono">
         Failed to fetch roadmap: {error}
-      </InlineAlert>
+      </div>
     );
   }
 
   if (!roadmap || isRoadmapEmpty(roadmap)) {
     return (
       <div className="text-center py-12 border border-dashed border-[var(--border-subtle)] rounded-xl bg-[var(--surface)]">
-        <MapIcon size={32} className="mx-auto text-[var(--foreground)] mb-3" />
+        <Map size={32} className="mx-auto text-[var(--foreground)] mb-3" />
         <p className="text-[var(--foreground)] text-sm">No roadmap features are available yet.</p>
       </div>
     );
@@ -143,7 +139,7 @@ export function RoadmapTab() {
     <div className="space-y-4">
       <div>
         <h3 className="text-lg font-semibold text-[var(--foreground)] flex items-center gap-2">
-          <MapIcon size={18} className="text-emerald-400" />
+          <Map size={18} className="text-emerald-400" />
           Roadmap
         </h3>
         <p className="text-xs text-[var(--foreground)] mt-1">Feature progress grouped by wave</p>

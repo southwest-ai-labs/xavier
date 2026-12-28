@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { InlineAlert } from "../../components/ui/InlineAlert";
 import { malocaApi, SupportTicket } from "../api";
 import { MessageSquare, Plus, Clock, Tag } from "lucide-react";
 
@@ -34,12 +33,9 @@ export function SupportTab() {
 
   if (error) {
     return (
-      <InlineAlert
-        variant="error"
-        className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono"
-      >
+      <div className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono">
         Error loading tickets: {error}
-      </InlineAlert>
+      </div>
     );
   }
 
@@ -60,7 +56,6 @@ export function SupportTab() {
           Active Support Tickets
         </h3>
         <button
-          type="button"
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] text-[var(--accent)] border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] rounded transition-colors"
           onClick={() => alert("Create ticket functionality coming soon")}
         >

@@ -5,7 +5,6 @@ import { authClient } from "../api/authClient";
 import ParticleBackground from "../components/ParticleBackground";
 import { PasswordInput } from "../components/PasswordInput";
 import { SeedPhraseDisplay } from "../components/SeedPhraseDisplay";
-import { FormError } from "../components/ui/FormError";
 import { useAuth } from "../hooks/useAuth";
 
 export const RegisterPage: React.FC = () => {
@@ -121,8 +120,6 @@ export const RegisterPage: React.FC = () => {
               onChange={(e) => setName(e.target.value)}
               placeholder="Case-01"
               required
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? "register-form-error" : undefined}
             />
           </div>
 
@@ -141,8 +138,6 @@ export const RegisterPage: React.FC = () => {
               placeholder="operator@xavier.local"
               type="email"
               required
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? "register-form-error" : undefined}
             />
           </div>
 
@@ -153,8 +148,6 @@ export const RegisterPage: React.FC = () => {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? "register-form-error" : undefined}
             />
             {password && (
               <div className="flex gap-1 h-1">
@@ -182,11 +175,13 @@ export const RegisterPage: React.FC = () => {
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             required
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? "register-form-error" : undefined}
           />
 
-          <FormError id="register-form-error" message={error} />
+          {error && (
+            <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
+              {error}
+            </div>
+          )}
 
           <button
             type="submit"

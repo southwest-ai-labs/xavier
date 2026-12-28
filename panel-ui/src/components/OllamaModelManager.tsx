@@ -2,8 +2,6 @@ import { AlertCircle, Check, Download, Loader2, RefreshCw } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
-import { FormError } from "./ui/FormError";
-import { InlineAlert } from "./ui/InlineAlert";
 
 interface OllamaModelManagerProps {
   token: string;
@@ -131,7 +129,6 @@ export function OllamaModelManager({
           </h3>
         </div>
         <button
-          type="button"
           onClick={loadData}
           disabled={loading || pulling}
           aria-label="Refrescar modelos"
@@ -142,11 +139,8 @@ export function OllamaModelManager({
       </div>
 
       {error ? (
-        <InlineAlert
-          variant="error"
-          className="flex items-start gap-3 bg-red-950/30 border border-red-500/20 rounded-xl p-4 text-red-400"
-        >
-          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="flex items-start gap-3 bg-red-950/30 border border-red-500/20 rounded-xl p-4 text-red-400">
+          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
           <div>
             <p className="text-sm font-semibold">{error}</p>
             <p className="text-xs text-red-400/60 mt-1">
@@ -154,7 +148,7 @@ export function OllamaModelManager({
               localhost:11434.
             </p>
           </div>
-        </InlineAlert>
+        </div>
       ) : (
         <div className="space-y-6">
           {/* Active Status Header */}
@@ -273,8 +267,6 @@ export function OllamaModelManager({
                 onChange={(e) => setPullModelName(e.target.value)}
                 placeholder="ej: deepseek-coder:1.5b"
                 disabled={pulling}
-                aria-invalid={Boolean(pullError)}
-                aria-describedby={pullError ? "ollama-pull-error" : undefined}
                 className="flex-1 bg-[var(--surface)]/60 dark:bg-black/60 border border-[var(--border-subtle)] dark:border-white/10 rounded-xl px-4 py-2.5 text-xs font-mono text-[var(--foreground)]/90 dark:text-white/90 outline-none focus:border-[#39ff14]/40 placeholder:text-[var(--foreground)]/30 dark:placeholder:text-white/20"
               />
               <button
@@ -296,11 +288,11 @@ export function OllamaModelManager({
                     : "Descargar"}
               </button>
             </div>
-            <FormError
-              id="ollama-pull-error"
-              message={pullError}
-              className="text-[11px] text-red-400 font-medium"
-            />
+            {pullError && (
+              <p className="text-[11px] text-red-400 font-medium">
+                {pullError}
+              </p>
+            )}
           </form>
         </div>
       )}

@@ -4,7 +4,6 @@ import { useState } from "react";
 import { authClient } from "../api/authClient";
 import ParticleBackground from "../components/ParticleBackground";
 import { PasswordInput } from "../components/PasswordInput";
-import { FormError } from "../components/ui/FormError";
 
 export const RecoveryPage: React.FC = () => {
   const [email, setEmail] = useState("");
@@ -93,8 +92,6 @@ export const RecoveryPage: React.FC = () => {
               placeholder="operator@xavier.local"
               type="email"
               required
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? "recovery-form-error" : undefined}
             />
           </div>
 
@@ -112,8 +109,6 @@ export const RecoveryPage: React.FC = () => {
               onChange={(e) => setSeedPhrase(e.target.value)}
               placeholder="Enter your 24 words here..."
               required
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? "recovery-form-error" : undefined}
             />
           </div>
 
@@ -123,8 +118,6 @@ export const RecoveryPage: React.FC = () => {
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
             required
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? "recovery-form-error" : undefined}
           />
 
           <PasswordInput
@@ -133,11 +126,13 @@ export const RecoveryPage: React.FC = () => {
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             required
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? "recovery-form-error" : undefined}
           />
 
-          <FormError id="recovery-form-error" message={error} />
+          {error && (
+            <div className="text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">
+              {error}
+            </div>
+          )}
 
           <button
             type="submit"

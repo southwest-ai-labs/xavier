@@ -15,7 +15,6 @@ import {
 	XCircle,
 } from "lucide-react";
 import React, { useCallback, useMemo, useState } from "react";
-import { InlineAlert } from "../ui/InlineAlert";
 
 export type VoteChoice = "for" | "against" | "abstain";
 export type ProposalStatus =
@@ -513,13 +512,10 @@ export function DaoGovernancePanel({
 
 			{/* Error alert banner */}
 			{error && (
-				<InlineAlert
-					variant="error"
-					className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs"
-				>
-					<ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+				<div className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs">
+					<ShieldAlert className="w-4 h-4 shrink-0" />
 					<span>{error}</span>
-				</InlineAlert>
+				</div>
 			)}
 
 			{/* Filter and Search Bar */}

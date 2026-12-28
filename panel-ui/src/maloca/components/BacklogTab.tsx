@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { InlineAlert } from "../../components/ui/InlineAlert";
 import { malocaApi, BacklogItem } from "../api";
 import { ListTodo, Code2, CheckCircle2, CircleDashed } from "lucide-react";
 
@@ -34,12 +33,9 @@ export function BacklogTab() {
 
   if (error) {
     return (
-      <InlineAlert
-        variant="error"
-        className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono"
-      >
+      <div className="p-4 bg-rose-950/30 border border-rose-800/50 rounded-lg text-rose-300 text-xs font-mono">
         Failed to fetch backlog: {error}
-      </InlineAlert>
+      </div>
     );
   }
 

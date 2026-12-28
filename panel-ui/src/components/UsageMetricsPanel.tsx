@@ -10,7 +10,6 @@ import {
 import type React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { authorizedFetch } from "../api/client";
-import { InlineAlert } from "./ui/InlineAlert";
 
 interface ProviderUsage {
 	requests: number;
@@ -194,13 +193,10 @@ export default function UsageMetricsPanel({ token }: UsageMetricsPanelProps) {
 			</div>
 
 			{error && (
-				<InlineAlert
-					variant="error"
-					className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm flex items-center gap-2"
-				>
-					<AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+				<div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm flex items-center gap-2">
+					<AlertTriangle className="w-4 h-4 shrink-0" />
 					<span>{error}</span>
-				</InlineAlert>
+				</div>
 			)}
 
 			{data && (

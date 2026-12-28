@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../../api/client";
 import LeaseCard from "../../components/LeaseCard";
-import { InlineAlert } from "../../components/ui/InlineAlert";
 import type { SecretLease } from "../../types";
 
 interface LeasesPageProps {
@@ -20,7 +19,7 @@ export default function LeasesPage({ token }: LeasesPageProps) {
   const fetchLeases = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await new ApiClient(token).getLeases();
+      const data = await apiClient.getLeases();
       setLeases(data);
       setError(null);
     } catch (err) {
@@ -69,7 +68,6 @@ export default function LeasesPage({ token }: LeasesPageProps) {
           </p>
         </div>
         <button
-          type="button"
           onClick={fetchLeases}
           className="p-2 text-white/20 hover:text-[#39ff14] hover:bg-[#39ff14]/10 rounded-lg transition-all"
           title="Refresh Leases"
@@ -79,13 +77,10 @@ export default function LeasesPage({ token }: LeasesPageProps) {
       </div>
 
       {error && (
-        <InlineAlert
-          variant="error"
-          className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center gap-3 text-red-400 text-xs"
-        >
-          <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center gap-3 text-red-400 text-xs">
+          <ShieldAlert className="w-4 h-4" />
           {error}
-        </InlineAlert>
+        </div>
       )}
 
       {leases.length === 0 ? (

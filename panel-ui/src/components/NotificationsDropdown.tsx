@@ -86,7 +86,7 @@ function renderBodyWithLinks(body: string) {
 	const urlRegex = /(https?:\/\/[^\s]+)/g;
 	const parts = body.split(urlRegex);
 
-	return parts.map((part) => {
+	return parts.map((part, index) => {
 		if (urlRegex.test(part)) {
 			const label = part.includes("/commit/")
 				? "Ver detalles del commit →"
@@ -98,7 +98,7 @@ function renderBodyWithLinks(body: string) {
 
 			return (
 				<a
-					key={`link-${part}`}
+					key={`link-${index}`}
 					href={part}
 					target="_blank"
 					rel="noopener noreferrer"
@@ -263,18 +263,11 @@ export default React.memo(function NotificationsDropdown({
 						<span className="text-xs font-semibold text-[var(--foreground)] tracking-wide">
 							Notifications
 						</span>
-						<span
-							role="status"
-							aria-live="polite"
-							aria-atomic="true"
-							className={
-								unreadCount > 0
-									? "px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold rounded-full"
-									: "sr-only"
-							}
-						>
-							{unreadCount > 0 ? unreadCount : ""}
-						</span>
+						{unreadCount > 0 && (
+							<span className="px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold rounded-full">
+								{unreadCount}
+							</span>
+						)}
 					</div>
 					<div className="flex items-center gap-1">
 						{unreadCount > 0 && (
@@ -337,13 +330,7 @@ export default React.memo(function NotificationsDropdown({
 				</div>
 
 				{/* Notifications list */}
-				<div
-					role="log"
-					aria-live="polite"
-					aria-relevant="additions"
-					aria-label="Notifications"
-					className="flex-1 overflow-y-auto p-2"
-				>
+				<div className="flex-1 overflow-y-auto p-2">
 					<AnimatePresence>
 						{isLoading ? (
 							<div className="space-y-2" data-testid="notification-skeletons">

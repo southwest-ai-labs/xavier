@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../../types";
-import { FormError } from "../ui/FormError";
 
 export type NodeCategory = "master" | "storage" | "employee";
 
@@ -454,22 +453,15 @@ export const MeshTopologyGraph: React.FC<MeshTopologyGraphProps> = React.memo(
 									value={confirmInput}
 									onChange={(e) => setConfirmInput(e.target.value)}
 									placeholder="DISCONNECT"
-									aria-invalid={Boolean(errorMessage)}
-									aria-describedby={
-										errorMessage ? "disconnect-confirm-error" : undefined
-									}
 									className="w-full bg-black/60 border border-white/20 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none focus:border-rose-500 transition-colors"
 								/>
 							</div>
 
 							{errorMessage && (
-								<FormError
-									id="disconnect-confirm-error"
-									className="p-3 bg-rose-500/20 border border-rose-500/40 rounded-lg text-xs text-rose-300 flex items-center gap-2"
-								>
-									<AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+								<div className="p-3 bg-rose-500/20 border border-rose-500/40 rounded-lg text-xs text-rose-300 flex items-center gap-2">
+									<AlertTriangle className="w-4 h-4 shrink-0" />
 									{errorMessage}
-								</FormError>
+								</div>
 							)}
 
 							<div className="flex justify-end gap-3 pt-2">

@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { InlineAlert } from "../../components/ui/InlineAlert";
 import {
   Brain,
   ChevronRight,
@@ -78,15 +77,13 @@ const RECOMMENDED_TECHNIQUE: Record<ChallengeType, Technique> = {
   clarification: "pattern_recognition",
 };
 
-const DEPTH_DOT_KEYS = ["depth-1", "depth-2", "depth-3", "depth-4", "depth-5"] as const;
-
 function DepthDots({ score }: { score: number }) {
   const filled = Math.round(score * 5);
   return (
     <div className="flex gap-1 items-center">
-      {DEPTH_DOT_KEYS.map((dotKey, i) => (
+      {Array.from({ length: 5 }).map((_, i) => (
         <div
-          key={dotKey}
+          key={i}
           className={`w-2 h-2 rounded-full transition-colors ${
             i < filled ? "bg-emerald-400" : "bg-white/15"
           }`}
@@ -212,16 +209,13 @@ function IntrospectionChat({
   }
 
   // Start session on mount
-  // biome-ignore lint/correctness/useExhaustiveDependencies: startSession runs once on mount for the selected challenge
   useEffect(() => {
     void startSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (turns.length > 0) {
-      bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
-    }
+    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [turns.length]);
 
   async function sendTurn() {
@@ -307,9 +301,9 @@ function IntrospectionChat({
       {/* Messages */}
       <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
         <AnimatePresence initial={false}>
-          {turns.map((turn) => (
+          {turns.map((turn, i) => (
             <motion.div
-              key={`${turn.role}-${turn.content}`}
+              key={i}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.2 }}
@@ -364,7 +358,7 @@ function IntrospectionChat({
             </div>
             <ul className="space-y-2">
               {session.insights.map((insight, i) => (
-                <li key={insight} className="flex items-start gap-2">
+                <li key={i} className="flex items-start gap-2">
                   <span className="text-emerald-400/50 text-xs mt-0.5 font-mono">{i + 1}.</span>
                   <p className="text-xs text-[var(--foreground)] leading-relaxed">{insight}</p>
                 </li>
@@ -374,11 +368,8 @@ function IntrospectionChat({
         )}
 
         {error && (
-          <InlineAlert
-            variant="error"
-            className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-lg px-3 py-2"
-          >
-            <AlertTriangle size={14} aria-hidden="true" />
+          <div className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-lg px-3 py-2">
+            <AlertTriangle size={14} />
             <span className="flex-1">{error}</span>
             {!session && (
               <button
@@ -390,7 +381,7 @@ function IntrospectionChat({
                 Reintentar
               </button>
             )}
-          </InlineAlert>
+          </div>
         )}
 
         <div ref={bottomRef} />
@@ -449,7 +440,6 @@ export function IntrospectionTab() {
   const [selectedTechnique, setSelectedTechnique] = useState<Technique | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fetchAvailable runs once on mount
   useEffect(() => {
     void fetchAvailable();
   }, []);
@@ -564,16 +554,13 @@ export function IntrospectionTab() {
         )}
 
         {error && (
-          <InlineAlert
-            variant="error"
-            className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-xl px-4 py-3 mb-4"
-          >
-            <AlertTriangle size={14} aria-hidden="true" />
+          <div className="flex items-center gap-2 text-xs text-red-400 bg-red-500/5 border border-red-500/20 rounded-xl px-4 py-3 mb-4">
+            <AlertTriangle size={14} />
             <span className="flex-1">{error}</span>
             <button type="button" onClick={() => void fetchAvailable()} className="underline hover:text-red-300">
               Reintentar
             </button>
-          </InlineAlert>
+          </div>
         )}
 
         {!loading && challenges.length === 0 && !error && (

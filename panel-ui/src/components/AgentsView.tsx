@@ -2,7 +2,6 @@ import { Bot, RefreshCw } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { Agent } from "../types";
-import { InlineAlert } from "./ui/InlineAlert";
 
 function StatusBadge({ status }: { status: Agent["status"] }) {
   const colors = {
@@ -109,12 +108,9 @@ export default React.memo(function AgentsView({ token }: { token: string }) {
       </div>
 
       {error && (
-        <InlineAlert
-          variant="error"
-          className="p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-red-500 dark:text-red-400 text-sm"
-        >
+        <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-red-500 dark:text-red-400 text-sm">
           Error: {error}
-        </InlineAlert>
+        </div>
       )}
 
       {loading && !agents.length ? (

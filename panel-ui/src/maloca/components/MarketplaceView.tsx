@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { InlineAlert } from "../../components/ui/InlineAlert";
 import {
   malocaApi,
   MarketListing,
@@ -74,7 +73,6 @@ export function MarketplaceView() {
     }
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fetchMarketData reloads when activeConsentNodeId changes
   useEffect(() => {
     void fetchMarketData(activeConsentNodeId);
   }, [activeConsentNodeId]);
@@ -229,31 +227,17 @@ export function MarketplaceView() {
 
       {/* Action Banners */}
       {actionMessage && (
-        <InlineAlert
-          variant="status"
-          className="p-3 bg-[color-mix(in_srgb,var(--accent)_5%,transparent)] border border-[color-mix(in_srgb,var(--accent)_40%,transparent)] rounded-xl text-[var(--accent)] text-xs font-mono flex items-center gap-2"
-        >
-          <CheckCircle2
-            size={16}
-            className="text-[var(--accent)] shrink-0"
-            aria-hidden="true"
-          />
+        <div className="p-3 bg-[color-mix(in_srgb,var(--accent)_5%,transparent)] border border-[color-mix(in_srgb,var(--accent)_40%,transparent)] rounded-xl text-[var(--accent)] text-xs font-mono flex items-center gap-2">
+          <CheckCircle2 size={16} className="text-[var(--accent)] shrink-0" />
           <span>{actionMessage}</span>
-        </InlineAlert>
+        </div>
       )}
 
       {error && (
-        <InlineAlert
-          variant="error"
-          className="p-3 bg-rose-950/40 border border-rose-600/40 rounded-xl text-rose-300 text-xs font-mono flex items-center gap-2"
-        >
-          <AlertCircle
-            size={16}
-            className="text-rose-400 shrink-0"
-            aria-hidden="true"
-          />
+        <div className="p-3 bg-rose-950/40 border border-rose-600/40 rounded-xl text-rose-300 text-xs font-mono flex items-center gap-2">
+          <AlertCircle size={16} className="text-rose-400 shrink-0" />
           <span>{error}</span>
-        </InlineAlert>
+        </div>
       )}
 
       {/* --- SUBVIEW: BUYER CATALOGUE --- */}
@@ -386,9 +370,8 @@ export function MarketplaceView() {
 
             <form onSubmit={handleCreateListing} className="space-y-4 max-w-xl">
               <div>
-                <label htmlFor="marketplace-seller-id" className="block text-xs font-mono text-[var(--foreground)] mb-1">Seller Identity / Node ID</label>
+                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Seller Identity / Node ID</label>
                 <input
-                  id="marketplace-seller-id"
                   type="text"
                   required
                   value={sellerId}
@@ -398,9 +381,8 @@ export function MarketplaceView() {
               </div>
 
               <div>
-                <label htmlFor="marketplace-listing-title" className="block text-xs font-mono text-[var(--foreground)] mb-1">Listing Title</label>
+                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Listing Title</label>
                 <input
-                  id="marketplace-listing-title"
                   type="text"
                   required
                   placeholder="e.g. Colombian Biology QA Dataset (ICFES High Quality)"
@@ -411,9 +393,8 @@ export function MarketplaceView() {
               </div>
 
               <div>
-                <label htmlFor="marketplace-listing-desc" className="block text-xs font-mono text-[var(--foreground)] mb-1">Description</label>
+                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Description</label>
                 <textarea
-                  id="marketplace-listing-desc"
                   rows={3}
                   placeholder="Package contents, schema information, provenance details..."
                   value={newDesc}
@@ -424,9 +405,8 @@ export function MarketplaceView() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label htmlFor="marketplace-listing-price" className="block text-xs font-mono text-[var(--foreground)] mb-1">Price (Credits)</label>
+                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Price (Credits)</label>
                   <input
-                    id="marketplace-listing-price"
                     type="number"
                     min={0}
                     required
@@ -437,9 +417,8 @@ export function MarketplaceView() {
                 </div>
 
                 <div>
-                  <label htmlFor="marketplace-listing-license" className="block text-xs font-mono text-[var(--foreground)] mb-1">License</label>
+                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">License</label>
                   <select
-                    id="marketplace-listing-license"
                     value={newLicense}
                     onChange={(e) => setNewLicense(e.target.value)}
                     className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
@@ -453,9 +432,8 @@ export function MarketplaceView() {
                 </div>
 
                 <div>
-                  <label htmlFor="marketplace-listing-terms-version" className="block text-xs font-mono text-[var(--foreground)] mb-1">Terms Version</label>
+                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Terms Version</label>
                   <input
-                    id="marketplace-listing-terms-version"
                     type="text"
                     value={newTermsVersion}
                     onChange={(e) => setNewTermsVersion(e.target.value)}
@@ -544,10 +522,9 @@ export function MarketplaceView() {
 
             <form onSubmit={handleSaveConsent} className="space-y-5 max-w-xl">
               <div>
-                <label htmlFor="marketplace-consent-node-id" className="block text-xs font-mono text-[var(--foreground)] mb-1">Target Node ID</label>
+                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Target Node ID</label>
                 <div className="flex gap-2">
                   <input
-                    id="marketplace-consent-node-id"
                     type="text"
                     required
                     value={consentNodeId}
@@ -573,7 +550,7 @@ export function MarketplaceView() {
               </div>
 
               <div>
-                <span className="block text-xs font-mono text-[var(--foreground)] mb-2">Consent Tier</span>
+                <label className="block text-xs font-mono text-[var(--foreground)] mb-2">Consent Tier</label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {[
                     { id: "off", label: "Off", desc: "No telemetry or data leaves node." },
@@ -602,9 +579,8 @@ export function MarketplaceView() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="marketplace-consent-terms-version" className="block text-xs font-mono text-[var(--foreground)] mb-1">Terms Version</label>
+                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Terms Version</label>
                   <input
-                    id="marketplace-consent-terms-version"
                     type="text"
                     required
                     aria-label="Terms Version"
@@ -615,9 +591,8 @@ export function MarketplaceView() {
                 </div>
 
                 <div>
-                  <label htmlFor="marketplace-consent-version" className="block text-xs font-mono text-[var(--foreground)] mb-1">Consent Version</label>
+                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Consent Version</label>
                   <input
-                    id="marketplace-consent-version"
                     type="text"
                     required
                     aria-label="Consent Version"
