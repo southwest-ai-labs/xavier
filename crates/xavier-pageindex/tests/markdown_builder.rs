@@ -1,5 +1,7 @@
 #![cfg(feature = "markdown")]
 
+xavier_test_sandbox::isolate_test_process!();
+
 use xavier_pageindex::builders::markdown::build;
 use xavier_pageindex::model::{DocumentTree, TreeNode};
 

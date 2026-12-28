@@ -115,10 +115,13 @@ impl HybridSearcher {
             .await
             .map_err(|e| SearchError::Hook(e.to_string()))?;
 
+        let epoch_before = memory.mutation_epoch();
+
         // Check cache
         let cache_key = format!(
-            "{}:{}:{}:{}:{}:{:?}",
+            "{}:{}:{}:{}:{}:{}:{:?}",
             memory.workspace_id(),
+            epoch_before,
             query,
             limit,
             self.keyword_weight,
@@ -164,10 +167,12 @@ impl HybridSearcher {
 
         let final_results: Vec<ScoredResult> = fused.into_iter().take(limit).collect();
 
-        // Update cache
-        HYBRID_SEARCH_CACHE
-            .insert(cache_key, final_results.clone())
-            .await;
+        // Update cache only if no concurrent mutation invalidated the store while searching
+        if memory.mutation_epoch() == epoch_before {
+            HYBRID_SEARCH_CACHE
+                .insert(cache_key, final_results.clone())
+                .await;
+        }
 
         Ok(final_results)
     }

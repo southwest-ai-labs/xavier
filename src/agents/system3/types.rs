@@ -85,6 +85,7 @@ pub struct ActorConfig {
     pub use_llm: bool,
     pub max_actions: usize,
     pub semantic_cache: Option<Arc<SemanticCache>>,
+    pub expected_mutation_epoch: Option<u64>,
     pub model_override: Option<String>,
     pub provider_override: Option<String>,
 }
@@ -95,6 +96,7 @@ impl Default for ActorConfig {
             use_llm: true,
             max_actions: 5,
             semantic_cache: None,
+            expected_mutation_epoch: None,
             model_override: None,
             provider_override: None,
         }
