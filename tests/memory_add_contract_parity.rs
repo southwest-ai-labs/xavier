@@ -136,7 +136,7 @@ async fn memory_add_contract_parity_across_http_mcp_and_cli() {
         workspace: Arc::new(ws),
     };
     let admin_user = xavier::security::auth::User::new(
-        "admin@swal.dev".to_string(),
+        "admin@example.com".to_string(),
         "Admin".to_string(),
         xavier::security::auth::UserRole::Admin,
     );
@@ -292,3 +292,6 @@ async fn memory_add_contract_parity_across_http_mcp_and_cli() {
     }
     server.abort();
 }
+
+// Sandbox HOME/XDG/XAVIER_* dirs before main: tests must never touch the real ~/.xavier.
+xavier::isolate_test_process!();
