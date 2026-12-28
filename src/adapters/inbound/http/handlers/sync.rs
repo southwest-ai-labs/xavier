@@ -388,28 +388,25 @@ pub async fn sync_resolve_handler(
                         )
                             .into_response();
                     }
-                    if let Ok(mut record) = deserialise_chunk(data) {
-                        if let Ok(Some(local)) =
-                            sync.store().get(&record.workspace_id, &record.path).await
-                        {
-                            if record.updated_at <= local.updated_at {
-                                record.updated_at = local
+                    match deserialise_chunk(data) {
+                        Ok(mut record) => {
+                            if let Ok(Some(local)) =
+                                sync.store().get(&record.workspace_id, &record.path).await
+                            {
+                                let next = local
                                     .updated_at
                                     .checked_add(jiff::Span::new().nanoseconds(1))
                                     .unwrap_or_else(|_| jiff::Timestamp::now());
+                                record.updated_at = record.updated_at.max(next);
+                                record.revision = record.revision.max(local.revision + 1);
                             }
-                            record.revision = record.revision.max(local.revision.saturating_add(1));
-                        }
-                        synthetic.record_path = Some(record.path.clone());
-                        if let Ok(forced_data) =
-                            crate::memory::sync::merge::serialise_chunk(&record)
-                        {
-                            synthetic.data = Some(forced_data);
-                            let mut conflicts = 0u64;
+                            synthetic.record_path = Some(record.path.clone());
+                            synthetic.data =
+                                crate::memory::sync::merge::serialise_chunk(&record).ok();
                             match sync
                                 .apply_received_diffs_with_clearance(
                                     &[synthetic],
-                                    &mut conflicts,
+                                    &mut 0,
                                     caller_clearance,
                                 )
                                 .await
@@ -421,11 +418,12 @@ pub async fn sync_resolve_handler(
                                 ),
                             }
                         }
-                    } else {
-                        tracing::warn!(
-                            "sync resolve {}: cannot deserialise remote chunk",
-                            conflict_id
-                        );
+                        Err(e) => {
+                            tracing::warn!(
+                                "sync resolve {}: cannot deserialise remote chunk: {e}",
+                                conflict_id
+                            );
+                        }
                     }
                 }
             }
@@ -615,6 +613,15 @@ pub async fn legacy_push_handler(
         return legacy_uninitialized_response().into_response();
     };
 
+    if let Err(e) = crate::memory::sync::merge::validate_changes_received(&diffs, caller_clearance)
+    {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Invalid or unauthorized chunk diffs: {}", e),
+        )
+        .into_response();
+    }
+
     let mut conflicts = 0u64;
     match sync
         .apply_received_diffs_with_clearance(&diffs, &mut conflicts, caller_clearance)
@@ -629,13 +636,9 @@ pub async fn legacy_push_handler(
             })),
         )
             .into_response(),
-        Err("failed to apply changes") => {
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "Failed to apply changes")
-                .into_response()
-        }
         Err(e) => error_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("Invalid or unauthorized chunk diffs: {}", e),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to apply changes: {}", e),
         )
         .into_response(),
     }

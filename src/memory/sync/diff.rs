@@ -8,67 +8,68 @@
 
 use anyhow::Result;
 
-use super::{Manifest, ManifestEntry};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum EntryKey<'a> {
-    Path(&'a str, &'a str),
-    Hash(&'a str),
-}
-
-fn entry_key(entry: &ManifestEntry) -> EntryKey<'_> {
-    match entry.record_path.as_deref() {
-        Some(path) if !path.is_empty() => EntryKey::Path(&entry.namespace, path),
-        _ => EntryKey::Hash(&entry.chunk_hash),
-    }
-}
-
-fn should_transfer(ours: &ManifestEntry, theirs: Option<&ManifestEntry>, is_push: bool) -> bool {
-    match theirs {
-        None => !ours.deleted,
-        Some(other) => match (ours.deleted, other.deleted) {
-            (true, true) => false,
-            (true, false) => ours.updated_at >= other.updated_at,
-            (false, true) => ours.updated_at > other.updated_at,
-            (false, false) => {
-                if ours.chunk_hash == other.chunk_hash {
-                    other.revision < ours.revision
-                } else {
-                    ours.updated_at > other.updated_at
-                        || (ours.updated_at == other.updated_at
-                            && (ours.revision > other.revision
-                                || (is_push && ours.revision == other.revision)))
-                }
-            }
-        },
-    }
-}
+use super::{ChunkDiff, DiffAction, Manifest, ManifestEntry};
 
 /// Compare two manifests and determine what to push and pull.
 ///
 /// Returns `(to_push, to_pull)` where each is a `Vec<ManifestEntry>` describing
-/// chunks (or tombstones) that are missing or outdated on the respective side.
+/// chunks that are missing or outdated on the respective side.
 pub fn diff_manifests(
     local: &Manifest,
     remote: &Manifest,
 ) -> Result<(Vec<ManifestEntry>, Vec<ManifestEntry>)> {
-    let local_by_key: std::collections::HashMap<EntryKey<'_>, &ManifestEntry> =
-        local.iter().map(|e| (entry_key(e), e)).collect();
-    let remote_by_key: std::collections::HashMap<EntryKey<'_>, &ManifestEntry> =
-        remote.iter().map(|e| (entry_key(e), e)).collect();
-
+    fn key(e: &ManifestEntry) -> (bool, &str, &str) {
+        match e.record_path.as_deref() {
+            Some(p) if !p.is_empty() => (true, e.namespace.as_str(), p),
+            _ => (false, "", e.chunk_hash.as_str()),
+        }
+    }
+    let send = |a: &ManifestEntry, b: Option<&ManifestEntry>, push: bool| match b {
+        None => !a.deleted,
+        Some(o) => match (a.deleted, o.deleted) {
+            (true, true) => false,
+            (true, false) => a.updated_at >= o.updated_at,
+            (false, true) => a.updated_at > o.updated_at,
+            (false, false) if a.chunk_hash == o.chunk_hash => o.revision < a.revision,
+            (false, false) => (a.updated_at, a.revision, push) > (o.updated_at, o.revision, false),
+        },
+    };
+    let lmap: std::collections::HashMap<_, _> = local.iter().map(|e| (key(e), e)).collect();
+    let rmap: std::collections::HashMap<_, _> = remote.iter().map(|e| (key(e), e)).collect();
     let to_push = local
         .iter()
-        .filter(|e| should_transfer(e, remote_by_key.get(&entry_key(e)).copied(), true))
+        .filter(|e| send(e, rmap.get(&key(e)).copied(), true))
         .cloned()
         .collect();
     let to_pull = remote
         .iter()
-        .filter(|e| should_transfer(e, local_by_key.get(&entry_key(e)).copied(), false))
+        .filter(|e| send(e, lmap.get(&key(e)).copied(), false))
         .cloned()
         .collect();
 
     Ok((to_push, to_pull))
+}
+
+/// Convert a list of manifest entries into a list of `ChunkDiff::Delete`
+/// actions (for removing chunks that exist on one side but not the other).
+pub fn deletions_from_diff(local: &Manifest, remote: &Manifest) -> Result<Vec<ChunkDiff>> {
+    let remote_hashes: std::collections::HashSet<&str> =
+        remote.iter().map(|e| e.chunk_hash.as_str()).collect();
+
+    let mut deletes = Vec::new();
+    for entry in local {
+        if !remote_hashes.contains(entry.chunk_hash.as_str()) {
+            deletes.push(ChunkDiff {
+                chunk_hash: entry.chunk_hash.clone(),
+                namespace: entry.namespace.clone(),
+                action: DiffAction::Delete,
+                data: None,
+                timestamp: std::time::SystemTime::now(),
+                record_path: entry.record_path.clone(),
+            });
+        }
+    }
+    Ok(deletes)
 }
 
 /// Build `ChunkDiff::Add` actions from manifest entries (local entry, need content).

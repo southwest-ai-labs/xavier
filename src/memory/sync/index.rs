@@ -56,15 +56,14 @@ pub async fn index_applied_changes(
                         continue;
                     }
                 };
-                let had_embedding = !stored.embedding.is_empty();
                 let mut doc = stored.to_document();
                 embed_if_missing(&mut doc).await;
-                if !had_embedding && !doc.embedding.is_empty() {
-                    if let Err(error) = store
+                if stored.embedding.is_empty() && !doc.embedding.is_empty() {
+                    if let Err(e) = store
                         .set_embedding(workspace_id, &stored.id, doc.embedding.clone())
                         .await
                     {
-                        tracing::warn!(error = %error, memory_id = %stored.id, "sync: persist embedding failed");
+                        tracing::warn!(error = %e, memory_id = %stored.id, "sync: persist embedding failed");
                     }
                 }
                 if let Err(error) = qmd.index_upsert(doc).await {
@@ -80,18 +79,15 @@ pub async fn index_applied_changes(
                 };
                 let mut ids = vec![path.clone()];
                 if let Ok(Some(doc)) = qmd.get(path).await {
-                    if let Some(id) = doc.id {
-                        if !ids.contains(&id) {
-                            ids.push(id);
-                        }
-                    }
+                    ids.extend(doc.id);
                 }
-                if let Ok(tombstones) = store.list_tombstones(workspace_id).await {
-                    for tomb in tombstones {
-                        if tomb.path == *path && !ids.contains(&tomb.record_id) {
-                            ids.push(tomb.record_id);
-                        }
-                    }
+                if let Ok(tombs) = store.list_tombstones(workspace_id).await {
+                    ids.extend(
+                        tombs
+                            .into_iter()
+                            .filter(|t| t.path == *path)
+                            .map(|t| t.record_id),
+                    );
                 }
                 // Index-only: the store delete was already applied by the merge.
                 if let Err(error) = qmd.index_remove_deleted(&ids).await {
