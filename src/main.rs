@@ -83,7 +83,10 @@ async fn async_main() -> Result<()> {
         );
         std::process::exit(2);
     }
+    let started = std::time::Instant::now();
     let cli = Box::new(Cli::parse());
+    let json_mode = cli.json_output();
+    let cmd_name = cli.command_name();
     // Config inspection must work even when startup configuration is invalid, and
     // an agent hook must neither fail nor log because of it.
     if matches!(
@@ -115,19 +118,41 @@ async fn async_main() -> Result<()> {
         xavier_lib::cli::commands::llm::capture_environment();
     }
     let loaded_settings = XavierSettings::load().unwrap_or_else(|error| {
-        eprintln!("Invalid Xavier configuration: {error}");
+        let msg = format!("Invalid Xavier configuration: {error}");
+        if json_mode {
+            xavier_lib::cli::commands::response::print_err_envelope(
+                cmd_name,
+                started,
+                "INVALID_CONFIG",
+                &msg,
+                2,
+            );
+        } else {
+            eprintln!("{msg}");
+        }
         std::process::exit(2);
     });
     if let Some(ref settings) = loaded_settings {
         if !llm_config_command {
             if let Err(problems) = settings::validation::validate_local_config(settings) {
-                eprintln!("FATAL: Invalid Xavier configuration:");
-                for p in &problems {
-                    eprintln!("  * {p}");
+                if json_mode {
+                    let msg = format!("Invalid Xavier configuration: {}", problems.join("; "));
+                    xavier_lib::cli::commands::response::print_err_envelope(
+                        cmd_name,
+                        started,
+                        "INVALID_CONFIG",
+                        &msg,
+                        2,
+                    );
+                } else {
+                    eprintln!("FATAL: Invalid Xavier configuration:");
+                    for p in &problems {
+                        eprintln!("  * {p}");
+                    }
+                    eprintln!(
+                        "\nFix config/xavier.config.json or run `xavier setup --local` and retry."
+                    );
                 }
-                eprintln!(
-                    "\nFix config/xavier.config.json or run `xavier setup --local` and retry."
-                );
                 std::process::exit(2);
             }
         }
@@ -156,6 +181,33 @@ async fn async_main() -> Result<()> {
     observability::init_logger(&log_dir, &log_filter);
 
     // Parse and run CLI
-    validate_xavier_data_dir_env()?;
-    cli.run().await
+    if let Err(err) = validate_xavier_data_dir_env() {
+        if json_mode {
+            xavier_lib::cli::commands::response::print_err_envelope(
+                cmd_name,
+                started,
+                "INVALID_CONFIG",
+                &err.to_string(),
+                2,
+            );
+            std::process::exit(2);
+        }
+        return Err(err);
+    }
+
+    if let Err(err) = cli.run().await {
+        if json_mode {
+            let (code, exit_code) = xavier_lib::cli::commands::response::classify_cli_error(&err);
+            xavier_lib::cli::commands::response::print_err_envelope(
+                cmd_name,
+                started,
+                code,
+                &err.to_string(),
+                exit_code,
+            );
+            std::process::exit(exit_code);
+        }
+        return Err(err);
+    }
+    Ok(())
 }
