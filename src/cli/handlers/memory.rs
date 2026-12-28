@@ -343,7 +343,7 @@ pub async fn search_handler(
             "Search blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        let body = axum::Json(serde_json::json!({
+        return axum::Json(serde_json::json!({
             "results": <Vec<serde_json::Value>>::new(),
             "query": payload.query,
             "count": 0,
@@ -355,8 +355,8 @@ pub async fn search_handler(
                 "attack_type": sec_result.attack_type,
             },
             "workspace_id": scoped.workspace_id,
-        }));
-        return (axum::http::StatusCode::FORBIDDEN, body).into_response();
+        }))
+        .into_response();
     }
 
     let effective_query = sec_result.effective_input();
@@ -2062,9 +2062,8 @@ pub async fn memory_query_handler(
         });
 
     if !sec_result.allowed {
-        let body = axum::Json(serde_json::json!({
+        return axum::Json(serde_json::json!({
             "status": "blocked",
-            "blocked": true,
             "reason": "security_policy_violation",
             "detection": {
                 "is_injection": sec_result.is_injection,
@@ -2072,7 +2071,6 @@ pub async fn memory_query_handler(
                 "attack_type": sec_result.attack_type,
             }
         }));
-        return (axum::http::StatusCode::FORBIDDEN, body).into_response();
     }
 
     let limit = payload.limit.unwrap_or(10).clamp(1, 100);
@@ -2095,7 +2093,6 @@ pub async fn memory_query_handler(
 
     // 1. Local workspace search future
     let local_query = payload.query.clone();
-    let local_filters = payload.filters.clone();
     let store = state.store.clone();
     let default_workspace = state.workspace_id.clone();
     let local_node_id_clone = local_node_id.clone();
@@ -2108,10 +2105,7 @@ pub async fn memory_query_handler(
         };
 
         for ws_id in target_dbs {
-            match store
-                .search(&ws_id, &local_query, local_filters.as_ref())
-                .await
-            {
+            match store.search(&ws_id, &local_query, None).await {
                 Ok(results) => {
                     for record in results {
                         let doc = record.to_document();
@@ -2244,7 +2238,6 @@ pub async fn memory_query_handler(
         "results": search_results,
         "workspace_id": state.workspace_id,
     }))
-    .into_response()
 }
 
 /// Search memories filtered.
@@ -2370,11 +2363,6 @@ pub async fn search_memories_filtered(
     match response {
         Ok(resp) if resp.status().is_success() => {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if body["blocked"].as_bool() == Some(true)
-                || body["reason"].as_str() == Some("security_policy_violation")
-            {
-                return Err(anyhow::anyhow!("Search blocked by security policy"));
-            }
             if !json {
                 println!("\nSearch results for: {}", query);
             }
@@ -2384,15 +2372,6 @@ pub async fn search_memories_filtered(
         Ok(resp) => {
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
-            if serde_json::from_str::<serde_json::Value>(&body_text).is_ok_and(|j| {
-                j["blocked"].as_bool() == Some(true)
-                    || j["reason"].as_str() == Some("security_policy_violation")
-            }) {
-                return Err(anyhow::anyhow!(
-                    "Search blocked by security policy (HTTP {})",
-                    status.as_u16()
-                ));
-            }
             match classify_error_response(status, body_text) {
                 CliHttpOutcome::AuthFailed { status } => {
                     if offline_ok {

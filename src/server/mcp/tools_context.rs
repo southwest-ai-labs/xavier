@@ -902,7 +902,6 @@ pub async fn handle_context_tool(
                 structured_results.push(json!({
                     "id": doc.id.clone().unwrap_or_default(),
                     "path": doc.path,
-                    "content": doc.content,
                     "snippet": snippet,
                     "score": doc.score,
                     "metadata": redacted_meta,

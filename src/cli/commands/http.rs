@@ -159,10 +159,6 @@ pub async fn recall_memories(
     let response = client
         .post(&url)
         .header("X-Xavier-Token", &token)
-        .header(
-            "X-Workspace-Id",
-            crate::cli::utils::resolve_active_workspace(),
-        )
         .json(&body)
         .send()
         .await;
@@ -170,16 +166,6 @@ pub async fn recall_memories(
     match response {
         Ok(resp) if resp.status().is_success() => {
             let resp_json: serde_json::Value = resp.json().await.unwrap_or_default();
-            if resp_json["blocked"].as_bool() == Some(true)
-                || resp_json["reason"].as_str() == Some("security_policy_violation")
-            {
-                return Err(anyhow::anyhow!(
-                    "Recall blocked by security policy: {}",
-                    resp_json["reason"]
-                        .as_str()
-                        .unwrap_or("security_policy_violation")
-                ));
-            }
             if json {
                 let payload = format_recall_json_from_http(query, &resp_json);
                 println!("{}", serde_json::to_string(&payload)?);
@@ -208,19 +194,6 @@ pub async fn recall_memories(
         Ok(resp) => {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            if let Ok(err_json) = serde_json::from_str::<serde_json::Value>(&body) {
-                if err_json["blocked"].as_bool() == Some(true)
-                    || err_json["reason"].as_str() == Some("security_policy_violation")
-                {
-                    return Err(anyhow::anyhow!(
-                        "Recall blocked by security policy (HTTP {}): {}",
-                        status.as_u16(),
-                        err_json["reason"]
-                            .as_str()
-                            .unwrap_or("security_policy_violation")
-                    ));
-                }
-            }
             handle_offline_or_fail_inner(
                 classify_error_response(status, body),
                 offline_ok,

@@ -140,23 +140,9 @@ pub struct V1SearchRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct V1MemorySearchResult {
-    pub id: String,
-    pub path: String,
-    pub content: String,
-    pub score: f32,
-    pub metadata: serde_json::Value,
-    pub memory: String,
-    pub user_id: Option<String>,
-    #[serde(default)]
-    pub embedding_status: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct V1MemorySearchResponse {
     pub status: String,
-    pub count: usize,
-    pub results: Vec<V1MemorySearchResult>,
+    pub results: Vec<V1MemoryResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,7 +162,6 @@ pub struct V1MemorySnippetResult {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct V1MemorySearchSnippetResponse {
-    pub status: String,
     pub count: usize,
     pub results: Vec<V1MemorySnippetResult>,
     pub workspace_id: String,
@@ -197,7 +182,6 @@ pub struct V1MemoryIdResult {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct V1MemorySearchIdsResponse {
     pub status: String,
-    pub count: usize,
     pub results: Vec<V1MemoryIdResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
@@ -1756,34 +1740,6 @@ pub async fn v1_memories_search(
 ) -> impl IntoResponse {
     let limit = payload.limit.unwrap_or(10).clamp(1, 100);
 
-    let screened = {
-        let raw = payload.query.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::security::get_security_service().process_input(&raw)
-        })
-        .await
-    };
-    let effective_query = match screened {
-        Ok(r) if r.allowed => r.sanitized_input.unwrap_or_else(|| payload.query.clone()),
-        Ok(r) => {
-            info!("v1_memories_search blocked by security policy");
-            let body = Json(serde_json::json!({
-                "status": "blocked", "blocked": true, "reason": "security_policy_violation",
-                "detection": { "is_injection": r.detection.is_injection, "confidence": r.detection.confidence, "attack_type": r.detection.attack_type.as_str() },
-                "count": 0, "results": [],
-            }));
-            return (StatusCode::FORBIDDEN, body).into_response();
-        }
-        Err(error) => {
-            tracing::warn!(%error, "v1_memories_search security screening failed; rejecting input");
-            let body = Json(serde_json::json!({
-                "status": "blocked", "blocked": true, "reason": "security_screening_unavailable",
-                "count": 0, "results": [],
-            }));
-            return (StatusCode::SERVICE_UNAVAILABLE, body).into_response();
-        }
-    };
-
     let mut filters = payload.filters.clone().unwrap_or_default();
     // Filtered inside the search: dropping derived documents from an already
     // limited page left it short or empty.
@@ -1794,7 +1750,7 @@ pub async fn v1_memories_search(
         instance = ?std::sync::Arc::as_ptr(&search_memory),
         workspace_id = %workspace.workspace_id,
         docs_before_search = search_docs,
-        query_len = effective_query.len(),
+        query_len = payload.query.len(),
         limit = limit,
         "v1 search start"
     );
@@ -1802,14 +1758,14 @@ pub async fn v1_memories_search(
     let zones = payload
         .active_zones
         .clone()
-        .unwrap_or_else(|| crate::memory::schema::parse_zones_from_prompt(&effective_query));
+        .unwrap_or_else(|| crate::memory::schema::parse_zones_from_prompt(&payload.query));
     if !zones.is_empty() {
         filters.zones = Some(zones);
     }
 
     let search_result = match query_with_embedding_filtered(
         &workspace.workspace.memory,
-        &effective_query,
+        &payload.query,
         limit,
         Some(&filters),
     )
@@ -1824,7 +1780,6 @@ pub async fn v1_memories_search(
                     "status": "error",
                     "error": err.to_string(),
                     "degraded": true,
-                    "count": 0,
                     "results": [],
                 })),
             )
@@ -1834,7 +1789,7 @@ pub async fn v1_memories_search(
     let (search_docs, pipeline_response) =
         match crate::memory::hybrid_retrieval::rerank_with_pipeline(
             crate::memory::hybrid_retrieval::global_pipeline(),
-            &effective_query,
+            &payload.query,
             search_result.documents,
             !search_result.degraded,
         ) {
@@ -1846,7 +1801,6 @@ pub async fn v1_memories_search(
                         "status": "error",
                         "error": format!("hybrid retrieval pipeline failed: {err}"),
                         "degraded": true,
-                        "count": 0,
                         "results": [],
                     })),
                 )
@@ -1901,10 +1855,8 @@ pub async fn v1_memories_search(
             })
             .collect::<Vec<_>>();
 
-        let count = results.len();
         let response = V1MemorySearchIdsResponse {
             status: "ok".to_string(),
-            count,
             results,
             truncated: None,
             degraded: Some(degraded),
@@ -1912,10 +1864,7 @@ pub async fn v1_memories_search(
         let response = apply_hard_cap_and_truncate(
             response,
             |r| r.results.len(),
-            |r, len| {
-                r.results.truncate(len);
-                r.count = len;
-            },
+            |r, len| r.results.truncate(len),
             |r, t| r.truncated = Some(t),
         );
         crate::observability::token_accounting::SEARCH_STATS.record_search("ids", 0);
@@ -1931,7 +1880,7 @@ pub async fn v1_memories_search(
                 let excerpt = crate::memory::snippet::extract(
                     &doc.content,
                     &doc.metadata,
-                    &effective_query,
+                    &payload.query,
                     budget,
                 );
                 let kind = doc
@@ -1957,7 +1906,6 @@ pub async fn v1_memories_search(
             .record_search("snippet", total_snippet_bytes);
 
         let response = V1MemorySearchSnippetResponse {
-            status: "ok".to_string(),
             count,
             results,
             workspace_id: workspace.workspace_id.clone(),
@@ -1979,50 +1927,33 @@ pub async fn v1_memories_search(
         // mode="full" (default / backward compatible)
         let results = documents
             .into_iter()
-            .map(|doc| {
-                let embedding_status = embedding_status_of(&doc).to_string();
-                let path = doc.path;
-                let content = doc.content;
-                V1MemorySearchResult {
-                    id: doc.id.unwrap_or_default(),
-                    path: path.clone(),
-                    content: content.clone(),
-                    score: doc.score,
-                    metadata: doc.metadata,
-                    memory: content,
-                    user_id: Some(path),
-                    embedding_status,
-                }
+            .map(|doc| V1MemoryResponse {
+                embedding_status: embedding_status_of(&doc).to_string(),
+                id: doc.id.unwrap_or_default(),
+                memory: doc.content,
+                user_id: Some(doc.path),
+                metadata: doc.metadata,
             })
             .collect::<Vec<_>>();
 
-        let total_full_bytes: usize = results.iter().map(|r| r.content.len()).sum();
+        let total_full_bytes: usize = results.iter().map(|r| r.memory.len()).sum();
         crate::observability::token_accounting::SEARCH_STATS
             .record_search("full", total_full_bytes);
 
-        let best = results.first().map(|best| {
-            let clipped: String = best.content.chars().take(OVERSIZED_MEMORY_CHARS).collect();
-            V1MemorySearchResult {
-                content: clipped.clone(),
-                memory: clipped,
-                ..best.clone()
-            }
+        let best = results.first().map(|best| V1MemoryResponse {
+            memory: best.memory.chars().take(OVERSIZED_MEMORY_CHARS).collect(),
+            ..best.clone()
         });
         let cap = |response| {
             apply_hard_cap_and_truncate(
                 response,
                 |r: &V1MemorySearchResponse| r.results.len(),
-                |r, len| {
-                    r.results.truncate(len);
-                    r.count = len;
-                },
+                |r, len| r.results.truncate(len),
                 |r, t| r.truncated = Some(t),
             )
         };
-        let count = results.len();
         let mut response = cap(V1MemorySearchResponse {
             status: "ok".to_string(),
-            count,
             results,
             truncated: None,
             degraded: Some(degraded),
@@ -2030,7 +1961,6 @@ pub async fn v1_memories_search(
         // A best match larger than the cap must not read as "nothing found".
         if response.results.is_empty() {
             response.results.extend(best);
-            response.count = response.results.len();
             response = cap(response);
         }
         axum::response::IntoResponse::into_response(Json(response))

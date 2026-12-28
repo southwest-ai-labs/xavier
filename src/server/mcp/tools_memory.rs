@@ -819,7 +819,14 @@ async fn handle_mem_search_inner(
         filters.include_activity = Some(include_activity);
     }
 
-    let has_filters = filters != MemoryQueryFilters::default();
+    let has_filters = filters.project.is_some()
+        || filters.agent_id.is_some()
+        || filters.scope.is_some()
+        || filters.session_id.is_some()
+        || filters.user_id.is_some()
+        || filters.kinds.is_some()
+        || filters.path_prefix.is_some()
+        || filters.include_activity.is_some();
     let filter_ref = if has_filters { Some(&filters) } else { None };
 
     // Over-fetch 3x the page window: clearance filtering and near-duplicate
@@ -946,7 +953,6 @@ async fn handle_mem_search_inner(
                 "total_pages": total_pages,
                 "has_more": has_more,
                 "count": candidates.len(),
-                "results": &candidates,
                 "candidates": candidates,
                 "per_store": per_store,
                 "requested_search_mode": requested_search_mode,
@@ -1189,7 +1195,6 @@ async fn handle_mem_search_inner(
         "total_pages": total_pages,
         "has_more": has_more,
         "count": candidates.len(),
-        "results": &candidates,
         "candidates": candidates,
         "linked_skipped": linked_skipped,
         "hidden_by_clearance": hidden_by_clearance,

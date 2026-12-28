@@ -187,8 +187,8 @@ pub struct SecurityScanPayload {
 pub struct MemoryQueryPayload {
     pub query: String,
     pub limit: Option<usize>,
-    #[serde(default)]
-    pub filters: Option<xavier::memory::schema::MemoryQueryFilters>,
+    #[serde(default, rename = "filters")]
+    pub _filters: Option<serde_json::Value>,
     #[serde(default)]
     pub federated: Option<FederatedSearchRequest>,
 }
