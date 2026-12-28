@@ -3,7 +3,7 @@ import importlib.util
 import tempfile
 import os
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 # Load notify.py module
 spec = importlib.util.spec_from_file_location(
@@ -14,7 +14,7 @@ spec.loader.exec_module(notify)
 
 class TestGuardianNotify(unittest.TestCase):
     def setUp(self):
-        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=timezone.utc)
+        self.now = datetime(2023, 10, 20, 12, 0, 0, tzinfo=UTC)
 
     def test_deduplicate_events(self):
         event1 = {"target_id": "t1", "deployment_id": "d1", "state": "failing", "evidence": "error1"}
@@ -28,7 +28,7 @@ class TestGuardianNotify(unittest.TestCase):
         self.assertEqual(record1['state'], "open")
         
         # Duplicate record updates the existing one without appending
-        later = datetime(2023, 10, 20, 12, 5, 0, tzinfo=timezone.utc)
+        later = datetime(2023, 10, 20, 12, 5, 0, tzinfo=UTC)
         event2 = {"target_id": "t1", "deployment_id": "d1", "state": "escalated", "evidence": "error2"}
         record2, state2 = notify.record_incident(state1, event2, later)
         
