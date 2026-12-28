@@ -603,8 +603,8 @@ paths:
     post:
       summary: Add or update a memory
       description: >
-        Adds a new semantic memory to the current workspace. Accepts `content` (or
-        `text` as an alias) along with optional top-level or nested `metadata` fields.
+        Adds a new semantic memory to the current workspace. Alternatively accepts a
+        chat-style list of messages to index conversations.
       security:
         - XavierToken: []
       requestBody:
@@ -612,7 +612,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AddMemoryPayload"
+              oneOf:
+                - $ref: "#/components/schemas/AddMemoryPayload"
+                - $ref: "#/components/schemas/ChatMemoryPayload"
       responses:
         "200":
           description: Memory successfully indexed
@@ -631,21 +633,15 @@ paths:
                     type: string
               example:
                 status: "ok"
-                message: "Memory added"
+                message: "Memory added successfully"
                 id: "01J21XPVSTN..."
                 path: "notes/mesh-decision"
         "400":
           description: Invalid payload, empty content, path traversal, or invalid enum value
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
         "403":
           description: Blocked by security policy or insufficient write clearance
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
 
   /v1/memories/{id}:
     get:
@@ -1995,61 +1991,27 @@ components:
     AddMemoryPayload:
       type: object
       properties:
-        content:
-          type: string
-          description: Plaintext content of the memory (alias `text` is also accepted)
+        content: { type: string, description: "Plaintext content (alias: `text`)" }
         text:
           type: string
-          description: Alias for `content`
-        path:
-          type: string
-          description: Optional canonical path/identifier (`..` traversal segments are rejected with HTTP 400)
-        title:
-          type: string
-          description: Optional memory title
+          description: Plaintext content of the memory
+        path: { type: string, description: "Optional canonical path (`..` rejected with HTTP 400)" }
+        title: { type: string }
         metadata:
           type: object
-          description: Optional free-form key-value metadata merged with top-level fields
+          description: Key-value attributes
         kind:
           type: string
-          description: Canonical memory kind (`episodic`, `semantic`, `procedural`, `fact`, `decision`, `document`, etc.)
-        evidence_kind:
-          type: string
-          description: Optional retrieval evidence kind
-        namespace:
-          description: Optional namespace project string or object `{project, agent_id, scope, session_id}`
-          oneOf:
-            - type: string
-            - type: object
-              properties:
-                project:
-                  type: string
-                agent_id:
-                  type: string
-                scope:
-                  type: string
-                session_id:
-                  type: string
-        provenance:
-          type: object
-          description: Optional source and provenance fields
-        tags:
-          type: array
-          items:
-            type: string
-          description: Optional list of string tags
-        importance:
-          type: number
-          description: Optional numeric importance score
-        clearance:
-          type: string
-          description: Optional security clearance level
-        cluster_id:
-          type: string
-        level:
-          type: string
-        relation:
-          type: string
+          description: Priority or structural category of the memory
+        evidence_kind: { type: string }
+        namespace: { oneOf: [{ type: string }, { type: object }], description: "Project string or namespace object" }
+        provenance: { type: object }
+        tags: { type: array, items: { type: string } }
+        importance: { type: number }
+        clearance: { type: string }
+        cluster_id: { type: string }
+        level: { type: string }
+        relation: { type: string }
 
     ChatMemoryPayload:
       type: object

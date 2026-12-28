@@ -65,15 +65,22 @@ fn validate_memory_write_clearance(
         .map_err(anyhow::Error::msg)
 }
 
+fn parse_typed_arg<T: serde::de::DeserializeOwned>(
+    arguments: &Value,
+    key: &str,
+) -> anyhow::Result<Option<T>> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| {
+            anyhow::Error::new(McpToolError::validation(format!("Invalid {key}: {e}")))
+        }),
+    }
+}
+
 fn typed_write_clearance(
     arguments: &Value,
 ) -> anyhow::Result<Option<crate::security::clearance::ClearanceLevel>> {
-    match arguments.get("clearance") {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| {
-            anyhow::Error::new(McpToolError::validation(format!("Invalid clearance: {e}")))
-        }),
-    }
+    parse_typed_arg(arguments, "clearance")
 }
 
 fn mcp_caller() -> Option<McpCaller> {
@@ -107,18 +114,12 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path/identifier for the memory" },
-                    "content": { "type": "string", "description": "Content of the memory (alias: text)" },
+                    "content": { "type": "string", "description": "Content of the memory" },
                     "text": { "type": "string", "description": "Alias for content" },
                     "metadata": { "type": "object", "description": "Optional metadata" },
                     "kind": { "type": "string", "description": "Canonical memory kind" },
                     "evidence_kind": { "type": "string", "description": "Optional retrieval evidence kind" },
-                    "namespace": {
-                        "description": "Namespace: a project string or an object {project, agent_id, scope, session_id}",
-                        "oneOf": [
-                            { "type": "string" },
-                            { "type": "object" }
-                        ]
-                    },
+                    "namespace": { "description": "Project string or {project, agent_id, scope, session_id}", "oneOf": [{ "type": "string" }, { "type": "object" }] },
                     "provenance": { "type": "object", "description": "Source and provenance fields" }
                 },
                 "required": ["path"]
@@ -187,7 +188,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                 "type": "object",
                 "properties": {
                     "agent_id": { "type": "string" },
-                    "content": { "type": "string", "description": "Content of the fragment (alias: text)" },
+                    "content": { "type": "string" },
                     "text": { "type": "string", "description": "Alias for content" },
                     "context": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },
@@ -206,7 +207,7 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                 "type": "object",
                 "properties": {
                     "agent_id": { "type": "string" },
-                    "content": { "type": "string", "description": "Content of the fragment (alias: text)" },
+                    "content": { "type": "string" },
                     "text": { "type": "string", "description": "Alias for content" },
                     "context": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },
@@ -306,12 +307,12 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
         },
         MCPTool {
             name: "memory_save".to_string(),
-            description: "Save a memory document (content or text) with optional metadata and namespace".to_string(),
+            description: "Save a memory document (text) with optional metadata and namespace".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "content": { "type": "string", "description": "Content of the memory to store (alias: text)" },
-                    "text": { "type": "string", "description": "Content of the memory to store (alias: content)" },
+                    "content": { "type": "string", "description": "Alias for text" },
+                    "text": { "type": "string", "description": "Content of the memory to store" },
                     "metadata": { "type": "object", "description": "Optional free-form metadata" },
                     "namespace": {
                         "description": "Optional namespace: a project string (e.g. \"cortex\") or an object {project, agent_id, scope, session_id}",
@@ -601,32 +602,20 @@ fn require_content_or_text_arg<'a>(
     primary: &str,
     alias: &str,
 ) -> anyhow::Result<&'a str> {
-    let value = if let Some(v) = arguments.get(primary).filter(|v| !v.is_null()) {
-        v.as_str().ok_or_else(|| {
-            anyhow::Error::new(McpToolError::validation(format!(
-                "'{}' must be a string",
-                primary
-            )))
-        })?
-    } else if let Some(v) = arguments.get(alias).filter(|v| !v.is_null()) {
-        v.as_str().ok_or_else(|| {
-            anyhow::Error::new(McpToolError::validation(format!(
-                "'{}' must be a string",
-                alias
-            )))
-        })?
+    let key = if arguments.get(primary).is_some_and(|v| !v.is_null()) {
+        primary
+    } else if arguments.get(alias).is_some_and(|v| !v.is_null()) {
+        alias
     } else {
-        return Err(anyhow::Error::new(McpToolError::validation(format!(
-            "Missing required parameter: {}",
-            primary
-        ))));
+        primary
     };
-    if value.trim().is_empty() {
+    let val = require_str_arg(arguments, key)?;
+    if val.trim().is_empty() {
         return Err(anyhow::Error::new(McpToolError::validation(
             "content cannot be empty",
         )));
     }
-    Ok(value)
+    Ok(val)
 }
 
 /// Smallest `max_chars` for memory_context; keeps the header line whole.
@@ -1444,33 +1433,10 @@ async fn handle_create_memory(
         .get("metadata")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let kind = match arguments.get("kind") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            serde_json::from_value::<MemoryKind>(v.clone()).map_err(|e| {
-                anyhow::Error::new(McpToolError::validation(format!("Invalid kind: {e}")))
-            })?,
-        ),
-    };
-    let evidence_kind = match arguments.get("evidence_kind") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            serde_json::from_value::<EvidenceKind>(v.clone()).map_err(|e| {
-                anyhow::Error::new(McpToolError::validation(format!(
-                    "Invalid evidence_kind: {e}"
-                )))
-            })?,
-        ),
-    };
+    let kind = parse_typed_arg::<MemoryKind>(arguments, "kind")?;
+    let evidence_kind = parse_typed_arg::<EvidenceKind>(arguments, "evidence_kind")?;
     let namespace = parse_namespace_arg(arguments)?;
-    let provenance = match arguments.get("provenance") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            serde_json::from_value::<MemoryProvenance>(v.clone()).map_err(|e| {
-                anyhow::Error::new(McpToolError::validation(format!("Invalid provenance: {e}")))
-            })?,
-        ),
-    };
+    let provenance = parse_typed_arg::<MemoryProvenance>(arguments, "provenance")?;
 
     let typed_payload = Some(TypedMemoryPayload {
         kind,
@@ -1519,11 +1485,7 @@ async fn handle_create_memory(
             "Memory created successfully at path: {} (id: {})",
             path, doc_id
         ),
-        json!({
-            "id": doc_id,
-            "path": path,
-            "status": "ok",
-        }),
+        json!({ "id": doc_id, "path": path, "status": "ok" }),
         false,
     )
 }
@@ -1652,11 +1614,7 @@ async fn handle_save_fragment(
             "MemoryFragment saved successfully for agent {} (id: {})",
             agent_id, doc_id
         ),
-        json!({
-            "id": doc_id,
-            "path": path,
-            "status": "ok",
-        }),
+        json!({ "id": doc_id, "path": path, "status": "ok" }),
         false,
     )
 }
@@ -1709,8 +1667,8 @@ async fn handle_memory_save(
             .or_else(|| r.as_str())
     });
 
-    if let Some(repo_arg) = repo_root {
-        let doc_id = save_to_repo_store(
+    let doc_id = if let Some(repo_arg) = repo_root {
+        save_to_repo_store(
             crate::memory::repo_store_registry::repo_stores(),
             std::path::Path::new(repo_arg),
             &path,
@@ -1718,27 +1676,13 @@ async fn handle_memory_save(
             metadata,
             typed,
         )
-        .await?;
-        return super::server::mcp_text_with_structured_result(
-            format!("Memory saved. id={doc_id}"),
-            json!({
-                "id": doc_id,
-                "path": path,
-                "status": "ok",
-            }),
-            false,
-        );
-    }
-
-    let doc_id =
-        ingest_with_background_embedding(workspace, path.clone(), text, metadata, typed).await?;
+        .await?
+    } else {
+        ingest_with_background_embedding(workspace, path.clone(), text, metadata, typed).await?
+    };
     super::server::mcp_text_with_structured_result(
         format!("Memory saved. id={doc_id}"),
-        json!({
-            "id": doc_id,
-            "path": path,
-            "status": "ok",
-        }),
+        json!({ "id": doc_id, "path": path, "status": "ok" }),
         false,
     )
 }
@@ -2428,17 +2372,7 @@ async fn secure_mcp_external_input(
     use crate::ports::inbound::InputSecurityPort;
     let result = state.security_service.process_input(input).await?;
     if !result.allowed {
-        let payload = serde_json::json!({
-            "status": "blocked",
-            "blocked": true,
-            "reason": "security_policy_violation",
-            "message": format!("{label} blocked by security policy"),
-            "detection": {
-                "is_injection": result.is_injection,
-                "confidence": result.detection_confidence,
-                "attack_type": result.attack_type,
-            }
-        });
+        let payload = serde_json::json!({ "status": "blocked", "blocked": true, "reason": "security_policy_violation", "message": format!("{label} blocked by security policy"), "detection": { "is_injection": result.is_injection, "confidence": result.detection_confidence, "attack_type": result.attack_type } });
         return Ok(Err(super::server::mcp_text_with_structured_result(
             payload.to_string(),
             payload,
@@ -2501,6 +2435,34 @@ mod tests {
         let text = got["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("Content: second"), "{text}");
         assert!(text.contains("Revision: 2"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn mcp_memory_add_contract_parity() {
+        let (st, ws) = crate::server::mcp::tests::test_state().await;
+        let a1 = json!({"path": "decisions/p", "text": "alias", "kind": "decision", "namespace": "cx", "clearance": "Unclassified"});
+        let r1 = handle_create_memory(&st, &ws, &a1).await.unwrap();
+        assert_eq!(r1["structuredContent"]["status"], "ok");
+        assert_eq!(r1["structuredContent"]["path"], "decisions/p");
+        assert!(r1["structuredContent"]["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+
+        let bad = json!({"path": "decisions/b", "content": "ok", "kind": "not_a_kind"});
+        let err = handle_create_memory(&st, &ws, &bad).await.unwrap_err();
+        let code = err.downcast_ref::<McpToolError>().unwrap().kind.code();
+        assert_eq!(code, crate::server::mcp::types::XAVIER_ERROR_VALIDATION);
+
+        let a2 = json!({"content": "alias", "namespace": {"project": "cx"}, "clearance": "Unclassified"});
+        let r2 = handle_memory_save(&st, &ws, &a2).await.unwrap();
+        assert_eq!(r2["structuredContent"]["status"], "ok");
+        assert!(r2["structuredContent"]["path"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("mcp/cx/")));
+
+        let a3 = json!({"agent_id": "a1", "context": "decision", "text": "frag", "clearance": "Unclassified"});
+        let r3 = handle_save_fragment(&st, &ws, &a3).await.unwrap();
+        assert_eq!(r3["structuredContent"]["status"], "ok");
     }
 
     #[tokio::test]

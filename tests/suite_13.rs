@@ -67,5 +67,3 @@ mod billing_status_test;
 mod config_cli;
 #[path = "llm_routes_e2e.rs"]
 mod llm_routes_e2e;
-#[path = "memory_add_contract_parity.rs"]
-mod memory_add_contract_parity;

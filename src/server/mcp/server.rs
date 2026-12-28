@@ -284,14 +284,9 @@ pub fn mcp_text_with_structured_result(
     structured: Value,
     is_error: bool,
 ) -> anyhow::Result<Value> {
-    Ok(serde_json::to_value(MCPToolResult {
-        content: vec![MCPContent::Text(MCPTextContent {
-            content_type: "text".to_string(),
-            text: text.into(),
-        })],
-        structured_content: Some(structured),
-        is_error: Some(is_error),
-    })?)
+    let mut v = mcp_text_result(text, is_error)?;
+    v["structuredContent"] = structured;
+    Ok(v)
 }
 
 #[cfg(test)]
