@@ -2542,7 +2542,7 @@ pub async fn v1_memories_get(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
     }
 
     let requester_level = requester
@@ -2558,7 +2558,7 @@ pub async fn v1_memories_get(
                 return crate::error::ApiError::forbidden(
                     "Access denied by classification clearance",
                 )
-                .into_ok_response();
+                .into_response();
             }
             let mut final_content = doc.content.clone();
             if let Some(ref s) = params.sections {
@@ -2605,7 +2605,8 @@ pub async fn v1_memories_get(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
     }
 }
 
@@ -2856,13 +2857,36 @@ pub async fn v1_memories_update(
 /// V1 memories delete.
 pub async fn v1_memories_delete(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_ok_response();
+        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
+    }
+
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+
+    match workspace.workspace.memory.get(&id).await {
+        Ok(Some(doc)) => {
+            if !crate::security::clearance::can_access(
+                requester_level,
+                crate::security::clearance::level_from_metadata(&doc.metadata),
+            ) {
+                return crate::error::ApiError::forbidden(
+                    "Access denied by classification clearance",
+                )
+                .into_response();
+            }
+        }
+        Ok(None) => return crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => {
+            return crate::error::ApiError::internal(error.to_string()).into_response();
+        }
     }
 
     match workspace.workspace.memory.delete(&id).await {
@@ -2878,7 +2902,8 @@ pub async fn v1_memories_delete(
             }))
             .into_response()
         }
-        _ => crate::error::ApiError::not_found("Memory not found").into_ok_response(),
+        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
     }
 }
 
