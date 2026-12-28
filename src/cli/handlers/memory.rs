@@ -1468,6 +1468,7 @@ pub async fn offline_prune(
 /// Handler for POST /memory/prune
 pub async fn memory_prune_handler(
     State(state): State<CliState>,
+    workspace: Option<Extension<WorkspaceContext>>,
     headers: HeaderMap,
     axum::extract::Json(payload): axum::extract::Json<serde_json::Value>,
 ) -> Response {
@@ -1494,7 +1495,7 @@ pub async fn memory_prune_handler(
                     .flatten()
                     .filter_map(|id| id.as_str().map(str::to_string))
                     .collect();
-                evict_deleted_from_index(&state, &ids).await;
+                evict_deleted_from_index(&state, workspace.as_deref(), &ids).await;
             }
             json_response(StatusCode::OK, val)
         }
@@ -1827,15 +1828,31 @@ pub async fn memory_pull_since_handler(
 
 /// Search and stats read the in-memory index, so rows deleted straight from the
 /// store must leave it too. The rows are already gone: a failure is only logged.
-async fn evict_deleted_from_index(state: &CliState, ids: &[String]) {
+///
+/// The v1 and MCP routes read the index and the graph of the workspace, which are
+/// not the ones of `state`. In a request for a space, the extension is that space
+/// and not the store the rows were in.
+async fn evict_deleted_from_index(
+    state: &CliState,
+    workspace: Option<&WorkspaceContext>,
+    ids: &[String],
+) {
     if let Err(error) = state.qmd_memory.index_remove_deleted(ids).await {
         tracing::warn!(%error, "deleted memories may stay searchable until restart");
+    }
+    let Some(context) = workspace.filter(|context| context.workspace_id == state.workspace_id)
+    else {
+        return;
+    };
+    if let Err(error) = context.workspace.forget_deleted_memories(ids).await {
+        tracing::warn!(%error, "deleted memories may stay in the workspace until restart");
     }
 }
 
 /// Delete handler.
 pub async fn delete_handler(
     State(state): State<CliState>,
+    workspace: Option<Extension<WorkspaceContext>>,
     headers: HeaderMap,
     axum::extract::Json(payload): axum::extract::Json<DeleteMemoryRequest>,
 ) -> Response {
@@ -1877,7 +1894,12 @@ pub async fn delete_handler(
         .await
     {
         Ok(Some(record)) => {
-            evict_deleted_from_index(&state, std::slice::from_ref(&record.id)).await;
+            evict_deleted_from_index(
+                &state,
+                workspace.as_deref(),
+                std::slice::from_ref(&record.id),
+            )
+            .await;
             json_response(
                 StatusCode::OK,
                 serde_json::json!({

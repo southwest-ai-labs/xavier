@@ -9,13 +9,15 @@
 //! in-memory state can be serialized to a JSON snapshot and persisted to
 //! the active `MemoryStore` backend.
 //!
-//! - **Saves**: When a document is indexed via `index_memory_entities` or removed via
-//!   `remove_memory_entities` in `WorkspaceState`, the latest state of the `EntityGraph`
-//!   is exported using `export_json` and immediately persisted in the database table
-//!   `entity_graph_snapshots` (or via `entity_graph_snapshot` in workspace state files/memory).
+//! - **Saves**: Indexing or removing a document in `WorkspaceState` only marks the graph as
+//!   changed. A background task then writes one snapshot for all recent changes to the table
+//!   `entity_graph_snapshots` (or `entity_graph_snapshot` in workspace state files/memory),
+//!   and a graceful shutdown writes the pending one.
 //! - **Loads**: On startup, `WorkspaceState::new` attempts to load a snapshot via
 //!   `store.load_entity_graph_snapshot` and imports it with `import_json`. If successful,
 //!   the boot process skips the background document reindexing, significantly optimizing startup time.
+//!   It then drops the memories deleted after the snapshot and indexes the ones written after it,
+//!   so a process that was killed before saving does not leave the graph out of date.
 
 pub mod extraction;
 pub mod inference;
@@ -59,24 +61,29 @@ impl EntityGraph {
 
     /// Remove memory.
     pub async fn remove_memory(&self, memory_id: &str) -> Result<()> {
-        let mut data = self.inner.write().await;
-        if let Some(entities) = data.memory_entities.remove(memory_id) {
-            for entity_id in entities {
-                if let Some(entity) = data.entities.get_mut(&entity_id) {
-                    entity.memory_count = entity.memory_count.saturating_sub(1);
-                    entity.last_seen = jiff::Timestamp::now();
-                }
-            }
-        }
-
-        data.relations.retain(|_, relation| {
-            !relation
-                .provenance
-                .iter()
-                .any(|provenance| provenance == memory_id)
-        });
-        data.rebuild_indexes();
+        self.remove_memories(&HashSet::from([memory_id.to_string()]))
+            .await;
         Ok(())
+    }
+
+    /// Remove several memories in one pass over the graph.
+    pub async fn remove_memories(&self, memory_ids: &HashSet<String>) {
+        if memory_ids.is_empty() {
+            return;
+        }
+        let mut data = self.inner.write().await;
+        data.remove_memories(memory_ids, Timestamp::now());
+    }
+
+    /// Ids of the memories with entities in the graph.
+    pub async fn memory_ids(&self) -> HashSet<String> {
+        let data = self.inner.read().await;
+        data.memory_entities.keys().cloned().collect()
+    }
+
+    /// When the snapshot this graph was loaded from was written.
+    pub async fn saved_at(&self) -> Option<Timestamp> {
+        self.inner.read().await.saved_at
     }
 
     /// Entity.
@@ -162,6 +169,15 @@ impl EntityGraph {
     pub async fn export_json(&self) -> Result<String> {
         let data = self.inner.read().await;
         serde_json::to_string(&*data).map_err(|e| anyhow!("failed to export json: {e}"))
+    }
+
+    /// JSON snapshot stamped with the current time, for [`Self::saved_at`].
+    /// Serializing a large graph takes long: call it from a blocking thread.
+    pub fn export_snapshot_blocking(&self) -> Result<String> {
+        // Stamped before reading: a later change may be repeated on load, not lost.
+        self.inner.blocking_write().saved_at = Some(Timestamp::now());
+        let data = self.inner.blocking_read();
+        serde_json::to_string(&*data).map_err(|e| anyhow!("failed to export snapshot: {e}"))
     }
 
     /// Import json.
@@ -1093,6 +1109,25 @@ mod tests {
             "no stale relations from Alice to Acme should remain"
         );
         drop(data);
+
+        // Removing a memory updates the indexes in place.
+        graph
+            .upsert_memory(
+                "mem-3",
+                "Bob works at Initech. Alice works at Initech.",
+                None,
+            )
+            .await
+            .unwrap();
+        for memory_id in ["mem-3", "mem-2", "unknown"] {
+            // The comparison below rebuilds the indexes of its own copy.
+            storage::reset_rebuild_indexes_count();
+            graph.remove_memory(memory_id).await.unwrap();
+            let data = graph.inner.read().await;
+            assert_eq!(storage::rebuild_indexes_count(), 0);
+            assert_indexes_match_rebuild(&data);
+            assert!(!data.memory_entities.contains_key(memory_id));
+        }
 
         // Verify JSON and bincode snapshots remain valid and equivalent after import.
         let json = graph.export_json().await.unwrap();
