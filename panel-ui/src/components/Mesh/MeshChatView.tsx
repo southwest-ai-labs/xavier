@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from "react";
+import React, { useCallback, useState, useRef, useEffect, useMemo } from "react";
 import {
   Lock,
   Paperclip,
@@ -226,6 +226,7 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isSidebarOpenMobile, setIsSidebarOpenMobile] = useState<boolean>(false);
+  const handleCloseMobileSidebar = useCallback(() => setIsSidebarOpenMobile(false), []);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -243,9 +244,12 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
 
   // Auto-scroll message stream to bottom when active messages change
   useEffect(() => {
-    void messageList;
-    void activeChannelId;
-    if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === "function") {
+    if (
+      activeChannelId &&
+      messageList.length >= 0 &&
+      messagesEndRef.current &&
+      typeof messagesEndRef.current.scrollIntoView === "function"
+    ) {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
   }, [messageList, activeChannelId]);
@@ -429,9 +433,10 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
       {/* Mobile Channels Slide-Over Drawer */}
       <ModalDialog
         open={isSidebarOpenMobile}
-        onClose={() => setIsSidebarOpenMobile(false)}
+        onClose={handleCloseMobileSidebar}
         variant="drawer-left"
         ariaLabel="P2P Mesh Chat channels"
+        backdropTestId="mesh-sidebar-backdrop"
         backdropClassName="z-40 md:hidden bg-black/60"
         panelClassName="w-72 h-full bg-[#0c0c0e] border-r border-zinc-800/80 flex flex-col"
       >

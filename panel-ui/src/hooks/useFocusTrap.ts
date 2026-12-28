@@ -69,10 +69,12 @@ function shouldSkipInert(el: HTMLElement): boolean {
 	if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "META") {
 		return true;
 	}
-	// Preserve live toast notifications above modals so users can read and dismiss them.
+	// Preserve live toast notifications above modals so users can read and dismiss them,
+	// and keep the modal's own decorative backdrop clickable while aria-hidden.
 	if (
 		el.getAttribute("data-testid") === "error-toast-container" ||
-		el.getAttribute("aria-live") === "assertive"
+		el.getAttribute("aria-live") === "assertive" ||
+		el.getAttribute("data-modal-backdrop") === "true"
 	) {
 		return true;
 	}

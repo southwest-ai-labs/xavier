@@ -1,5 +1,5 @@
 import { Edit3, ExternalLink, Save, Tag, X } from "lucide-react";
-import React, { useState } from "react";
+import { useState } from "react";
 import type { MemoryEntry } from "../types";
 import { ModalDialog } from "./ui/ModalDialog";
 
@@ -25,15 +25,15 @@ export default function MemoryDetailModal({
     const parts = raw.split(/(\[\[[^\]]+\]\])/g);
     let offset = 0;
     return parts.map((part) => {
-      const partOffset = offset;
+      const startOffset = offset;
       offset += part.length;
-      const match = part.match(/^\[\[([^\]\|]+)(?:\|([^\]]+))?\]\]$/);
+      const match = part.match(/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/);
       if (match) {
         const target = match[1].trim();
         const display = (match[2] || target).trim();
         return (
           <button
-            key={`wikilink-${target}-${partOffset}`}
+            key={`wikilink-${startOffset}`}
             type="button"
             onClick={() => onNavigateWikilink?.(target)}
             className="inline-flex items-center gap-1 text-emerald-600 dark:text-[#39ff14] hover:underline font-mono bg-emerald-500/10 dark:bg-[#39ff14]/10 px-1.5 py-0.5 rounded border border-emerald-500/20 dark:border-[#39ff14]/30 cursor-pointer text-xs align-baseline mx-0.5"
@@ -44,7 +44,7 @@ export default function MemoryDetailModal({
           </button>
         );
       }
-      return <span key={`text-${partOffset}`}>{part}</span>;
+      return <span key={`text-${startOffset}`}>{part}</span>;
     });
   };
 
@@ -65,7 +65,8 @@ export default function MemoryDetailModal({
     <ModalDialog
       open={true}
       onClose={onClose}
-      ariaLabel={`Memory note ${memory.kind}`}
+      ariaLabel="Memory details"
+      backdropTestId="memory-detail-backdrop"
       backdropClassName="z-[120] bg-black/70 backdrop-blur-md p-4 pointer-events-auto font-sans"
       panelClassName="bg-white dark:bg-[#0a0a0a] border border-slate-200 dark:border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
     >

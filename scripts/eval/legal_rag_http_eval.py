@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic Spanish legal text retrieval probe; not OCR, generation or ACL validation."""
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import hashlib
 import json
 from pathlib import Path
@@ -40,7 +40,7 @@ def main():
         ('jurisdiccion', '¿Qué tribunales resuelven controversias del contrato ALFA?'),
         ('garantia', '¿Durante cuánto tiempo se reparan defectos según la garantía del contrato ALFA?'),
     ]
-    report = {'scope': __doc__, 'started_at': datetime.now(timezone.utc).isoformat(), 'prefix': prefix, 'queries': [], 'controls': [], 'created': [], 'cleanup': [], 'errors': [],
+    report = {'scope': __doc__, 'started_at': datetime.now(UTC).isoformat(), 'prefix': prefix, 'queries': [], 'controls': [], 'created': [], 'cleanup': [], 'errors': [],
         'caveats': ['Immediate read-after-write retrieval; no warmup delay.',
                     'An empty filtered result does not prove ACL isolation.',
                     'Scores describe this six-document synthetic probe only.']}

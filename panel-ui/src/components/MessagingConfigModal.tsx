@@ -610,6 +610,7 @@ export default function MessagingConfigModal({
       ariaLabelledBy={titleId}
       position="absolute"
       animate={true}
+      backdropTestId="messaging-config-backdrop"
       backdropClassName="z-[70] bg-black/40 dark:bg-black/70 backdrop-blur-sm"
       panelClassName="relative w-[780px] max-w-[95vw] h-[560px] max-h-[90vh] bg-white dark:bg-[#060606] border border-black/[0.06] dark:border-white/[0.06] rounded-2xl flex flex-col shadow-2xl overflow-hidden"
     >

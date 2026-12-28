@@ -93,6 +93,7 @@ export function NodeConnectionModal({
       onClose={onClose}
       ariaLabelledBy={titleId}
       animate={true}
+      backdropTestId="node-connection-backdrop"
       backdropClassName="z-[100] bg-black/20 dark:bg-black/70 backdrop-blur-md p-4 pointer-events-auto"
       panelClassName="bg-[var(--surface-card)] border border-[var(--border-subtle)] rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-5"
     >

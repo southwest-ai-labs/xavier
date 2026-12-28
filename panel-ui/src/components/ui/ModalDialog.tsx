@@ -150,13 +150,14 @@ export function ModalDialog({
 	if (!animate) {
 		if (!open) return null;
 		return (
-			// biome-ignore lint/a11y/noStaticElementInteractions: backdrop click dismisses modal while Escape provides keyboard dismissal
-			// biome-ignore lint/a11y/useKeyWithClickEvents: keyboard dismissal is handled via useFocusTrap Escape listener
-			<div
-				data-testid={backdropTestId}
-				className={resolvedBackdropClass}
-				onClick={handleBackdropClick}
-			>
+			<div className={resolvedBackdropClass}>
+				<div
+					aria-hidden="true"
+					data-modal-backdrop="true"
+					data-testid={backdropTestId}
+					className="absolute inset-0"
+					onClick={handleBackdropClick}
+				/>
 				<div {...dialogProps}>{children}</div>
 			</div>
 		);
@@ -173,10 +174,15 @@ export function ModalDialog({
 					animate={{ opacity: 1 }}
 					exit={{ opacity: 0 }}
 					transition={{ duration: 0.18 }}
-					data-testid={backdropTestId}
 					className={resolvedBackdropClass}
-					onClick={handleBackdropClick}
 				>
+					<div
+						aria-hidden="true"
+						data-modal-backdrop="true"
+						data-testid={backdropTestId}
+						className="absolute inset-0"
+						onClick={handleBackdropClick}
+					/>
 					<motion.div
 						key="modal-dialog-panel"
 						initial={motionSpec.initial}
