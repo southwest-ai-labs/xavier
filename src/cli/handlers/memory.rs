@@ -343,20 +343,23 @@ pub async fn search_handler(
             "Search blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "results": <Vec<serde_json::Value>>::new(),
-            "query": payload.query,
-            "count": 0,
-            "blocked": true,
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            },
-            "workspace_id": scoped.workspace_id,
-        }))
-        .into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "results": <Vec<serde_json::Value>>::new(),
+                "query": payload.query,
+                "count": 0,
+                "blocked": true,
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                },
+                "workspace_id": scoped.workspace_id,
+            })),
+        )
+            .into_response();
     }
 
     let effective_query = sec_result.effective_input();
@@ -829,16 +832,19 @@ pub async fn add_handler(
             "Add blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "status": "blocked",
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            }
-        }))
-        .into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "status": "blocked",
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                }
+            })),
+        )
+            .into_response();
     }
 
     let effective_content = sec_result
@@ -2451,6 +2457,13 @@ pub async fn search_memories_filtered(
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
             match classify_error_response(status, body_text) {
+                CliHttpOutcome::SecurityBlocked { status, reason } => {
+                    eprintln!(
+                        "{}",
+                        crate::cli::config::security_blocked_message(status, &reason)
+                    );
+                    Err(crate::cli::config::security_blocked_error(status, &reason))
+                }
                 CliHttpOutcome::AuthFailed { status } => {
                     if offline_ok {
                         eprintln!("{}", auth_failed_message(status));
@@ -2574,9 +2587,18 @@ pub async fn add_memory_hierarchical(
 
     match response {
         Ok(resp) if resp.status().is_success() => {
+            let status = resp.status().as_u16();
+            let body_text = resp.text().await.unwrap_or_default();
+            if let Some(reason) = crate::cli::config::security_block_reason(&body_text) {
+                eprintln!(
+                    "{}",
+                    crate::cli::config::security_blocked_message(status, &reason)
+                );
+                return Err(crate::cli::config::security_blocked_error(status, &reason));
+            }
             if json {
                 let mut data: serde_json::Value =
-                    resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+                    serde_json::from_str(&body_text).unwrap_or_else(|_| serde_json::json!({}));
                 if let Some(obj) = data.as_object_mut() {
                     obj.insert("offline".to_string(), serde_json::json!(false));
                 }
@@ -2589,18 +2611,31 @@ pub async fn add_memory_hierarchical(
         Ok(resp) => {
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
-            if crate::cli::config::is_auth_failure(status) {
-                eprintln!(
-                    "{}",
-                    crate::cli::config::auth_failed_message(status.as_u16())
-                );
-                return Err(crate::cli::config::auth_failed_error(status.as_u16()));
+            match crate::cli::config::classify_error_response(status, body_text) {
+                crate::cli::config::CliHttpOutcome::SecurityBlocked { status, reason } => {
+                    eprintln!(
+                        "{}",
+                        crate::cli::config::security_blocked_message(status, &reason)
+                    );
+                    return Err(crate::cli::config::security_blocked_error(status, &reason));
+                }
+                crate::cli::config::CliHttpOutcome::AuthFailed { status } => {
+                    eprintln!("{}", crate::cli::config::auth_failed_message(status));
+                    return Err(crate::cli::config::auth_failed_error(status));
+                }
+                crate::cli::config::CliHttpOutcome::HttpError { status, body } => {
+                    emit_warn(format!(
+                        "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
+                        status, body
+                    ));
+                }
+                crate::cli::config::CliHttpOutcome::ConnectionRefused { detail } => {
+                    emit_warn(format!(
+                        "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
+                        detail
+                    ));
+                }
             }
-            emit_warn(format!(
-                "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
-                status.as_u16(),
-                body_text
-            ));
             offline_add_memory(
                 &content,
                 title.as_deref(),

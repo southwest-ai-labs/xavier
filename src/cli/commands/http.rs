@@ -7,7 +7,8 @@ use crate::cli::commands::enums::CLI_HTTP_CLIENT;
 use crate::cli::commands::spawn::load_spawn_memory;
 use crate::cli::config::{
     auth_failed_error, auth_failed_message, classify_error_response, classify_transport_error,
-    require_xavier_token, resolve_base_url, xavier_token, CliHttpOutcome,
+    require_xavier_token, resolve_base_url, security_block_reason_from_value,
+    security_blocked_error, security_blocked_message, xavier_token, CliHttpOutcome,
 };
 
 use anyhow::Result;
@@ -164,7 +165,12 @@ pub async fn recall_memories(
 
     match response {
         Ok(resp) if resp.status().is_success() => {
+            let status = resp.status().as_u16();
             let resp_json: serde_json::Value = resp.json().await.unwrap_or_default();
+            if let Some(reason) = security_block_reason_from_value(&resp_json) {
+                eprintln!("{}", security_blocked_message(status, &reason));
+                return Err(security_blocked_error(status, &reason));
+            }
             if json {
                 let payload = format_recall_json_from_http(query, &resp_json);
                 println!("{}", serde_json::to_string(&payload)?);
@@ -349,6 +355,10 @@ where
     };
 
     match outcome {
+        CliHttpOutcome::SecurityBlocked { status, reason } => {
+            eprintln!("{}", security_blocked_message(status, &reason));
+            Err(security_blocked_error(status, &reason))
+        }
         CliHttpOutcome::AuthFailed { status } => {
             if offline_ok {
                 eprintln!("{}", auth_failed_message(status));
