@@ -3,13 +3,12 @@
 //! Provides the implementation and data structures for this module's
 //! responsibilities within the Xavier cognitive memory system.
 use crate::memory::qmd_memory::config::{MAX_EXPANSIONS, SYNONYM_MAP};
-use crate::memory::qmd_memory::types::QueryBundle;
+use crate::memory::qmd_memory::types::{MemoryDocument, QueryBundle};
 use crate::memory::qmd_memory::utils::fold_diacritics_lowercase;
 use std::collections::HashMap;
 
-/// Returns true if a diacritic-folded lowercase token is a common English or
-/// Spanish stopword that should be excluded from lexical query scoring.
-fn is_query_stopword(token: &str) -> bool {
+/// Words that carry no signal in a query (English and diacritic-folded Spanish).
+fn is_stop_word(token: &str) -> bool {
     matches!(
         token,
         // English stopwords
@@ -130,12 +129,120 @@ fn is_query_stopword(token: &str) -> bool {
     )
 }
 
+/// Shortest part of an identifier that is searched on its own.
+const MIN_IDENTIFIER_PART_CHARS: usize = 3;
+
+/// Most parts searched for one identifier, so that a long URL or path does not
+/// outweigh the other words of the query.
+const MAX_IDENTIFIER_PARTS: usize = 6;
+
+/// Search terms for one whitespace-separated token.
+///
+/// A plain word gives its cleaned form. An identifier with separators inside
+/// (`swal-core`, `MAX_LEN`, `src/lib.rs`, `1.4.1`) gives its literal form first,
+/// because documents contain it literally and removing the separators would
+/// search for text that exists nowhere, and then its longer parts.
+fn token_terms(token: &str) -> Vec<String> {
+    let literal = fold_diacritics_lowercase(token.trim_matches(|c: char| !c.is_alphanumeric()));
+    // An apostrophe belongs to the word ("don't"), it does not separate parts.
+    let is_separator = |c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}';
+    if !literal.contains(is_separator) {
+        return vec![normalize_token(token)];
+    }
+    let mut terms = vec![literal.clone()];
+    for part in literal.split(is_separator).map(normalize_token) {
+        if terms.len() > MAX_IDENTIFIER_PARTS {
+            break;
+        }
+        if part.chars().count() >= MIN_IDENTIFIER_PART_CHARS && !terms.contains(&part) {
+            terms.push(part);
+        }
+    }
+    terms
+}
+
+/// Shortest token that counts as an identifier.
+const MIN_IDENTIFIER_CHARS: usize = 4;
+
+/// Whether a trimmed token names one specific thing (`handle_tool_call`,
+/// `src/lib.rs`, `1.4.1`, a commit hash) instead of being a word. Hyphenated
+/// words such as `long-term` are not identifiers.
+fn is_identifier(token: &str) -> bool {
+    if token.chars().count() < MIN_IDENTIFIER_CHARS || token.contains(['\'', '\u{2019}']) {
+        return false;
+    }
+    let has_digit = token.chars().any(|c| c.is_ascii_digit());
+    let has_other = token.chars().any(|c| !c.is_ascii_digit());
+    let separators = token.chars().filter(|c| !c.is_alphanumeric()).count();
+    (has_digit && has_other) || token.contains(['_', '.', ':', '@', '#']) || separators >= 2
+}
+
+/// Identifiers in a query, in diacritic-folded lowercase. Accepts the text as
+/// the caller wrote it or already normalized: the parts of an identifier are
+/// not listed again.
+pub fn query_identifiers(query_text: &str) -> Vec<String> {
+    let mut identifiers: Vec<String> = Vec::new();
+    for token in query_text.split_whitespace() {
+        let token = fold_diacritics_lowercase(token.trim_matches(|c: char| !c.is_alphanumeric()));
+        if is_identifier(&token) && !identifiers.iter().any(|known| known.contains(&token)) {
+            identifiers.push(token);
+        }
+    }
+    identifiers
+}
+
+/// Whether `text` (lowercase) contains `identifier` as a whole: `1.4.1` is not
+/// in `11.4.10`.
+fn contains_whole(text: &str, identifier: &str) -> bool {
+    text.match_indices(identifier).any(|(start, found)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + found.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// Number of `identifiers` present as a whole in the path or in the content,
+/// both in lowercase.
+pub fn count_identifiers(identifiers: &[String], path: &str, content: &str) -> usize {
+    identifiers
+        .iter()
+        .filter(|identifier| {
+            contains_whole(content, identifier) || contains_whole(path, identifier)
+        })
+        .count()
+}
+
+/// Move the documents that contain the identifiers of the query to the front.
+///
+/// Rank fusion only knows positions, and embeddings do not represent codes, so
+/// the one document with the requested identifier could end up below documents
+/// that are only similar. The order is otherwise unchanged.
+pub fn promote_identifier_matches<T>(
+    query_text: &str,
+    items: &mut [T],
+    document: impl Fn(&T) -> &MemoryDocument,
+) {
+    let identifiers = query_identifiers(query_text);
+    if identifiers.is_empty() {
+        return;
+    }
+    items.sort_by_cached_key(|item| {
+        let doc = document(item);
+        std::cmp::Reverse(count_identifiers(
+            &identifiers,
+            &fold_diacritics_lowercase(&doc.path),
+            &fold_diacritics_lowercase(&doc.content),
+        ))
+    });
+}
+
 /// Normalize a query by folding case/diacritics, removing stop words, and cleaning tokens.
+/// Identifiers keep their literal form (see [`token_terms`]).
 pub fn normalize_query(query_text: &str) -> String {
     query_text
         .split_whitespace()
-        .map(normalize_token)
-        .filter(|token| !token.is_empty() && !is_query_stopword(token))
+        .flat_map(token_terms)
+        .filter(|token| !token.is_empty() && !is_stop_word(token))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -152,7 +259,11 @@ pub fn normalize_token(token: &str) -> String {
 /// Keyword/identifier queries are short and keep every token.
 fn is_natural_language_query(query_text: &str) -> bool {
     let raw = query_text.split_whitespace().count();
-    raw > 4 || normalize_query(query_text).split_whitespace().count() < raw
+    raw > 4
+        || query_text
+            .split_whitespace()
+            .map(normalize_token)
+            .any(|token| token.is_empty() || is_stop_word(&token))
 }
 
 /// Build a QueryBundle with expanded variants and weights.
@@ -185,7 +296,7 @@ pub fn build_query_bundle_internal(query_text: &str) -> QueryBundle {
 
     if variants.len() == 1 && !is_natural_language_query(query_text) {
         for token in query_text.split_whitespace().take(MAX_EXPANSIONS) {
-            let cleaned = normalize_token(token);
+            let cleaned = token_terms(token).swap_remove(0);
             if cleaned.len() < 3 || cleaned == normalized_query {
                 continue;
             }
@@ -213,7 +324,7 @@ pub fn extract_candidate_terms_internal(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(normalize_token)
         .filter(|token| token.len() >= 4)
-        .filter(|token| !is_query_stopword(token) && !matches!(token.as_str(), "would" | "could"))
+        .filter(|token| !is_stop_word(token) && !matches!(token.as_str(), "would" | "could"))
         .collect()
 }
 
@@ -250,10 +361,68 @@ mod latency_regression {
     fn keyword_query_gets_token_append_variants() {
         let bundle = build_query_bundle_internal("TelecomMcpRegistry handle_tool_call");
         assert_eq!(bundle.variants.len(), 3);
-        assert_eq!(bundle.variants[0], "telecommcpregistry handletoolcall");
-        assert!(bundle
-            .variants
-            .contains(&"telecommcpregistry handletoolcall handletoolcall".to_string()));
+        assert_eq!(
+            bundle.variants[0],
+            "telecommcpregistry handle_tool_call handle tool call"
+        );
+        assert!(bundle.variants.contains(
+            &"telecommcpregistry handle_tool_call handle tool call handle_tool_call".to_string()
+        ));
+    }
+
+    #[test]
+    fn identifiers_keep_their_literal_form() {
+        for (query, expected) in [
+            (
+                "blivet-narwhal-4482",
+                "blivet-narwhal-4482 blivet narwhal 4482",
+            ),
+            ("Where is `MAX_LEN`?", "is max_len max len"),
+            ("src/memory/lib.rs", "src/memory/lib.rs src memory lib"),
+            ("version 1.4.1,", "version 1.4.1"),
+            ("don't stop", "dont stop"),
+            ("Hello, world!", "hello world"),
+            ("-- ?!", ""),
+        ] {
+            assert_eq!(normalize_query(query), expected, "query: {query}");
+        }
+    }
+
+    #[test]
+    fn a_long_identifier_gives_a_bounded_number_of_terms() {
+        let query = (0..50)
+            .map(|i| format!("part{i}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        assert_eq!(
+            normalize_query(&query).split_whitespace().count(),
+            MAX_IDENTIFIER_PARTS + 1
+        );
+    }
+
+    #[test]
+    fn identifiers_are_told_apart_from_words() {
+        for (query, expected) in [
+            ("where is handle_tool_call used", vec!["handle_tool_call"]),
+            (
+                "release 1.4.1, commit 2ee188f45",
+                vec!["1.4.1", "2ee188f45"],
+            ),
+            ("src/memory/lib.rs", vec!["src/memory/lib.rs"]),
+            ("a long-term plan and/or 2026 don't", vec![]),
+        ] {
+            assert_eq!(query_identifiers(query), expected, "query: {query}");
+            let normalized = normalize_query(query);
+            assert_eq!(query_identifiers(&normalized), expected, "{normalized}");
+        }
+    }
+
+    #[test]
+    fn identifiers_match_only_as_a_whole() {
+        let identifiers = vec!["1.4.1".to_string()];
+        assert_eq!(count_identifiers(&identifiers, "", "released 1.4.1."), 1);
+        assert_eq!(count_identifiers(&identifiers, "notes/1.4.1", ""), 1);
+        assert_eq!(count_identifiers(&identifiers, "", "released 11.4.10"), 0);
     }
 
     #[test]

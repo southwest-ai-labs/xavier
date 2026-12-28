@@ -3,9 +3,10 @@
 //! Computes relevance scores for documents against a query using
 //! lexical matching, metadata signals, and time-based decay/boost.
 
+use crate::memory::qmd_memory::query_builder::{count_identifiers, query_identifiers};
 use crate::memory::qmd_memory::types::MemoryDocument;
 use crate::memory::qmd_memory::utils::*;
-use crate::memory::schema::{EvidenceKind, MemoryKind};
+use crate::memory::schema::{EvidenceKind, MemoryKind, ResolvedMemoryMetadata};
 
 use super::resolution::resolved_doc_metadata;
 
@@ -14,6 +15,7 @@ use super::resolution::resolved_doc_metadata;
 pub struct LexicalQuery<'a> {
     pub(crate) normalized_query: &'a str,
     pub(crate) query_terms: Vec<&'a str>,
+    pub(crate) identifiers: Vec<String>,
     pub(crate) half_life_days: f32,
     pub(crate) evaluated_at: jiff::Timestamp,
     pub(crate) has_multi_word: bool,
@@ -47,6 +49,7 @@ impl<'a> LexicalQuery<'a> {
             return Self {
                 normalized_query,
                 query_terms: Vec::new(),
+                identifiers: Vec::new(),
                 half_life_days,
                 evaluated_at,
                 has_multi_word: false,
@@ -124,6 +127,7 @@ impl<'a> LexicalQuery<'a> {
         Self {
             normalized_query,
             query_terms,
+            identifiers: query_identifiers(normalized_query),
             half_life_days,
             evaluated_at,
             has_multi_word,
@@ -262,6 +266,31 @@ fn reject_content_matches_none(
     ac.find(&buf[..written]).is_none()
 }
 
+/// Bonus for each identifier of the query that the document contains as a whole.
+const IDENTIFIER_BONUS: f32 = 20.0;
+
+/// Bonus for each metadata field whose whole value appears in the query.
+const EXACT_METADATA_BONUS: f32 = 18.0;
+
+/// Number of provenance and namespace fields whose whole value is in the query.
+fn exact_metadata_hits(resolved: &ResolvedMemoryMetadata, normalized_query: &str) -> usize {
+    [
+        resolved.provenance.symbol.as_ref(),
+        resolved.provenance.file_path.as_ref(),
+        resolved.provenance.repo_url.as_ref(),
+        resolved.provenance.url.as_ref(),
+        resolved.namespace.session_id.as_ref(),
+        resolved.namespace.agent_id.as_ref(),
+        resolved.namespace.user_id.as_ref(),
+        resolved.namespace.project.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|value| value.to_ascii_lowercase())
+    .filter(|value| !value.is_empty() && normalized_query.contains(value.as_str()))
+    .count()
+}
+
 /// Lexical scoring for general (non-LOCOMO) documents using precomputed query context.
 pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> f32 {
     if lq.normalized_query.is_empty() {
@@ -326,6 +355,13 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
 
     score += (matched_terms * matched_terms) as f32;
 
+    let identifier_hits = if matched_terms == 0 {
+        0
+    } else {
+        count_identifiers(&lq.identifiers, &path, content.as_deref().unwrap_or(""))
+    };
+    score += identifier_hits as f32 * IDENTIFIER_BONUS;
+
     if let Some(content) = &content {
         if lq.has_multi_word && content.contains(lq.normalized_query) {
             score += 6.0;
@@ -344,6 +380,17 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         .and_then(|value| value.as_str())
         .unwrap_or_default();
     let resolved = resolved_doc_metadata(doc);
+    let exact_metadata_hits = resolved.as_ref().map_or(0, |resolved| {
+        exact_metadata_hits(resolved, lq.normalized_query)
+    });
+
+    // The bonuses below order documents that match. A document that contains
+    // nothing of the query must not get them: they add up to more than one
+    // matched term, so it would rank above an exact match.
+    if score == 0.0 && exact_metadata_hits == 0 {
+        return 0.0;
+    }
+
     let category = doc
         .metadata
         .get("category")
@@ -382,24 +429,7 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
             }
         }
 
-        for exact in [
-            resolved.provenance.symbol.as_ref(),
-            resolved.provenance.file_path.as_ref(),
-            resolved.provenance.repo_url.as_ref(),
-            resolved.provenance.url.as_ref(),
-            resolved.namespace.session_id.as_ref(),
-            resolved.namespace.agent_id.as_ref(),
-            resolved.namespace.user_id.as_ref(),
-            resolved.namespace.project.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let lowered = exact.to_ascii_lowercase();
-            if !lowered.is_empty() && lq.normalized_query.contains(&lowered) {
-                score += 18.0;
-            }
-        }
+        score += exact_metadata_hits as f32 * EXACT_METADATA_BONUS;
     }
 
     if doc
@@ -424,7 +454,12 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         .or_else(|| doc.metadata.get("timestamp"))
         .or_else(|| doc.metadata.get("updated_at"))
         .and_then(|value| value.as_str());
-    let decay = temporal_decay_multiplier_at(created_at, lq.half_life_days, lq.evaluated_at);
+    // Age says nothing about a document that contains the requested identifier.
+    let decay = if identifier_hits > 0 {
+        1.0
+    } else {
+        temporal_decay_multiplier_at(created_at, lq.half_life_days, lq.evaluated_at)
+    };
 
     score * decay
 }
@@ -910,6 +945,8 @@ pub(crate) fn reference_lexical_score_with(
         score += content_hits + path_hits;
     }
     score += (matched_terms * matched_terms) as f32;
+    let identifier_hits = count_identifiers(&query_identifiers(normalized_query), &path, &content);
+    score += identifier_hits as f32 * IDENTIFIER_BONUS;
 
     let memory_kind = doc
         .metadata
@@ -946,6 +983,25 @@ pub(crate) fn reference_lexical_score_with(
         if normalized_query.contains(query_signal) && content.contains(content_signal) {
             score += bonus;
         }
+    }
+
+    let matches_metadata = resolved.as_ref().is_some_and(|resolved| {
+        [
+            &resolved.provenance.symbol,
+            &resolved.provenance.file_path,
+            &resolved.provenance.repo_url,
+            &resolved.provenance.url,
+            &resolved.namespace.session_id,
+            &resolved.namespace.agent_id,
+            &resolved.namespace.user_id,
+            &resolved.namespace.project,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_empty() && normalized_query.contains(&value.to_ascii_lowercase()))
+    });
+    if score == 0.0 && !matches_metadata {
+        return 0.0;
     }
 
     if matches!(
@@ -1020,7 +1076,11 @@ pub(crate) fn reference_lexical_score_with(
         .or_else(|| doc.metadata.get("timestamp"))
         .or_else(|| doc.metadata.get("updated_at"))
         .and_then(|value| value.as_str());
-    let decay = temporal_decay_multiplier_at(created_at, half_life_days, now);
+    let decay = if identifier_hits > 0 {
+        1.0
+    } else {
+        temporal_decay_multiplier_at(created_at, half_life_days, now)
+    };
 
     score * decay
 }
