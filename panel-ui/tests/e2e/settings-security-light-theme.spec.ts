@@ -39,7 +39,7 @@ test.describe("Settings Security Light Theme", () => {
     // Open Settings Modal via BrainCircuit button
 
     // Open Settings Modal via BrainCircuit button - retry logic
-    const brainButton = page.locator('button[aria-label="Open Control Node"]').first();
+    const brainButton = page.locator('button[data-testid="sidebar-settings-btn"], button[aria-label="Open Control Node"]').first();
     await page.waitForLoadState('networkidle');
 
     await expect(brainButton).toBeVisible();

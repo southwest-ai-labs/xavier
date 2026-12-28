@@ -104,12 +104,12 @@ pub enum Command {
         cluster: Vec<String>,
         #[arg(long)]
         level: Vec<String>,
-        /// Output results as pure JSON without banner lines
-        #[arg(long)]
-        json: bool,
         /// Allow offline local fallback even when the server returns 401/403
         #[arg(long)]
         offline_ok: bool,
+        /// Agent-mode alias for `--json`
+        #[arg(long = "agent", hide = true)]
+        agent_mode: bool,
     },
     /// Interactive or direct conversational chat with Xavier memory synthesis
     Chat {
@@ -163,6 +163,9 @@ pub enum Command {
         relation: Option<String>,
         #[arg(long)]
         path: Option<String>,
+        /// Agent-mode alias for `--json`
+        #[arg(long = "agent", hide = true)]
+        agent_mode: bool,
     },
     /// Recall memories with score-based display
     Recall {
@@ -190,6 +193,9 @@ pub enum Command {
         /// Allow offline local fallback even when the server returns 401/403
         #[arg(long)]
         offline_ok: bool,
+        /// Agent-mode alias for `--json`
+        #[arg(long = "agent", hide = true)]
+        agent_mode: bool,
     },
     /// Re-index all memories missing embeddings
     Reindex,
@@ -444,6 +450,9 @@ pub enum Command {
     Ls {
         /// Optional path to list
         path: Option<String>,
+        /// Agent-mode alias for `--json`
+        #[arg(long = "agent", hide = true)]
+        agent_mode: bool,
     },
 
     /// Change current working directory in memory (navigation)

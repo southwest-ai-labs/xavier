@@ -56,8 +56,8 @@ test.describe("NodeConnectionModal Light Theme Compliance", () => {
 
     await expect(page.locator("html")).toHaveAttribute("data-theme", "studio-bone");
 
-    // Open Node Connection Modal via Node Connection Settings button
-    const nodeSettingsBtn = page.locator("button[aria-label='Node Connection Settings']");
+    // Open Node Connection Modal via header-node-badge button
+    const nodeSettingsBtn = page.getByTestId("header-node-badge");
     await expect(nodeSettingsBtn).toBeVisible();
     await nodeSettingsBtn.click();
 

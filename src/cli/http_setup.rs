@@ -4409,13 +4409,11 @@ name = "demo"
 
         // CLI --json flag on both search and recall
         let s = Cli::try_parse_from(["xavier", "search", q, "-n", "500", "--json"]).unwrap();
-        let Some(Command::Search {
-            max_results, json, ..
-        }) = s.cmd
-        else {
+        let s_json = s.json_output();
+        let Some(Command::Search { max_results, .. }) = s.cmd else {
             panic!()
         };
-        assert_eq!((max_results, json), (Some(500), true));
+        assert_eq!((max_results, s_json), (Some(500), true));
         let r = Cli::try_parse_from(["xavier", "recall", q, "--limit", "500", "--json"]).unwrap();
         let Some(Command::Recall { limit, json, .. }) = r.cmd else {
             panic!()
