@@ -10,7 +10,9 @@ use autometrics::autometrics;
 
 use crate::memory::qmd_memory::config::*;
 use crate::memory::qmd_memory::query_builder;
-use crate::memory::qmd_memory::query_builder::{extract_candidate_terms_internal, normalize_query};
+use crate::memory::qmd_memory::query_builder::{
+    extract_candidate_terms_internal, normalize_query, promote_identifier_matches,
+};
 use crate::memory::qmd_memory::types::MemoryDocument;
 use crate::memory::qmd_memory::utils::*;
 use crate::memory::qmd_memory::QmdMemory;
@@ -271,7 +273,8 @@ pub async fn search_hybrid_optimized_with_mode(
             });
     }
 
-    let reranked = rank_candidates(candidate_scores.into_values().collect(), limit);
+    let mut reranked = rank_candidates(candidate_scores.into_values().collect(), limit);
+    promote_identifier_matches(query_text, &mut reranked, |candidate| &candidate.doc);
 
     Ok((
         reranked
@@ -640,6 +643,7 @@ pub(super) async fn query_filtered_with_vector_results(
 
     let mut fused: Vec<(f32, MemoryDocument)> = scores.into_values().collect();
     fused.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    promote_identifier_matches(query_text, &mut fused, |(_, doc)| doc);
 
     Ok(fused
         .into_iter()
