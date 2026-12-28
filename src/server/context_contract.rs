@@ -240,12 +240,12 @@ mod tests {
             (
                 "notes/a/doc",
                 "Quantum lattice routing spec for alpha",
-                json!({"kind": "document", "clearance": "Unclassified", "project": "proj-a"}),
+                json!({"kind": "document", "clearance": "Unclassified", "project": "proj-a", "tags": ["alpha-only"]}),
             ),
             (
                 "notes/b/doc",
                 "Quantum lattice routing spec for beta",
-                json!({"kind": "document", "clearance": "Unclassified", "project": "proj-b"}),
+                json!({"kind": "document", "clearance": "Unclassified", "project": "proj-b", "tags": ["beta-only"]}),
             ),
         ];
         for (p, c, m) in docs {
@@ -286,6 +286,11 @@ mod tests {
                 "mem_context",
                 json!({"query": "Quantum lattice", "filters": {"project": "proj-b"}, "include_activity": false}),
                 "notes/b/doc",
+            ),
+            (
+                "memory_context",
+                json!({"query": "Quantum lattice", "filters": {"tags_any": ["alpha-only"]}}),
+                "notes/a/doc",
             ),
         ];
         for (tool, args, path) in cases {

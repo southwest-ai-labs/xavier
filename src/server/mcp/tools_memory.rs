@@ -2275,15 +2275,7 @@ fn parse_search_filters(arguments: &Value) -> anyhow::Result<Option<MemoryQueryF
         filters.include_activity = Some(include_activity);
     }
 
-    let has_filters = filters.project.is_some()
-        || filters.agent_id.is_some()
-        || filters.scope.is_some()
-        || filters.session_id.is_some()
-        || filters.user_id.is_some()
-        || filters.kinds.is_some()
-        || filters.path_prefix.is_some()
-        || filters.include_activity.is_some();
-    Ok(has_filters.then_some(filters))
+    Ok(filters.has_any_filter().then_some(filters))
 }
 
 /// Parse the flexible `namespace` argument used by `memory_save` / `memory_search`.
