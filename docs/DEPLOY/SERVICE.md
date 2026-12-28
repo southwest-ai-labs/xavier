@@ -4,12 +4,12 @@
 
 Xavier can run as a reliable background service with self-healing, graceful shutdown, and process monitoring.
 
-> Windows checkout: `E:\proyectosSWAL\apps\xavier`; data dir: `XAVIER_DATA_DIR=E:\proyectosSWAL\apps\xavier\data` (the old `E:\scripts-python\xavier` path is retired).
+> Windows checkout: `<XAVIER_ROOT>`; data dir: `XAVIER_DATA_DIR=<XAVIER_ROOT>\data`.
 
 ## Quick Start
 
 ```powershell
-cd E:\proyectosSWAL\apps\xavier
+cd <XAVIER_ROOT>
 
 # Start the service
 .\scripts\xavier-service.ps1 start
@@ -137,10 +137,10 @@ taskkill /PID <PID> /F
 .\scripts\xavier-service.ps1 logs
 
 # Check binary exists
-Test-Path E:\proyectosSWAL\apps\xavier\target\release\xavier.exe
+Test-Path .\target\release\xavier.exe
 
 # Build if needed
-cd E:\proyectosSWAL\apps\xavier
+cd <XAVIER_ROOT>
 cargo build --release
 ```
 

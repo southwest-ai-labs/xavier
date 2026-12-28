@@ -22,7 +22,9 @@ $headers = @{
     "Content-Type" = "application/json"
 }
 
-$LogFile = "E:\scripts-python\xavier\xavier-optimizer.log"
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$WorkspaceRoot = Split-Path -Parent $RepoRoot
+$LogFile = Join-Path $RepoRoot "xavier-optimizer.log"
 
 function Write-Log {
     param([string]$Message, [string]$Level = "INFO")
@@ -117,9 +119,9 @@ function Check-ProjectUpdates {
     Write-Log "Checking project updates..."
 
     $projects = @(
-        "E:\scripts-python\xavier",
-        "E:\scripts-python\gestalt-rust",
-        "E:\scripts-python\demoapp"
+        $RepoRoot,
+        (Join-Path $WorkspaceRoot "gestalt-rust"),
+        (Join-Path $WorkspaceRoot "demoapp")
     )
 
     foreach ($proj in $projects) {

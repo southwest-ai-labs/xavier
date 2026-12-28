@@ -13,6 +13,7 @@ import { AnimatePresence, motion } from "motion/react";
 import React, { useEffect, useMemo, useState } from "react";
 import { useNotificationStream } from "../hooks/useNotificationStream";
 import { IconButton } from "./ui/IconButton";
+import { StatusIndicator, type StatusVariant } from "./ui/StatusIndicator";
 
 export interface Notification {
 	id: string;
@@ -128,12 +129,16 @@ const NotificationItem = React.memo(function NotificationItem({
 	notif: Notification;
 	onRead: (id: string) => void;
 }) {
-	const severityDot = {
-		success: "bg-green-400",
-		info: "bg-cyan-400",
-		warning: "bg-amber-400",
-		error: "bg-red-400",
-	}[notif.severity || "info"];
+	const severityMap: Record<
+		NonNullable<Notification["severity"]>,
+		{ status: StatusVariant; label: string }
+	> = {
+		success: { status: "healthy", label: "Success" },
+		info: { status: "info", label: "Info" },
+		warning: { status: "warning", label: "Warning" },
+		error: { status: "error", label: "Error" },
+	};
+	const severityConfig = severityMap[notif.severity || "info"];
 
 	return (
 		<motion.div
@@ -145,23 +150,24 @@ const NotificationItem = React.memo(function NotificationItem({
 				notif.read ? "bg-transparent" : "bg-[var(--surface)]/50"
 			} hover:bg-[var(--surface-hover)]`}
 		>
-			<div className="flex-shrink-0 mt-0.5">
-				<div
-					className={`w-1.5 h-1.5 rounded-full ${severityDot} ${notif.read ? "opacity-30" : ""}`}
-				/>
-			</div>
 			<div className="flex-1 min-w-0">
-				<div className="flex items-center justify-between gap-2">
-					<p
-						className={`text-[11px] font-medium truncate ${notif.read ? "text-[var(--foreground-muted)] opacity-60" : "text-[var(--foreground)]"}`}
-					>
-						{notif.title}
-					</p>
+				<div className="flex items-center justify-between gap-2 mb-0.5">
+					<StatusIndicator
+						status={severityConfig.status}
+						label={severityConfig.label}
+						size="xs"
+						className={notif.read ? "opacity-50" : ""}
+					/>
 					<span className="flex-shrink-0 text-[9px] text-[var(--foreground-muted)]/75 flex items-center gap-1">
-						<Clock className="w-2.5 h-2.5" />
+						<Clock className="w-2.5 h-2.5" aria-hidden="true" />
 						{formatRelativeTime(notif.timestamp)}
 					</span>
 				</div>
+				<p
+					className={`text-[11px] font-medium truncate ${notif.read ? "text-[var(--foreground-muted)] opacity-60" : "text-[var(--foreground)]"}`}
+				>
+					{notif.title}
+				</p>
 				<p
 					className={`text-[10px] mt-0.5 leading-relaxed whitespace-pre-line ${notif.read ? "text-[var(--foreground-muted)]/60" : "text-[var(--foreground-muted)]"}`}
 				>

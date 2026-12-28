@@ -16,6 +16,7 @@ import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
 import { IconButton } from "./ui/IconButton";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 interface MeshConfigProps {
   token: string;
@@ -129,14 +130,14 @@ export default function MeshConfig({ token }: MeshConfigProps) {
           <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
             <div className="space-y-2">
               <label
-                htmlFor="mesh-pairing-code-input"
+                htmlFor="mesh-pairing-code"
                 className="text-[10px] uppercase tracking-widest text-white/40 block"
               >
                 Enter Pairing Code
               </label>
               <div className="flex gap-2">
                 <input
-                  id="mesh-pairing-code-input"
+                  id="mesh-pairing-code"
                   type="text"
                   value={pairingCode}
                   onChange={(e) => setPairingCode(e.target.value)}
@@ -292,8 +293,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <p className="text-sm font-medium text-white/90">
                         {peer.alias || "Xavier Node"}
                       </p>
-                      <span
-                        className={`w-2 h-2 rounded-full ${peer.last_seen_at ? "bg-[#39ff14] shadow-[0_0_8px_#39ff14]" : "bg-white/10"}`}
+                      <StatusIndicator
+                        status={peer.last_seen_at ? "online" : "offline"}
+                        size="xs"
                       />
                     </div>
                     <code className="text-[10px] text-white/30 font-mono">
