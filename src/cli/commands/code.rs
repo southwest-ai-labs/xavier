@@ -176,41 +176,14 @@ pub async fn handle_code_command(cmd: CodeCommand) -> Result<()> {
                 .send()
                 .await?
         }
-        CodeCommand::Find {
-            query,
-            limit,
-            kind,
-            mode,
-        } => {
-            let clamped_limit = xavier::codebase::code_search::clamp_code_search_limit(limit);
-            if let Some(mode_raw) = mode {
-                let validated = xavier::codebase::code_search::CodeSearchMode::parse(&mode_raw)
-                    .map_err(|msg| anyhow::anyhow!(msg))?;
-                client
-                    .post(format!("{}/code/search", base_url))
-                    .header("X-Xavier-Token", &token)
-                    .json(&serde_json::json!({
-                        "query": query,
-                        "mode": validated.as_str(),
-                        "limit": clamped_limit,
-                        "repo": repo,
-                    }))
-                    .send()
-                    .await?
-            } else {
-                client
-                    .post(format!("{}/code/find", base_url))
-                    .header("X-Xavier-Token", &token)
-                    .json(&serde_json::json!({
-                        "query": query,
-                        "limit": clamped_limit,
-                        "kind": kind,
-                        "repo": repo,
-                    }))
-                    .send()
-                    .await?
-            }
-        }
+        CodeCommand::Find { query, limit, kind } => client
+            .post(format!("{}/code/find", base_url))
+            .header("X-Xavier-Token", &token)
+            .json(
+                &serde_json::json!({ "query": query, "limit": limit, "kind": kind, "repo": repo }),
+            )
+            .send()
+            .await?,
         CodeCommand::Dependencies {
             query,
             depth,

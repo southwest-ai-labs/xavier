@@ -86,10 +86,6 @@ pub struct CodeSearchPayload {
     pub mode: String,
     #[serde(default = "default_limit")]
     pub limit: usize,
-    /// Optional XAV-01 repo scope: reads that repo's `<root>/.xavier/code_graph.db`.
-    /// Absent = the shared workspace graph.
-    #[serde(default)]
-    pub repo: Option<RepoIdentityPayload>,
 }
 
 pub fn default_search_mode() -> String {

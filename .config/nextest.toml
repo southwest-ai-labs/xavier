@@ -148,14 +148,6 @@ test-group = "serial"
 filter = "binary(=suite_12) & test(/^(sessions_context_routes_e2e)::/)"
 test-group = "serial"
 
-[[profile.default.overrides]]
-filter = "binary(=suite_12) & test(/^(cross_surface_parity_e2e)::/)"
-test-group = "serial"
-
-[[profile.ci.overrides]]
-filter = "binary(=suite_12) & test(/^(cross_surface_parity_e2e)::/)"
-test-group = "serial"
-
 [[profile.ci.overrides]]
 filter = "binary(=suite_12) & test(/^(nav_routes_e2e)::/)"
 test-group = "serial"

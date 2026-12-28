@@ -204,42 +204,18 @@ pub fn get_xavier_core_tools() -> Vec<MCPTool> {
         },
         MCPTool {
             name: "codegraph_explore".to_string(),
-            description: "Search the code graph for symbols matching a query (bm25, fts, semantic, or hybrid mode) with optional XAV-01 repository scoping".to_string(),
+            description: "Search the code graph for symbols matching a query".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "The search query (e.g. symbol name or keyword)"
-                    },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["bm25", "fts", "semantic", "hybrid"],
-                        "description": "Search mode: bm25, fts, semantic, or hybrid (default: bm25)",
-                        "default": "bm25"
+                        "description": "The search query (e.g. part of symbol name)"
                     },
                     "limit": {
                         "type": "number",
-                        "description": "Maximum symbols to return (default: 10, clamped to 1..=100)",
-                        "default": 10
-                    },
-                    "repo": {
-                        "type": "object",
-                        "description": "Optional XAV-01 repository scope (resolves that repo's .xavier/code_graph.db with no global fallback)",
-                        "properties": {
-                            "root": {
-                                "type": "string",
-                                "description": "Repository root path"
-                            },
-                            "project_id": {
-                                "type": "string",
-                                "description": "Optional repository project_id"
-                            },
-                            "indexed_commit": {
-                                "type": "string",
-                                "description": "Optional indexed commit SHA"
-                            }
-                        }
+                        "description": "Maximum symbols to return (default: 20, max: 100)",
+                        "default": 20
                     }
                 },
                 "required": ["query"]
@@ -768,17 +744,13 @@ pub async fn handle_core_tool(
     if !LIVE_CODEGRAPH_TOOLS.contains(&name) {
         return handle_core_tool_inner(state, workspace, claims, name, arguments).await;
     }
-    let has_explicit_repo_scope =
-        name == "codegraph_explore" && arguments.get("repo").is_some_and(|v| !v.is_null());
     let probe = state.clone();
     let result = handle_core_tool_inner(state, workspace, claims, name, arguments).await?;
-    Ok(
-        if !has_explicit_repo_scope && live_codegraph_symbols(&probe).await == Some(0) {
-            mark_empty_codegraph(result)
-        } else {
-            result
-        },
-    )
+    Ok(if live_codegraph_symbols(&probe).await == Some(0) {
+        mark_empty_codegraph(result)
+    } else {
+        result
+    })
 }
 
 async fn handle_core_tool_inner(
@@ -1574,173 +1546,57 @@ async fn handle_core_tool_inner(
             ))?)
         }
         "codegraph_explore" => {
-            use crate::codebase::code_search::{
-                execute_code_search, parse_code_search_limit_json, resolve_repo_graph,
-                CodeSearchMode, CodeSearchRepoScope, RepoGraphResolution,
-            };
-
             let query = match arguments.get("query") {
                 Some(v) => v
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("'query' must be a string"))?,
                 None => anyhow::bail!("Missing 'query'"),
             };
-            let limit = parse_code_search_limit_json(arguments.get("limit"))
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let requested_mode = match arguments.get("mode") {
-                None | Some(Value::Null) => CodeSearchMode::Bm25,
+            let limit = match arguments.get("limit") {
                 Some(v) => {
-                    let raw = v
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("'mode' must be a string"))?;
-                    CodeSearchMode::parse(raw).map_err(|e| anyhow::anyhow!("{e}"))?
+                    let n = v
+                        .as_u64()
+                        .ok_or_else(|| anyhow::anyhow!("'limit' must be a non-negative integer"))?;
+                    n.min(100) as usize
                 }
+                None => 20,
             };
-            let repo_scope = CodeSearchRepoScope::from_mcp_arg(arguments.get("repo"))
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+            if limit == 0 {
+                let val = json!({
+                    "returned": 0,
+                    "symbols": [],
+                });
+                return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
+            }
             if query.trim().is_empty() {
                 let val = json!({
-                    "status": "ok",
-                    "query": query,
-                    "mode": requested_mode.as_str(),
-                    "requested_mode": requested_mode.as_str(),
-                    "effective_mode": requested_mode.as_str(),
-                    "count": 0,
                     "returned": 0,
-                    "results": [],
                     "symbols": [],
                     "hint": "Provide a non-empty 'query' (symbol name or keyword).",
                 });
                 return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
             }
 
-            let embedder = match requested_mode {
-                CodeSearchMode::Semantic | CodeSearchMode::Hybrid => {
-                    if crate::embedding::EmbedderConfig::from_env().is_configured() {
-                        crate::embedding::build_embedder_from_env().await.ok()
-                    } else {
-                        None
-                    }
-                }
-                CodeSearchMode::Bm25 | CodeSearchMode::Fts => None,
-            };
-
-            let (code_query, resolved_repo) = if let Some(scope) = repo_scope.as_ref() {
-                match resolve_repo_graph(scope) {
-                    RepoGraphResolution::Invalid(msg) => anyhow::bail!("{msg}"),
-                    RepoGraphResolution::Missing {
-                        project_id,
-                        root,
-                        indexed_commit,
-                        warning,
-                        repo,
-                    } => {
-                        let mut val = json!({
-                            "status": "ok",
-                            "query": query,
-                            "mode": requested_mode.as_str(),
-                            "requested_mode": requested_mode.as_str(),
-                            "effective_mode": requested_mode.as_str(),
-                            "count": 0,
-                            "returned": 0,
-                            "query_time_ms": 0,
-                            "results": [],
-                            "symbols": [],
-                            "degraded": true,
-                            "degraded_reason": "missing",
-                            "warning": warning,
-                            "project_id": project_id,
-                            "root": root,
-                            "indexed_commit": indexed_commit,
-                        });
-                        if let Some(r) = repo {
-                            val["repo"] = r.to_json();
-                        }
-                        return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
-                    }
-                    RepoGraphResolution::Empty { repo, warning } => {
-                        let val = json!({
-                            "status": "ok",
-                            "query": query,
-                            "mode": requested_mode.as_str(),
-                            "requested_mode": requested_mode.as_str(),
-                            "effective_mode": requested_mode.as_str(),
-                            "count": 0,
-                            "returned": 0,
-                            "query_time_ms": 0,
-                            "results": [],
-                            "symbols": [],
-                            "degraded": true,
-                            "degraded_reason": "empty",
-                            "warning": warning,
-                            "repo": repo.to_json(),
-                            "project_id": repo.project_id,
-                            "root": repo.root.to_string_lossy(),
-                            "indexed_commit": repo.indexed_commit,
-                        });
-                        return Ok(serde_json::to_value(MCPToolResult::structured(val, false))?);
-                    }
-                    RepoGraphResolution::Error { message, .. } => anyhow::bail!("{message}"),
-                    RepoGraphResolution::Ready { repo, query } => (query, Some(repo)),
-                }
-            } else {
-                (state.code_query.clone(), None)
-            };
-
-            let outcome = match tokio::time::timeout(
+            let code_query = state.code_query.clone();
+            let query_owned = query.to_string();
+            let result = match tokio::time::timeout(
                 std::time::Duration::from_secs(20),
-                execute_code_search(&code_query, query, requested_mode, limit, embedder),
+                tokio::task::spawn_blocking(move || code_query.search(&query_owned, limit)),
             )
             .await
             {
-                Ok(res) => res.map_err(|e| anyhow::anyhow!("{e}"))?,
+                Ok(res) => res
+                    .map_err(|e| anyhow::anyhow!("spawn_blocking failed: {e}"))?
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
                 Err(_) => anyhow::bail!("codegraph_explore timed out after 20 seconds"),
             };
 
-            let results: Vec<Value> = outcome.symbols.iter().map(|s| s.to_json()).collect();
-            let symbols: Vec<Value> = outcome
-                .symbols
-                .iter()
-                .map(|s| s.to_mcp_compat_json())
-                .collect();
-            let count = results.len();
-
-            let mut val = json!({
-                "status": "ok",
-                "query": query,
-                "mode": outcome.effective_mode.as_str(),
-                "requested_mode": outcome.requested_mode.as_str(),
-                "effective_mode": outcome.effective_mode.as_str(),
-                "count": count,
-                "returned": count,
-                "query_time_ms": outcome.query_time_ms,
-                "results": results,
-                "symbols": symbols,
+            let returned = result.symbols.len();
+            let val = json!({
+                "returned": returned,
+                "symbols": result.symbols,
             });
-            if let Some(r) = resolved_repo {
-                val["repo"] = r.to_json();
-                val["project_id"] = json!(r.project_id);
-                val["root"] = json!(r.root.to_string_lossy());
-                val["indexed_commit"] = json!(r.indexed_commit);
-                if outcome.degraded_reason.is_none() && r.stale {
-                    val["degraded"] = json!(true);
-                    val["degraded_reason"] = json!("stale");
-                    val["warning"] = json!(format!(
-                        "Stale CodeGraph index for '{}': indexed={} HEAD={}. Run `xavier code sync --git`.",
-                        r.root.display(),
-                        r.indexed_commit,
-                        r.head
-                    ));
-                }
-            }
-            if let Some(reason) = outcome.degraded_reason {
-                val["degraded"] = json!(true);
-                val["degraded_reason"] = json!(reason);
-                if let Some(warning) = outcome.warning {
-                    val["warning"] = json!(warning);
-                }
-            }
 
             Ok(serde_json::to_value(MCPToolResult::structured(val, false))?)
         }

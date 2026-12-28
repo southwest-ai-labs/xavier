@@ -1432,16 +1432,13 @@ pub enum CodeCommand {
         #[arg(long)]
         reprompt_codegraph: bool,
     },
-    /// Find symbols by name or shared code-search mode
+    /// Find symbols by name
     Find {
         query: String,
         #[arg(short, long, default_value_t = 10)]
         limit: usize,
         #[arg(short, long)]
         kind: Option<String>,
-        /// Optional search mode routed to shared /code/search contract (bm25, fts, semantic, hybrid)
-        #[arg(short, long)]
-        mode: Option<String>,
     },
     /// Find outgoing dependencies for a symbol/query
     Dependencies {
