@@ -23,13 +23,13 @@ describe("WorkspaceSelector component", () => {
 
   it("renders active workspace name in header button", () => {
     render(<WorkspaceSelector />);
-    expect(screen.getByRole("button", { name: /Select workspace/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Default Workspace, switch workspace/i })).toBeInTheDocument();
     expect(screen.getByText("default")).toBeInTheDocument();
   });
 
   it("opens dropdown on click and displays available workspaces", () => {
     render(<WorkspaceSelector />);
-    const button = screen.getByRole("button", { name: /Select workspace/i });
+    const button = screen.getByRole("button", { name: /Default Workspace, switch workspace/i });
     fireEvent.click(button);
 
     expect(screen.getByText("Workspaces / Vaults")).toBeInTheDocument();
@@ -43,7 +43,7 @@ describe("WorkspaceSelector component", () => {
     window.addEventListener("xavier:workspace-changed", listener);
 
     render(<WorkspaceSelector />);
-    fireEvent.click(screen.getByRole("button", { name: /Select workspace/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Default Workspace, switch workspace/i }));
 
     const swalBtn = screen.getByRole("button", { name: /^swal$/i });
     fireEvent.click(swalBtn);
@@ -54,7 +54,7 @@ describe("WorkspaceSelector component", () => {
         detail: { workspaceId: "swal" },
       }),
     );
-    expect(screen.getByRole("button", { name: /Select workspace/i })).toHaveTextContent("swal");
+    expect(screen.getByRole("button", { name: /swal, switch workspace/i })).toHaveTextContent("swal");
 
     window.removeEventListener("xavier:workspace-changed", listener);
   });
@@ -64,7 +64,7 @@ describe("WorkspaceSelector component", () => {
     window.addEventListener("xavier:workspace-changed", listener);
 
     render(<WorkspaceSelector />);
-    fireEvent.click(screen.getByRole("button", { name: /Select workspace/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Default Workspace, switch workspace/i }));
 
     const newWsBtn = screen.getByRole("button", { name: /New Workspace/i });
     fireEvent.click(newWsBtn);

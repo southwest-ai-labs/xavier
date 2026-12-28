@@ -214,11 +214,7 @@ function PermissionsPanel() {
             onCheckedChange={(checked) => setPerms((p) => ({ ...p, [key]: checked }))}
             aria-label={labels[key]?.label ?? key}
             className="ml-3"
-            trackClassName={
-              val
-                ? "bg-[#39ff14]/20 border border-[#39ff14]/30"
-                : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"
-            }
+            trackClassName={val ? "bg-[#39ff14]/20 border border-[#39ff14]/30" : "bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10"}
             thumbClassName={val ? "bg-[#39ff14]" : "bg-white dark:bg-white/30"}
           />
         </div>
@@ -435,11 +431,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                     <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                       {field.type === "password" && (
                         <IconButton
-                          aria-label={
-                            revealed[field.key]
-                              ? `Hide ${field.label}`
-                              : `Show ${field.label}`
-                          }
+                          aria-label={revealed[field.key] ? `Hide ${field.label}` : `Show ${field.label}`}
                           aria-pressed={Boolean(revealed[field.key])}
                           onClick={() =>
                             setRevealed((r) => ({
@@ -554,7 +546,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-rate-limit"
                   type="number"
                   defaultValue={30}
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div>
@@ -568,7 +560,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-msg-prefix"
                   type="text"
                   defaultValue="[Xavier]"
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div>
@@ -582,7 +574,7 @@ function PlatformForm({ platform }: { platform: PlatformConfig }) {
                   id="adv-retry-attempts"
                   type="number"
                   defaultValue={3}
-                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg outline-none font-mono"
+                  className="w-full bg-white dark:bg-black/30 border border-black/10 dark:border-white/10 text-black/80 dark:text-white/80 text-xs px-3 py-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] font-mono"
                 />
               </div>
               <div className="p-3 rounded-lg bg-amber-500/5 border border-amber-500/15 flex items-start gap-2">

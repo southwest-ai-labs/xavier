@@ -185,7 +185,7 @@ const AgentOptionCard = React.memo(function AgentOptionCard({
 				}
 			}}
 			tabIndex={0}
-			className={`group relative p-3.5 rounded-xl cursor-pointer transition-all border outline-none ${
+			className={`group relative p-3.5 rounded-xl cursor-pointer transition-all border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] ${
 				isSelected
 					? "bg-[#39ff14]/10 border-[#39ff14]/40 text-[var(--foreground)] shadow-lg shadow-[#39ff14]/5"
 					: "bg-[var(--foreground)]/[0.02] hover:bg-[var(--foreground)]/5 border-[var(--border-subtle)] hover:border-[var(--border-subtle)] text-[var(--foreground)]/80"
