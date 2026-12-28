@@ -173,19 +173,7 @@ impl SemanticCompressor {
 
     /// Compute cosine similarity between two vector embeddings
     pub fn calculate_cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
-        if left.is_empty() || right.is_empty() || left.len() != right.len() {
-            return 0.0;
-        }
-
-        let dot_product: f32 = left.iter().zip(right.iter()).map(|(a, b)| a * b).sum();
-        let left_mag: f32 = left.iter().map(|val| val * val).sum::<f32>().sqrt();
-        let right_mag: f32 = right.iter().map(|val| val * val).sum::<f32>().sqrt();
-
-        if left_mag == 0.0 || right_mag == 0.0 {
-            0.0
-        } else {
-            dot_product / (left_mag * right_mag)
-        }
+        xavier_core_logic::cosine_similarity(left, right)
     }
 
     /// Compute cosine distance between two vector embeddings (1.0 - cosine_similarity)
