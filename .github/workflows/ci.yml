@@ -589,14 +589,11 @@ jobs:
           fi
 
   # Job: Test-write tripwire
-  # `scripts/check-test-writes.sh` is the guard that keeps the suite from
-  # polluting the live `~/.xavier` store: it asserts every integration-test /
-  # bench crate root carries `xavier::isolate_test_process!();` (a new root
-  # without it fails here) and snapshots the real home around a representative
-  # subset of tests to prove nothing was written. It was previously dead code:
-  # not executable and referenced by no workflow, so nothing kept future tests
-  # honest. `continue-on-error` because the subset run is slow and touches
-  # PATH-sensitive state; the audit half is the part that must never drift.
+  # `scripts/check-test-sandbox.sh` and `scripts/check-test-writes.sh` keep the
+  # suite from polluting the live `~/.xavier` store: the sandbox audit asserts
+  # every integration-test / bench crate root carries `isolate_test_process!();`
+  # and the home-write tripwire snapshots the real home around a representative
+  # subset of tests to prove nothing was written outside the sandbox.
   rust-test-hygiene:
     name: Test Hygiene Tripwire
     needs: changes
@@ -624,19 +621,12 @@ jobs:
           save-if: false
 
       - name: Audit every test/bench root installs the sandbox
-        run: |
-          missing=$(grep -L 'isolate_test_process!' tests/*.rs benches/*.rs || true)
-          if [ -n "$missing" ]; then
-            echo "::error::missing xavier::isolate_test_process!(); in: $missing" >&2
-            exit 1
-          fi
-          echo "OK: all test/bench crate roots are sandboxed"
+        run: bash scripts/check-test-sandbox.sh
 
       - name: Check test suite grouping
         run: bash scripts/check-test-suites.sh
 
       - name: Check no test writes to the real home
-        continue-on-error: true
         run: bash scripts/check-test-writes.sh
 
   # Job: Observability contract gate (WAVE-29.10)

@@ -1,6 +1,8 @@
 //! Integration tests for the SQLite tree store.
 #![cfg(feature = "sqlite")]
 
+xavier_test_sandbox::isolate_test_process!();
+
 use xavier_pageindex::model::{
     DocStatus, Document, DocumentTree, Page, PageUnit, SourceKind, TreeNode,
 };
