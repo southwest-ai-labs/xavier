@@ -17,7 +17,7 @@ use crate::cli::state::CliState;
 use crate::cli::types::*;
 use xavier::espacio::tokens::SpaceContext;
 use xavier::memory::qmd_memory::MemoryDocument;
-use xavier::memory::sync::index::index_applied_changes;
+use xavier::memory::sync::index::{embed_if_missing, index_applied_changes};
 use xavier::ports::inbound::MemoryQueryPort;
 use xavier::workspace::WorkspaceContext;
 
@@ -1023,52 +1023,32 @@ pub async fn add_handler(
                 info!("Memory added successfully: {}", path);
                 // Bridge: the v1/MCP search reads the workspace vector memory
                 // (QmdMemory docs), not the record store above. Mirror the doc
-                // synchronously (same id+path) with its embedding before
-                // acknowledging the write so crashes after OK never drop the
-                // vector index or QmdMemory mirror.
+                // there (same id+path) so fresh writes are searchable immediately
+                // instead of only after a reboot's init-from-store. Background:
+                // never delays the write response. Skipped when the caller did
+                // not layer a workspace (direct unit-test routers): the record
+                // store write above already succeeded.
                 if let (None, Some(Extension(workspace))) = (&scoped.space, workspace) {
-                    let embedding = match xavier::memory::qmd::writer::resolve_sync_embedding(
-                        &path,
-                        effective_content,
-                        &normalized_metadata,
-                    )
-                    .await
-                    {
-                        Ok(vector) => vector,
-                        Err(error) => {
-                            return (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                axum::Json(serde_json::json!({
-                                    "status": "error",
-                                    "message": error.to_string(),
-                                })),
-                            )
-                                .into_response();
+                    let mirror = workspace.workspace.memory.clone();
+                    let (mirror_id, mirror_path, mirror_content, mirror_meta) = (
+                        id.clone(),
+                        path.clone(),
+                        effective_content.to_string(),
+                        normalized_metadata.clone(),
+                    );
+                    tokio::spawn(async move {
+                        let mut doc = MemoryDocument {
+                            id: Some(mirror_id.clone()),
+                            path: mirror_path,
+                            content: mirror_content,
+                            metadata: mirror_meta,
+                            ..Default::default()
+                        };
+                        embed_if_missing(&mut doc).await;
+                        if let Err(error) = mirror.add(doc).await {
+                            tracing::warn!(error = %error, memory_id = %mirror_id, "qmd mirror failed");
                         }
-                    };
-                    let doc = MemoryDocument {
-                        id: Some(id.clone()),
-                        path: path.clone(),
-                        content: effective_content.to_string(),
-                        metadata: normalized_metadata.clone(),
-                        content_vector: if embedding.is_empty() {
-                            None
-                        } else {
-                            Some(embedding.clone())
-                        },
-                        embedding,
-                        ..Default::default()
-                    };
-                    if let Err(error) = workspace.workspace.memory.add(doc).await {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            axum::Json(serde_json::json!({
-                                "status": "error",
-                                "message": error.to_string(),
-                            })),
-                        )
-                            .into_response();
-                    }
+                    });
                 }
                 axum::Json(serde_json::json!({
                     "status": "ok",

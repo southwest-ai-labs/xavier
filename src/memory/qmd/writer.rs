@@ -684,37 +684,6 @@ pub async fn add_document_typed(
     add_document_typed_with_embedding(memory, path, content, metadata, typed, None).await
 }
 
-/// Computes an embedding synchronously for a memory write.
-///
-/// Returns `Ok(Vec::new())` when no embedding provider is configured (or when
-/// the record is private and only a remote embedder is configured). Returns an
-/// error when a configured embedding provider is unavailable or fails, rather
-/// than silently acknowledging an unembedded write.
-pub async fn resolve_sync_embedding(
-    path: &str,
-    content: &str,
-    metadata: &Value,
-) -> Result<Vec<f32>> {
-    if !crate::memory::embedder::EmbeddingClient::is_configured_from_env() {
-        return Ok(Vec::new());
-    }
-    if crate::memory::sqlite_vec_store::at_rest::is_private_record(metadata, path) {
-        if !crate::memory::embedder::EmbeddingClient::is_local_only_from_env() {
-            return Ok(Vec::new());
-        }
-        let client = crate::memory::embedder::EmbeddingClient::from_env_private_async()
-            .await
-            .map_err(|error| anyhow::anyhow!("private embedding provider unavailable: {error}"))?;
-        return client
-            .embed(content)
-            .await
-            .map_err(|error| anyhow::anyhow!("private embedding generation failed: {error}"));
-    }
-    generate_embedding(content)
-        .await
-        .map_err(|error| anyhow::anyhow!("embedding generation failed: {error}"))
-}
-
 /// Add document typed with embedding.
 pub async fn add_document_typed_with_embedding(
     memory: &QmdMemory,
@@ -786,7 +755,9 @@ pub async fn add_document_typed_with_embedding(
         // event — skip the GPU embedding instead of wasting it.
         Vec::new()
     } else {
-        resolve_sync_embedding(&path, &content, &metadata).await?
+        generate_embedding(&content)
+            .await
+            .unwrap_or_else(|_| Vec::new())
     };
 
     for (index, (variant_path, variant_content, variant_metadata)) in
@@ -795,7 +766,9 @@ pub async fn add_document_typed_with_embedding(
         let variant_embedding = if is_locomo_benchmark || variant_content == content {
             base_embedding.clone()
         } else {
-            resolve_sync_embedding(&variant_path, &variant_content, &variant_metadata).await?
+            generate_embedding(&variant_content)
+                .await
+                .unwrap_or_else(|_| Vec::new())
         };
 
         let persisted_id = add_validated(

@@ -1487,8 +1487,8 @@ async fn handle_create_memory(
     )
 }
 
-/// Persists the memory and its embedding synchronously through the shared
-/// workspace write path before returning `Ok(doc_id)`.
+/// Store with an empty vector so the call returns without waiting on the
+/// embedder, then fill the embedding in the background.
 async fn ingest_with_background_embedding(
     workspace: &WorkspaceContext,
     path: String,
@@ -1496,10 +1496,55 @@ async fn ingest_with_background_embedding(
     metadata: Value,
     typed: Option<TypedMemoryPayload>,
 ) -> anyhow::Result<String> {
-    workspace
+    let doc_id = workspace
         .workspace
-        .ingest_typed(path, content, metadata, typed, None, false)
-        .await
+        .ingest_typed(
+            path.clone(),
+            content,
+            metadata,
+            typed,
+            Some(Vec::new()),
+            false,
+        )
+        .await?;
+
+    // Fill the acknowledged row directly: identical-write dedup ignores vector changes.
+    let ws_clone = workspace.workspace.clone();
+    let workspace_id = workspace.workspace_id.clone();
+    let memory_id = doc_id.clone();
+    tokio::spawn(async move {
+        if crate::memory::qmd::writer::bus_quota_exhausted(&path) {
+            return;
+        }
+        let store = ws_clone.durable_store();
+        let Ok(Some(record)) = store.get(&workspace_id, &memory_id).await else {
+            return;
+        };
+        if !needs_background_embedding(&record) {
+            return;
+        }
+        let private = record
+            .encrypted_dek
+            .as_deref()
+            .is_some_and(crate::memory::sqlite_vec_store::at_rest::is_space_row)
+            || crate::memory::sqlite_vec_store::at_rest::is_private_record(
+                &record.metadata,
+                &record.path,
+            );
+        let vector = if private {
+            match crate::memory::embedder::EmbeddingClient::from_env_private_async().await {
+                Ok(client) => client.embed(&record.content).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            crate::memory::qmd_memory::reader::generate_embedding(&record.content).await
+        };
+        if let Ok(vector) = vector {
+            apply_background_embedding(&ws_clone, &workspace_id, &record, vector).await;
+        }
+    });
+
+    Ok(doc_id)
 }
 
 async fn handle_save_fragment(
@@ -1683,7 +1728,6 @@ async fn save_to_repo_store(
 /// Attach a background-computed vector to the row it was computed for. Skipped
 /// when the row changed meanwhile. Narrow write: no revision bump, history row,
 /// or update event; the in-memory index is refreshed without a store write.
-#[cfg(test)]
 async fn apply_background_embedding(
     ws: &crate::workspace::state::WorkspaceState,
     workspace_id: &str,
@@ -1718,7 +1762,6 @@ async fn apply_background_embedding(
 
 /// A row read back as the locked placeholder must never be re-written: the
 /// update would re-seal the placeholder over the original ciphertext.
-#[cfg(test)]
 fn needs_background_embedding(record: &crate::memory::store::MemoryRecord) -> bool {
     record.embedding.is_empty()
         && !crate::memory::sqlite_vec_store::at_rest::is_locked_placeholder(record)
@@ -2937,7 +2980,6 @@ mod tests {
         let (state, workspace) = crate::server::mcp::tests::test_state().await;
         let (endpoint, server) = stalled_embedder().await;
         use_embedder(&endpoint);
-        std::env::set_var("XAVIER_EMBEDDING_TIMEOUT_MS", "150");
         assert!(crate::memory::embedder::EmbeddingClient::is_configured_from_env());
 
         let calls = [
@@ -2956,22 +2998,26 @@ mod tests {
         ];
         for (tool, args) in calls {
             let result = tokio::time::timeout(
-                std::time::Duration::from_secs(3),
+                std::time::Duration::from_secs(2),
                 handle_memory_create(&state, &workspace, tool, &args),
             )
             .await
-            .unwrap_or_else(|_| panic!("{tool} exceeded bounded embedding timeout"));
-            assert!(
-                result.is_err(),
-                "{tool} must return an explicit error when the configured embedder stalls"
-            );
+            .unwrap_or_else(|_| panic!("{tool} must not wait on the embedder"))
+            .unwrap_or_else(|e| panic!("{tool} failed: {e}"));
+            assert_eq!(result["isError"], json!(false), "{tool}: {result}");
         }
 
         let records = workspace.workspace.list_memory_records().await.unwrap();
-        assert!(
-            records.is_empty(),
-            "failed synchronous writes must not leave unembedded records acknowledged"
-        );
+        for text in [
+            "fast write fixture one",
+            "fast write fixture two",
+            "fast write fixture three",
+        ] {
+            assert!(
+                records.iter().any(|r| r.content == text),
+                "missing stored record for {text}"
+            );
+        }
         server.abort();
     }
 
@@ -3824,185 +3870,6 @@ mod tests {
         assert!(
             events.iter().all(|e| e.payload["operation"] != "update"),
             "no update event"
-        );
-    }
-
-    async fn spawn_mock_embedder(
-        status: &'static str,
-        body: String,
-    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            while let Ok((mut s, _)) = listener.accept().await {
-                let body = body.clone();
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let _ = s.read(&mut buf).await;
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = s.write_all(resp.as_bytes()).await;
-                    let _ = s.shutdown().await;
-                });
-            }
-        });
-        (addr, handle)
-    }
-
-    async fn open_sync_test_workspace(
-        tmp: &tempfile::TempDir,
-        ws_id: &str,
-        addr: std::net::SocketAddr,
-    ) -> (
-        std::path::PathBuf,
-        crate::workspace::WorkspaceConfig,
-        WorkspaceContext,
-    ) {
-        let db_path = tmp.path().join("vec.sqlite3");
-        std::env::set_var("XAVIER_MEMORY_VEC_PATH", &db_path);
-        std::env::set_var("XAVIER_TOKEN", "sync-write-test-token");
-        std::env::set_var("XAVIER_EMBEDDER", "openai");
-        std::env::set_var(
-            "XAVIER_EMBEDDING_LOCAL_URL",
-            format!("http://{addr}/v1/embeddings"),
-        );
-        std::env::set_var("XAVIER_EMBEDDING_MODEL", "nomic-embed-text");
-        std::env::set_var("XAVIER_EMBEDDING_DIMENSIONS", "768");
-        std::env::set_var("XAVIER_EMBEDDING_TIMEOUT_MS", "500");
-
-        let mut cfg = crate::workspace::WorkspaceConfig::from_env();
-        cfg.id = ws_id.to_string();
-        cfg.memory_backend = crate::memory::MemoryBackend::Vec;
-        let ws = Arc::new(
-            crate::workspace::state::WorkspaceState::new(
-                cfg.clone(),
-                crate::agents::RuntimeConfig::default(),
-                tmp.path().to_path_buf(),
-            )
-            .await
-            .expect("workspace"),
-        );
-        (
-            db_path,
-            cfg,
-            WorkspaceContext {
-                workspace_id: ws_id.to_string(),
-                workspace: ws,
-            },
-        )
-    }
-
-    #[tokio::test]
-    async fn synchronous_shared_write_persists_vectors_across_restart() {
-        let mut vec_768 = vec![0.0_f32; 768];
-        vec_768[0] = 0.8;
-        vec_768[1] = 0.6;
-        let payload = serde_json::json!({ "data": [{ "embedding": vec_768 }] }).to_string();
-        let (addr, server_handle) = spawn_mock_embedder("200 OK", payload).await;
-        let _env = crate::settings::tests::TempEnv::new();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let (db_path, _cfg, ctx) = open_sync_test_workspace(&tmp, "sync-restart-ws", addr).await;
-
-        let doc_id = ingest_with_background_embedding(
-            &ctx,
-            "notes/durable-sync".to_string(),
-            "synchronous durable write survives immediate restart".to_string(),
-            json!({}),
-            None,
-        )
-        .await
-        .expect("synchronous write should succeed");
-
-        let before = ctx
-            .workspace
-            .memory
-            .search("synchronous durable write", 5)
-            .await
-            .unwrap();
-        assert!(before
-            .iter()
-            .any(|r| r.id.as_deref() == Some(doc_id.as_str())));
-
-        // Drop immediately (no grace sleep) to simulate abrupt termination and restart.
-        drop(ctx);
-        server_handle.abort();
-
-        let reopened_store = crate::memory::sqlite_vec_store::VecSqliteMemoryStore::new(
-            crate::memory::sqlite_vec_store::VecSqliteStoreConfig {
-                path: db_path.clone(),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("reopen vec store");
-        let persisted = reopened_store
-            .get("sync-restart-ws", &doc_id)
-            .await
-            .unwrap()
-            .expect("record survives");
-        assert_eq!(persisted.embedding.len(), 768);
-        let vec_hits = reopened_store
-            .perform_hybrid_search(
-                "sync-restart-ws",
-                "",
-                crate::memory::store::HybridSearchMode::Vector,
-                None,
-                5,
-                Some(vec_768),
-            )
-            .await
-            .unwrap();
-        assert!(
-            vec_hits.iter().any(|r| r.record.id == doc_id),
-            "vector search hits must survive restart"
-        );
-        let integrity = reopened_store.embedding_integrity_stats().await.unwrap();
-        assert!(
-            integrity.completed_real >= 1,
-            "real embedding must be persisted"
-        );
-
-        let conn = rusqlite::Connection::open(&db_path).expect("open sqlite db");
-        let fts_rows: i64 = conn
-            .query_row("SELECT COUNT(*) FROM memory_fts", [], |r| r.get(0))
-            .unwrap();
-        let vec_rows: i64 = conn
-            .query_row("SELECT COUNT(*) FROM memory_embeddings_768", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(
-            fts_rows >= 1 && vec_rows >= 1,
-            "FTS and memory_embeddings_768 rows must survive restart"
-        );
-    }
-
-    #[tokio::test]
-    async fn synchronous_shared_write_errors_when_configured_embedder_fails() {
-        let (addr, server_handle) = spawn_mock_embedder(
-            "500 Internal Server Error",
-            r#"{"error":"embedder unavailable"}"#.to_string(),
-        )
-        .await;
-        let _env = crate::settings::tests::TempEnv::new();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let (_db_path, _cfg, ctx) = open_sync_test_workspace(&tmp, "sync-err-ws", addr).await;
-
-        let result = ingest_with_background_embedding(
-            &ctx,
-            "notes/embed-fail".to_string(),
-            "unique content that must fail when embedder errors".to_string(),
-            json!({}),
-            None,
-        )
-        .await;
-        server_handle.abort();
-        assert!(
-            result.is_err(),
-            "configured embedder failure must return an explicit error"
         );
     }
 
