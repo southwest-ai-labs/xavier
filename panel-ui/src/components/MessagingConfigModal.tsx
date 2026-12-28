@@ -18,6 +18,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import { useAuthStore } from "../auth/AuthProvider";
+import { useEscapeDismiss } from "../hooks/useEscapeDismiss";
 import { useFeature } from "../lib/buildFeatures";
 import { IconButton } from "./ui/IconButton";
 import { Switch } from "./ui/Switch";
@@ -610,20 +611,30 @@ export default function MessagingConfigModal({
     platforms.find((p) => p.id === selectedTab) ?? platforms[0];
   const activeTab = activePlatform.id;
 
+  useEscapeDismiss(true, onClose);
+
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="absolute inset-0 z-[70] flex items-center justify-center bg-black/40 dark:bg-black/70 backdrop-blur-sm"
-      onClick={(e) => e.target === e.currentTarget && onClose()}
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Messaging Integrations"
+      className="absolute inset-0 z-[70] flex items-center justify-center"
     >
+      <motion.div
+        aria-hidden="true"
+        data-testid="messaging-config-backdrop"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        className="absolute inset-0 bg-black/40 dark:bg-black/70 backdrop-blur-sm"
+        onClick={onClose}
+      />
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 12 }}
         transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-        className="relative w-[780px] max-w-[95vw] h-[560px] max-h-[90vh] bg-white dark:bg-[#060606] border border-black/[0.06] dark:border-white/[0.06] rounded-2xl flex flex-col shadow-2xl overflow-hidden"
+        className="relative z-10 w-[780px] max-w-[95vw] h-[560px] max-h-[90vh] bg-white dark:bg-[#060606] border border-black/[0.06] dark:border-white/[0.06] rounded-2xl flex flex-col shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-black/[0.05] dark:border-white/[0.05] bg-gray-100 dark:bg-black/20">
@@ -716,7 +727,7 @@ export default function MessagingConfigModal({
           </div>
         </div>
       </motion.div>
-    </motion.div>
+    </div>
   );
 } // ── Inline/embedded version (no backdrop, no modal chrome) ─────────────────
 export function MessagingConfigInner({

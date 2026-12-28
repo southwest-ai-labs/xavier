@@ -27,7 +27,7 @@ import statistics
 import sys
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -300,7 +300,7 @@ def main() -> int:
     p3 = demo_p3_privacy_gate()
 
     report = {
-        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "all_passed": rag["passed"] and mp["passed"] and p3["passed"],
         "rag_precision": rag,
         "multipath_pq2": mp,

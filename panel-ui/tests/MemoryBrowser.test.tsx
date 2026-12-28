@@ -44,17 +44,16 @@ describe("MemoryBrowser card keyboard handling", () => {
     expect(screen.queryByRole("button", { name: "Edit Note" })).toBeNull();
   });
 
-  it("opens the memory detail modal when pressing Enter directly on the card", async () => {
+  it("opens the memory detail modal when activating the native card trigger button", async () => {
     vi.spyOn(ApiClient.prototype, "searchMemories").mockResolvedValue([LONG_MEMORY]);
 
     render(<MemoryBrowser token="test-token" />);
 
-    const showMoreButton = await screen.findByRole("button", { name: "Show more" });
-    const card = showMoreButton.closest('[role="button"]');
-    expect(card).not.toBeNull();
+    const cardButton = await screen.findByRole("button", {
+      name: /This is a deliberately long memory entry/i,
+    });
 
-    const enterNotPrevented = fireEvent.keyDown(card as HTMLElement, { key: "Enter" });
-    expect(enterNotPrevented).toBe(false);
+    fireEvent.click(cardButton);
     expect(screen.getByRole("button", { name: "Edit Note" })).toBeDefined();
   });
 });
