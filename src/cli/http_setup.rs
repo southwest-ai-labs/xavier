@@ -4323,7 +4323,7 @@ name = "demo"
     }
 
     #[tokio::test]
-    async fn cross_surface_search_limits_schemas_and_json_parity() {
+    async fn cross_surface_search_limits_and_json_parity() {
         use axum::{routing::post, Extension};
         use clap::Parser;
         use serde_json::{json, Value};
@@ -4340,7 +4340,7 @@ name = "demo"
         };
         use xavier::server::mcp::{
             server::handle_tool_call,
-            tools_memory::{get_xavier_memory_tools, with_mcp_caller, McpCaller},
+            tools_memory::{with_mcp_caller, McpCaller},
         };
 
         let (cli, _tmp) = test_state().await;
@@ -4421,14 +4421,6 @@ name = "demo"
             panic!()
         };
         assert_eq!((limit, json), (500, true));
-
-        // MCP mem_search schema exposes namespace, depth, and repos
-        let tools = get_xavier_memory_tools();
-        let t = tools.iter().find(|t| t.name == "mem_search").unwrap();
-        let props = &t.input_schema["properties"];
-        assert!(["namespace", "depth", "repos"]
-            .iter()
-            .all(|k| props.get(k).is_some()));
 
         let sp = jiff::Span::new().hours(1);
         let cl = Claims::new("u".into(), "u@x".into(), UserRole::Admin, sp);

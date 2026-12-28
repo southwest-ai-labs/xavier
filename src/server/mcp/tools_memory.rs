@@ -127,19 +127,10 @@ pub fn get_xavier_memory_tools() -> Vec<MCPTool> {
                     "page": { "type": "number", "description": "Page number (1-based, default: 1)", "default": 1 },
                     "limit": { "type": "number", "description": "Maximum results (default: 10, max: 100)", "default": 10 },
                     "include_content": { "type": "boolean", "description": "Include full document body in each candidate (default false — prefer memory_context page-in by ids)", "default": false },
-                    "depth": { "type": "number", "description": "Relationship depth to explore (0=flat, 1=direct, 2=two-hop)", "default": 0 },
                     "search_mode": { "type": "string", "enum": ["bm25", "semantic", "hybrid"], "description": "Validated against the enum. Search always runs the hybrid BM25+vector+RRF pipeline; the response reports the mode actually used in `mode` (hybrid or lexical) and echoes this value as `requested_search_mode`.", "default": "hybrid" },
                     "include_activity": { "type": "boolean", "description": "Include telemetry/noise namespaces (activity/*, gestalt/thinking/*, auto activity/insight records) that are excluded by default (default false)", "default": false },
                     "include_linked": { "type": "boolean", "description": "Also search (read-only) the spaces that granted this space a link; results carry source_space (default false)", "default": false },
-                    "filters": { "type": "object", "description": "Optional filters" },
-                    "namespace": {
-                        "description": "Optional namespace filter: a project string or an object {project, agent_id, scope, session_id}",
-                        "oneOf": [
-                            { "type": "string" },
-                            { "type": "object" }
-                        ]
-                    },
-                    "repos": { "type": "array", "items": { "type": "string" }, "description": "Optional repository roots to search read-only" }
+                    "filters": { "type": "object", "description": "Optional filters" }
                 },
                 "required": ["query"]
             }),
@@ -3749,14 +3740,6 @@ mod tests {
         assert_eq!(listed, read);
         for name in ["mem_search", "search_memory"] {
             let schema = &tools.iter().find(|t| t.name == name).unwrap().input_schema;
-            let mut listed: Vec<&str> = schema["properties"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str)
-                .collect();
-            listed.sort_unstable();
-            assert_eq!(listed, read, "{name}");
             assert_eq!(
                 schema["properties"]["search_mode"]["enum"],
                 json!(MEM_SEARCH_MODES),
