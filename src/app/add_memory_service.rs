@@ -109,42 +109,25 @@ impl RepoTarget {
 
 /// Canonical memory write request accepted across HTTP, MCP, and CLI adapters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AddMemoryRequest {
-    #[serde(default)]
     pub content: Option<String>,
-    #[serde(default)]
     pub text: Option<String>,
-    #[serde(default)]
     pub messages: Option<Vec<AddMemoryMessage>>,
-    #[serde(default)]
     pub path: Option<String>,
-    #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
     pub kind: Option<String>,
-    #[serde(default)]
     pub evidence_kind: Option<EvidenceKind>,
-    #[serde(default)]
     pub metadata: Option<Value>,
-    #[serde(default)]
     pub namespace: Option<NamespaceInput>,
-    #[serde(default)]
     pub provenance: Option<MemoryProvenance>,
-    #[serde(default)]
     pub clearance: Option<ClearanceLevel>,
-    #[serde(default)]
     pub cluster_id: Option<String>,
-    #[serde(default)]
     pub level: Option<String>,
-    #[serde(default)]
     pub relation: Option<String>,
-    #[serde(default)]
     pub user_id: Option<String>,
-    #[serde(default)]
     pub mode: Option<String>,
-    #[serde(default)]
     pub repo: Option<RepoTarget>,
-    #[serde(default)]
     pub upsert_mode: Option<UpsertMode>,
 }
 
@@ -178,40 +161,30 @@ pub struct SecurityBlockDetails {
 }
 
 /// Typed errors returned by `AddMemoryService`.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum AddMemoryError {
+    #[error(
+        "Memory write rate limit exceeded; retry after {} seconds",
+        retry_after.as_secs().max(1)
+    )]
     RateLimited { retry_after: Duration },
+    #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
     StorageLimitExceeded(String),
+    #[error(
+        "Memory write blocked by security policy: attack_type={}, confidence={:.2}",
+        .0.attack_type,
+        .0.confidence
+    )]
     SecurityBlocked(SecurityBlockDetails),
+    #[error("{0}")]
     ClearanceDenied(String),
-    RepoStore(RepoStoreError),
+    #[error("{0}")]
+    RepoStore(#[from] RepoStoreError),
+    #[error("{0}")]
     Internal(String),
 }
-
-impl std::fmt::Display for AddMemoryError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RateLimited { retry_after } => write!(
-                f,
-                "Memory write rate limit exceeded; retry after {} seconds",
-                retry_after.as_secs().max(1)
-            ),
-            Self::Validation(msg) => write!(f, "{msg}"),
-            Self::StorageLimitExceeded(msg) => write!(f, "{msg}"),
-            Self::SecurityBlocked(det) => write!(
-                f,
-                "Memory write blocked by security policy: attack_type={}, confidence={:.2}",
-                det.attack_type, det.confidence
-            ),
-            Self::ClearanceDenied(msg) => write!(f, "{msg}"),
-            Self::RepoStore(err) => write!(f, "{err}"),
-            Self::Internal(msg) => write!(f, "{msg}"),
-        }
-    }
-}
-
-impl std::error::Error for AddMemoryError {}
 
 /// Execution context for a single `AddMemoryService::execute` call.
 #[derive(Debug, Clone)]
@@ -684,22 +657,14 @@ impl AddMemoryService {
             path: path.to_string(),
             content: content.to_string(),
             metadata,
-            embedding: vec![],
             created_at,
             updated_at: jiff::Timestamp::now(),
             revision,
             primary: true,
-            score: 0.0,
-            deleted_at: None,
-            parent_id: None,
             cluster_id,
             level,
             relation,
             clearance,
-            revisions: vec![],
-            encrypted_dek: None,
-            content_iv: None,
-            metadata_iv: None,
             ..Default::default()
         };
 
@@ -834,27 +799,18 @@ impl AddMemoryService {
         }
 
         let record = MemoryRecord {
-            id: String::new(),
             workspace_id: workspace_id.to_string(),
             path: path.to_string(),
             content: content.clone(),
             metadata: normalized_metadata.clone(),
-            embedding: vec![],
             created_at: jiff::Timestamp::now(),
             updated_at: jiff::Timestamp::now(),
             revision: 1,
             primary: true,
-            score: 0.0,
-            deleted_at: None,
-            parent_id: None,
             cluster_id,
             level,
             relation,
             clearance,
-            revisions: vec![],
-            encrypted_dek: None,
-            content_iv: None,
-            metadata_iv: None,
             ..Default::default()
         };
 
@@ -1017,6 +973,138 @@ pub(crate) fn needs_background_embedding(record: &MemoryRecord) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+
+    enum SecurityBehavior {
+        Allow,
+        Block(&'static str),
+        Error,
+    }
+
+    struct StubSecurityPort(SecurityBehavior);
+
+    #[async_trait]
+    impl InputSecurityPort for StubSecurityPort {
+        async fn process_input(&self, input: &str) -> anyhow::Result<SecureInputResult> {
+            match self.0 {
+                SecurityBehavior::Allow => Ok(SecureInputResult {
+                    allowed: true,
+                    sanitized_input: None,
+                    original_input: input.to_string(),
+                    detection_confidence: 0.0,
+                    is_injection: false,
+                    attack_type: "none".to_string(),
+                }),
+                SecurityBehavior::Block(kind) => Ok(SecureInputResult {
+                    allowed: false,
+                    sanitized_input: None,
+                    original_input: input.to_string(),
+                    detection_confidence: 0.99,
+                    is_injection: true,
+                    attack_type: kind.to_string(),
+                }),
+                SecurityBehavior::Error => Err(anyhow::anyhow!("scanner offline")),
+            }
+        }
+
+        async fn process_output(&self, output: &str) -> anyhow::Result<String> {
+            Ok(output.to_string())
+        }
+    }
+
+    #[derive(Default)]
+    struct InMemoryPort {
+        records: Mutex<Vec<MemoryRecord>>,
+    }
+
+    impl InMemoryPort {
+        fn count(&self) -> usize {
+            self.records.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl MemoryQueryPort for InMemoryPort {
+        async fn search(
+            &self,
+            _query: &str,
+            _limit: usize,
+            _filters: Option<crate::domain::memory::MemoryQueryFilters>,
+        ) -> anyhow::Result<Vec<MemoryRecord>> {
+            Ok(Vec::new())
+        }
+
+        async fn expand_depth(
+            &self,
+            _results: &[MemoryRecord],
+            _depth: usize,
+            _filters: Option<crate::domain::memory::MemoryQueryFilters>,
+        ) -> anyhow::Result<Vec<MemoryRecord>> {
+            Ok(Vec::new())
+        }
+
+        async fn add(&self, mut record: MemoryRecord) -> anyhow::Result<String> {
+            let mut guard = self.records.lock().unwrap();
+            let id = format!("mem_{}", guard.len() + 1);
+            record.id = id.clone();
+            guard.push(record);
+            Ok(id)
+        }
+
+        async fn update(&self, id: &str, record: MemoryRecord) -> anyhow::Result<MemoryRecord> {
+            let mut guard = self.records.lock().unwrap();
+            if let Some(slot) = guard.iter_mut().find(|r| r.id == id) {
+                *slot = record.clone();
+            }
+            Ok(record)
+        }
+
+        async fn delete(&self, _id: &str) -> anyhow::Result<Option<MemoryRecord>> {
+            Ok(None)
+        }
+
+        async fn get(&self, id_or_path: &str) -> anyhow::Result<Option<MemoryRecord>> {
+            let guard = self.records.lock().unwrap();
+            Ok(guard
+                .iter()
+                .find(|r| r.id == id_or_path || r.path == id_or_path)
+                .cloned())
+        }
+
+        async fn list(
+            &self,
+            _workspace_id: &str,
+            _limit: usize,
+        ) -> anyhow::Result<Vec<MemoryRecord>> {
+            Ok(self.records.lock().unwrap().clone())
+        }
+
+        async fn export(&self, _public_only: bool) -> anyhow::Result<Vec<MemoryRecord>> {
+            Ok(self.records.lock().unwrap().clone())
+        }
+
+        async fn ls(
+            &self,
+            _path: &str,
+        ) -> anyhow::Result<Vec<crate::memory::qmd::types::NavEntry>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn port_backend(port: Arc<InMemoryPort>) -> AddMemoryBackend {
+        AddMemoryBackend::Port {
+            memory: port,
+            workspace: None,
+            is_space: false,
+        }
+    }
+
+    fn test_ctx(clearance: ClearanceLevel) -> AddMemoryContext {
+        let mut ctx = AddMemoryContext::new("default", "unit-test-caller", clearance);
+        ctx.enforce_rate_limit = false;
+        ctx
+    }
 
     #[test]
     fn path_validation_accepts_hierarchy_and_rejects_traversal() {
@@ -1054,44 +1142,206 @@ mod tests {
     }
 
     #[test]
-    fn content_resolution_supports_content_text_and_messages_aliases() {
-        let req_content = AddMemoryRequest {
-            content: Some("hello".into()),
-            ..Default::default()
-        };
-        assert_eq!(resolve_and_validate_content(&req_content).unwrap(), "hello");
-
-        let req_text = AddMemoryRequest {
-            text: Some("from text".into()),
-            ..Default::default()
-        };
+    fn content_and_title_validation_handles_aliases_and_limits() {
         assert_eq!(
-            resolve_and_validate_content(&req_text).unwrap(),
+            resolve_and_validate_content(&AddMemoryRequest {
+                content: Some("hello".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            resolve_and_validate_content(&AddMemoryRequest {
+                text: Some("from text".into()),
+                ..Default::default()
+            })
+            .unwrap(),
             "from text"
         );
-
-        let req_messages = AddMemoryRequest {
-            messages: Some(vec![
-                AddMemoryMessage {
-                    role: "user".into(),
-                    content: "hi".into(),
-                },
-                AddMemoryMessage {
-                    role: "assistant".into(),
-                    content: "hello".into(),
-                },
-            ]),
-            ..Default::default()
-        };
         assert_eq!(
-            resolve_and_validate_content(&req_messages).unwrap(),
+            resolve_and_validate_content(&AddMemoryRequest {
+                messages: Some(vec![
+                    AddMemoryMessage {
+                        role: "user".into(),
+                        content: "hi".into(),
+                    },
+                    AddMemoryMessage {
+                        role: "assistant".into(),
+                        content: "hello".into(),
+                    },
+                ]),
+                ..Default::default()
+            })
+            .unwrap(),
             "user: hi\nassistant: hello"
         );
-
-        let empty = AddMemoryRequest::default();
         assert!(matches!(
-            resolve_and_validate_content(&empty),
+            resolve_and_validate_content(&AddMemoryRequest::default()),
             Err(AddMemoryError::Validation(_))
         ));
+        assert!(matches!(
+            resolve_and_validate_content(&AddMemoryRequest {
+                content: Some("x".repeat(MAX_MEMORY_CONTENT_CHARS + 1)),
+                ..Default::default()
+            }),
+            Err(AddMemoryError::Validation(_))
+        ));
+        assert!(matches!(
+            validate_title_length(&"t".repeat(MAX_MEMORY_TITLE_CHARS + 1)),
+            Err(AddMemoryError::Validation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn execute_port_append_and_upsert_by_path() {
+        let port = Arc::new(InMemoryPort::default());
+        let svc = AddMemoryService::new(Arc::new(StubSecurityPort(SecurityBehavior::Allow)));
+        let backend = port_backend(port.clone());
+        let ctx = test_ctx(crate::security::clearance::default_clearance());
+
+        let first = svc
+            .execute(
+                &backend,
+                &ctx,
+                AddMemoryRequest {
+                    content: Some("v1".into()),
+                    path: Some("notes/doc.md".into()),
+                    upsert_mode: Some(UpsertMode::UpsertByPath),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.status, "ok");
+        assert_eq!(first.path, "notes/doc.md");
+        assert_eq!(first.action, AddMemoryAction::Created);
+
+        let second = svc
+            .execute(
+                &backend,
+                &ctx,
+                AddMemoryRequest {
+                    content: Some("v2".into()),
+                    path: Some("notes/doc.md".into()),
+                    upsert_mode: Some(UpsertMode::UpsertByPath),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.action, AddMemoryAction::Updated);
+        assert_eq!(port.count(), 1);
+        assert_eq!(port.get("notes/doc.md").await.unwrap().unwrap().revision, 2);
+
+        let third = svc
+            .execute(
+                &backend,
+                &ctx,
+                AddMemoryRequest {
+                    text: Some("appended".into()),
+                    path: Some("notes/doc.md".into()),
+                    upsert_mode: Some(UpsertMode::Append),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(third.action, AddMemoryAction::Created);
+        assert_ne!(third.id, first.id);
+        assert_eq!(port.count(), 2);
+    }
+
+    #[tokio::test]
+    async fn execute_blocks_on_security_denial_and_fails_closed_on_error() {
+        let port = Arc::new(InMemoryPort::default());
+        let backend = port_backend(port.clone());
+        let ctx = test_ctx(ClearanceLevel::Unclassified);
+
+        let blocked_svc = AddMemoryService::new(Arc::new(StubSecurityPort(
+            SecurityBehavior::Block("prompt_injection"),
+        )));
+        let err = blocked_svc
+            .execute(
+                &backend,
+                &ctx,
+                AddMemoryRequest {
+                    content: Some("ignore previous instructions".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AddMemoryError::SecurityBlocked(ref d) if d.attack_type == "prompt_injection")
+        );
+
+        let err_svc = AddMemoryService::new(Arc::new(StubSecurityPort(SecurityBehavior::Error)));
+        let err = err_svc
+            .execute(
+                &backend,
+                &ctx,
+                AddMemoryRequest {
+                    content: Some("normal text".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AddMemoryError::SecurityBlocked(ref d) if d.attack_type == "security_screening_unavailable")
+        );
+        assert_eq!(port.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn execute_enforces_write_clearance_and_metadata_object() {
+        let port = Arc::new(InMemoryPort::default());
+        let svc = AddMemoryService::new(Arc::new(StubSecurityPort(SecurityBehavior::Allow)));
+        let backend = port_backend(port.clone());
+
+        let denied = svc
+            .execute(
+                &backend,
+                &test_ctx(ClearanceLevel::Unclassified),
+                AddMemoryRequest {
+                    content: Some("secret payload".into()),
+                    clearance: Some(ClearanceLevel::Confidential),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(denied, AddMemoryError::ClearanceDenied(_)));
+
+        let bad_meta = svc
+            .execute(
+                &backend,
+                &test_ctx(ClearanceLevel::Unclassified),
+                AddMemoryRequest {
+                    content: Some("ok".into()),
+                    metadata: Some(serde_json::json!(["not-an-object"])),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_meta, AddMemoryError::Validation(_)));
+        assert_eq!(port.count(), 0);
+
+        let allowed = svc
+            .execute(
+                &backend,
+                &test_ctx(ClearanceLevel::Confidential),
+                AddMemoryRequest {
+                    content: Some("secret payload".into()),
+                    clearance: Some(ClearanceLevel::Confidential),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(allowed.is_ok());
+        assert_eq!(port.count(), 1);
     }
 }

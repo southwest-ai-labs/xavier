@@ -52,6 +52,19 @@ pub(crate) fn memory_write_caller_key(claims: Option<&crate::security::auth::Cla
         })
 }
 
+fn validate_memory_write_clearance(
+    workspace: &WorkspaceContext,
+    path: &str,
+    metadata: &Value,
+    typed: Option<&TypedMemoryPayload>,
+) -> anyhow::Result<()> {
+    let effective =
+        crate::memory::schema::resolve_metadata(path, metadata, &workspace.workspace_id, typed)?
+            .clearance;
+    crate::security::clearance::check_write_clearance(effective, caller_clearance())
+        .map_err(anyhow::Error::msg)
+}
+
 fn typed_write_clearance(
     arguments: &Value,
 ) -> anyhow::Result<Option<crate::security::clearance::ClearanceLevel>> {
@@ -542,7 +555,7 @@ fn dedupe_near_duplicate_docs(
 }
 
 const MCP_SEARCH_QUERY_MAX_BYTES: usize = 8 * 1024;
-const MCP_CREATE_PATH_MAX_CHARS: usize = crate::app::add_memory_service::MAX_MEMORY_PATH_CHARS;
+const MCP_CREATE_PATH_MAX_CHARS: usize = 1024;
 const MCP_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn validate_search_query(query: &str) -> anyhow::Result<()> {
@@ -677,11 +690,21 @@ fn parse_filters_arg(arguments: &Value) -> anyhow::Result<MemoryQueryFilters> {
         .map_err(|e| anyhow::anyhow!("Invalid argument 'filters': {e}"))
 }
 
-#[cfg(test)]
 fn validate_create_path(path: &str) -> anyhow::Result<()> {
-    crate::app::add_memory_service::validate_and_normalize_path(path)
-        .map(|_| ())
-        .map_err(|err| anyhow::Error::new(McpToolError::validation(err.to_string())))
+    let n = path.chars().count();
+    if n > MCP_CREATE_PATH_MAX_CHARS {
+        anyhow::bail!(
+            "Invalid argument 'path': {} chars exceeds the {} char limit",
+            n,
+            MCP_CREATE_PATH_MAX_CHARS
+        );
+    }
+    if path.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(anyhow::Error::new(McpToolError::validation(
+            "path cannot contain '..' traversal segments",
+        )));
+    }
+    Ok(())
 }
 
 async fn with_tool_timeout<T>(
@@ -1371,105 +1394,32 @@ pub async fn handle_memory_create(
     }
 }
 
-fn mcp_add_memory_result(
-    text: String,
-    response: &crate::app::add_memory_service::AddMemoryResponse,
-) -> anyhow::Result<Value> {
-    Ok(serde_json::to_value(MCPToolResult {
-        content: vec![super::types::MCPContent::Text(
-            super::types::MCPTextContent {
-                content_type: "text".to_string(),
-                text,
-            },
-        )],
-        structured_content: Some(serde_json::to_value(response)?),
-        is_error: Some(false),
-    })?)
-}
-
-fn map_add_memory_error_to_mcp(
-    label: &str,
-    err: crate::app::add_memory_service::AddMemoryError,
-) -> anyhow::Result<Value> {
-    use super::types::ToolErrorKind;
-    use crate::app::add_memory_service::AddMemoryError;
-
-    match err {
-        AddMemoryError::SecurityBlocked(det) => super::server::mcp_text_result(
-            serde_json::json!({
-                "status": "blocked",
-                "blocked": true,
-                "reason": "security_policy_violation",
-                "message": format!("{label} blocked by security policy"),
-                "detection": {
-                    "is_injection": det.is_injection,
-                    "confidence": det.confidence,
-                    "attack_type": det.attack_type,
-                }
-            })
-            .to_string(),
-            true,
-        ),
-        AddMemoryError::Validation(msg) | AddMemoryError::StorageLimitExceeded(msg) => {
-            Err(anyhow::Error::new(McpToolError::validation(msg)))
-        }
-        AddMemoryError::ClearanceDenied(msg) => {
-            Err(anyhow::Error::new(McpToolError::forbidden(msg)))
-        }
-        AddMemoryError::RateLimited { retry_after } => Err(anyhow::Error::new(McpToolError::new(
-            ToolErrorKind::RateLimited,
-            format!(
-                "Memory write rate limit exceeded; retry after {} seconds",
-                retry_after.as_secs().max(1)
-            ),
-        ))),
-        AddMemoryError::RepoStore(err) => Err(anyhow::anyhow!("repo memory store error: {err}")),
-        AddMemoryError::Internal(msg) => Err(anyhow::anyhow!(msg)),
-    }
-}
-
 async fn handle_create_memory(
     state: &AppState,
     workspace: &WorkspaceContext,
     arguments: &Value,
 ) -> anyhow::Result<Value> {
-    use crate::app::add_memory_service::{
-        AddMemoryBackend, AddMemoryContext, AddMemoryMessage, AddMemoryRequest, AddMemoryService,
-        NamespaceInput, RepoTarget, UpsertMode,
-    };
-
     let path = require_str_arg(arguments, "path")?;
-    let (content, text, messages) = if arguments.get("content").is_some() {
-        (
-            Some(require_str_arg(arguments, "content")?.to_string()),
-            None,
-            None,
-        )
-    } else if arguments.get("text").is_some() {
-        (
-            None,
-            Some(require_str_arg(arguments, "text")?.to_string()),
-            None,
-        )
-    } else if let Some(msgs_val) = arguments.get("messages") {
-        let msgs: Vec<AddMemoryMessage> =
-            serde_json::from_value(msgs_val.clone()).map_err(|e| {
-                anyhow::Error::new(McpToolError::validation(format!("Invalid messages: {e}")))
-            })?;
-        (None, None, Some(msgs))
-    } else {
+    validate_create_path(path)?;
+    let content = require_str_arg(arguments, "content")?;
+    if content.is_empty() {
         return Err(anyhow::Error::new(McpToolError::validation(
-            "Missing content",
+            "content cannot be empty",
         )));
+    }
+    let content = match secure_mcp_external_input(state, "memory content", content).await? {
+        Ok(content) => content,
+        Err(blocked) => return Ok(blocked),
     };
-
-    let metadata = arguments.get("metadata").cloned();
+    let metadata = arguments
+        .get("metadata")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let kind = arguments
         .get("kind")
         .cloned()
         .map(serde_json::from_value::<MemoryKind>)
-        .transpose()?
-        .map(|k| k.as_str().to_string());
+        .transpose()?;
     let evidence_kind = arguments
         .get("evidence_kind")
         .cloned()
@@ -1479,86 +1429,122 @@ async fn handle_create_memory(
         .get("namespace")
         .cloned()
         .map(serde_json::from_value::<MemoryNamespace>)
-        .transpose()?
-        .map(NamespaceInput::Structured);
+        .transpose()?;
     let provenance = arguments
         .get("provenance")
         .cloned()
         .map(serde_json::from_value::<MemoryProvenance>)
         .transpose()?;
-    let title = arguments
-        .get("title")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let cluster_id = arguments
-        .get("cluster_id")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let level = arguments
-        .get("level")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let relation = arguments
-        .get("relation")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let repo = arguments
-        .get("repo")
-        .and_then(|r| {
-            r.get("root")
-                .and_then(|v| v.as_str())
-                .or_else(|| r.as_str())
-        })
-        .map(|root| RepoTarget::Object {
-            root: root.to_string(),
-        });
-    let upsert_mode = arguments
-        .get("upsert_mode")
-        .cloned()
-        .map(serde_json::from_value::<UpsertMode>)
-        .transpose()?
-        .unwrap_or(UpsertMode::UpsertByPath);
 
-    let req = AddMemoryRequest {
-        content,
-        text,
-        messages,
-        path: Some(path.to_string()),
-        title,
+    let typed_payload = Some(TypedMemoryPayload {
         kind,
+        clearance: typed_write_clearance(arguments)?,
         evidence_kind,
-        metadata,
         namespace,
         provenance,
-        clearance: typed_write_clearance(arguments)?,
-        cluster_id,
-        level,
-        relation,
-        repo,
-        upsert_mode: Some(upsert_mode),
         ..Default::default()
+    });
+
+    validate_memory_write_clearance(workspace, path, &metadata, typed_payload.as_ref())?;
+
+    // A same-path write with new content updates the existing record in place.
+    let existing = workspace.workspace.get_memory_record(path).await?;
+    let updated_id = match existing {
+        Some(record) if record.path == path && record.content != content => {
+            workspace
+                .workspace
+                .update_primary_memory(
+                    &record.id,
+                    path.to_string(),
+                    content.to_string(),
+                    metadata.clone(),
+                    typed_payload.clone(),
+                )
+                .await?
+        }
+        _ => None,
+    };
+    let doc_id = match updated_id {
+        Some(id) => id,
+        None => {
+            ingest_with_background_embedding(
+                workspace,
+                path.to_string(),
+                content.to_string(),
+                metadata,
+                typed_payload,
+            )
+            .await?
+        }
     };
 
-    let mut ctx = AddMemoryContext::new(
-        workspace.workspace_id.clone(),
-        memory_write_caller_key(None),
-        caller_clearance(),
-    );
-    ctx.default_upsert_mode = UpsertMode::UpsertByPath;
-    ctx.background_embedding = true;
-
-    let service = AddMemoryService::new(state.security_service.clone());
-    let backend = AddMemoryBackend::Workspace(workspace.clone());
-    match service.execute(&backend, &ctx, req).await {
-        Ok(resp) => mcp_add_memory_result(
-            format!(
-                "Memory created successfully at path: {} (id: {})",
-                resp.path, resp.id
-            ),
-            &resp,
+    super::server::mcp_text_result(
+        format!(
+            "Memory created successfully at path: {} (id: {})",
+            path, doc_id
         ),
-        Err(err) => map_add_memory_error_to_mcp("memory content", err),
-    }
+        false,
+    )
+}
+
+/// Store with an empty vector so the call returns without waiting on the
+/// embedder, then fill the embedding in the background.
+async fn ingest_with_background_embedding(
+    workspace: &WorkspaceContext,
+    path: String,
+    content: String,
+    metadata: Value,
+    typed: Option<TypedMemoryPayload>,
+) -> anyhow::Result<String> {
+    let doc_id = workspace
+        .workspace
+        .ingest_typed(
+            path.clone(),
+            content,
+            metadata,
+            typed,
+            Some(Vec::new()),
+            false,
+        )
+        .await?;
+
+    // Fill the acknowledged row directly: identical-write dedup ignores vector changes.
+    let ws_clone = workspace.workspace.clone();
+    let workspace_id = workspace.workspace_id.clone();
+    let memory_id = doc_id.clone();
+    tokio::spawn(async move {
+        if crate::memory::qmd::writer::bus_quota_exhausted(&path) {
+            return;
+        }
+        let store = ws_clone.durable_store();
+        let Ok(Some(record)) = store.get(&workspace_id, &memory_id).await else {
+            return;
+        };
+        if !needs_background_embedding(&record) {
+            return;
+        }
+        let private = record
+            .encrypted_dek
+            .as_deref()
+            .is_some_and(crate::memory::sqlite_vec_store::at_rest::is_space_row)
+            || crate::memory::sqlite_vec_store::at_rest::is_private_record(
+                &record.metadata,
+                &record.path,
+            );
+        let vector = if private {
+            match crate::memory::embedder::EmbeddingClient::from_env_private_async().await {
+                Ok(client) => client.embed(&record.content).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            crate::memory::qmd_memory::reader::generate_embedding(&record.content).await
+        };
+        if let Ok(vector) = vector {
+            apply_background_embedding(&ws_clone, &workspace_id, &record, vector).await;
+        }
+    });
+
+    Ok(doc_id)
 }
 
 async fn handle_save_fragment(
@@ -1566,13 +1552,17 @@ async fn handle_save_fragment(
     workspace: &WorkspaceContext,
     arguments: &Value,
 ) -> anyhow::Result<Value> {
-    use crate::app::add_memory_service::{
-        AddMemoryBackend, AddMemoryContext, AddMemoryRequest, AddMemoryService, NamespaceInput,
-        UpsertMode,
-    };
-
     let agent_id = require_memoryfragment_component(arguments, "agent_id")?;
     let content = require_str_arg(arguments, "content")?;
+    if content.is_empty() {
+        return Err(anyhow::Error::new(McpToolError::validation(
+            "content cannot be empty",
+        )));
+    }
+    let content = match secure_mcp_external_input(state, "memoryfragment content", content).await? {
+        Ok(content) => content,
+        Err(blocked) => return Ok(blocked),
+    };
     let context = optional_memoryfragment_component(arguments, "context", Some("observation"))?
         .expect("default context is always present");
     let tags = memoryfragment_tags(arguments)?;
@@ -1600,16 +1590,14 @@ async fn handle_save_fragment(
         metadata["chunk_id"] = serde_json::json!(cid);
     }
 
-    let req = AddMemoryRequest {
-        content: Some(content.to_string()),
-        path: Some(path),
-        kind: Some(MemoryKind::Document.as_str().to_string()),
+    let typed = Some(TypedMemoryPayload {
+        kind: Some(MemoryKind::Document),
+        clearance: typed_write_clearance(arguments)?,
         evidence_kind: Some(EvidenceKind::Observation),
-        metadata: Some(metadata),
-        namespace: Some(NamespaceInput::Structured(MemoryNamespace {
+        namespace: Some(MemoryNamespace {
             agent_id: Some(agent_id.to_string()),
             ..MemoryNamespace::default()
-        })),
+        }),
         provenance: Some(MemoryProvenance {
             source_app: Some("gestalt".to_string()),
             source_type: Some(context.to_string()),
@@ -1617,31 +1605,19 @@ async fn handle_save_fragment(
             file_path,
             ..MemoryProvenance::default()
         }),
-        clearance: typed_write_clearance(arguments)?,
-        upsert_mode: Some(UpsertMode::Append),
         ..Default::default()
-    };
+    });
 
-    let mut ctx = AddMemoryContext::new(
-        workspace.workspace_id.clone(),
-        memory_write_caller_key(None),
-        caller_clearance(),
-    );
-    ctx.default_upsert_mode = UpsertMode::Append;
-    ctx.background_embedding = true;
-
-    let service = AddMemoryService::new(state.security_service.clone());
-    let backend = AddMemoryBackend::Workspace(workspace.clone());
-    match service.execute(&backend, &ctx, req).await {
-        Ok(resp) => mcp_add_memory_result(
-            format!(
-                "MemoryFragment saved successfully for agent {} (id: {})",
-                agent_id, resp.id
-            ),
-            &resp,
+    validate_memory_write_clearance(workspace, &path, &metadata, typed.as_ref())?;
+    let doc_id =
+        ingest_with_background_embedding(workspace, path, content, metadata, typed).await?;
+    super::server::mcp_text_result(
+        format!(
+            "MemoryFragment saved successfully for agent {} (id: {})",
+            agent_id, doc_id
         ),
-        Err(err) => map_add_memory_error_to_mcp("memoryfragment content", err),
-    }
+        false,
+    )
 }
 
 async fn handle_memory_save(
@@ -1649,99 +1625,66 @@ async fn handle_memory_save(
     workspace: &WorkspaceContext,
     arguments: &Value,
 ) -> anyhow::Result<Value> {
-    use crate::app::add_memory_service::{
-        AddMemoryBackend, AddMemoryContext, AddMemoryMessage, AddMemoryRequest, AddMemoryService,
-        NamespaceInput, RepoTarget, UpsertMode,
+    let text = require_str_arg(arguments, "text")?;
+    let text = match secure_mcp_external_input(state, "memory_save text", text).await? {
+        Ok(text) => text,
+        Err(blocked) => return Ok(blocked),
     };
-
-    let (content, text, messages) = if arguments.get("text").is_some() {
-        (
-            None,
-            Some(require_str_arg(arguments, "text")?.to_string()),
-            None,
-        )
-    } else if arguments.get("content").is_some() {
-        (
-            Some(require_str_arg(arguments, "content")?.to_string()),
-            None,
-            None,
-        )
-    } else if let Some(msgs_val) = arguments.get("messages") {
-        let msgs: Vec<AddMemoryMessage> =
-            serde_json::from_value(msgs_val.clone()).map_err(|e| {
-                anyhow::Error::new(McpToolError::validation(format!("Invalid messages: {e}")))
-            })?;
-        (None, None, Some(msgs))
-    } else {
-        return Err(anyhow::Error::new(McpToolError::validation("Missing text")));
-    };
-
-    let metadata = arguments.get("metadata").cloned();
+    let metadata = arguments
+        .get("metadata")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let namespace = parse_namespace_arg(arguments)?;
 
     let unique_id = Ulid::new().to_string();
-    let path = if let Some(explicit) = arguments.get("path").and_then(|v| v.as_str()) {
-        explicit.to_string()
-    } else {
-        match &namespace {
-            Some(ns) if ns.project.is_some() => {
-                format!("mcp/{}/{}", ns.project.as_ref().unwrap(), unique_id)
-            }
-            Some(ns) if ns.agent_id.is_some() => {
-                format!("mcp/agent/{}/{}", ns.agent_id.as_ref().unwrap(), unique_id)
-            }
-            _ => format!("mcp/save/{unique_id}"),
+    let path = match &namespace {
+        Some(ns) if ns.project.is_some() => {
+            format!("mcp/{}/{}", ns.project.as_ref().unwrap(), unique_id)
         }
+        Some(ns) if ns.agent_id.is_some() => {
+            format!("mcp/agent/{}/{}", ns.agent_id.as_ref().unwrap(), unique_id)
+        }
+        _ => format!("mcp/save/{unique_id}"),
     };
 
-    let repo = arguments
-        .get("repo")
-        .and_then(|r| {
-            r.get("root")
-                .and_then(|v| v.as_str())
-                .or_else(|| r.as_str())
-        })
-        .map(|root| RepoTarget::Object {
-            root: root.to_string(),
-        });
-
-    let req = AddMemoryRequest {
-        content,
-        text,
-        messages,
-        path: Some(path),
-        kind: Some(MemoryKind::Document.as_str().to_string()),
+    let typed = Some(TypedMemoryPayload {
+        kind: Some(MemoryKind::Document),
+        clearance: typed_write_clearance(arguments)?,
         evidence_kind: Some(EvidenceKind::Observation),
-        metadata,
-        namespace: namespace.map(NamespaceInput::Structured),
+        namespace: namespace.clone(),
         provenance: Some(MemoryProvenance {
             source_app: Some("mcp".to_string()),
             source_type: Some("tool:memory_save".to_string()),
             ..MemoryProvenance::default()
         }),
-        clearance: typed_write_clearance(arguments)?,
-        repo,
-        upsert_mode: Some(UpsertMode::Append),
         ..Default::default()
-    };
+    });
 
-    let mut ctx = AddMemoryContext::new(
-        workspace.workspace_id.clone(),
-        memory_write_caller_key(None),
-        caller_clearance(),
-    );
-    ctx.default_upsert_mode = UpsertMode::Append;
-    ctx.background_embedding = true;
+    validate_memory_write_clearance(workspace, &path, &metadata, typed.as_ref())?;
 
-    let service = AddMemoryService::new(state.security_service.clone());
-    let backend = AddMemoryBackend::Workspace(workspace.clone());
-    match service.execute(&backend, &ctx, req).await {
-        Ok(resp) => mcp_add_memory_result(format!("Memory saved. id={}", resp.id), &resp),
-        Err(err) => map_add_memory_error_to_mcp("memory_save text", err),
+    let repo_root = arguments.get("repo").and_then(|r| {
+        r.get("root")
+            .and_then(|v| v.as_str())
+            .or_else(|| r.as_str())
+    });
+
+    if let Some(repo_arg) = repo_root {
+        let doc_id = save_to_repo_store(
+            crate::memory::repo_store_registry::repo_stores(),
+            std::path::Path::new(repo_arg),
+            &path,
+            &text,
+            metadata,
+            typed,
+        )
+        .await?;
+        return super::server::mcp_text_result(format!("Memory saved. id={doc_id}"), false);
     }
+
+    let doc_id = ingest_with_background_embedding(workspace, path, text, metadata, typed).await?;
+    super::server::mcp_text_result(format!("Memory saved. id={doc_id}"), false)
 }
 
-#[cfg(test)]
 async fn save_to_repo_store(
     registry: &crate::memory::repo_store_registry::RepoStoreRegistry,
     root: &std::path::Path,
@@ -1782,8 +1725,47 @@ async fn save_to_repo_store(
     Ok(doc_id)
 }
 
-#[cfg(test)]
-use crate::app::add_memory_service::{apply_background_embedding, needs_background_embedding};
+/// Attach a background-computed vector to the row it was computed for. Skipped
+/// when the row changed meanwhile. Narrow write: no revision bump, history row,
+/// or update event; the in-memory index is refreshed without a store write.
+async fn apply_background_embedding(
+    ws: &crate::workspace::state::WorkspaceState,
+    workspace_id: &str,
+    computed_for: &crate::memory::store::MemoryRecord,
+    vector: Vec<f32>,
+) {
+    if vector.is_empty() {
+        return;
+    }
+    let store = ws.durable_store();
+    let Ok(Some(mut current)) = store.get(workspace_id, &computed_for.id).await else {
+        return;
+    };
+    if !needs_background_embedding(&current)
+        || current.revision != computed_for.revision
+        || current.updated_at != computed_for.updated_at
+    {
+        return;
+    }
+    if let Err(error) = store
+        .set_embedding(workspace_id, &current.id, vector.clone())
+        .await
+    {
+        tracing::warn!(%error, memory_id = %current.id, "background embedding update failed");
+        return;
+    }
+    current.embedding = vector;
+    if let Err(error) = ws.memory.index_upsert(current.to_document()).await {
+        tracing::warn!(%error, memory_id = %current.id, "background embedding index refresh failed");
+    }
+}
+
+/// A row read back as the locked placeholder must never be re-written: the
+/// update would re-seal the placeholder over the original ciphertext.
+fn needs_background_embedding(record: &crate::memory::store::MemoryRecord) -> bool {
+    record.embedding.is_empty()
+        && !crate::memory::sqlite_vec_store::at_rest::is_locked_placeholder(record)
+}
 
 /// Handles update/read/stats memory operations.
 pub async fn handle_memory_update(

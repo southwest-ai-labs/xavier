@@ -160,18 +160,6 @@ pub enum Command {
         relation: Option<String>,
         #[arg(long)]
         path: Option<String>,
-        /// Output canonical response as structured JSON
-        #[arg(long)]
-        json: bool,
-        /// Additional metadata as a JSON object string
-        #[arg(long)]
-        metadata: Option<String>,
-        /// Namespace (project name or JSON object)
-        #[arg(long)]
-        namespace: Option<String>,
-        /// Target opted-in repository root path
-        #[arg(long)]
-        repo: Option<String>,
     },
     /// Recall memories with score-based display
     Recall {

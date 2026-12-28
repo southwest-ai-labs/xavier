@@ -148,10 +148,21 @@ pub async fn handle_tool_call(
         }
     }
 
-    // Rate limiting for memory write tools (`create_memory`, `memory_save`,
-    // `save_fragment`, `memoryfragment_save`) is enforced inside `AddMemoryService`
-    // using the caller key scoped below.
-    let write_caller_key = super::tools_memory::memory_write_caller_key(claims);
+    if matches!(
+        name,
+        "create_memory" | "memory_save" | "save_fragment" | "memoryfragment_save"
+    ) {
+        // The per-caller budget is consumed before clearance is evaluated.
+        // A write that later fails clearance still counts. That order is accepted.
+        let key = super::tools_memory::memory_write_caller_key(claims);
+        crate::adapters::inbound::http::middleware::rate_limit::check_memory_write_rate(&key)
+            .map_err(|retry| {
+                anyhow::anyhow!(
+                    "Memory write rate limit exceeded; retry after {} seconds",
+                    retry.as_secs().max(1)
+                )
+            })?;
+    }
 
     for (key, value) in arguments.as_object().unwrap_or(&serde_json::Map::new()) {
         if !should_prescan_tool_argument(name, key) {
@@ -211,11 +222,7 @@ pub async fn handle_tool_call(
         #[allow(clippy::clone_on_copy)]
         super::telecom_tools::handle_telecom_tool(name, arguments, state.telecom.clone()).await
     } else {
-        super::tools_memory::with_memory_write_caller_key(
-            write_caller_key,
-            super::tools_memory::handle_memory_tool(state, workspace, name, arguments),
-        )
-        .await
+        super::tools_memory::handle_memory_tool(state, workspace, name, arguments).await
     }
 }
 
