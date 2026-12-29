@@ -190,11 +190,20 @@ impl OpenCodeImporter {
     }
 
     fn resolve_db_path() -> PathBuf {
-        if let Ok(path) = std::env::var("OPENCODE_DB_PATH") {
+        Self::resolve_db_path_with(|key| std::env::var(key).ok())
+    }
+
+    fn resolve_db_path_with<F>(mut get_env: F) -> PathBuf
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        use crate::utils::home::{missing_home_warning, non_empty_env, resolve_home_dir_with};
+
+        if let Some(path) = non_empty_env(&mut get_env, "OPENCODE_DB_PATH") {
             return PathBuf::from(path);
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let path = PathBuf::from(home.clone())
+        if let Some(home) = resolve_home_dir_with(&mut get_env) {
+            let path = home
                 .join(".local")
                 .join("share")
                 .join("opencode")
@@ -202,14 +211,20 @@ impl OpenCodeImporter {
             if path.exists() {
                 return path;
             }
-            let path_config = PathBuf::from(home)
-                .join(".config")
-                .join("opencode")
-                .join("opencode.db");
+            let path_config = home.join(".config").join("opencode").join("opencode.db");
             if path_config.exists() {
                 return path_config;
             }
+            return path;
         }
+        warn!(
+            "{}",
+            missing_home_warning(
+                "OpenCode database",
+                &["OPENCODE_DB_PATH"],
+                ".local/share/opencode/opencode.db",
+            )
+        );
         PathBuf::from(".local/share/opencode/opencode.db")
     }
 
@@ -1895,5 +1910,25 @@ mod tests {
                 None => std::env::remove_var(self.key),
             }
         }
+    }
+
+    #[test]
+    fn resolve_db_path_uses_cross_platform_home_and_override() {
+        use crate::utils::home::{env_from, path_env_parts};
+        let tmp = tempdir().unwrap();
+        let db = tmp.path().join(".local/share/opencode/opencode.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"").unwrap();
+        let (h, drv, name) = path_env_parts(tmp.path());
+        let res = |e: &[(&str, &str)]| OpenCodeImporter::resolve_db_path_with(env_from(e));
+
+        assert_eq!(res(&[("HOME", h)]), db);
+        assert_eq!(res(&[("USERPROFILE", h)]), db);
+        assert_eq!(res(&[("HOMEDRIVE", drv), ("HOMEPATH", name)]), db);
+        assert_eq!(
+            res(&[("OPENCODE_DB_PATH", "/x.db"), ("USERPROFILE", h)]),
+            PathBuf::from("/x.db")
+        );
+        assert_eq!(res(&[]), PathBuf::from(".local/share/opencode/opencode.db"));
     }
 }

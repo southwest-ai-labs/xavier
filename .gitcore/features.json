@@ -480,7 +480,7 @@
       "name": "Xavier Mesh P2P Network & Data Commons",
       "category": "enterprise",
       "status": "deferred",
-      "progress_pct": 60,
+      "progress_pct": 0,
       "description": "Distributed P2P memory synchronization with encrypted telemetry, Ed25519 identity, Deep Permissions (ACL), and Data Commons reward funnel",
       "steps": [
         "Define P2P node identity and discovery (Ed25519)",
@@ -677,7 +677,7 @@
       "name": "Bicameral Governance DAO",
       "category": "enterprise",
       "status": "deferred",
-      "progress_pct": 45,
+      "progress_pct": 0,
       "description": "Bicameral governance system — 50% node operators + 50% Xavier Core Council — with weighted voting, veto, XIP lifecycle, and on-chain integration",
       "steps": [
         "Bicameral DAO design (users + council)",
@@ -1012,7 +1012,7 @@
       "name": "Code-Graph Plugin System + Registry",
       "category": "integration",
       "status": "deferred",
-      "progress_pct": 70,
+      "progress_pct": 0,
       "description": "Plugin manager, GitHubRegistry client, mock tests; live swal/xavier-plugins repo missing",
       "steps": [
         "plugin host+manager",
@@ -1116,7 +1116,7 @@
       "implemented_in": "src/server/maloca/roadmap_route.rs, src/server/maloca/mod.rs",
       "name": "Maloca Roadmap Route",
       "passes": false,
-      "progress_pct": 65,
+      "progress_pct": 0,
       "req_ids": [],
       "spec_reference": "https://github.com/iberi22/xavier/issues/3514",
       "status": "deferred",
@@ -1409,7 +1409,7 @@
       "name": "Red de servicio SWAL (telemetría interna)",
       "category": "mesh",
       "status": "deferred",
-      "progress_pct": 60,
+      "progress_pct": 0,
       "description": "Compartir benchmarks, logs, feedbacks y telemetría de funcionamiento entre nodos de servicio para mejorar Xavier — sin datos personales",
       "steps": [
         "Clasificar telemetría como INTERNAL",
@@ -1451,7 +1451,7 @@
       "name": "Mesh privada por billetera de claves",
       "category": "mesh",
       "status": "deferred",
-      "progress_pct": 60,
+      "progress_pct": 0,
       "description": "Nodos de la MISMA billetera forman mesh privada; sincronizan memoria, snapshots y modelos — terceros no los ven",
       "steps": [
         "Registro de nodos por billetera (Clavis)",
@@ -1620,7 +1620,7 @@
       "name": "Maloca Ops Domain",
       "category": "governance",
       "status": "deferred",
-      "progress_pct": 65,
+      "progress_pct": 0,
       "description": "Maloca governance/ops domain hosted by Xavier: proposals, votes, decisions, nodes, params, timeline, beliefs, commits graph, WS feed",
       "steps": [
         "Build /maloca router with store extension",
@@ -1656,7 +1656,7 @@
       "implemented_in": "src/maloca/governance.rs, src/maloca/support_flow.rs",
       "name": "Maloca Governance Rules",
       "passes": false,
-      "progress_pct": 65,
+      "progress_pct": 0,
       "req_ids": [],
       "spec_reference": "https://github.com/iberi22/xavier/issues/3513",
       "status": "deferred",
@@ -1700,7 +1700,7 @@
       "name": "SWAL Node Provisioning (BaaS tokens + SSH keys)",
       "category": "mesh",
       "status": "deferred",
-      "progress_pct": 60,
+      "progress_pct": 0,
       "description": "Register a cloud service (Supabase/Neon) or VPS as a SWAL node by pasting its API token or SSH key. Xavier provisions and administers it autonomously (Ola M6 BaaS + Ola M7 SSH/VPS). Credentials live ONLY in Clavis (AES-256-GCM + lease TTL + revoke + rotation).",
       "steps": [
         "CLI xavier nodes add|list|show|rotate|remove|status",
@@ -1819,7 +1819,7 @@
       "name": "Identity Verification HTTP API + Storage",
       "category": "identity",
       "status": "deferred",
-      "progress_pct": 45,
+      "progress_pct": 0,
       "description": "REST API for identity verification: requests, validator votes, verified nodes. Persistent storage in marketplace v2 SQLite store (ivn_* tables).",
       "steps": [
         "POST /v2/ivn/requests",
@@ -2073,7 +2073,7 @@
       "name": "IVN Karma Rewards & Sanctions",
       "category": "identity",
       "status": "deferred",
-      "progress_pct": 45,
+      "progress_pct": 0,
       "description": "Karma deltas: +20 verified, +5 correct validator, +1 abstain, -10 false positive (+90d), -50 liar (+180d). Integrated with EigenTrustEngine (hybrid karma, decision b).",
       "steps": [
         "Constants in IvnConfig (bonus/penalty exact)",
@@ -2120,7 +2120,7 @@
       "name": "DataMarketplace HTTP API (list/query/revoke/pricing)",
       "category": "marketplace",
       "status": "deferred",
-      "progress_pct": 75,
+      "progress_pct": 0,
       "description": "Expose marketplace v2 (xavier_market: listings/receipts/grants/consent/audit) as REST API /v2/marketplace/* behind market-v2 / XAVIER_MARKET_V2=beta. Motor exists in crates/xavier-market, routes adapted in src/market_v2/.",
       "steps": [
         "POST /v2/marketplace/listings (create_listing, publisher-signed)",
@@ -2176,7 +2176,7 @@
       "name": "Identity Verification Core (selection + verdict + sanctions)",
       "category": "identity",
       "status": "deferred",
-      "progress_pct": 45,
+      "progress_pct": 0,
       "description": "Deterministic validator assignment, ed25519-signed votes, and append-only SQLite storage in xavier_market behind market-v2 / XAVIER_MARKET_V2=beta.",
       "steps": [
         "IvnConfig in xavier_market (quorum_ratio default 0.8, validators_per_request default 5)",
@@ -2278,7 +2278,7 @@
       "name": "Data Node Opt-In Consent API",
       "category": "maloca",
       "status": "deferred",
-      "progress_pct": 45,
+      "progress_pct": 0,
       "description": "REST API for P2P mesh governance: data nodes must explicitly opt-in to data sharing. ConsentRegistry with register/check/revoke/list backed by JSON persistence.",
       "steps": [
         "DataNodeConsent struct with node_id, consented, timestamp, scope",
@@ -2867,7 +2867,7 @@
         "US-045"
       ],
       "files": [
-        "src/data_commons/privacy.rs",
+        "src/security/privacy.rs",
         "src/data_commons/training.rs"
       ],
       "tests": [
@@ -2878,7 +2878,7 @@
       "passes": true,
       "verified_by": "wave-8",
       "last_tested": "2026-09-13",
-      "implemented_in": "src/data_commons/privacy.rs, src/data_commons/training.rs",
+      "implemented_in": "src/security/privacy.rs, src/data_commons/training.rs",
       "notes": "Privacy pipeline supporting P2 scrubbing (emails, paths, keys), P3 Laplace differential privacy noise and k-anonymity checks complete.",
       "tier": "v1_core"
     },
@@ -3126,7 +3126,7 @@
       "implemented_in": "src/maloca/store.rs, src/maloca/types.rs, src/maloca/handlers.rs, src/maloca/mod.rs, src/maloca/governance.rs",
       "name": "Maloca Governance Wiring",
       "passes": false,
-      "progress_pct": 65,
+      "progress_pct": 0,
       "req_ids": [],
       "spec_reference": "https://github.com/iberi22/xavier/issues/3530",
       "status": "deferred",
@@ -4781,7 +4781,7 @@
       "name": "Mesh Replay Store",
       "category": "mesh",
       "status": "deferred",
-      "progress_pct": 60,
+      "progress_pct": 0,
       "description": "A reusable SQLite storage primitive to ensure replay requests are rejected and new ones recorded durably.",
       "steps": [
         "Implement Claim enum and ReplayStore trait",
@@ -4872,7 +4872,7 @@
       "implemented_in": "src/maloca/store.rs",
       "name": "Maloca Store Atomic Persist",
       "passes": false,
-      "progress_pct": 65,
+      "progress_pct": 0,
       "req_ids": [],
       "spec_reference": "https://github.com/iberi22/xavier/issues/3512",
       "status": "deferred",

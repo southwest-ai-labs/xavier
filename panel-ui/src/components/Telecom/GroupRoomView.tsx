@@ -17,6 +17,7 @@ import {
 	X,
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { StatusIndicator } from "../ui/StatusIndicator";
 
 /**
  * Clearance levels for Telecom group rooms.
@@ -288,10 +289,11 @@ const AvatarGroup = React.memo(function AvatarGroup({
 					) : (
 						<span>{m.alias.substring(0, 2).toUpperCase()}</span>
 					)}
-					<span
-						className={`absolute bottom-0 right-0 w-2 h-2 rounded-full border border-slate-900 ${
-							m.isOnline ? "bg-emerald-400" : "bg-[var(--foreground)]/50"
-						}`}
+					<StatusIndicator
+						status={m.isOnline ? "online" : "offline"}
+						showLabel={false}
+						size="xs"
+						className="absolute -bottom-0.5 -right-0.5 rounded-full bg-[var(--surface)]"
 					/>
 				</div>
 			))}
@@ -331,10 +333,11 @@ const ParticipantRosterItem = React.memo(function ParticipantRosterItem({
 					<div className="w-8 h-8 rounded-lg bg-[var(--surface)] border border-[var(--border-subtle)] flex items-center justify-center text-xs font-mono font-bold text-emerald-400">
 						{member.alias.substring(0, 2).toUpperCase()}
 					</div>
-					<span
-						className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-950 ${
-							member.isOnline ? "bg-emerald-400" : "bg-[var(--foreground)]/50"
-						}`}
+					<StatusIndicator
+						status={member.isOnline ? "online" : "offline"}
+						showLabel={false}
+						size="xs"
+						className="absolute -bottom-0.5 -right-0.5 rounded-full bg-[var(--surface)]"
 					/>
 				</div>
 
@@ -814,7 +817,7 @@ export const GroupRoomView: React.FC<GroupRoomViewProps> = ({
 			{/* Main Container */}
 			<div className="flex-1 flex min-h-0 relative">
 				{/* Chat & Room Pane */}
-				<main className="flex-1 flex flex-col min-w-0 bg-[var(--background)]/60 p-4 space-y-4">
+				<div className="flex-1 flex flex-col min-w-0 bg-[var(--background)]/60 p-4 space-y-4">
 					{/* Minimum Required Clearance Banner */}
 					<ClearanceBanner minClearance={activeRoom.minClearance} />
 
@@ -917,7 +920,7 @@ export const GroupRoomView: React.FC<GroupRoomViewProps> = ({
 							</span>
 						</div>
 					</footer>
-				</main>
+				</div>
 
 				{/* Participant Roster Sidebar */}
 				<div

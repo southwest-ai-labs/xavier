@@ -18,6 +18,7 @@ import {
 	X,
 } from "lucide-react";
 import type React from "react";
+import { useEscapeDismiss } from "../hooks/useEscapeDismiss";
 import WorkspaceSelector from "./WorkspaceSelector";
 
 export type CoreViewId = "chat" | "purerag" | "brain2" | "studio";
@@ -71,6 +72,7 @@ export default function AppSidebar({
 	mobileOpen,
 	onCloseMobile,
 }: AppSidebarProps) {
+	useEscapeDismiss(mobileOpen, onCloseMobile);
 	const coreItems: NavItemConfig[] = [
 		{
 			id: "chat",
@@ -257,6 +259,7 @@ export default function AppSidebar({
 											isMobileDrawer ? `mobile-${item.testId}` : item.testId
 										}
 										aria-current={isActive ? "page" : undefined}
+										aria-label={isCompact ? item.label : undefined}
 										title={isCompact ? item.label : undefined}
 										onClick={() => handleItemClick(item)}
 										className={`flex items-center ${
@@ -302,7 +305,7 @@ export default function AppSidebar({
 							: "sidebar-settings-btn"
 					}
 					title="Settings"
-					aria-label="Open Control Node"
+					aria-label={isCompact ? "Settings" : undefined}
 					className={`flex items-center ${
 						isCompact ? "justify-center px-2" : "gap-2.5 px-2.5"
 					} py-1.5 rounded-lg text-[13px] font-medium text-[var(--foreground-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors duration-150 cursor-pointer`}

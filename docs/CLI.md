@@ -1,6 +1,6 @@
 # Xavier CLI Reference
 
-Version: `1.4.1` (`AGPL-3.0`)
+Version: `1.4.2` (`AGPL-3.0`)
 
 ```bash
 xavier [COMMAND]
@@ -10,13 +10,44 @@ The CLI talks to the local HTTP server for most remote operations and falls back
 
 ## Global Configuration
 
-The current `Cli` parser exposes subcommands directly. The following global flags are planned/documented operational conventions and may be wired by wrappers or future parser updates:
+The `Cli` parser accepts `--json` globally before or after any subcommand, and `--agent` as a top-level alias before any subcommand (subcommands such as `chat`, `ask`, `token issue`, and `agent` retain their own `--agent <NAME>` option):
 
-| Flag | Description |
-|---|---|
-| `--config <path>` | Use an explicit Xavier config file. Equivalent environment pattern: `XAVIER_CONFIG_PATH=<path>`. |
-| `--verbose` | Enable verbose logs. Equivalent environment pattern: `RUST_LOG=debug` or `XAVIER_LOG_LEVEL=debug`. |
-| `--json` | Prefer JSON output where command handlers support a format flag or already return JSON. |
+| Flag | Status | Description |
+|---|---|---|
+| `--json` | active (global) | Emit machine-readable JSON on stdout (accepted before or after any subcommand). |
+| `--agent` | active (top-level alias) | Agent-mode alias for `--json` before any subcommand (e.g. `xavier --agent search "query"`). |
+| `--config <path>` | planned convention | Use an explicit Xavier config file. Equivalent environment pattern: `XAVIER_CONFIG_PATH=<path>`. |
+| `--verbose` | planned convention | Enable verbose logs. Equivalent environment pattern: `RUST_LOG=debug` or `XAVIER_LOG_LEVEL=debug`. |
+
+### Uniform JSON Envelope
+
+Core memory and navigation commands (`search`, `add`, `stats`, `ls`) and startup/runtime error paths emit a single JSON envelope on stdout when `--json` (or `--agent`) is active, routing any offline fallback warnings or diagnostics to stderr:
+
+```json
+{
+  "status": "ok",
+  "command": "search",
+  "duration_ms": 14,
+  "data": { "query": "event bus", "offline": false, "results": [] }
+}
+```
+
+On error, stdout contains a structured error envelope while preserving the standard CLI exit codes below:
+
+```json
+{
+  "status": "error",
+  "command": "search",
+  "duration_ms": 4,
+  "error": {
+    "code": "AUTH_FAILED",
+    "message": "AUTH_FAILED (HTTP 401): ...",
+    "exit_code": 3
+  }
+}
+```
+
+Subcommands with established machine-readable schemas (`recall --json`, `service --json`, `logs --json` NDJSON, `doctor --json`, etc.) preserve their existing payload shapes.
 
 Important environment variables:
 

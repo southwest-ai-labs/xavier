@@ -490,10 +490,10 @@ pub async fn memory_curate(
                 Json(serde_json::json!({ "status": "ok", "message": "Curation completed" }))
                     .into_response()
             }
-            Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+            Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
         }
     } else {
-        crate::error::ApiError::validation("Missing 'id' in request body").into_ok_response()
+        crate::error::ApiError::validation("Missing 'id' in request body").into_response()
     }
 }
 
@@ -504,7 +504,7 @@ pub async fn memory_manage(Extension(workspace): Extension<WorkspaceContext>) ->
             let _ = workspace.workspace.persist_beliefs().await;
             Json(serde_json::json!({ "status": "ok", "actions_executed": count })).into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -517,7 +517,7 @@ pub async fn memory_decay(Extension(workspace): Extension<WorkspaceContext>) -> 
                 serde_json::json!({ "status": "ok", "documents_affected": result.documents_affected, "actions": result.actions.len(), "bytes_freed": result.bytes_freed }),
             ).into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -528,7 +528,7 @@ pub async fn memory_consolidate(
     let task = ConsolidationTask::default();
     match task.consolidate(&workspace, None).await {
         Ok(stats) => Json(serde_json::json!({ "status": "ok", "stats": stats })).into_response(),
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -539,7 +539,7 @@ pub async fn memory_reflect(
     let task = ConsolidationTask::default();
     match task.reflect(&workspace).await {
         Ok(result) => Json(serde_json::json!({ "status": "ok", "data": result })).into_response(),
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_ok_response(),
+        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
     }
 }
 

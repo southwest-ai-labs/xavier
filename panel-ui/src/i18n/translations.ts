@@ -70,7 +70,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     "roadmap.tag": "ROADMAP",
     "roadmap.title": "What is published",
-    "roadmap.subtitle": "The current version is 1.4.1.",
+    "roadmap.subtitle": "The current version is 1.4.2.",
     "roadmap.m1Title": "Foundation",
     "roadmap.m1Desc": "First storage engine in Rust, vector search and local SQLite persistence.",
     "roadmap.m1Status": "Completed",
@@ -132,6 +132,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "onboarding.hardware.cpuDescUnknownRam": "Runs on system RAM. Best for low-power mode.",
     "onboarding.hardware.settingsNote": "You can change hardware settings anytime in Settings.",
     "onboarding.hardware.checking": "Checking local node hardware...",
+    "onboarding.mcp.subtitle": "Connect your coding editor via MCP",
     "onboarding.telegram.subtitle": "Connect Telegram notifications (optional)",
     "onboarding.telegram.label": "Telegram Bot Token",
     "onboarding.telegram.placeholder": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
@@ -185,7 +186,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
 
     "roadmap.tag": "HOJA DE RUTA",
     "roadmap.title": "Qué está publicado",
-    "roadmap.subtitle": "La versión actual es la 1.4.1.",
+    "roadmap.subtitle": "La versión actual es la 1.4.2.",
     "roadmap.m1Title": "Fundación",
     "roadmap.m1Desc": "Primer motor de almacenamiento en Rust, búsqueda vectorial y persistencia local en SQLite.",
     "roadmap.m1Status": "Completado",
@@ -247,6 +248,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     "onboarding.hardware.cpuDescUnknownRam": "Se ejecuta en la RAM del sistema. Ideal para bajo consumo.",
     "onboarding.hardware.settingsNote": "Puedes cambiar los ajustes de hardware en cualquier momento en Configuración.",
     "onboarding.hardware.checking": "Comprobando hardware del nodo local...",
+    "onboarding.mcp.subtitle": "Conecta tu editor de código vía MCP",
     "onboarding.telegram.subtitle": "Conectar notificaciones de Telegram (opcional)",
     "onboarding.telegram.label": "Token de Bot de Telegram",
     "onboarding.telegram.placeholder": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",

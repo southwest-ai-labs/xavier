@@ -66,6 +66,7 @@ pub mod curation;
     unused_imports,
     reason = "legacy module pending unused-imports cleanup"
 )]
+#[cfg(feature = "data-commons")]
 pub mod data_commons;
 #[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
 #[allow(
@@ -89,6 +90,7 @@ pub mod error;
 #[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
 pub mod espacio;
 pub mod explain;
+#[cfg(feature = "data-commons")]
 pub mod governance;
 pub mod health;
 #[cfg(feature = "experimental-humanchallenge")]
@@ -103,6 +105,7 @@ pub mod keystore;
     unused_imports,
     reason = "legacy module pending unused-imports cleanup"
 )]
+#[cfg(feature = "maloca")]
 pub mod maloca;
 #[cfg(feature = "market-v2")]
 #[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
@@ -137,6 +140,7 @@ pub mod notifications;
 pub mod observability;
 #[cfg(feature = "pageindex")]
 pub mod pageindex_glue;
+#[cfg(any(feature = "data-commons", feature = "market-v2"))]
 pub mod polygon_anchor;
 #[allow(
     unused_imports,
@@ -202,6 +206,7 @@ pub mod telecom;
 #[cfg(feature = "telegram")]
 pub mod telegram;
 pub mod test_support;
+pub use xavier_test_sandbox::isolate_test_process;
 #[allow(
     unused_imports,
     reason = "legacy module pending unused-imports cleanup"

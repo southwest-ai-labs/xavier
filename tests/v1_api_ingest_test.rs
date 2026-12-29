@@ -119,6 +119,7 @@ async fn create_test_cli_state(temp_dir: &TempDir) -> CliState {
         )),
         multi_db: xavier::storage::multi_db::MultiDbManager::new(),
         system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
+        #[cfg(feature = "maloca")]
         maloca: xavier::maloca::MalocaStore::open(&temp_dir.path().join("xavier-maloca")),
     }
 }
@@ -178,7 +179,7 @@ async fn production_v1_memories_blocks_and_drops_secret() {
     )
     .await;
 
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(
         body["status"].as_str(),
         Some("blocked"),
@@ -217,7 +218,7 @@ async fn e3_secret_value_never_returned_by_memory_search() {
         serde_json::json!({"content": format!("API_KEY={FAKE_API_KEY} note {marker}"), "path": secret_path}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["status"].as_str(), Some("blocked"), "{body}");
 
     // A benign memory carrying the same marker, so search is not trivially empty.

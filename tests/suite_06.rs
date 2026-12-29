@@ -20,9 +20,11 @@ mod ledger_skill_entries;
 #[path = "live_system_one_integration_test.rs"]
 mod live_system_one_integration_test;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_data_node_test.rs"]
 mod maloca_data_node_test;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_live_sync_test.rs"]
 mod maloca_live_sync_test;
 
@@ -30,6 +32,7 @@ mod maloca_live_sync_test;
 #[path = "market_v2_router_restart.rs"]
 mod market_v2_router_restart;
 
+#[cfg(feature = "data-commons")]
 #[path = "marketplace_api.rs"]
 mod marketplace_api;
 
@@ -59,3 +62,6 @@ mod repo_memory_instance_cli_e2e;
 
 #[path = "code_graph_reindex_e2e.rs"]
 mod code_graph_reindex_e2e;
+
+#[path = "get_delete_surface_parity.rs"]
+mod get_delete_surface_parity;

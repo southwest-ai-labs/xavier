@@ -423,6 +423,12 @@ pub fn memory_large_body_routes() -> Router<CliState> {
                 r.can_add_memory()
             }))),
         )
+        .route(
+            "/v1/memories/import",
+            post(xavier::server::v1_import::v1_memories_import).layer(middleware::from_fn(
+                require_permission(|r| r.can_add_memory()),
+            )),
+        )
         .route("/memory/export-pack", post(export_pack_handler))
 }
 
@@ -551,7 +557,7 @@ fn explain_routes(state: &CliState) -> Router {
 /// Route groups whose features are deferred to V1.1 in `.gitcore/features.json`
 /// (marketplace, identity verification network). Mounted only with the
 /// `v1-deferred-routes` feature (ADR-052).
-#[cfg(feature = "v1-deferred-routes")]
+#[cfg(all(feature = "v1-deferred-routes", feature = "data-commons"))]
 fn deferred_marketplace_identity_routes() -> Router<CliState> {
     Router::new()
         .route(
@@ -609,7 +615,7 @@ fn deferred_marketplace_identity_routes() -> Router<CliState> {
         )
 }
 
-#[cfg(not(feature = "v1-deferred-routes"))]
+#[cfg(not(all(feature = "v1-deferred-routes", feature = "data-commons")))]
 fn deferred_marketplace_identity_routes() -> Router<CliState> {
     Router::new()
 }
@@ -701,18 +707,6 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
             // Permission layer (`can_edit_config`) is attached inside `routes()`.
             training_studio::routes(),
         )
-        .merge(
-            xavier::server::training_routes::router(
-                xavier::server::training_routes::TrainingState {
-                    db_path: std::path::PathBuf::from(
-                        std::env::var("XAVIER_TELEMETRY_DB_PATH")
-                            .unwrap_or_else(|_| ".xavier/telemetry.db".to_string()),
-                    ),
-                    data_dir: state.workspace_dir.clone().join("data/datasets"),
-                },
-            )
-            .with_state(()),
-        )
         .merge({
             let data_dir = state.workspace_dir.clone().join("data");
             let cfg = xavier::training::routes::TrainingJobsConfig::from_env(
@@ -726,6 +720,17 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
                 })
                 .with_state(())
         });
+    #[cfg(all(feature = "experimental-training", feature = "data-commons"))]
+    let protected_routes = protected_routes.merge(
+        xavier::server::training_routes::router(xavier::server::training_routes::TrainingState {
+            db_path: std::path::PathBuf::from(
+                std::env::var("XAVIER_TELEMETRY_DB_PATH")
+                    .unwrap_or_else(|_| ".xavier/telemetry.db".to_string()),
+            ),
+            data_dir: state.workspace_dir.clone().join("data/datasets"),
+        })
+        .with_state(()),
+    );
 
     let protected_routes = protected_routes
         .nest(
@@ -1100,9 +1105,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/security/tokens/{id}",
-            delete(revoke_token_handler).layer(middleware::from_fn(require_permission(|r| {
-                r.can_manage_users()
-            }))),
+            delete(revoke_token_handler)
+                .patch(set_token_paused_handler)
+                .layer(middleware::from_fn(require_permission(|r| {
+                    r.can_manage_users()
+                }))),
         )
         .route(
             "/security/tokens/{id}/rotate",
@@ -1715,12 +1722,17 @@ pub async fn start_http_server(
     let signal = shutdown_signal();
     let shutdown = CancellationToken::new();
     let signal_shutdown = shutdown.clone();
+    let watchdog_guard: Arc<std::sync::Mutex<Option<ShutdownWatchdogGuard>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let signal_watchdog = Arc::clone(&watchdog_guard);
     let signal_task = tokio::spawn(async move {
         signal.await;
-        // This deadline also covers startup, cleanup and Tokio runtime teardown.
-        start_shutdown_watchdog(shutdown_grace(
-            std::env::var("XAVIER_SHUTDOWN_GRACE_SECS").ok().as_deref(),
-        ));
+        // This deadline covers HTTP drain, task draining, buffer flushes, and runtime teardown.
+        let grace = shutdown_grace(std::env::var("XAVIER_SHUTDOWN_GRACE_SECS").ok().as_deref());
+        let guard = start_shutdown_watchdog(grace, xavier::memory::access::SHUTDOWN_FLUSH_TIMEOUT);
+        if let Ok(mut slot) = signal_watchdog.lock() {
+            *slot = Some(guard);
+        }
         signal_shutdown.cancel();
     });
     let (serving, mut ready) = tokio::sync::oneshot::channel();
@@ -1736,6 +1748,11 @@ pub async fn start_http_server(
         result = &mut server => result,
     };
     signal_task.abort();
+    if let Ok(mut slot) = watchdog_guard.lock() {
+        if let Some(guard) = slot.take() {
+            guard.disarm();
+        }
+    }
     result
 }
 
@@ -2407,6 +2424,7 @@ async fn start_http_server_inner(
         )),
         system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
         multi_db,
+        #[cfg(feature = "maloca")]
         maloca: xavier::maloca::MalocaStore::open_default(),
     };
 
@@ -2706,6 +2724,9 @@ async fn start_http_server_inner(
         xavier::memory::working::snapshot_interval_from_env(),
     );
     let working_memory_for_shutdown = Arc::clone(&workspace_state.working_memory);
+    let durable_store_for_shutdown = workspace_state.durable_store();
+    let shutdown_task_tracker = tokio_util::task::TaskTracker::new();
+    let workspace_for_shutdown = Arc::clone(&workspace_state);
 
     let maloca_wiring = crate::cli::maloca_wiring::build_maloca_router(&state, shutdown.clone());
     let maloca_router = maloca_wiring.router;
@@ -3128,7 +3149,7 @@ async fn start_http_server_inner(
     }
 
     let scanner_shutdown = shutdown.clone();
-    tokio::spawn(async move {
+    shutdown_task_tracker.spawn(async move {
         // Env-gated agentic scanner (2026-08-24): XAVIER_AGENT_SCANNER_INTERVAL
         // en segundos; 0 deshabilita el scanner por completo.
         let scan_interval = std::env::var("XAVIER_AGENT_SCANNER_INTERVAL")
@@ -3201,11 +3222,8 @@ async fn start_http_server_inner(
             handle.graceful_shutdown(Some(drain));
         }
         let _ = stop_server.send(());
-        xavier::memory::working::save_if_dirty(
-            &working_memory_for_shutdown,
-            &working_snapshot_path,
-        )
-        .await;
+        // Wait for in-flight HTTP handlers to finish before draining tracked tasks and flushing.
+        let _ = tokio::time::timeout(drain, &mut server_finished).await;
         if let Some(harvester) = hc_harvester {
             harvester.abort();
         }
@@ -3213,8 +3231,15 @@ async fn start_http_server_inner(
             shutdown.shutdown();
             shutdown.wait_for_shutdown(Duration::from_secs(5)).await;
         }
-        // The plain-thread watchdog bounds cleanup even if the server finishes first.
-        let _ = server_finished.await;
+        workspace_for_shutdown.flush_entity_graph().await;
+        run_graceful_shutdown_cleanup(
+            &shutdown_task_tracker,
+            xavier::memory::access::SHUTDOWN_FLUSH_TIMEOUT,
+            durable_store_for_shutdown.as_ref(),
+            &working_memory_for_shutdown,
+            &working_snapshot_path,
+        )
+        .await;
     });
 
     let server_result = match served.await {
@@ -3226,6 +3251,35 @@ async fn start_http_server_inner(
     server_result?;
 
     Ok(())
+}
+
+/// Drains tracked tasks, flushes buffered access deltas, persists dirty working
+/// memory, and closes SQLite connection pools cleanly.
+async fn run_graceful_shutdown_cleanup(
+    task_tracker: &tokio_util::task::TaskTracker,
+    task_drain_timeout: Duration,
+    durable_store: &dyn xavier::memory::store::MemoryStore,
+    working_memory: &Arc<tokio::sync::RwLock<xavier::memory::working::WorkingMemory>>,
+    working_snapshot_path: &std::path::Path,
+) -> usize {
+    task_tracker.close();
+    if tokio::time::timeout(task_drain_timeout, task_tracker.wait())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            timeout_secs = task_drain_timeout.as_secs(),
+            "shutdown: tracked background tasks did not finish before timeout"
+        );
+    }
+    let flushed_accesses = xavier::memory::access::flush_on_shutdown(
+        durable_store,
+        xavier::memory::access::SHUTDOWN_FLUSH_TIMEOUT,
+    )
+    .await;
+    xavier::memory::working::save_if_dirty(working_memory, working_snapshot_path).await;
+    xavier::codebase::connection_manager::ConnectionManager::global().shutdown();
+    flushed_accesses
 }
 
 /// Extra time for cleanup and runtime teardown beyond the HTTP drain period.
@@ -3243,14 +3297,45 @@ fn shutdown_watchdog_delay(grace: Duration) -> Duration {
     grace.saturating_add(Duration::from_secs(SHUTDOWN_WATCHDOG_MARGIN_SECS))
 }
 
-fn start_shutdown_watchdog(grace: Duration) {
-    let delay = shutdown_watchdog_delay(grace);
-    // Deliberately detached: Tokio cancellation and blocked runtime teardown cannot stop it.
-    std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        eprintln!("HTTP shutdown deadline expired after {delay:?}; forcing exit");
-        std::process::exit(0);
+fn shutdown_watchdog_budget(grace: Duration, flush_budget: Duration) -> Duration {
+    shutdown_watchdog_delay(grace).saturating_add(flush_budget)
+}
+
+struct ShutdownWatchdogGuard {
+    disarm_tx: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl ShutdownWatchdogGuard {
+    fn disarm(mut self) {
+        if let Some(tx) = self.disarm_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for ShutdownWatchdogGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.disarm_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn start_shutdown_watchdog(grace: Duration, flush_budget: Duration) -> ShutdownWatchdogGuard {
+    let delay = shutdown_watchdog_budget(grace, flush_budget);
+    let (disarm_tx, disarm_rx) = std::sync::mpsc::channel();
+    // Deliberately detached: Tokio cancellation and blocked runtime teardown cannot stop it,
+    // while disarming cancels the watchdog when normal cleanup finishes in time.
+    std::thread::spawn(move || match disarm_rx.recv_timeout(delay) {
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            eprintln!("HTTP shutdown deadline expired after {delay:?}; forcing exit");
+            std::process::exit(0);
+        }
     });
+    ShutdownWatchdogGuard {
+        disarm_tx: Some(disarm_tx),
+    }
 }
 
 fn should_run_next_pass(shutdown: &CancellationToken) -> bool {
@@ -3329,6 +3414,105 @@ mod shutdown_cancellation_tests {
         assert!(listener < body.find("build_session_importers(").unwrap());
         assert_eq!(body.matches("shutdown_signal()").count(), 1);
         assert!(body.contains("_ = shutdown.cancelled() =>"));
+    }
+
+    #[test]
+    fn watchdog_budget_includes_flush_and_disarm_cancels_exit() {
+        assert_eq!(
+            shutdown_watchdog_budget(
+                Duration::from_secs(10),
+                xavier::memory::access::SHUTDOWN_FLUSH_TIMEOUT
+            ),
+            Duration::from_secs(20)
+        );
+        let guard = start_shutdown_watchdog(Duration::from_millis(50), Duration::ZERO);
+        guard.disarm();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_drains_tasks_flushes_access_saves_working_and_closes_pools() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use xavier::memory::sqlite_vec_store::{VecSqliteMemoryStore, VecSqliteStoreConfig};
+        use xavier::memory::store::{MemoryRecord, MemoryStore};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("shutdown_test.sqlite3");
+        let store = VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+            path: db_path.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("sqlite vec store");
+        store
+            .put_without_embedding(MemoryRecord {
+                id: "shutdown-rec-1".to_string(),
+                workspace_id: "shutdown-ws".to_string(),
+                path: "notes/shutdown".to_string(),
+                content: "graceful shutdown persistence test".to_string(),
+                metadata: serde_json::json!({}),
+                ..Default::default()
+            })
+            .await
+            .expect("put record");
+        xavier::memory::access::RECORDER.record(
+            "shutdown-ws",
+            &["shutdown-rec-1".to_string()],
+            jiff::Timestamp::now(),
+        );
+
+        let snapshot_path = xavier::memory::working::snapshot_path(dir.path());
+        let mut wm = xavier::memory::working::WorkingMemory::new();
+        wm.push(xavier::memory::working::MemoryItem::new(
+            "wm-shutdown",
+            "working item",
+        ));
+        wm.save_snapshot(&snapshot_path).expect("initial snapshot");
+        assert!(wm.access("wm-shutdown").is_some() && wm.is_dirty());
+        let shared_wm = Arc::new(tokio::sync::RwLock::new(wm));
+
+        let tracker = tokio_util::task::TaskTracker::new();
+        let drained = Arc::new(AtomicBool::new(false));
+        let drained_c = Arc::clone(&drained);
+        tracker.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drained_c.store(true, Ordering::SeqCst);
+        });
+        let _ = xavier::codebase::connection_manager::ConnectionManager::global()
+            .connect("shutdown-test-pool", &dir.path().to_string_lossy());
+
+        let flushed = run_graceful_shutdown_cleanup(
+            &tracker,
+            Duration::from_secs(2),
+            &store,
+            &shared_wm,
+            &snapshot_path,
+        )
+        .await;
+
+        assert!(drained.load(Ordering::SeqCst));
+        assert!(flushed >= 1);
+        assert!(
+            xavier::codebase::connection_manager::ConnectionManager::global()
+                .pool_class("shutdown-test-pool")
+                .is_none()
+        );
+        let reopened = VecSqliteMemoryStore::new(VecSqliteStoreConfig {
+            path: db_path,
+            ..Default::default()
+        })
+        .await
+        .expect("reopen vec store");
+        let stats = reopened.load_access_stats("shutdown-ws").await.unwrap();
+        assert!(
+            stats
+                .iter()
+                .any(|(id, s)| id == "shutdown-rec-1" && s.access_count >= 1),
+            "flushed AccessRecorder count must be persisted in store"
+        );
+        let mut reloaded_wm = xavier::memory::working::WorkingMemory::new();
+        assert_eq!(reloaded_wm.restore_snapshot(&snapshot_path), 1);
+        assert_eq!(reloaded_wm.get("wm-shutdown").unwrap().access_count, 1);
     }
 }
 
@@ -4528,9 +4712,17 @@ mod v1_route_scope_tests {
     #[test]
     fn deferred_route_groups_follow_the_feature() {
         let mounted = |router: Router<CliState>| router.has_routes();
-        let expected = cfg!(feature = "v1-deferred-routes");
-        assert_eq!(mounted(deferred_marketplace_identity_routes()), expected);
-        assert_eq!(mounted(deferred_mesh_federation_routes()), expected);
+        assert_eq!(
+            mounted(deferred_marketplace_identity_routes()),
+            cfg!(all(
+                feature = "v1-deferred-routes",
+                feature = "data-commons"
+            ))
+        );
+        assert_eq!(
+            mounted(deferred_mesh_federation_routes()),
+            cfg!(feature = "v1-deferred-routes")
+        );
     }
 }
 

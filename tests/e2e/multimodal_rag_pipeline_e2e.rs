@@ -9,10 +9,10 @@
 
 use rusqlite::Connection;
 use serde_json::json;
-use xavier::data_commons::privacy::{PrivacyLevel, PrivacyPipeline};
 use xavier::documents::audio_transcriber::{AudioChunkCombiner, AudioTranscriptSegment};
 use xavier::documents::legal_chunker::LegalHierarchicalChunker;
 use xavier::memory::multimodal_vec_store::{DataTypeKind, MultimodalVecManager};
+use xavier::security::privacy::{PrivacyLevel, PrivacyPipeline};
 use xavier::system::hardware_scanner::{HardwareMetrics, HostTier};
 
 #[test]

@@ -603,7 +603,7 @@ export function FamilyHealthRecords({
                     type="text"
                     readOnly
                     value={`https://xavier.health/share/${generatedPass.token}`}
-                    className="flex-1 bg-black/60 border border-white/15 rounded-xl px-3 py-2 font-mono text-xs text-white/80 outline-none"
+                    className="flex-1 bg-black/60 border border-white/15 rounded-xl px-3 py-2 font-mono text-xs text-white/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
                   />
                   <button
                     type="button"

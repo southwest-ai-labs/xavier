@@ -1,6 +1,6 @@
 [package]
 name = "xavier"
-version = "1.4.1"
+version = "1.4.2"
 rust-version = "1.95"
 authors = ["BELA <bela@swal.dev>", "Xavier <xavier@swal.dev>"]
 edition = "2021"
@@ -101,6 +101,7 @@ members = [
     "crates/xavier-audit",
     "crates/xavier-audit-bridge",
     "crates/xavier-remediation",
+    "crates/xavier-test-sandbox",
     "code-graph/parsers/parser-common",
     "code-graph/parsers/parser-rust",
     "code-graph/parsers/parser-ts",
@@ -166,6 +167,7 @@ mcp = []
 panel = ["panel-ui"]
 
 # Opt-in experimental flags (disabled by default in V1.0 Core)
+maloca = ["dep:maloca-core"]
 experimental-tokenomics = []
 experimental-telecom = []
 experimental-humanchallenge = []
@@ -278,12 +280,13 @@ xavier-audit = { path = "crates/xavier-audit", optional = true }
 xavier-audit-bridge = { path = "crates/xavier-audit-bridge", optional = true }
 xavier-remediation = { path = "crates/xavier-remediation", optional = true }
 xavier-ports = { path = "crates/xavier-ports" }
+xavier-test-sandbox = { path = "crates/xavier-test-sandbox" }
 xavier-training-studio = { path = "crates/xavier-training-studio", optional = true }
 xavier-market = { path = "crates/xavier-market", optional = true }
 xavier-embed-ort = { path = "crates/xavier-embed-ort", optional = true }
 xavier-pageindex = { path = "crates/xavier-pageindex", default-features = false, features = ["sqlite", "markdown"], optional = true }
 code-graph = { path = "./code-graph" }
-maloca-core = { path = "vendor/maloca-core" }
+maloca-core = { path = "vendor/maloca-core", optional = true }
 anyhow = "1.0.102"
 git2 = { version = "0.22", default-features = false }
 async-trait = "0.1"

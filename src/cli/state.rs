@@ -70,6 +70,7 @@ pub struct CliState {
     pub system_scan_cache:
         Arc<tokio::sync::RwLock<Option<crate::cli::handlers::system_scan::SystemScanResult>>>,
     pub multi_db: xavier::storage::multi_db::MultiDbManager,
+    #[cfg(feature = "maloca")]
     pub maloca: Arc<xavier::maloca::MalocaStore>,
 }
 
@@ -197,16 +198,208 @@ pub fn install_space_manager(
 #[command(name = "xavier", version = env!("CARGO_PKG_VERSION"))]
 #[command(about = "Xavier - Fast Vector Memory for AI Agents", long_about = None)]
 pub struct Cli {
+    /// Emit structured JSON output on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Agent-mode alias for `--json` (accepted before any subcommand; subcommands without `--agent <NAME>` also accept it)
+    #[arg(long = "agent")]
+    pub agent: bool,
+
     #[command(subcommand)]
     pub cmd: Option<Command>,
 }
 
+impl Cli {
+    /// Returns true when either global `--json` or `--agent` mode is active.
+    pub fn json_output(&self) -> bool {
+        self.json
+            || self.agent
+            || matches!(
+                self.cmd.as_ref(),
+                Some(Command::Search {
+                    agent_mode: true,
+                    ..
+                }) | Some(Command::Add {
+                    agent_mode: true,
+                    ..
+                }) | Some(Command::Stats {
+                    agent_mode: true,
+                    ..
+                }) | Some(Command::Ls {
+                    agent_mode: true,
+                    ..
+                })
+            )
+    }
+
+    /// Canonical lowercase subcommand name for JSON envelopes and diagnostics.
+    pub fn command_name(&self) -> &'static str {
+        match self.cmd.as_ref() {
+            None => "http",
+            Some(Command::Http { .. }) => "http",
+            Some(Command::Search { .. }) => "search",
+            Some(Command::Add { .. }) => "add",
+            Some(Command::Stats { .. }) => "stats",
+            Some(Command::Ls { .. }) => "ls",
+            Some(Command::Recall { .. }) => "recall",
+            Some(Command::Chat { .. }) => "chat",
+            Some(Command::Ask { .. }) => "ask",
+            Some(Command::Cd { .. }) => "cd",
+            Some(Command::Pwd) => "pwd",
+            Some(Command::Nav { .. }) => "nav",
+            Some(Command::Index { .. }) => "index",
+            Some(Command::IndexSelf { .. }) => "index-self",
+            Some(Command::Backup { .. }) => "backup",
+            Some(Command::Audit(_)) => "audit",
+            Some(Command::Remediate(_)) => "remediate",
+            Some(Command::Projects { .. }) => "projects",
+            Some(Command::Config(_)) => "config",
+            Some(Command::Init(_)) => "init",
+            Some(Command::Mcp) => "mcp",
+            Some(Command::Hook { .. }) => "hook",
+            Some(Command::ExportPack { .. }) => "export-pack",
+            Some(Command::Reindex) => "reindex",
+            Some(Command::Code { .. }) => "code",
+            Some(Command::Telecom(_)) => "telecom",
+            Some(Command::Exec { .. }) => "exec",
+            Some(Command::Issue { .. }) => "issue",
+            Some(Command::SessionSave { .. }) => "session-save",
+            Some(Command::Spawn { .. }) => "spawn",
+            Some(Command::Swarm { .. }) => "swarm",
+            Some(Command::MultiSpawn { .. }) => "multi-spawn",
+            #[cfg(feature = "chronicle")]
+            Some(Command::Chronicle { .. }) => "chronicle",
+            Some(Command::Secrets { .. }) => "secrets",
+            Some(Command::Vault { .. }) => "vault",
+            Some(Command::Keys { .. }) => "keys",
+            Some(Command::Usage { .. }) => "usage",
+            Some(Command::Billing { .. }) => "billing",
+            Some(Command::Service { .. }) => "service",
+            Some(Command::Logs { .. }) => "logs",
+            Some(Command::Tasks { .. }) => "tasks",
+            Some(Command::Verify { .. }) => "verify",
+            Some(Command::Token { .. }) => "token",
+            Some(Command::Users { .. }) => "users",
+            Some(Command::Tenants { .. }) => "tenants",
+            Some(Command::Quota) => "quota",
+            Some(Command::Provider { .. }) => "provider",
+            Some(Command::Models { .. }) => "models",
+            Some(Command::Llm(_)) => "llm",
+            Some(Command::Setup { .. }) => "setup",
+            Some(Command::Doctor { .. }) => "doctor",
+            Some(Command::DataCommons { .. }) => "data-commons",
+            Some(Command::Governance { .. }) => "governance",
+            Some(Command::Wallet { .. }) => "wallet",
+            Some(Command::Session { .. }) => "session",
+            Some(Command::Mesh { .. }) => "mesh",
+            Some(Command::Node { .. }) => "node",
+            Some(Command::Nodes { .. }) => "nodes",
+            Some(Command::Export { .. }) => "export",
+            Some(Command::Task { .. }) => "task",
+            Some(Command::Sync { .. }) => "sync",
+            Some(Command::License { .. }) => "license",
+            Some(Command::Memory { .. }) => "memory",
+            Some(Command::Scan { .. }) => "scan",
+            Some(Command::Maturity { .. }) => "maturity",
+            Some(Command::Cloud { .. }) => "cloud",
+            Some(Command::Agent { .. }) => "agent",
+            Some(Command::Plugin { .. }) => "plugin",
+            Some(Command::MiniExpert { .. }) => "mini-expert",
+            Some(Command::Health { .. }) => "health",
+            Some(Command::Improve { .. }) => "improve",
+            Some(Command::Regen { .. }) => "regen",
+            Some(Command::Cleanup { .. }) => "cleanup",
+            Some(Command::Recovery { .. }) => "recovery",
+            Some(Command::EncryptRecords { .. }) => "encrypt-records",
+            Some(Command::MirrorExport { .. }) => "mirror-export",
+            Some(Command::MirrorImport { .. }) => "mirror-import",
+            Some(Command::Airgap(_)) => "airgap",
+            Some(Command::Repo { .. }) => "repo",
+            Some(Command::Space { .. }) => "space",
+            Some(Command::Login(_)) => "login",
+            Some(Command::Auth { .. }) => "auth",
+            Some(Command::Logout { .. }) => "logout",
+            Some(Command::Capsule { .. }) => "capsule",
+            Some(Command::Skills { .. }) => "skills",
+            Some(Command::Wiki { .. }) => "wiki",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn test_cli_debug_assert() {
         use clap::CommandFactory;
 
         crate::cli::state::Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn test_global_json_before_and_after_core_subcommands() {
+        let cases: &[&[&str]] = &[
+            &["xavier", "--json", "search", "rust memory"],
+            &["xavier", "search", "rust memory", "--json"],
+            &["xavier", "--agent", "search", "rust memory"],
+            &["xavier", "--json", "add", "remember this"],
+            &["xavier", "add", "remember this", "--json"],
+            &["xavier", "--agent", "add", "remember this"],
+            &["xavier", "--json", "stats"],
+            &["xavier", "stats", "--json"],
+            &["xavier", "--agent", "stats"],
+            &["xavier", "--json", "ls"],
+            &["xavier", "ls", "--json"],
+            &["xavier", "--agent", "ls", "/notes"],
+            &["xavier", "--json", "recall", "event bus"],
+            &["xavier", "--agent", "recall", "event bus"],
+        ];
+
+        for argv in cases {
+            let cli = Cli::try_parse_from(*argv)
+                .unwrap_or_else(|e| panic!("failed to parse {:?}: {e}", argv));
+            assert!(
+                cli.json_output(),
+                "expected json_output() == true for {:?}",
+                argv
+            );
+        }
+    }
+
+    #[test]
+    fn test_recall_trailing_json_and_agent_option_subcommands_still_parse() {
+        let recall = Cli::try_parse_from(["xavier", "recall", "event bus", "--json"])
+            .expect("recall --json must parse");
+        match recall.cmd {
+            Some(Command::Recall { json, .. }) => assert!(recall.json_output() || json),
+            other => panic!("expected Recall, got {:?}", other),
+        }
+
+        let chat = Cli::try_parse_from(["xavier", "--agent", "chat", "--agent", "jules", "hi"])
+            .expect("global --agent with chat --agent <name> must parse");
+        assert!(chat.json_output());
+        match chat.cmd {
+            Some(Command::Chat { agent, .. }) => assert_eq!(agent.as_deref(), Some("jules")),
+            other => panic!("expected Chat, got {:?}", other),
+        }
+
+        let token = Cli::try_parse_from([
+            "xavier",
+            "token",
+            "issue",
+            "--agent",
+            "reader",
+            "--scope",
+            "read",
+            "--ttl",
+            "1h",
+            "--out-file",
+            "reader.key",
+            "--json",
+        ])
+        .expect("token issue --agent <name> --json must parse");
+        assert_eq!(token.command_name(), "token");
     }
 }

@@ -3,9 +3,10 @@
 //! Computes relevance scores for documents against a query using
 //! lexical matching, metadata signals, and time-based decay/boost.
 
+use crate::memory::qmd_memory::query_builder::{count_identifiers, query_identifiers};
 use crate::memory::qmd_memory::types::MemoryDocument;
 use crate::memory::qmd_memory::utils::*;
-use crate::memory::schema::{EvidenceKind, MemoryKind};
+use crate::memory::schema::{EvidenceKind, MemoryKind, ResolvedMemoryMetadata};
 
 use super::resolution::resolved_doc_metadata;
 
@@ -14,11 +15,13 @@ use super::resolution::resolved_doc_metadata;
 pub struct LexicalQuery<'a> {
     pub(crate) normalized_query: &'a str,
     pub(crate) query_terms: Vec<&'a str>,
+    pub(crate) identifiers: Vec<String>,
     pub(crate) half_life_days: f32,
     pub(crate) evaluated_at: jiff::Timestamp,
     pub(crate) has_multi_word: bool,
     pub(crate) active_signals: Vec<(&'static str, f32)>,
     pub(crate) reject_ac: Option<aho_corasick::AhoCorasick>,
+    pub(crate) reject_max_pattern_len: usize,
 }
 
 impl<'a> LexicalQuery<'a> {
@@ -46,11 +49,13 @@ impl<'a> LexicalQuery<'a> {
             return Self {
                 normalized_query,
                 query_terms: Vec::new(),
+                identifiers: Vec::new(),
                 half_life_days,
                 evaluated_at,
                 has_multi_word: false,
                 active_signals: Vec::new(),
                 reject_ac: None,
+                reject_max_pattern_len: 0,
             };
         }
 
@@ -94,17 +99,21 @@ impl<'a> LexicalQuery<'a> {
         };
         let signals_ascii = active_signals.iter().all(|(s, _)| s.is_ascii());
 
+        let mut reject_max_pattern_len = 0usize;
         let reject_ac =
             if all_terms_ascii && phrase_ascii && signals_ascii && !query_terms.is_empty() {
                 let mut patterns: Vec<&str> =
                     Vec::with_capacity(query_terms.len() + 1 + active_signals.len());
                 for term in &query_terms {
+                    reject_max_pattern_len = reject_max_pattern_len.max(term.len());
                     patterns.push(term);
                 }
                 if has_multi_word {
+                    reject_max_pattern_len = reject_max_pattern_len.max(normalized_query.len());
                     patterns.push(normalized_query);
                 }
                 for (signal, _) in &active_signals {
+                    reject_max_pattern_len = reject_max_pattern_len.max(signal.len());
                     patterns.push(signal);
                 }
                 aho_corasick::AhoCorasickBuilder::new()
@@ -118,13 +127,153 @@ impl<'a> LexicalQuery<'a> {
         Self {
             normalized_query,
             query_terms,
+            identifiers: query_identifiers(normalized_query),
             half_life_days,
             evaluated_at,
             has_multi_word,
             active_signals,
             reject_ac,
+            reject_max_pattern_len,
         }
     }
+}
+
+/// UTF-8 `0xC3` trailing-byte `(b2 - 0x80)` fold table (U+00C0..=U+00FF -> ASCII base or `0xFF`).
+const LATIN1_C3_FOLD: [u8; 64] = [
+    b'a', b'a', b'a', b'a', b'a', b'a', 0xFF, b'c', b'e', b'e', b'e', b'e', b'i', b'i', b'i', b'i',
+    0xFF, b'n', b'o', b'o', b'o', b'o', b'o', 0xFF, 0xFF, b'u', b'u', b'u', b'u', b'y', 0xFF, 0xFF,
+    b'a', b'a', b'a', b'a', b'a', b'a', 0xFF, b'c', b'e', b'e', b'e', b'e', b'i', b'i', b'i', b'i',
+    0xFF, b'n', b'o', b'o', b'o', b'o', b'o', 0xFF, 0xFF, b'u', b'u', b'u', b'u', b'y', 0xFF, b'y',
+];
+
+const REJECT_BUF_LEN: usize = 4096;
+const REJECT_FLUSH_THRESHOLD: usize = REJECT_BUF_LEN - 16;
+
+#[inline]
+fn find_non_ascii(bytes: &[u8]) -> Option<usize> {
+    let mut i = 0usize;
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        let masked = u64::from_ne_bytes(chunk) & 0x8080_8080_8080_8080;
+        if masked != 0 {
+            #[cfg(target_endian = "little")]
+            let offset = (masked.trailing_zeros() >> 3) as usize;
+            #[cfg(target_endian = "big")]
+            let offset = (masked.leading_zeros() >> 3) as usize;
+            return Some(i + offset);
+        }
+        i += 8;
+    }
+    rem.iter().position(|&b| b >= 0x80).map(|j| i + j)
+}
+
+#[inline]
+fn flush_reject_buf(
+    ac: &aho_corasick::AhoCorasick,
+    buf: &mut [u8; REJECT_BUF_LEN],
+    written: &mut usize,
+    overlap: usize,
+) -> bool {
+    if ac.find(&buf[..*written]).is_some() {
+        return false;
+    }
+    if overlap > 0 {
+        buf.copy_within(*written - overlap..*written, 0);
+    }
+    *written = overlap;
+    true
+}
+
+/// Returns `true` iff `ac` (ASCII patterns, ASCII case-insensitive) has provably no match in
+/// `fold_diacritics_lowercase(content)`, without heap allocations.
+fn reject_content_matches_none(
+    ac: &aho_corasick::AhoCorasick,
+    max_pat_len: usize,
+    content: &str,
+) -> bool {
+    let bytes = content.as_bytes();
+    let Some(first_non_ascii) = find_non_ascii(bytes) else {
+        return ac.find(bytes).is_none();
+    };
+    if max_pat_len == 0 || max_pat_len >= REJECT_FLUSH_THRESHOLD {
+        return false;
+    }
+    let overlap = max_pat_len - 1;
+    let mut buf = [0u8; REJECT_BUF_LEN];
+    let (mut written, mut pos, mut next_non_ascii) = (0usize, 0usize, first_non_ascii);
+
+    loop {
+        while pos < next_non_ascii {
+            let to_copy = (next_non_ascii - pos).min(REJECT_FLUSH_THRESHOLD - written);
+            buf[written..written + to_copy].copy_from_slice(&bytes[pos..pos + to_copy]);
+            written += to_copy;
+            pos += to_copy;
+            if written >= REJECT_FLUSH_THRESHOLD
+                && !flush_reject_buf(ac, &mut buf, &mut written, overlap)
+            {
+                return false;
+            }
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        match bytes[pos] {
+            0xC3 => {
+                buf[written] = LATIN1_C3_FOLD[(bytes[pos + 1] - 0x80) as usize];
+                written += 1;
+                pos += 2;
+            }
+            0xC2 => {
+                buf[written] = 0xFF;
+                written += 1;
+                pos += 2;
+            }
+            _ => {
+                let ch = content[pos..].chars().next().unwrap();
+                pos += ch.len_utf8();
+                for lower in ch.to_lowercase() {
+                    unicode_normalization::char::decompose_canonical(lower, |d| {
+                        if !unicode_normalization::char::is_combining_mark(d) {
+                            buf[written] = if d.is_ascii() { d as u8 } else { 0xFF };
+                            written += 1;
+                        }
+                    });
+                }
+            }
+        }
+        if written >= REJECT_FLUSH_THRESHOLD
+            && !flush_reject_buf(ac, &mut buf, &mut written, overlap)
+        {
+            return false;
+        }
+        next_non_ascii = find_non_ascii(&bytes[pos..]).map_or(bytes.len(), |rel| pos + rel);
+    }
+    ac.find(&buf[..written]).is_none()
+}
+
+/// Bonus for each identifier of the query that the document contains as a whole.
+const IDENTIFIER_BONUS: f32 = 20.0;
+
+/// Bonus for each metadata field whose whole value appears in the query.
+const EXACT_METADATA_BONUS: f32 = 18.0;
+
+/// Number of provenance and namespace fields whose whole value is in the query.
+fn exact_metadata_hits(resolved: &ResolvedMemoryMetadata, normalized_query: &str) -> usize {
+    [
+        resolved.provenance.symbol.as_ref(),
+        resolved.provenance.file_path.as_ref(),
+        resolved.provenance.repo_url.as_ref(),
+        resolved.provenance.url.as_ref(),
+        resolved.namespace.session_id.as_ref(),
+        resolved.namespace.agent_id.as_ref(),
+        resolved.namespace.user_id.as_ref(),
+        resolved.namespace.project.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|value| value.to_ascii_lowercase())
+    .filter(|value| !value.is_empty() && normalized_query.contains(value.as_str()))
+    .count()
 }
 
 /// Lexical scoring for general (non-LOCOMO) documents using precomputed query context.
@@ -137,19 +286,14 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         return locomo_lexical_score(doc, lq.normalized_query);
     }
 
-    let path = doc.path.to_lowercase();
+    let path = fold_diacritics_lowercase(&doc.path);
 
-    // Cheap reject: test whether we can skip content lowercasing and word count
+    // Cheap zero-allocation reject: fold content into a fixed stack buffer (with
+    // an ASCII bulk-copy fast path) and run Aho-Corasick to prove no query term,
+    // phrase, or signal matches before allocating a folded copy of doc.content.
     let mut can_reject_content = false;
     if let Some(ac) = &lq.reject_ac {
-        let content_bytes = doc.content.as_bytes();
-        // Reject is only allowed when content contains no byte sequence for
-        // U+212A KELVIN SIGN (E2 84 AA) and no U+0130 (C4 B0)
-        let has_special_unicode = (content_bytes.contains(&0xE2) || content_bytes.contains(&0xC4))
-            && (content_bytes.windows(3).any(|w| w == b"\xE2\x84\xAA")
-                || content_bytes.windows(2).any(|w| w == b"\xC4\xB0"));
-
-        if !has_special_unicode && ac.find(&doc.content).is_none() {
+        if reject_content_matches_none(ac, lq.reject_max_pattern_len, &doc.content) {
             can_reject_content = true;
         }
     }
@@ -169,7 +313,7 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
             score += path_hits;
         }
     } else {
-        let lowered_content = doc.content.to_lowercase();
+        let lowered_content = fold_diacritics_lowercase(&doc.content);
 
         const BM25_K1: f32 = 1.5;
         const BM25_B: f32 = 0.75;
@@ -196,6 +340,13 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
 
     score += (matched_terms * matched_terms) as f32;
 
+    let identifier_hits = if matched_terms == 0 {
+        0
+    } else {
+        count_identifiers(&lq.identifiers, &path, content.as_deref().unwrap_or(""))
+    };
+    score += identifier_hits as f32 * IDENTIFIER_BONUS;
+
     if let Some(content) = &content {
         if lq.has_multi_word && content.contains(lq.normalized_query) {
             score += 6.0;
@@ -214,6 +365,17 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         .and_then(|value| value.as_str())
         .unwrap_or_default();
     let resolved = resolved_doc_metadata(doc);
+    let exact_metadata_hits = resolved.as_ref().map_or(0, |resolved| {
+        exact_metadata_hits(resolved, lq.normalized_query)
+    });
+
+    // The bonuses below order documents that match. A document that contains
+    // nothing of the query must not get them: they add up to more than one
+    // matched term, so it would rank above an exact match.
+    if score == 0.0 && exact_metadata_hits == 0 {
+        return 0.0;
+    }
+
     let category = doc
         .metadata
         .get("category")
@@ -252,24 +414,7 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
             }
         }
 
-        for exact in [
-            resolved.provenance.symbol.as_ref(),
-            resolved.provenance.file_path.as_ref(),
-            resolved.provenance.repo_url.as_ref(),
-            resolved.provenance.url.as_ref(),
-            resolved.namespace.session_id.as_ref(),
-            resolved.namespace.agent_id.as_ref(),
-            resolved.namespace.user_id.as_ref(),
-            resolved.namespace.project.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let lowered = exact.to_ascii_lowercase();
-            if !lowered.is_empty() && lq.normalized_query.contains(&lowered) {
-                score += 18.0;
-            }
-        }
+        score += exact_metadata_hits as f32 * EXACT_METADATA_BONUS;
     }
 
     if doc
@@ -294,7 +439,12 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         .or_else(|| doc.metadata.get("timestamp"))
         .or_else(|| doc.metadata.get("updated_at"))
         .and_then(|value| value.as_str());
-    let decay = temporal_decay_multiplier_at(created_at, lq.half_life_days, lq.evaluated_at);
+    // Age says nothing about a document that contains the requested identifier.
+    let decay = if identifier_hits > 0 {
+        1.0
+    } else {
+        temporal_decay_multiplier_at(created_at, lq.half_life_days, lq.evaluated_at)
+    };
 
     score * decay
 }
@@ -307,8 +457,8 @@ pub fn lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32 {
 
 /// Lexical scoring for LOCOMO documents with structured metadata.
 pub fn locomo_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32 {
-    let content = doc.content.to_lowercase();
-    let path = doc.path.to_lowercase();
+    let content = fold_diacritics_lowercase(&doc.content);
+    let path = fold_diacritics_lowercase(&doc.path);
     let terms = locomo_query_terms(normalized_query);
     let phrases = locomo_phrases(&terms);
     let speaker = metadata_text_lower(doc, "speaker");
@@ -545,8 +695,8 @@ pub fn locomo_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32
         || normalized_query.contains("fee")
         || normalized_query.contains("tarifa")
         || normalized_query.contains("cuanto")
-        || normalized_query.contains("cu├íl")
-        || normalized_query.contains("cu├íles");
+        || normalized_query.contains("cual")
+        || normalized_query.contains("cuales");
 
     if pricing_query {
         let has_numeric = content.contains('$')
@@ -589,14 +739,15 @@ pub fn locomo_lexical_score(doc: &MemoryDocument, normalized_query: &str) -> f32
 
 /// Contextual boost incorporating importance and decay.
 pub fn contextual_boost(query: &str, document: &MemoryDocument, weight: f32) -> f32 {
+    let folded_query = fold_diacritics_lowercase(query);
     let doc_text = format!(
         "{} {} {}",
-        document.path.to_ascii_lowercase(),
-        document.content.to_ascii_lowercase(),
-        document.metadata.to_string().to_ascii_lowercase()
+        fold_diacritics_lowercase(&document.path),
+        fold_diacritics_lowercase(&document.content),
+        fold_diacritics_lowercase(&document.metadata.to_string())
     );
     let mut score = 0.0;
-    for token in query.split_whitespace() {
+    for token in folded_query.split_whitespace() {
         if token.len() >= 3 && doc_text.contains(token) {
             score += 0.12 * weight;
         }
@@ -606,7 +757,8 @@ pub fn contextual_boost(query: &str, document: &MemoryDocument, weight: f32) -> 
         .get("title")
         .and_then(|value| value.as_str())
     {
-        if query.contains(&title.to_ascii_lowercase()) {
+        let folded_title = fold_diacritics_lowercase(title);
+        if !folded_title.is_empty() && folded_query.contains(&folded_title) {
             score += 0.20 * weight;
         }
     }
@@ -749,8 +901,8 @@ pub(crate) fn reference_lexical_score_with(
         return locomo_lexical_score(doc, normalized_query);
     }
 
-    let content = doc.content.to_lowercase();
-    let path = doc.path.to_lowercase();
+    let content = fold_diacritics_lowercase(&doc.content);
+    let path = fold_diacritics_lowercase(&doc.path);
     let query_terms: Vec<&str> = normalized_query
         .split_whitespace()
         .filter(|term| !term.is_empty())
@@ -778,6 +930,8 @@ pub(crate) fn reference_lexical_score_with(
         score += content_hits + path_hits;
     }
     score += (matched_terms * matched_terms) as f32;
+    let identifier_hits = count_identifiers(&query_identifiers(normalized_query), &path, &content);
+    score += identifier_hits as f32 * IDENTIFIER_BONUS;
 
     let memory_kind = doc
         .metadata
@@ -814,6 +968,25 @@ pub(crate) fn reference_lexical_score_with(
         if normalized_query.contains(query_signal) && content.contains(content_signal) {
             score += bonus;
         }
+    }
+
+    let matches_metadata = resolved.as_ref().is_some_and(|resolved| {
+        [
+            &resolved.provenance.symbol,
+            &resolved.provenance.file_path,
+            &resolved.provenance.repo_url,
+            &resolved.provenance.url,
+            &resolved.namespace.session_id,
+            &resolved.namespace.agent_id,
+            &resolved.namespace.user_id,
+            &resolved.namespace.project,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_empty() && normalized_query.contains(&value.to_ascii_lowercase()))
+    });
+    if score == 0.0 && !matches_metadata {
+        return 0.0;
     }
 
     if matches!(
@@ -888,7 +1061,11 @@ pub(crate) fn reference_lexical_score_with(
         .or_else(|| doc.metadata.get("timestamp"))
         .or_else(|| doc.metadata.get("updated_at"))
         .and_then(|value| value.as_str());
-    let decay = temporal_decay_multiplier_at(created_at, half_life_days, now);
+    let decay = if identifier_hits > 0 {
+        1.0
+    } else {
+        temporal_decay_multiplier_at(created_at, half_life_days, now)
+    };
 
     score * decay
 }
@@ -1303,5 +1480,153 @@ mod tests {
         let double_half_life_mult = temporal_decay_multiplier(Some(&sixty_days_ago), 30.0);
         assert!(double_half_life_mult < half_life_mult);
         assert!(half_life_mult < fresh_mult);
+    }
+
+    fn doc(path: &str, content: &str) -> MemoryDocument {
+        MemoryDocument {
+            path: path.into(),
+            content: content.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn unaccented_query_matches_accented_spanish_doc_without_fast_reject() {
+        let d = doc(
+            "memory/arquitectura.md",
+            "Configuración de Decisión: optimización rápida para búsqueda.",
+        );
+        let q =
+            crate::memory::qmd_memory::query_builder::normalize_query("configuracion de decision");
+        assert_eq!(q, "configuracion decision");
+        let ts = fixed_evaluation_timestamp();
+        let lq = LexicalQuery::with_context(&q, 30.0, ts);
+        assert!(lq.reject_ac.is_some());
+        let score = lexical_score_with_query(&d, &lq);
+        assert_eq!(
+            score.to_bits(),
+            reference_lexical_score_with(&d, &q, 30.0, ts).to_bits()
+        );
+        assert!(score > 4.0, "got {score}");
+    }
+
+    #[test]
+    fn contextual_boost_matches_uppercase_accented_spanish_characters() {
+        let mut d = doc(
+            "notas/ÁRBOL_ÑANDÚ.md",
+            "ÁRBOL ÉPICO ÍNDICE ÓPTIMO ÚTIL ÑANDÚ",
+        );
+        d.metadata = serde_json::json!({ "title": "DECISIÓN DE CONFIGURACIÓN" });
+        let boost = contextual_boost(
+            "decision de configuracion arbol epico indice optimo util nandu",
+            &d,
+            1.0,
+        );
+        assert!(boost >= 0.20 + 6.0 * 0.12 - 1e-4, "got {boost}");
+    }
+
+    #[test]
+    fn stopword_heavy_spanish_query_ranks_spanish_doc_above_english_substring_noise() {
+        let es = doc(
+            "notes/runtime_es.md",
+            "Guía para configurar el runtime de memoria en Rust.",
+        );
+        let noise = doc(
+            "notes/code_model.md",
+            "The code model checks when code runs inside the model.",
+        );
+        let empty = doc("notes/code_model.md", "");
+        let q = crate::memory::qmd_memory::query_builder::normalize_query(
+            "como configurar el runtime de memoria en rust",
+        );
+        let lq = LexicalQuery::with_context(&q, 30.0, fixed_evaluation_timestamp());
+        let (es_s, noise_s, empty_s) = (
+            lexical_score_with_query(&es, &lq),
+            lexical_score_with_query(&noise, &lq),
+            lexical_score_with_query(&empty, &lq),
+        );
+        assert!(es_s > noise_s && (noise_s - empty_s).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn locomo_pricing_query_matches_normalized_cual_and_cuales() {
+        let d = doc(
+            "locomo/pricing.md",
+            "El plan Pro cuesta $29/mes con soporte prioritario.",
+        );
+        let plain = locomo_lexical_score(&d, "plan pro");
+        assert!(locomo_lexical_score(&d, "cual plan pro") > plain);
+        assert!(locomo_lexical_score(&d, "cuales plan pro") > plain);
+    }
+
+    #[test]
+    fn fast_reject_table_and_stream_match_fold_diacritics_for_all_unicode_chars() {
+        let mut s = String::with_capacity(4);
+        for ch in (0x80u32..=0x10FFFF).filter_map(char::from_u32) {
+            s.clear();
+            s.push(ch);
+            let expected: Vec<u8> = fold_diacritics_lowercase(&s)
+                .chars()
+                .map(|c| if c.is_ascii() { c as u8 } else { 0xFF })
+                .collect();
+            let b = s.as_bytes();
+            let mut actual = Vec::new();
+            match b[0] {
+                0xC3 => actual.push(LATIN1_C3_FOLD[(b[1] - 0x80) as usize]),
+                0xC2 => actual.push(0xFF),
+                _ => {
+                    for lower in ch.to_lowercase() {
+                        unicode_normalization::char::decompose_canonical(lower, |d| {
+                            if !unicode_normalization::char::is_combining_mark(d) {
+                                actual.push(if d.is_ascii() { d as u8 } else { 0xFF });
+                            }
+                        });
+                    }
+                }
+            }
+            assert_eq!(actual, expected, "mismatch for U+{:04X}", ch as u32);
+        }
+    }
+
+    #[test]
+    fn non_ascii_fast_reject_handles_non_matches_nfd_and_chunk_boundaries() {
+        let ts = fixed_evaluation_timestamp();
+        let q = crate::memory::qmd_memory::query_builder::normalize_query("configuracion decision");
+        let lq = LexicalQuery::with_context(&q, 30.0, ts);
+        let ac = lq.reject_ac.as_ref().expect("ASCII query builds reject_ac");
+
+        let mut long_content = "Texto técnico español con acentos áéíóúñ. ".repeat(90);
+        while long_content.len() < REJECT_FLUSH_THRESHOLD - 5 {
+            long_content.push('x');
+        }
+        long_content.push_str("Configuración final de prueba.");
+
+        let cases = [
+            (
+                doc(
+                    "notas/diario.md",
+                    "Reunión técnica sobre métricas de compilación rápida y caché en disco.",
+                ),
+                true,
+            ),
+            (
+                doc(
+                    "notas/nfd.md",
+                    "Detalle de configuracio\u{0301}n para el servidor.",
+                ),
+                false,
+            ),
+            (doc("notas/largo.md", &long_content), false),
+        ];
+        for (d, expect_reject) in cases {
+            assert_eq!(
+                reject_content_matches_none(ac, lq.reject_max_pattern_len, &d.content),
+                expect_reject
+            );
+            assert_eq!(
+                lexical_score_with_query(&d, &lq).to_bits(),
+                reference_lexical_score_with(&d, &q, 30.0, ts).to_bits()
+            );
+        }
     }
 }

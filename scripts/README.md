@@ -63,7 +63,7 @@ See individual script headers for specific requirements.
 Run a manual backup:
 
 ```powershell
-cd E:\scripts-python\xavier
+cd <XAVIER_ROOT>
 .\scripts\backup.ps1
 ```
 
@@ -85,7 +85,7 @@ Create a daily scheduled backup at 2:00 AM:
 ```powershell
 $Action = New-ScheduledTaskAction `
   -Execute "powershell.exe" `
-  -Argument "-NoProfile -ExecutionPolicy Bypass -File `"E:\scripts-python\xavier\scripts\backup.ps1`" -BackupRoot `"E:\backups\xavier`" -RetentionDays 30"
+  -Argument "-NoProfile -ExecutionPolicy Bypass -File `"<XAVIER_ROOT>\scripts\backup.ps1`" -BackupRoot `"<BACKUP_ROOT>`" -RetentionDays 30"
 
 $Trigger = New-ScheduledTaskTrigger -Daily -At 2:00AM
 $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

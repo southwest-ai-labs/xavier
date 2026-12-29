@@ -39,6 +39,7 @@ mod pageindex_eval;
 #[path = "panel_openui_backend.rs"]
 mod panel_openui_backend;
 
+#[cfg(any(feature = "data-commons", feature = "market-v2"))]
 #[path = "e2e/polygon_merkle_rollup_e2e.rs"]
 mod polygon_merkle_rollup_e2e;
 

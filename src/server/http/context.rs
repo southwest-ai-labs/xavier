@@ -98,6 +98,7 @@ pub struct RegenerateResponse {
 pub struct TokenUsage {
     pub depth: String,
     pub token_count: usize,
+    pub budget: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,7 +117,10 @@ pub struct DeepenRequest {
 /// Truncate fused skill instructions to the remaining token budget.
 /// Returns `None` when there is no budget left, so the caller injects
 /// nothing instead of the full untruncated body (issue #2826).
-fn compact_skill_instructions(instructions: String, remaining_budget: usize) -> Option<String> {
+pub(crate) fn compact_skill_instructions(
+    instructions: String,
+    remaining_budget: usize,
+) -> Option<String> {
     if instructions.is_empty() || remaining_budget == 0 {
         return None;
     }
@@ -128,7 +132,7 @@ fn compact_skill_instructions(instructions: String, remaining_budget: usize) -> 
     }
 }
 
-fn fusion_composition_document(
+pub(crate) fn fusion_composition_document(
     session_id: &str,
     composition: String,
     remaining_budget: usize,
@@ -159,13 +163,42 @@ pub async fn v1_context_regenerate(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<RegenerateRequest>,
 ) -> impl IntoResponse {
-    let depth = payload.depth.to_lowercase();
-    let (level, token_budget) = match depth.as_str() {
-        "shallow" => (ContextLevel::Minimal, 50),
-        "medium" => (ContextLevel::Medium, 200),
-        "deep" => (ContextLevel::Maximum, 1000),
-        _ => (ContextLevel::Medium, 200),
+    use crate::server::context_contract::{
+        budget_config_for, compute_savings_percentage, estimate_context_tokens,
+        message_token_count, parse_context_depth,
     };
+
+    if payload.session_id.trim().is_empty() {
+        return crate::error::ApiError::validation("session_id is required").into_response();
+    }
+    let spec = match parse_context_depth(&payload.depth) {
+        Ok(spec) => spec,
+        Err(message) => return crate::error::ApiError::validation(message).into_response(),
+    };
+    let level = spec.level;
+    let token_budget = spec.token_budget;
+
+    match workspace
+        .workspace
+        .session_has_context(&payload.session_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return crate::error::ApiError::not_found(format!(
+                "no saved context for session {}",
+                payload.session_id
+            ))
+            .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Failed to check session: {}", e) })),
+            )
+                .into_response();
+        }
+    }
 
     // 1. Fetch session history from ConversationsDb
     let messages: Vec<Message> = match workspace
@@ -186,36 +219,22 @@ pub async fn v1_context_regenerate(
 
     let original_token_count: usize = messages
         .iter()
-        .map(|m| m.tokens.unwrap_or(0) as usize)
+        .map(|m| message_token_count(m.tokens, &m.content))
         .sum();
 
     // Convert messages to ContextDocuments
     let context_docs: Vec<ContextDocument> = messages
         .into_iter()
         .map(|m| {
+            let token_count = message_token_count(m.tokens, &m.content);
             ContextDocument::new(m.id, &payload.session_id, m.role, m.content)
-                .with_token_count(m.tokens.unwrap_or(0) as usize)
+                .with_token_count(token_count)
                 .with_created_at(m.created_at)
         })
         .collect();
 
     // 2. Use Orchestrator to select relevant documents
-    let mut budget_config = ContextBudgetConfig::default();
-    // Override budgets for this request
-    match level {
-        ContextLevel::Minimal => {
-            budget_config.session_start_min_tokens = token_budget;
-            budget_config.session_start_min_docs = 2;
-        }
-        ContextLevel::Medium => {
-            budget_config.session_start_med_tokens = token_budget;
-            budget_config.session_start_med_docs = 5;
-        }
-        ContextLevel::Maximum => {
-            budget_config.session_start_max_tokens = token_budget;
-            budget_config.session_start_max_docs = 10;
-        }
-    }
+    let budget_config = budget_config_for(spec);
 
     let orchestrator = Orchestrator::with_budgets(budget_config).with_memory(
         Arc::clone(&workspace.workspace.memory),
@@ -299,14 +318,10 @@ pub async fn v1_context_regenerate(
     let builder = ContextBuilder::new(builder_config);
 
     let context_string = builder.build(level, &selected_docs, &injected_memories, &injected_skills);
-    let optimized_token_count = context_string.split_whitespace().count();
+    let optimized_token_count = estimate_context_tokens(&context_string);
 
-    let savings_percentage = if original_token_count > 0 {
-        (original_token_count as f32 - optimized_token_count as f32) / original_token_count as f32
-            * 100.0
-    } else {
-        0.0
-    };
+    let savings_percentage =
+        compute_savings_percentage(original_token_count, optimized_token_count);
 
     // Track savings (assume 0.01 USD per 1k tokens as default for now)
     TRACKER
@@ -322,8 +337,9 @@ pub async fn v1_context_regenerate(
         status: "ok".to_string(),
         context: context_string,
         token_usage: TokenUsage {
-            depth: depth.clone(),
+            depth: spec.depth.to_string(),
             token_count: optimized_token_count,
+            budget: token_budget,
         },
         savings: TokenSavings {
             original_tokens: original_token_count,
@@ -832,5 +848,75 @@ mod tests {
             !context.contains("# Available Skills"),
             "ack prompt must stay skill-free even on Maximum"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_mcp_context_restore_uses_shared_service_with_fusion_and_clearance() {
+        use crate::security::clearance::ClearanceLevel;
+        use crate::server::mcp::{
+            tools_context::handle_context_tool,
+            tools_memory::{with_mcp_caller, McpCaller},
+        };
+
+        let (ws, _h, _r, prev) = fusion_test_workspace(
+            "mesh-architect",
+            "Design distributed mesh consensus protocols and architecture",
+        )
+        .await;
+        let canary = "TOP_SECRET_MESH_CANARY_9911";
+        let mem = &ws.workspace.memory;
+        let doc = format!("Distributed mesh consensus protocol secret plan: {canary}");
+        let meta = serde_json::json!({ "kind": "decision", "clearance": "SECRET" });
+        mem.add_document("memory/secret.md".into(), doc, meta)
+            .await
+            .unwrap();
+        let db = &ws.workspace.conversations_db;
+        let tid = db
+            .create_thread(Some("p"), None, Some("t"))
+            .await
+            .unwrap()
+            .id;
+        let msg = "Design the distributed mesh consensus protocol for the cluster";
+        db.store_message(&tid, "user", msg, None, None, None, None, Some(40))
+            .await
+            .unwrap();
+        let (st, _) = crate::server::mcp::tests::test_state().await;
+        let call = |sid: &str, depth: &str, clr: ClearanceLevel| {
+            let (st, ws) = (st.clone(), ws.clone());
+            let args = serde_json::json!({"session_id": sid, "depth": depth});
+            async move {
+                let caller = McpCaller {
+                    space: None,
+                    clearance: clr,
+                };
+                let f = handle_context_tool(st, ws, "xavier_context_restore", args);
+                let raw = with_mcp_caller(caller, f).await.unwrap();
+                let txt = raw["content"][0]["text"].as_str().unwrap_or("");
+                let body: serde_json::Value = serde_json::from_str(txt).unwrap_or_default();
+                (raw["isError"].as_bool().unwrap_or(true), body)
+            }
+        };
+
+        let (err, top) = call(&tid, "deep", ClearanceLevel::TopSecret).await;
+        let ctx = top["context"].as_str().unwrap();
+        assert!(!err && ctx.contains("# Available Skills") && ctx.contains(canary));
+        assert_eq!(
+            top["token_usage"]["optimized"].as_u64(),
+            Some(crate::context::estimate_tokens(ctx) as u64)
+        );
+        let (err, low) = call(&tid, "deep", ClearanceLevel::Unclassified).await;
+        assert!(!err && !low["context"].as_str().unwrap().contains(canary));
+        assert!(call(&tid, "extreme", ClearanceLevel::Unclassified).await.0);
+        assert!(
+            call(
+                "unknown-restore-svc",
+                "medium",
+                ClearanceLevel::Unclassified
+            )
+            .await
+            .0
+        );
+        restore_home(prev);
     }
 }

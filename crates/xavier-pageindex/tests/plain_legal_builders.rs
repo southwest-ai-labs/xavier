@@ -1,3 +1,5 @@
+xavier_test_sandbox::isolate_test_process!();
+
 use serde_json::{json, Value};
 use xavier_pageindex::builders::{legal, plain};
 use xavier_pageindex::model::TreeNode;

@@ -3,7 +3,7 @@
 > Some features are opt-in, beta, or experimental — see [Feature Tiers: Production Core, Core v1 Opt-In & Experimental](#feature-tiers-production-core-core-v1-opt-in--experimental) and [Feature Status](docs/FEATURE_STATUS.md).
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
-[![Version](https://img.shields.io/badge/version-1.4.1-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
+[![Version](https://img.shields.io/badge/version-1.4.2-brightgreen.svg)](https://github.com/southwest-ai-labs/xavier)
 [![CI Build Status](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml/badge.svg)](https://github.com/southwest-ai-labs/xavier/actions/workflows/ci.yml)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
@@ -205,37 +205,37 @@ cp skills/xavier-cognitive-memory/SKILL.md ~/.hermes/skills/xavier-cognitive-mem
 
 ## 📦 Downloads
 
-Latest release: **[v1.4.1](https://github.com/southwest-ai-labs/xavier/releases/tag/v1.4.1)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
+Latest release: **[v1.4.2](https://github.com/southwest-ai-labs/xavier/releases/tag/v1.4.2)** — built via `.github/workflows/release.yml` and `.github/workflows/windows-installers.yml`.
 
 ### Windows Installers & Packages
 | Type | Artifact | Description |
 |---|---|---|
-| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
-| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
-| **Portable (ZIP)** | [xavier-v1.4.1-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/xavier-v1.4.1-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
+| **Installer (EXE)** | [XavierSetup.exe](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/XavierSetup.exe) | Graphical Inno Setup installer with Start Menu shortcuts and PATH setup |
+| **Enterprise (MSI)** | [XavierInstaller.msi](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/XavierInstaller.msi) | WiX machine-wide installer for unattended/enterprise deployment |
+| **Portable (ZIP)** | [xavier-v1.4.2-x86_64-pc-windows-msvc.zip](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/xavier-v1.4.2-x86_64-pc-windows-msvc.zip) | Standalone CLI binary (`xavier.exe`) |
 
 ### Linux & macOS Packages (from [Latest GitHub Releases](https://github.com/southwest-ai-labs/xavier/releases/latest))
 | OS | Arch | Artifacts |
 |---|---|---|
-| Linux (Desktop) | x86_64 | [Xavier_1.4.1_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/Xavier_1.4.1_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/Xavier_1.4.1_amd64.deb) |
-| Linux (Server) | x86_64 | [xavier-server-v1.4.1-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/xavier-server-v1.4.1-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/xavier-server-1.4.1-1.x86_64.rpm) |
-| macOS | aarch64 | [xavier-v1.4.1-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/xavier-v1.4.1-aarch64-apple-darwin.tar.gz) |
+| Linux (Desktop) | x86_64 | [Xavier_1.4.2_amd64.AppImage](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/Xavier_1.4.2_amd64.AppImage) / [.deb](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/Xavier_1.4.2_amd64.deb) |
+| Linux (Server) | x86_64 | [xavier-server-v1.4.2-x86_64-unknown-linux-gnu.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/xavier-server-v1.4.2-x86_64-unknown-linux-gnu.tar.gz) / [.rpm](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/xavier-server-1.4.2-1.x86_64.rpm) |
+| macOS | aarch64 | [xavier-v1.4.2-aarch64-apple-darwin.tar.gz](https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/xavier-v1.4.2-aarch64-apple-darwin.tar.gz) |
 
-Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v1.4.1).
+Each artifact has a `.sha256` sidecar on the [Releases page](https://github.com/southwest-ai-labs/xavier/releases/tag/v1.4.2).
 
 > **UI vs CLI**: `xavier http 8006` serves the visual Web Panel at **`http://localhost:8006`** (Brain 2 Living Knowledge Dashboard, PureRAG, and memory explorer) plus the MCP server — **only when `panel-ui/build` is present**. The portable tarballs (`xavier-*` and `xavier-server-*`) contain the `xavier` binary only (the server tarball adds systemd units and `install.sh`), so from a tarball the panel route answers **503 "Panel frontend assets are missing"** (`src/server/panel/assets.rs`). For the Panel UI use a package that bundles the built assets (the Windows EXE/MSI installers and the Docker image do), or build it yourself — `cd panel-ui && pnpm install && pnpm run build` — or point `XAVIER_PANEL_UI_DIR` at an existing build. Headless-only: `xavier http --no-ui`; the terminal monitor `xavier-tui` is not included in the tarballs.
 
 ```bash
 # Linux example — keep the published filename so the .sha256 sidecar matches
-curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/xavier-v1.4.1-x86_64-unknown-linux-gnu.tar.gz
-curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.1/xavier-v1.4.1-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c xavier-v1.4.1-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf xavier-v1.4.1-x86_64-unknown-linux-gnu.tar.gz && ./xavier --help
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/xavier-v1.4.2-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/southwest-ai-labs/xavier/releases/download/v1.4.2/xavier-v1.4.2-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c xavier-v1.4.2-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf xavier-v1.4.2-x86_64-unknown-linux-gnu.tar.gz && ./xavier --help
 ```
 
 The `xavier-server-*.tar.gz` archive is laid out for `/opt`: inside it the binary is at `bin/xavier`, with systemd units under `share/xavier/systemd/`.
 
-Docker image: `ghcr.io/southwest-ai-labs/xavier:1.4.1` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
+Docker image: `ghcr.io/southwest-ai-labs/xavier:1.4.2` (also `:latest`) — also see [Downloads page](docs/site/src/content/docs/downloads.mdx) (Starlight).
 
 ---
 
@@ -318,14 +318,13 @@ The `v1-audit` opt-in feature bundles Xavier's information audit and remediation
 
 | Cargo Feature Flag | Default | Source Locations | Purpose & Current Status |
 |---|---|---|---|
-| `market-v2` / `chain-bridge` / `byo-remote` | **No** | `crates/xavier-market/`, `crates/xavier-adapter-*` | Persistent marketplace beta (`XAVIER_MARKET_V2=beta`), chain RPC bridge, and BYO remote storage. |
+| `market-v2` / `byo-remote` | **No** | `crates/xavier-market/`, `crates/xavier-adapter-*` | Persistent capability catalog beta (`XAVIER_MARKET_V2=beta`) and BYO remote storage adapters. |
 | `embed-native` / `local-gllm` | **No** | `crates/xavier-embed-ort/`, `gllm` | Local ONNX / GLLM (`wgpu`/`cuda`) embeddings; Ollama remains the production default. |
-| `experimental-tokenomics` | **No** | `src/mesh/tokenomics/`, `src/cli/commands/wallet.rs` | Experimental wallet / reward engine (disabled in `default` and `release-safe`). |
 | `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat and `telecom_*` MCP tools. |
 | `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation and human-in-the-loop challenge scoring. |
 | `experimental-training` | **No** | `crates/xavier-training-studio/`, `src/training/` | Training studio & dataset export pipeline. |
 | `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | GPU VRAM CSR graph traversal prototype. |
-| `post-quantum` / `data-commons` / `dao-evm` | **No** | `crates/xavier-vpack/`, `oqs`, `alloy` | Optional PQ/crypto and EVM adapters; disabled by default. |
+| `post-quantum` / `data-commons` | **No** | `crates/xavier-vpack/`, `oqs` | Optional post-quantum cryptography and verifiable pack adapters; disabled by default. |
 
 ### 4. Compilation Guide
 
@@ -353,13 +352,10 @@ These features are experimental or beta: APIs and on-disk formats may change bet
 |---|---|---|
 | Xavier Mesh P2P Network & Data Commons | deferred | P2P memory sync between nodes (ledger: `feat-mesh-network`). |
 | SWAL service network (internal telemetry) | deferred | Opt-in service telemetry sharing between nodes (ledger: `feat-mesh-service-network`). |
-| Private mesh per key wallet | deferred | Private mesh scoped to nodes of one key wallet (ledger: `feat-mesh-private-wallet`). |
+| Private mesh per cryptographic key identity | deferred | Private mesh scoped to nodes sharing one key-based cryptographic identity. |
 | `telecom_*` MCP tools | preview | Behind `--features experimental-telecom`. Tool names are registered; requires active telecom backend (`src/server/mcp/telecom_tools.rs`, `src/server/mcp/server.rs`). |
-| Maloca model router (`/v1/maloca/models/*`) | placeholder | Handlers return `501 Not Implemented` (`src/server/maloca/model_routes.rs`). |
-| Maloca alignment routes (`/v1/maloca/alignment*`) | preview | Returns a static checklist and score (`src/server/maloca/alignment_route.rs`). |
-| Mesh tokenomics / wallet | placeholder | Behind `--features experimental-tokenomics`. Module header describes a placeholder XP system pending BELA consensus (`src/mesh/tokenomics/mod.rs`, `src/cli/commands/wallet.rs`). |
-| Mesh governance / DAO | preview | Off-chain proposal store with fixed example entries; on-chain client is behind the optional `dao-evm` build feature (`src/mesh/governance/`, `Cargo.toml`). |
-| Mesh transports (iroh / libp2p) | preview | `mesh` (iroh) is an optional build feature; `libp2p` transport was removed (`Cargo.toml`, `src/mesh/maturity.rs`). |
+| Maloca alignment routes (`/v1/maloca/alignment*`) | preview | Behind `--features maloca`. Returns a static checklist and score (`src/server/maloca/alignment_route.rs`). |
+| Mesh transports (iroh) | preview | `mesh` (iroh) is an optional build feature; `libp2p` transport was removed (`Cargo.toml`, `src/mesh/maturity.rs`). |
 | Mesh maturity in `/health` | preview | Reports 0/100 projections of checked flags and starts unmeasured (`src/mesh/maturity.rs`, `src/mesh/dashboard.rs`). |
 | Master key export/import over HTTP | not implemented | The endpoint returns `501`; key backup and restore go through the `xavier recovery` CLI (`src/cli/handlers/recovery.rs`). |
 

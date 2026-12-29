@@ -11,10 +11,12 @@ import {
   UserPlus,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
+import { IconButton } from "./ui/IconButton";
+import { StatusIndicator } from "./ui/StatusIndicator";
 
 interface MeshConfigProps {
   token: string;
@@ -32,7 +34,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
     secret: string;
   } | null>(null);
 
-  const client = new ApiClient(token);
+  const client = useMemo(() => new ApiClient(token), [token]);
 
   const loadData = useCallback(async () => {
     try {
@@ -47,7 +49,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [token]);
+  }, [client]);
 
   useEffect(() => {
     loadData();
@@ -127,11 +129,15 @@ export default function MeshConfig({ token }: MeshConfigProps) {
           <h3 className="text-sm font-medium text-white/80">Link New Node</h3>
           <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
             <div className="space-y-2">
-              <label className="text-[10px] uppercase tracking-widest text-white/40 block">
+              <label
+                htmlFor="mesh-pairing-code"
+                className="text-[10px] uppercase tracking-widest text-white/40 block"
+              >
                 Enter Pairing Code
               </label>
               <div className="flex gap-2">
                 <input
+                  id="mesh-pairing-code"
                   type="text"
                   value={pairingCode}
                   onChange={(e) => setPairingCode(e.target.value)}
@@ -139,6 +145,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                   className="flex-1 bg-black/30 border border-white/10 text-white/80 text-xs px-3 py-2 rounded-lg outline-none focus:border-[#39ff14]/30 transition-all font-mono"
                 />
                 <button
+                  type="button"
                   onClick={handlePair}
                   disabled={isPairing || !pairingCode}
                   className="px-4 py-2 bg-[#39ff14]/10 border border-[#39ff14]/20 text-[#39ff14] text-xs rounded-lg hover:bg-[#39ff14]/20 disabled:opacity-50 transition-all flex items-center gap-2"
@@ -159,6 +166,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                   Generate my pairing code
                 </p>
                 <button
+                  type="button"
                   onClick={handleGenerateCode}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-white/70 border border-white/10 rounded-lg hover:border-white/20 transition-all"
                 >
@@ -176,27 +184,28 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                     className="p-4 rounded-xl bg-[#39ff14]/[0.03] border border-[#39ff14]/10 space-y-3"
                   >
                     <div>
-                      <label className="text-[9px] uppercase tracking-widest text-[#39ff14]/60 block mb-1">
+                      <span className="text-[9px] uppercase tracking-widest text-[#39ff14]/60 block mb-1">
                         Pairing Code (Share with peer)
-                      </label>
+                      </span>
                       <div className="flex gap-2">
                         <code className="flex-1 bg-black/40 p-2 rounded text-[10px] text-white/80 font-mono break-all line-clamp-2">
                           {generatedCode.code}
                         </code>
-                        <button
+                        <IconButton
+                          aria-label="Copy pairing code"
                           onClick={() =>
                             navigator.clipboard.writeText(generatedCode.code)
                           }
                           className="p-2 text-white/40 hover:text-white transition-colors"
                         >
-                          <Copy className="w-4 h-4" />
-                        </button>
+                          <Copy className="w-4 h-4" aria-hidden="true" />
+                        </IconButton>
                       </div>
                     </div>
                     <div>
-                      <label className="text-[9px] uppercase tracking-widest text-amber-400/60 block mb-1">
+                      <span className="text-[9px] uppercase tracking-widest text-amber-400/60 block mb-1">
                         Verification Secret (Share separately)
-                      </label>
+                      </span>
                       <code className="text-xs text-amber-200/70 font-mono">
                         {generatedCode.secret}
                       </code>
@@ -284,8 +293,9 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <p className="text-sm font-medium text-white/90">
                         {peer.alias || "Xavier Node"}
                       </p>
-                      <span
-                        className={`w-2 h-2 rounded-full ${peer.last_seen_at ? "bg-[#39ff14] shadow-[0_0_8px_#39ff14]" : "bg-white/10"}`}
+                      <StatusIndicator
+                        status={peer.last_seen_at ? "online" : "offline"}
+                        size="xs"
                       />
                     </div>
                     <code className="text-[10px] text-white/30 font-mono">
@@ -336,12 +346,13 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <option value="admin">Admin</option>
                     </select>
                   </div>
-                  <button
+                  <IconButton
+                    aria-label="Remove peer"
                     onClick={() => handleRemovePeer(peer.node_id)}
-                    className="p-2 text-white/10 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all opacity-0 group-hover:opacity-100"
+                    className="p-2 text-white/10 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-all opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  </IconButton>
                 </div>
               </div>
 
