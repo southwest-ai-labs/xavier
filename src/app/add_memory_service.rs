@@ -176,6 +176,36 @@ impl AddMemoryService {
         Self { security }
     }
 
+    /// Screen raw content through `InputSecurityPort`, failing closed on errors or blocks.
+    pub async fn screen_content(
+        &self,
+        raw_content: &str,
+    ) -> Result<(String, AddMemorySecurityInfo), AddMemoryError> {
+        let sec = self
+            .security
+            .process_input(raw_content)
+            .await
+            .map_err(|_| AddMemoryError::SecurityBlocked {
+                is_injection: true,
+                confidence: 1.0,
+                attack_type: "security_screening_unavailable".into(),
+            })?;
+        if !sec.allowed {
+            return Err(AddMemoryError::SecurityBlocked {
+                is_injection: sec.is_injection,
+                confidence: sec.detection_confidence,
+                attack_type: sec.attack_type,
+            });
+        }
+        let info = AddMemorySecurityInfo {
+            scanned: true,
+            sanitized: sec.sanitized_input.is_some(),
+            attack_type: sec.attack_type,
+        };
+        let content = sec.sanitized_input.unwrap_or(sec.original_input);
+        Ok((content, info))
+    }
+
     pub async fn execute(
         &self,
         memory: &dyn MemoryQueryPort,
@@ -200,25 +230,7 @@ impl AddMemoryService {
             None => format!("{}/{}", ctx.default_path_prefix, ulid::Ulid::new()),
         };
 
-        let sec = self
-            .security
-            .process_input(&raw_content)
-            .await
-            .map_err(|_| AddMemoryError::SecurityBlocked {
-                is_injection: true,
-                confidence: 1.0,
-                attack_type: "security_screening_unavailable".into(),
-            })?;
-        if !sec.allowed {
-            return Err(AddMemoryError::SecurityBlocked {
-                is_injection: sec.is_injection,
-                confidence: sec.detection_confidence,
-                attack_type: sec.attack_type,
-            });
-        }
-        let sanitized = sec.sanitized_input.is_some();
-        let attack_type = sec.attack_type;
-        let content = sec.sanitized_input.unwrap_or(sec.original_input);
+        let (content, sec_info) = self.screen_content(&raw_content).await?;
 
         let mut metadata = match req.metadata {
             Some(Value::Object(map)) => Value::Object(map),
@@ -298,11 +310,7 @@ impl AddMemoryService {
             id,
             path,
             action,
-            security: Some(AddMemorySecurityInfo {
-                scanned: true,
-                sanitized,
-                attack_type,
-            }),
+            security: Some(sec_info),
         })
     }
 }
