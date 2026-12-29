@@ -20,9 +20,11 @@ mod ledger_skill_entries;
 #[path = "live_system_one_integration_test.rs"]
 mod live_system_one_integration_test;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_data_node_test.rs"]
 mod maloca_data_node_test;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_live_sync_test.rs"]
 mod maloca_live_sync_test;
 

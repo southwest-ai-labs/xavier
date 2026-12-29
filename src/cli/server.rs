@@ -2420,6 +2420,7 @@ async fn start_http_server_inner(
         )),
         system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
         multi_db,
+        #[cfg(feature = "maloca")]
         maloca: xavier::maloca::MalocaStore::open_default(),
     };
 

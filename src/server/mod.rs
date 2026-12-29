@@ -7,6 +7,7 @@ pub mod explain_route;
 pub mod f12_routes;
 pub mod headless;
 pub mod http;
+#[cfg(feature = "maloca")]
 pub mod maloca;
 pub mod mcp;
 pub mod mcp_stdio;

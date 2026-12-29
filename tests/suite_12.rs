@@ -33,9 +33,11 @@ mod test_hc_e2e;
 #[path = "test_humanchallenge.rs"]
 mod test_humanchallenge;
 
+#[cfg(feature = "maloca")]
 #[path = "test_maloca_auth_gate.rs"]
 mod test_maloca_auth_gate;
 
+#[cfg(feature = "maloca")]
 #[path = "test_maloca_http_e2e.rs"]
 mod test_maloca_http_e2e;
 

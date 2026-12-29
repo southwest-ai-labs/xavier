@@ -1560,6 +1560,7 @@ pub trait TicketBackends {
 }
 
 /// A Maloca support ticket is open unless its status is terminal.
+#[cfg(any(feature = "maloca", test))]
 fn support_status_is_open(status: &str) -> bool {
     !matches!(status, "resolved" | "closed")
 }
@@ -1571,11 +1572,19 @@ impl TicketBackends for DefaultTicketBackends {
         if backend != "maloca" {
             return None;
         }
-        crate::maloca::MalocaStore::open_default()
-            .list_support()
-            .iter()
-            .find(|t| t.id == ticket_id)
-            .map(|t| support_status_is_open(&t.status))
+        #[cfg(feature = "maloca")]
+        {
+            crate::maloca::MalocaStore::open_default()
+                .list_support()
+                .iter()
+                .find(|t| t.id == ticket_id)
+                .map(|t| support_status_is_open(&t.status))
+        }
+        #[cfg(not(feature = "maloca"))]
+        {
+            let _ = ticket_id;
+            None
+        }
     }
 
     fn github(&self, args: &TicketCreateArgs) -> anyhow::Result<String> {
@@ -1595,14 +1604,23 @@ impl TicketBackends for DefaultTicketBackends {
     }
 
     fn maloca(&self, args: &TicketCreateArgs) -> String {
-        let store = crate::maloca::MalocaStore::open_default();
-        store
-            .create_support(crate::maloca::types::CreateSupportBody {
-                title: args.title.clone(),
-                body: args.body.clone(),
-                feature_id: None,
-            })
-            .id
+        #[cfg(feature = "maloca")]
+        {
+            let store = crate::maloca::MalocaStore::open_default();
+            store
+                .create_support(crate::maloca::types::CreateSupportBody {
+                    title: args.title.clone(),
+                    body: args.body.clone(),
+                    feature_id: None,
+                })
+                .id
+        }
+        #[cfg(not(feature = "maloca"))]
+        {
+            let _ = args;
+            "maloca backend disabled: rebuild with --features maloca or pass backend=\"github\""
+                .to_string()
+        }
     }
 }
 

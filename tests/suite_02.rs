@@ -58,9 +58,11 @@ mod backup_recover_status_e2e;
 #[path = "d1_clavis_vault_leak_red.rs"]
 mod d1_clavis_vault_leak_red;
 
+#[cfg(feature = "maloca")]
 #[path = "incident_ticket_dedup_e2e.rs"]
 mod incident_ticket_dedup_e2e;
 
+#[cfg(feature = "maloca")]
 #[path = "ticket_dedup_while_open_e2e.rs"]
 mod ticket_dedup_while_open_e2e;
 
