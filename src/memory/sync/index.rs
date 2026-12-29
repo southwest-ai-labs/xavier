@@ -58,6 +58,14 @@ pub async fn index_applied_changes(
                 };
                 let mut doc = stored.to_document();
                 embed_if_missing(&mut doc).await;
+                if stored.embedding.is_empty() && !doc.embedding.is_empty() {
+                    if let Err(e) = store
+                        .set_embedding(workspace_id, &stored.id, doc.embedding.clone())
+                        .await
+                    {
+                        tracing::warn!(error = %e, memory_id = %stored.id, "sync: persist embedding failed");
+                    }
+                }
                 if let Err(error) = qmd.index_upsert(doc).await {
                     tracing::warn!(error = %error, memory_id = %stored.id, "sync: qmd index failed");
                 }
@@ -69,8 +77,20 @@ pub async fn index_applied_changes(
                 let Some(path) = &diff.record_path else {
                     continue;
                 };
+                let mut ids = vec![path.clone()];
+                if let Ok(Some(doc)) = qmd.get(path).await {
+                    ids.extend(doc.id);
+                }
+                if let Ok(tombs) = store.list_tombstones(workspace_id).await {
+                    ids.extend(
+                        tombs
+                            .into_iter()
+                            .filter(|t| t.path == *path)
+                            .map(|t| t.record_id),
+                    );
+                }
                 // Index-only: the store delete was already applied by the merge.
-                if let Err(error) = qmd.index_remove(path).await {
+                if let Err(error) = qmd.index_remove_deleted(&ids).await {
                     tracing::warn!(error = %error, path = %path, "sync: qmd delete failed");
                 }
             }

@@ -376,16 +376,16 @@ pub async fn sync_resolve_handler(
         if let Some(sync) = current_sync() {
             if let Some(chunk) = req.chunk.as_ref() {
                 if let Some(data) = chunk.data.as_ref() {
-                    let synthetic = crate::memory::sync::ChunkDiff {
+                    let mut synthetic = crate::memory::sync::ChunkDiff {
                         chunk_hash: chunk.chunk_hash.clone(),
                         namespace: chunk.namespace.clone(),
                         action: crate::memory::sync::DiffAction::Update,
                         data: Some(data.clone()),
                         timestamp: std::time::SystemTime::now(),
-                        record_path: None,
+                        record_path: chunk.record_path.clone(),
                     };
                     if let Err(_e) = crate::memory::sync::merge::validate_changes_received(
-                        &[synthetic],
+                        std::slice::from_ref(&synthetic),
                         caller_clearance,
                     ) {
                         return (
@@ -399,15 +399,35 @@ pub async fn sync_resolve_handler(
                             .into_response();
                     }
                     match deserialise_chunk(data) {
-                        Ok(record) => match sync.store().put(record).await {
-                            Ok(()) => applied = true,
-                            Err(e) => {
-                                tracing::warn!(
+                        Ok(mut record) => {
+                            if let Ok(Some(local)) =
+                                sync.store().get(&record.workspace_id, &record.path).await
+                            {
+                                let next = local
+                                    .updated_at
+                                    .checked_add(jiff::Span::new().nanoseconds(1))
+                                    .unwrap_or_else(|_| jiff::Timestamp::now());
+                                record.updated_at = record.updated_at.max(next);
+                                record.revision = record.revision.max(local.revision + 1);
+                            }
+                            synthetic.record_path = Some(record.path.clone());
+                            synthetic.data =
+                                crate::memory::sync::merge::serialise_chunk(&record).ok();
+                            match sync
+                                .apply_received_diffs_with_clearance(
+                                    &[synthetic],
+                                    &mut 0,
+                                    caller_clearance,
+                                )
+                                .await
+                            {
+                                Ok(()) => applied = true,
+                                Err(e) => tracing::warn!(
                                     "sync resolve {}: failed to apply remote chunk: {e}",
                                     conflict_id
-                                );
+                                ),
                             }
-                        },
+                        }
                         Err(e) => {
                             tracing::warn!(
                                 "sync resolve {}: cannot deserialise remote chunk: {e}",
@@ -613,12 +633,9 @@ pub async fn legacy_push_handler(
     }
 
     let mut conflicts = 0u64;
-    match crate::memory::sync::merge::apply_changes_received(
-        sync.store().as_ref(),
-        &diffs,
-        &mut conflicts,
-    )
-    .await
+    match sync
+        .apply_received_diffs_with_clearance(&diffs, &mut conflicts, caller_clearance)
+        .await
     {
         Ok(()) => (
             StatusCode::OK,

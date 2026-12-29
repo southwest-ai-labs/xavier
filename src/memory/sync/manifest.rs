@@ -63,6 +63,48 @@ async fn build_manifest_internal(
                     updated_at: rec.updated_at,
                     size_bytes: rec.content.len() as u64,
                     record_path: Some(rec.path.clone()),
+                    deleted: false,
+                });
+            }
+        }
+
+        for tomb in store.list_tombstones(workspace_id).await? {
+            if records
+                .iter()
+                .any(|r| r.path == tomb.path && r.updated_at > tomb.deleted_at)
+            {
+                continue;
+            }
+            if let Some(caller) = caller_clearance {
+                let lvl = crate::memory::schema::normalize_metadata(
+                    &tomb.path,
+                    serde_json::json!({}),
+                    &tomb.workspace_id,
+                    None,
+                )
+                .map(|m| level_from_metadata(&m))
+                .unwrap_or(ClearanceLevel::TopSecret);
+                if !can_access(caller, lvl) {
+                    continue;
+                }
+            }
+            let hash = crate::crypto::hex_encode(
+                Sha256::new()
+                    .chain_update(b"tombstone:")
+                    .chain_update(tomb.path.as_bytes())
+                    .chain_update(tomb.revision.to_le_bytes())
+                    .chain_update(tomb.deleted_at.as_second().to_le_bytes())
+                    .finalize(),
+            );
+            if seen.insert(hash.clone()) {
+                entries.push(ManifestEntry {
+                    chunk_hash: hash,
+                    namespace: tomb.workspace_id,
+                    revision: tomb.revision,
+                    updated_at: tomb.deleted_at,
+                    size_bytes: 0,
+                    record_path: Some(tomb.path),
+                    deleted: true,
                 });
             }
         }

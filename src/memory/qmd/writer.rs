@@ -566,6 +566,7 @@ pub async fn index_remove_deleted(memory: &QmdMemory, ids: &[String]) -> Result<
         let before = docs.len();
         docs.retain(|doc| {
             !doc.id.as_deref().is_some_and(|id| ids.contains(id))
+                && !ids.contains(doc.path.as_str())
                 && !doc_parent_id(doc).is_some_and(|id| ids.contains(id))
         });
         before - docs.len()
