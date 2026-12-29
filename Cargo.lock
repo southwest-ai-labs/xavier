@@ -16419,7 +16419,7 @@ name = "xavier-vpack"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chacha20poly1305 0.10.1",
  "ed25519-dalek 2.2.0",
  "hex",
