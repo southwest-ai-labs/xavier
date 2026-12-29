@@ -557,7 +557,7 @@ fn explain_routes(state: &CliState) -> Router {
 /// Route groups whose features are deferred to V1.1 in `.gitcore/features.json`
 /// (marketplace, identity verification network). Mounted only with the
 /// `v1-deferred-routes` feature (ADR-052).
-#[cfg(feature = "v1-deferred-routes")]
+#[cfg(all(feature = "v1-deferred-routes", feature = "data-commons"))]
 fn deferred_marketplace_identity_routes() -> Router<CliState> {
     Router::new()
         .route(
@@ -615,7 +615,7 @@ fn deferred_marketplace_identity_routes() -> Router<CliState> {
         )
 }
 
-#[cfg(not(feature = "v1-deferred-routes"))]
+#[cfg(not(all(feature = "v1-deferred-routes", feature = "data-commons")))]
 fn deferred_marketplace_identity_routes() -> Router<CliState> {
     Router::new()
 }
@@ -707,18 +707,6 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
             // Permission layer (`can_edit_config`) is attached inside `routes()`.
             training_studio::routes(),
         )
-        .merge(
-            xavier::server::training_routes::router(
-                xavier::server::training_routes::TrainingState {
-                    db_path: std::path::PathBuf::from(
-                        std::env::var("XAVIER_TELEMETRY_DB_PATH")
-                            .unwrap_or_else(|_| ".xavier/telemetry.db".to_string()),
-                    ),
-                    data_dir: state.workspace_dir.clone().join("data/datasets"),
-                },
-            )
-            .with_state(()),
-        )
         .merge({
             let data_dir = state.workspace_dir.clone().join("data");
             let cfg = xavier::training::routes::TrainingJobsConfig::from_env(
@@ -732,6 +720,17 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
                 })
                 .with_state(())
         });
+    #[cfg(all(feature = "experimental-training", feature = "data-commons"))]
+    let protected_routes = protected_routes.merge(
+        xavier::server::training_routes::router(xavier::server::training_routes::TrainingState {
+            db_path: std::path::PathBuf::from(
+                std::env::var("XAVIER_TELEMETRY_DB_PATH")
+                    .unwrap_or_else(|_| ".xavier/telemetry.db".to_string()),
+            ),
+            data_dir: state.workspace_dir.clone().join("data/datasets"),
+        })
+        .with_state(()),
+    );
 
     let protected_routes = protected_routes
         .nest(
@@ -4709,9 +4708,17 @@ mod v1_route_scope_tests {
     #[test]
     fn deferred_route_groups_follow_the_feature() {
         let mounted = |router: Router<CliState>| router.has_routes();
-        let expected = cfg!(feature = "v1-deferred-routes");
-        assert_eq!(mounted(deferred_marketplace_identity_routes()), expected);
-        assert_eq!(mounted(deferred_mesh_federation_routes()), expected);
+        assert_eq!(
+            mounted(deferred_marketplace_identity_routes()),
+            cfg!(all(
+                feature = "v1-deferred-routes",
+                feature = "data-commons"
+            ))
+        );
+        assert_eq!(
+            mounted(deferred_mesh_federation_routes()),
+            cfg!(feature = "v1-deferred-routes")
+        );
     }
 }
 

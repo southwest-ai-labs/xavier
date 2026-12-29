@@ -11,9 +11,11 @@ xavier::isolate_test_process!();
 #[path = "d2_clavis_wiring_red.rs"]
 mod d2_clavis_wiring_red;
 
+#[cfg(feature = "data-commons")]
 #[path = "data_commons.rs"]
 mod data_commons;
 
+#[cfg(any(feature = "data-commons", feature = "market-v2"))]
 #[path = "e2e/decentralized_login_e2e.rs"]
 mod decentralized_login_e2e;
 
