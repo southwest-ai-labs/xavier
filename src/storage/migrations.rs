@@ -591,6 +591,27 @@ impl LegacyMigration for MigrationV1InitialSchema {
     }
 }
 
+pub struct MigrationV12MemoryTombstones;
+
+impl LegacyMigration for MigrationV12MemoryTombstones {
+    fn version(&self) -> u32 {
+        12
+    }
+    fn description(&self) -> &str {
+        "Add memory_tombstones table for persistent sync delete tombstones"
+    }
+    fn run(&self, conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS memory_tombstones (\
+             workspace_id TEXT NOT NULL, path TEXT NOT NULL, record_id TEXT NOT NULL, \
+             deleted_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, \
+             PRIMARY KEY (workspace_id, path));\
+             CREATE INDEX IF NOT EXISTS idx_memory_tombstones_workspace ON memory_tombstones (workspace_id);",
+        )?;
+        Ok(())
+    }
+}
+
 pub struct MigrationV11CleanupMemorySymbolLinks;
 
 impl LegacyMigration for MigrationV11CleanupMemorySymbolLinks {

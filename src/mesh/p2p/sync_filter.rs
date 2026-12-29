@@ -308,6 +308,7 @@ mod tests {
             updated_at: jiff::Timestamp::now(),
             size_bytes: 100,
             record_path: Some(format!("/memories/{}", namespace)),
+            deleted: false,
         }
     }
 

@@ -579,6 +579,16 @@ impl MemoryRecord {
 // MemoryStore trait
 // ---------------------------------------------------------------------------
 
+/// Persistent tombstone recorded when a memory record is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryTombstone {
+    pub workspace_id: String,
+    pub path: String,
+    pub record_id: String,
+    pub deleted_at: Timestamp,
+    pub revision: u64,
+}
+
 /// Maximum number of ids in one `delete_many` chunk (issue #4149).
 pub const DELETE_MANY_CHUNK_SIZE: usize = 500;
 
@@ -680,6 +690,15 @@ pub trait MemoryStore: crate::domain::cycle_breaks::w30_12::MemoryConsumerStore 
         Ok(deleted)
     }
     async fn list(&self, workspace_id: &str) -> Result<Vec<MemoryRecord>>;
+    /// List persisted delete tombstones for a workspace.
+    /// Non-SQLite backends default to an empty list.
+    #[allow(
+        clippy::unused_async,
+        reason = "MemoryStore trait requirement for async backends"
+    )]
+    async fn list_tombstones(&self, _workspace_id: &str) -> Result<Vec<MemoryTombstone>> {
+        Ok(Vec::new())
+    }
     /// List one bounded page of a workspace (`ORDER BY id`), without
     /// materializing the whole workspace. Backends that can should push
     /// `LIMIT`/`OFFSET` into SQL; the default pages over [`Self::list`].
