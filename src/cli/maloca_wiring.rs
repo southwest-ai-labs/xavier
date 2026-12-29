@@ -1,8 +1,13 @@
-use axum::{routing::get, Router};
+#[cfg(feature = "maloca")]
+use axum::routing::get;
+use axum::Router;
+#[cfg(all(feature = "maloca", feature = "experimental-humanchallenge"))]
 use std::path::PathBuf;
+#[cfg(feature = "maloca")]
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "maloca")]
 use crate::cli::http_setup::maloca_mutation_auth_middleware;
 use crate::cli::state::CliState;
 
@@ -11,6 +16,7 @@ pub struct MalocaWiring {
     pub harvester_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[cfg(feature = "maloca")]
 pub fn maloca_static_routes() -> Router<CliState> {
     Router::new()
         // ── Maloca Timeline Export API (MS-002) ──────────────────────────
@@ -46,6 +52,12 @@ pub fn maloca_static_routes() -> Router<CliState> {
         )
 }
 
+#[cfg(not(feature = "maloca"))]
+pub fn maloca_static_routes() -> Router<CliState> {
+    Router::new()
+}
+
+#[cfg(feature = "maloca")]
 pub fn build_maloca_router(state: &CliState, _shutdown: CancellationToken) -> MalocaWiring {
     // Maloca ops API — public local dogfood (matches @swal/maloca-client; no token).
     let maloca_store = state.maloca.clone();
@@ -131,5 +143,13 @@ pub fn build_maloca_router(state: &CliState, _shutdown: CancellationToken) -> Ma
     MalocaWiring {
         router: maloca_router,
         harvester_handle: hc_harvester,
+    }
+}
+
+#[cfg(not(feature = "maloca"))]
+pub fn build_maloca_router(_state: &CliState, _shutdown: CancellationToken) -> MalocaWiring {
+    MalocaWiring {
+        router: Router::new(),
+        harvester_handle: None,
     }
 }
