@@ -3692,6 +3692,7 @@ mod tests_manifest_clearance {
             ),
             multi_db: xavier::storage::multi_db::MultiDbManager::new(),
             system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            #[cfg(feature = "maloca")]
             maloca: xavier::maloca::MalocaStore::open(
                 &temp_dir.path().join("maloca-test-manifest"),
             ),

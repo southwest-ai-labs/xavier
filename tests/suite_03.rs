@@ -32,6 +32,7 @@ mod doctor_bounded_test;
 #[path = "e2e_chat_local.rs"]
 mod e2e_chat_local;
 
+#[cfg(feature = "maloca")]
 #[path = "e2e_ecosystem_verification.rs"]
 mod e2e_ecosystem_verification;
 

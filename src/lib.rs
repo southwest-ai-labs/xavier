@@ -103,6 +103,7 @@ pub mod keystore;
     unused_imports,
     reason = "legacy module pending unused-imports cleanup"
 )]
+#[cfg(feature = "maloca")]
 pub mod maloca;
 #[cfg(feature = "market-v2")]
 #[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
