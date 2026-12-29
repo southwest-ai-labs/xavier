@@ -21,6 +21,7 @@ pub mod mesh_peer_routes;
 pub mod pageindex_routes;
 pub mod panel;
 #[cfg(feature = "experimental-training")]
+#[cfg(feature = "data-commons")]
 pub mod training_routes;
 pub mod v1_api;
 pub mod v1_import;

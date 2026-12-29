@@ -21,6 +21,7 @@ pub mod benchmark_runner;
 pub mod cleanup;
 pub mod code;
 pub mod config;
+#[cfg(feature = "data-commons")]
 pub mod data_commons;
 pub mod encrypt_private;
 pub mod encrypt_records;
@@ -536,9 +537,14 @@ Run `xavier code scan .` in the repository root."
                 };
                 crate::cli::handlers::doctor::handle_doctor(format, *verbose).await
             }
+            #[cfg(feature = "data-commons")]
             Command::DataCommons { cmd } => {
                 data_commons::handle_data_commons_command(cmd.clone()).await
             }
+            #[cfg(not(feature = "data-commons"))]
+            Command::DataCommons { .. } => anyhow::bail!(
+                "data-commons is an opt-in feature; recompile with --features data-commons"
+            ),
             #[cfg(feature = "data-commons")]
             Command::Governance { command } => governance::handle_governance(command.clone()).await,
             #[cfg(not(feature = "data-commons"))]

@@ -30,6 +30,7 @@ mod maloca_live_sync_test;
 #[path = "market_v2_router_restart.rs"]
 mod market_v2_router_restart;
 
+#[cfg(feature = "data-commons")]
 #[path = "marketplace_api.rs"]
 mod marketplace_api;
 

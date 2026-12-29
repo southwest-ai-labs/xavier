@@ -38,18 +38,23 @@ mod integration;
 #[path = "issue_executor_bridge_test.rs"]
 mod issue_executor_bridge_test;
 
+#[cfg(feature = "data-commons")]
 #[path = "ivn_api.rs"]
 mod ivn_api;
 
+#[cfg(feature = "data-commons")]
 #[path = "ivn_karma.rs"]
 mod ivn_karma;
 
+#[cfg(feature = "data-commons")]
 #[path = "ivn_marketplace_authorization.rs"]
 mod ivn_marketplace_authorization;
 
+#[cfg(feature = "data-commons")]
 #[path = "ivn_storage_persistence.rs"]
 mod ivn_storage_persistence;
 
+#[cfg(feature = "data-commons")]
 #[path = "ivn_verdict.rs"]
 mod ivn_verdict;
 
