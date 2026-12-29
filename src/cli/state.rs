@@ -256,7 +256,7 @@ impl Cli {
             Some(Command::Projects { .. }) => "projects",
             Some(Command::Config(_)) => "config",
             Some(Command::Init(_)) => "init",
-            Some(Command::Mcp) => "mcp",
+            Some(Command::Mcp { .. }) => "mcp",
             Some(Command::Hook { .. }) => "hook",
             Some(Command::ExportPack { .. }) => "export-pack",
             Some(Command::Reindex) => "reindex",
