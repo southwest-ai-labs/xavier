@@ -2523,17 +2523,11 @@ pub async fn add_memory_hierarchical(
     use crate::cli::commands::response::print_ok_envelope;
 
     let started = std::time::Instant::now();
-    if let Some(p) = path {
-        if p.trim().is_empty() {
-            anyhow::bail!("Invalid argument 'path': path cannot be empty");
-        }
-        if p.starts_with('/') {
-            anyhow::bail!("Invalid argument 'path': path cannot be absolute");
-        }
-        if p.split(['/', '\\']).any(|seg| seg == "..") {
-            anyhow::bail!("Invalid argument 'path': path cannot contain '..' traversal segments");
-        }
-    }
+    let normalized_path = path
+        .map(xavier::app::add_memory_service::validate_and_normalize_path)
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let path = normalized_path.as_deref();
     let content = secure_cli_input("memory content", content, 1_000_000)?;
     let title = title
         .map(|title| secure_cli_input("memory title", title, 512))
@@ -2685,16 +2679,14 @@ async fn offline_add_memory(
     started: std::time::Instant,
 ) -> anyhow::Result<()> {
     use crate::cli::commands::response::print_ok_envelope;
+    use xavier::app::add_memory_service::{AddMemoryContext, AddMemoryRequest, AddMemoryService};
+    use xavier::app::qmd_memory_adapter::QmdMemoryAdapter;
+    use xavier::app::security_service::SecurityService;
+    use xavier::security::clearance::ClearanceLevel;
 
     match load_spawn_memory().await {
         Ok(memory) => {
-            let path = path
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("cli/add/{}", jiff::Timestamp::now().as_second()));
             let mut metadata = serde_json::json!({});
-            if let Some(t) = title {
-                metadata["title"] = serde_json::json!(t);
-            }
             if let Some(k) = kind {
                 metadata["kind"] = serde_json::json!(k);
             }
@@ -2706,23 +2698,31 @@ async fn offline_add_memory(
                 ..Default::default()
             };
 
-            match memory
-                .add_document_typed(
-                    path.clone(),
-                    content.to_string(),
-                    metadata,
-                    Some(typed_payload),
-                )
-                .await
-            {
-                Ok(id) => {
+            let req = AddMemoryRequest {
+                content: Some(content.to_string()),
+                path: path.map(|s| s.to_string()),
+                title: title.map(|s| s.to_string()),
+                metadata: Some(metadata),
+                typed: Some(typed_payload),
+                ..Default::default()
+            };
+            let mut ctx =
+                AddMemoryContext::new("default", "cli:offline", ClearanceLevel::TopSecret);
+            ctx.enforce_rate_limit = false;
+            ctx.default_path_prefix = "cli/add".into();
+
+            let service = AddMemoryService::new(std::sync::Arc::new(SecurityService::new()));
+            let adapter = QmdMemoryAdapter::new(memory);
+
+            match service.execute(&adapter, &ctx, req).await {
+                Ok(res) => {
                     if json {
                         print_ok_envelope(
                             "add",
                             started,
                             serde_json::json!({
-                                "id": id,
-                                "path": path,
+                                "id": res.id,
+                                "path": res.path,
                                 "offline": true,
                             }),
                         )?;
@@ -2730,7 +2730,7 @@ async fn offline_add_memory(
                         println!(
                             "✅ Memory added successfully offline to local SQLite-Vec database!"
                         );
-                        println!("Document ID: {id}");
+                        println!("Document ID: {}", res.id);
                     }
                     Ok(())
                 }
