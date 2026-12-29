@@ -432,56 +432,6 @@ pub async fn headless_spawn(
     )
 }
 
-// ═════════════════════════════════════════════════════════════════════════════
-// Memory
-// ═════════════════════════════════════════════════════════════════════════════
-
-#[allow(dead_code)] // Usado via serde deserialization
-#[derive(Debug, Deserialize)]
-pub struct MemorySearchRequest {
-    pub query: String,
-    pub limit: Option<usize>,
-}
-
-/// Headless memory search.
-pub async fn headless_memory_search(Json(_req): Json<MemorySearchRequest>) -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        AxumJson(json!({
-            "error": "Use POST /memory/search or POST /v1/memories/search"
-        })),
-    )
-}
-
-#[allow(dead_code)] // Usado via serde deserialization
-#[derive(Debug, Deserialize)]
-pub struct MemoryAddRequest {
-    pub content: String,
-    pub title: Option<String>,
-    pub cluster: Option<String>,
-    pub level: Option<String>,
-}
-
-/// Headless memory add.
-pub async fn headless_memory_add(Json(_req): Json<MemoryAddRequest>) -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        AxumJson(json!({
-            "error": "Use POST /memory/add or POST /v1/memories"
-        })),
-    )
-}
-
-/// Headless memory export.
-pub async fn headless_memory_export() -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        AxumJson(json!({
-            "error": "Use GET /v1/memories/export"
-        })),
-    )
-}
-
 /// Headless system update check.
 pub async fn headless_system_update_check() -> impl IntoResponse {
     use xavier::mesh::auto_update::UpdateStatus;

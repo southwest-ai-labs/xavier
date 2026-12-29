@@ -19,6 +19,7 @@ pub mod ingest_guard;
 pub mod initializer;
 pub mod layers;
 pub mod license;
+pub mod privacy;
 pub mod prompt_guard;
 pub mod rate_limiter;
 pub mod recovery;

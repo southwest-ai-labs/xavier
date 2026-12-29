@@ -1,9 +1,11 @@
 //! Gap Analyzer - Identifies performance gaps from real usage data
 
+#[cfg(feature = "data-commons")]
 use crate::data_commons::telemetry_db::TelemetryDb;
 use crate::domain::cycle_breaks::w30_03::GapLogPort;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "data-commons")]
 use std::path::PathBuf;
 
 /// Gap Report detailing identified performance issues
@@ -20,24 +22,28 @@ pub struct GapReport {
 
 pub struct GapAnalyzer {
     log_store: Box<dyn GapLogPort>,
+    #[cfg(feature = "data-commons")]
     telemetry_db: Option<TelemetryDb>,
 }
 
 impl GapAnalyzer {
     /// New.
     pub fn new_with(log_store: Box<dyn GapLogPort>) -> Result<Self> {
-        let telemetry_db_path = std::env::var("XAVIER_TELEMETRY_DB_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("telemetry.sqlite3"));
-
-        let telemetry_db = if telemetry_db_path.exists() {
-            Some(TelemetryDb::new(telemetry_db_path)?)
-        } else {
-            None
+        #[cfg(feature = "data-commons")]
+        let telemetry_db = {
+            let telemetry_db_path = std::env::var("XAVIER_TELEMETRY_DB_PATH")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("telemetry.sqlite3"));
+            if telemetry_db_path.exists() {
+                Some(TelemetryDb::new(telemetry_db_path)?)
+            } else {
+                None
+            }
         };
 
         Ok(Self {
             log_store,
+            #[cfg(feature = "data-commons")]
             telemetry_db,
         })
     }
@@ -106,7 +112,9 @@ impl GapAnalyzer {
             }
         }
 
+        #[cfg_attr(not(feature = "data-commons"), allow(unused_mut))]
         let mut recall_indicators = Vec::new();
+        #[cfg(feature = "data-commons")]
         if let Some(ref db) = self.telemetry_db {
             let logs = db.get_recent_logs(100)?;
             // Heuristic: if many logs have small payloads, it might indicate poor retrieval

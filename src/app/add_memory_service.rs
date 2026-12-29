@@ -58,6 +58,18 @@ pub struct AddMemorySecurityInfo {
     pub attack_type: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct PreparedMemoryWrite {
+    pub path: String,
+    pub content: String,
+    pub metadata: Value,
+    pub normalized_metadata: Value,
+    pub clearance: ClearanceLevel,
+    pub typed: Option<TypedMemoryPayload>,
+    pub upsert_mode: UpsertMode,
+    pub security: AddMemorySecurityInfo,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddMemoryResponse {
     pub status: String,
@@ -176,12 +188,45 @@ impl AddMemoryService {
         Self { security }
     }
 
-    pub async fn execute(
+    /// Screen raw content through `InputSecurityPort`, failing closed on errors or blocks.
+    pub async fn screen_content(
         &self,
-        memory: &dyn MemoryQueryPort,
+        raw_content: &str,
+    ) -> Result<(String, AddMemorySecurityInfo), AddMemoryError> {
+        let sec = self
+            .security
+            .process_input(raw_content)
+            .await
+            .map_err(|_| AddMemoryError::SecurityBlocked {
+                is_injection: true,
+                confidence: 1.0,
+                attack_type: "security_screening_unavailable".into(),
+            })?;
+        if !sec.allowed {
+            return Err(AddMemoryError::SecurityBlocked {
+                is_injection: sec.is_injection,
+                confidence: sec.detection_confidence,
+                attack_type: sec.attack_type,
+            });
+        }
+        let info = AddMemorySecurityInfo {
+            scanned: true,
+            sanitized: sec.sanitized_input.is_some(),
+            attack_type: sec.attack_type,
+        };
+        let content = sec.sanitized_input.unwrap_or(sec.original_input);
+        Ok((content, info))
+    }
+
+    /// Validate, screen, normalize metadata, and enforce write clearance without persisting.
+    ///
+    /// Surfaces with custom persistence (such as MCP background embedding or repo-store routing)
+    /// call `prepare_write` to share the exact validation, security, and clearance contract.
+    pub async fn prepare_write(
+        &self,
         ctx: &AddMemoryContext,
         req: AddMemoryRequest,
-    ) -> Result<AddMemoryResponse, AddMemoryError> {
+    ) -> Result<PreparedMemoryWrite, AddMemoryError> {
         if ctx.enforce_rate_limit {
             check_memory_write_rate(&ctx.caller_key)
                 .map_err(|retry_after| AddMemoryError::RateLimited { retry_after })?;
@@ -200,25 +245,7 @@ impl AddMemoryService {
             None => format!("{}/{}", ctx.default_path_prefix, ulid::Ulid::new()),
         };
 
-        let sec = self
-            .security
-            .process_input(&raw_content)
-            .await
-            .map_err(|_| AddMemoryError::SecurityBlocked {
-                is_injection: true,
-                confidence: 1.0,
-                attack_type: "security_screening_unavailable".into(),
-            })?;
-        if !sec.allowed {
-            return Err(AddMemoryError::SecurityBlocked {
-                is_injection: sec.is_injection,
-                confidence: sec.detection_confidence,
-                attack_type: sec.attack_type,
-            });
-        }
-        let sanitized = sec.sanitized_input.is_some();
-        let attack_type = sec.attack_type;
-        let content = sec.sanitized_input.unwrap_or(sec.original_input);
+        let (content, security) = self.screen_content(&raw_content).await?;
 
         let mut metadata = match req.metadata {
             Some(Value::Object(map)) => Value::Object(map),
@@ -237,13 +264,44 @@ impl AddMemoryService {
         if let Some(c) = req.clearance {
             typed.get_or_insert_with(Default::default).clearance = Some(c);
         }
-        let normalized = normalize_metadata(&path, metadata, &ctx.workspace_id, typed.as_ref())
-            .map_err(|e| AddMemoryError::Validation(e.to_string()))?;
-        let clearance = level_from_metadata(&normalized);
+        let normalized_metadata =
+            normalize_metadata(&path, metadata.clone(), &ctx.workspace_id, typed.as_ref())
+                .map_err(|e| AddMemoryError::Validation(e.to_string()))?;
+        let clearance = level_from_metadata(&normalized_metadata);
         check_write_clearance(clearance, ctx.caller_clearance)
             .map_err(|m| AddMemoryError::ClearanceDenied(m.to_string()))?;
 
-        let upsert = req.upsert_mode.unwrap_or(ctx.default_upsert_mode) == UpsertMode::UpsertByPath;
+        Ok(PreparedMemoryWrite {
+            path,
+            content,
+            metadata,
+            normalized_metadata,
+            clearance,
+            typed,
+            upsert_mode: req.upsert_mode.unwrap_or(ctx.default_upsert_mode),
+            security,
+        })
+    }
+
+    pub async fn execute(
+        &self,
+        memory: &dyn MemoryQueryPort,
+        ctx: &AddMemoryContext,
+        req: AddMemoryRequest,
+    ) -> Result<AddMemoryResponse, AddMemoryError> {
+        let prepared = self.prepare_write(ctx, req).await?;
+        let PreparedMemoryWrite {
+            path,
+            content,
+            normalized_metadata: normalized,
+            clearance,
+            typed,
+            upsert_mode,
+            security: sec_info,
+            ..
+        } = prepared;
+
+        let upsert = upsert_mode == UpsertMode::UpsertByPath;
         let existing = match upsert {
             true => memory.get(&path).await.ok().flatten(),
             false => None,
@@ -298,11 +356,7 @@ impl AddMemoryService {
             id,
             path,
             action,
-            security: Some(AddMemorySecurityInfo {
-                scanned: true,
-                sanitized,
-                attack_type,
-            }),
+            security: Some(sec_info),
         })
     }
 }
@@ -486,5 +540,21 @@ mod tests {
         };
         assert!(is_val(s.execute(&p, &u, bad).await));
         assert!(s.execute(&p, &ctx(Confidential), hi).await.is_ok());
+
+        let prep = s
+            .prepare_write(
+                &ctx(Confidential),
+                AddMemoryRequest {
+                    content: Some("hello".into()),
+                    path: Some("notes/./prep.md".into()),
+                    clearance: Some(Confidential),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("prepare_write");
+        assert_eq!(prep.path, "notes/prep.md");
+        assert_eq!(prep.content, "hello");
+        assert_eq!(prep.clearance, Confidential);
     }
 }
