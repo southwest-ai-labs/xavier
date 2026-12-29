@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::mesh::node::NodeIdentity;
-use crate::polygon_anchor::sealed_pack_content_hash;
+use xavier_crypto::sealed_pack_content_hash;
 
 /// Domain-separated message for pack authentication.
 pub fn pack_sign_payload(content_hash_hex: &str, meta_utf8: &str) -> Vec<u8> {

@@ -149,7 +149,7 @@ impl OnchainDaoClient {
     }
 
     /// Synchronizes events from the XavierDAO smart contract into the local GovernanceDao state.
-    #[cfg(feature = "dao-evm")]
+    #[cfg(all(feature = "data-commons", feature = "dao-evm"))]
     pub async fn sync_from_chain(
         &self,
         dao: &mut crate::governance::dao::GovernanceDao,
@@ -225,7 +225,7 @@ impl OnchainDaoClient {
     }
 
     /// Fallback implementation when `dao-evm` is disabled.
-    #[cfg(not(feature = "dao-evm"))]
+    #[cfg(all(feature = "data-commons", not(feature = "dao-evm")))]
     pub async fn sync_from_chain(
         &self,
         _dao: &mut crate::governance::dao::GovernanceDao,
@@ -481,6 +481,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "data-commons")]
     async fn test_sync_from_chain_disabled_fallback() {
         let config = create_test_config("https://localhost:8545");
         let client = OnchainDaoClient::new(config);
