@@ -2680,6 +2680,7 @@ mod route_tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "data-commons")]
     async fn test_route_training_datasets_list() {
         use axum::response::Response;
         use http_body_util::BodyExt;
@@ -2710,6 +2711,7 @@ mod route_tests {
     /// The curated branch reads `data/curation/queue.json` relative to the working
     /// directory, so the test runs inside a tempdir (restored on drop).
     #[tokio::test]
+    #[cfg(feature = "data-commons")]
     async fn curated_export_excludes_revoked_and_private_items() {
         use crate::curation::CurationQueue;
 

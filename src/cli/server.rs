@@ -4708,9 +4708,17 @@ mod v1_route_scope_tests {
     #[test]
     fn deferred_route_groups_follow_the_feature() {
         let mounted = |router: Router<CliState>| router.has_routes();
-        let expected = cfg!(feature = "v1-deferred-routes");
-        assert_eq!(mounted(deferred_marketplace_identity_routes()), expected);
-        assert_eq!(mounted(deferred_mesh_federation_routes()), expected);
+        assert_eq!(
+            mounted(deferred_marketplace_identity_routes()),
+            cfg!(all(
+                feature = "v1-deferred-routes",
+                feature = "data-commons"
+            ))
+        );
+        assert_eq!(
+            mounted(deferred_mesh_federation_routes()),
+            cfg!(feature = "v1-deferred-routes")
+        );
     }
 }
 
