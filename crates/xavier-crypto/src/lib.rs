@@ -62,6 +62,15 @@ pub fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
     String::from_utf8(hex_str).unwrap_or_default()
 }
 
+/// Sealed-pack content hash: SHA-256(ciphertext ‖ meta_utf8) — on-chain only this hash (DL-F2-02).
+pub fn sealed_pack_content_hash(ciphertext: &[u8], meta_utf8: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(ciphertext);
+    hasher.update(meta_utf8.as_bytes());
+    hex_encode(hasher.finalize())
+}
+
 /// Decode a hex string into bytes. Returns an error on invalid input.
 pub fn hex_decode(hex_str: &str) -> anyhow::Result<Vec<u8>> {
     if !hex_str.len().is_multiple_of(2) {

@@ -22,6 +22,7 @@ mod context_regen_test;
 mod coordination_test;
 #[path = "integration/espacio_lifecycle_test.rs"]
 mod espacio_lifecycle_test;
+#[cfg(feature = "data-commons")]
 #[path = "integration/governance_integration_test.rs"]
 mod governance_integration_test;
 #[path = "integration/hierarchical_curation_test.rs"]

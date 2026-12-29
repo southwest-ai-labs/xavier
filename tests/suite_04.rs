@@ -34,6 +34,7 @@ mod espacio_space_paths;
 #[path = "fsearch_port_metrics.rs"]
 mod fsearch_port_metrics;
 
+#[cfg(feature = "data-commons")]
 #[path = "e2e/governance_e2e.rs"]
 mod governance_e2e;
 

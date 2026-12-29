@@ -89,6 +89,7 @@ pub mod error;
 #[allow(dead_code, reason = "legacy module pending dead-code cleanup")]
 pub mod espacio;
 pub mod explain;
+#[cfg(feature = "data-commons")]
 pub mod governance;
 pub mod health;
 #[cfg(feature = "experimental-humanchallenge")]
