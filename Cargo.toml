@@ -167,6 +167,7 @@ mcp = []
 panel = ["panel-ui"]
 
 # Opt-in experimental flags (disabled by default in V1.0 Core)
+maloca = ["dep:maloca-core"]
 experimental-tokenomics = []
 experimental-telecom = []
 experimental-humanchallenge = []
@@ -285,7 +286,7 @@ xavier-market = { path = "crates/xavier-market", optional = true }
 xavier-embed-ort = { path = "crates/xavier-embed-ort", optional = true }
 xavier-pageindex = { path = "crates/xavier-pageindex", default-features = false, features = ["sqlite", "markdown"], optional = true }
 code-graph = { path = "./code-graph" }
-maloca-core = { path = "vendor/maloca-core" }
+maloca-core = { path = "vendor/maloca-core", optional = true }
 anyhow = "1.0.102"
 git2 = { version = "0.22", default-features = false }
 async-trait = "0.1"

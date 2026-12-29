@@ -9,6 +9,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "maloca")]
     #[serial_test::serial]
     fn resolve_state_dir_matches_maloca_and_default() {
         let _env = crate::settings::tests::TempEnv::new();

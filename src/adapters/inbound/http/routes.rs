@@ -49,10 +49,12 @@ static SPACE_MANAGER: std::sync::Mutex<Option<Arc<crate::espacio::SpaceManager>>
     std::sync::Mutex::new(None);
 
 /// Module-level MalocaStore (initialized lazily)
+#[cfg(feature = "maloca")]
 static MALOCA_STORE: std::sync::OnceLock<Arc<crate::maloca::MalocaStore>> =
     std::sync::OnceLock::new();
 
 /// Get the global maloca store, initializing with default path if needed
+#[cfg(feature = "maloca")]
 pub fn get_maloca_store() -> Arc<crate::maloca::MalocaStore> {
     MALOCA_STORE
         .get_or_init(crate::maloca::MalocaStore::open_default)
@@ -289,12 +291,14 @@ pub fn create_router_with_agent_registry(agent_registry: Arc<dyn AgentLifecycleP
             get(crate::adapters::inbound::http::handlers::ivn::get_ivn_karma_handler),
         )
         // ── Espacio Runtime API ───────────────────────────────────────────
-        .nest("/api/v1/espacio", espacio_routes())
-        // ── Maloca API ────────────────────────────────────────────────────
-        .nest(
-            "/api/v1/maloca",
-            crate::maloca::nested_router(get_maloca_store()),
-        );
+        .nest("/api/v1/espacio", espacio_routes());
+
+    // ── Maloca API (opt-in feature) ───────────────────────────────────────
+    #[cfg(feature = "maloca")]
+    let router = router.nest(
+        "/api/v1/maloca",
+        crate::maloca::nested_router(get_maloca_store()),
+    );
 
     // Add enterprise plugin routes if feature is enabled
     #[cfg(feature = "enterprise")]

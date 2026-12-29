@@ -59,20 +59,26 @@ mod kernel_mcp_test;
 #[path = "skill_drift_audit.rs"]
 mod skill_drift_audit;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_governance_wiring_e2e.rs"]
 mod maloca_governance_wiring_e2e;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_roadmap_route_e2e.rs"]
 mod maloca_roadmap_route_e2e;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_wiring_routes_e2e.rs"]
 mod maloca_wiring_routes_e2e;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_models_unsupported_e2e.rs"]
 mod maloca_models_unsupported_e2e;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_store_atomic_persist_e2e.rs"]
 mod maloca_store_atomic_persist_e2e;
 
+#[cfg(feature = "maloca")]
 #[path = "maloca_governance_rules_e2e.rs"]
 mod maloca_governance_rules_e2e;
