@@ -124,7 +124,10 @@ pub async fn get_memory(
     id: &str,
 ) -> Result<MemoryGetResult> {
     validate_memory_id(id)?;
-    let res = if let Ok(Some(record)) = ws.workspace.get_memory_record(id).await {
+    let res = if let Ok(Some(mut record)) = ws.workspace.get_memory_record(id).await {
+        if let Some(obj) = record.metadata.as_object_mut() {
+            obj.insert("revision".to_string(), serde_json::json!(record.revision));
+        }
         let embedding_status = if !record.embedding.is_empty() {
             "indexed"
         } else {
