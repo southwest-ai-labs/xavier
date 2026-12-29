@@ -918,41 +918,57 @@ async fn handle_mem_search_inner(
 
     // Ranking and depth expansion are CPU-heavy: drive them from the blocking
     // pool so the async worker stays free and the tool timeout can fire.
-    let (results, search_mode, degraded, degraded_reason, reranker_adapter, intent) = {
+    let parsed_search_mode =
+        crate::memory::hybrid_retrieval::RequestedSearchMode::parse(requested_search_mode)
+            .unwrap_or_default();
+    let caller_level = caller_clearance();
+    let (
+        results,
+        hidden_by_clearance,
+        search_mode,
+        degraded,
+        degraded_reason,
+        reranker_adapter,
+        intent,
+    ) = {
         let memory = std::sync::Arc::clone(&workspace.workspace.memory);
         let query = query.to_string();
         let filters = filter_ref.cloned();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             runtime.block_on(async move {
-                let filter_ref = filters.as_ref();
-                let search = crate::memory::hybrid_retrieval::search_pipelined(
-                    &memory,
-                    &query,
-                    fetch_limit,
-                    filter_ref,
-                )
-                .await?;
-                let crate::memory::hybrid_retrieval::PipelinedSearch {
-                    docs,
-                    mode,
-                    degraded,
-                    degraded_reason,
-                    reranker_adapter,
-                    intent,
-                } = search;
-                let results = if depth > 0 {
-                    memory.expand_depth(&docs, depth, filter_ref).await?
-                } else {
-                    docs
-                };
+                let primary_only = filters
+                    .as_ref()
+                    .and_then(|f| f.primary_only)
+                    .unwrap_or(false);
+                let coordinated =
+                    crate::memory::search_coordinator::MemorySearchCoordinator::search(
+                        &memory,
+                        None,
+                        crate::memory::search_coordinator::CoordinatedSearchRequest {
+                            query,
+                            limit: Some(limit),
+                            fetch_limit: Some(fetch_limit),
+                            filters,
+                            infer_zones: false,
+                            primary_only: Some(primary_only),
+                            search_mode: parsed_search_mode,
+                            depth,
+                            requester_clearance: caller_level,
+                            audit: None,
+                            record_access: false,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
                 anyhow::Ok((
-                    results,
-                    mode,
-                    degraded,
-                    degraded_reason,
-                    reranker_adapter,
-                    intent,
+                    coordinated.docs,
+                    coordinated.hidden_by_clearance,
+                    coordinated.search_mode,
+                    coordinated.degraded,
+                    coordinated.degraded_reason,
+                    coordinated.reranker_adapter,
+                    coordinated.intent,
                 ))
             })
         })
@@ -960,10 +976,6 @@ async fn handle_mem_search_inner(
         .map_err(|e| anyhow::anyhow!("search task failed: {e}"))??
     };
 
-    let (results, hidden_by_clearance) =
-        crate::security::clearance::split_by_clearance(caller_clearance(), results, |d| {
-            crate::security::clearance::level_from_metadata(&d.metadata)
-        });
     // Collapse templated near-duplicates (e.g. hourly sentinel reports)
     // before pagination so the page keeps diverse documents.
     let results = dedupe_near_duplicate_docs(results);
@@ -976,7 +988,7 @@ async fn handle_mem_search_inner(
     // Phase 1 access instrumentation (D6): record only the page actually
     // returned. Recording the whole `page * limit + 1` candidate set would
     // re-count pages 1..N-1 on every page-N request.
-    crate::memory::access::record_user_access(
+    crate::memory::search_coordinator::MemorySearchCoordinator::record_access(
         &workspace.workspace.memory_manager,
         &workspace.workspace.memory,
         &paged_results,
@@ -1039,29 +1051,38 @@ async fn handle_mem_search_inner(
                 // Link filters and the ceiling run after the search: over-fetch.
                 let linked_fetch = crate::espacio::linked_fetch_limit(fetch_limit);
                 for lm in resolved.searchable {
-                    let Ok(pipelined) = crate::memory::hybrid_retrieval::search_pipelined(
-                        &lm.ctx.workspace.memory,
-                        query,
-                        linked_fetch,
-                        filter_ref,
-                    )
-                    .await
+                    let primary_only = filter_ref.and_then(|f| f.primary_only).unwrap_or(false);
+                    let Ok(coordinated) =
+                        crate::memory::search_coordinator::MemorySearchCoordinator::search(
+                            &lm.ctx.workspace.memory,
+                            None,
+                            crate::memory::search_coordinator::CoordinatedSearchRequest {
+                                query: query.to_string(),
+                                limit: Some(limit),
+                                fetch_limit: Some(linked_fetch),
+                                filters: filter_ref.cloned(),
+                                infer_zones: false,
+                                primary_only: Some(primary_only),
+                                search_mode: parsed_search_mode,
+                                depth: 0,
+                                requester_clearance: caller.clearance,
+                                audit: None,
+                                record_access: false,
+                                ..Default::default()
+                            },
+                        )
+                        .await
                     else {
                         linked_skipped
                             .push(json!({"space": lm.space_id, "reason": "SearchFailed"}));
                         continue;
                     };
-                    let docs: Vec<_> = pipelined
+                    linked_hidden_by_clearance += coordinated.hidden_by_clearance;
+                    let docs: Vec<_> = coordinated
                         .docs
                         .into_iter()
                         .filter(|d| lm.link.allows(&d.path, &d.metadata))
                         .collect();
-                    let (docs, hidden) = crate::security::clearance::split_by_clearance(
-                        caller.clearance,
-                        docs,
-                        |d| crate::security::clearance::level_from_metadata(&d.metadata),
-                    );
-                    linked_hidden_by_clearance += hidden;
                     let docs = dedupe_near_duplicate_docs(docs);
                     for doc in docs.into_iter().skip(offset).take(limit) {
                         let candidate = json!({
@@ -2088,25 +2109,39 @@ pub async fn handle_memory_context(
                 }
             } else if let Some(q) = query {
                 let memory = &workspace.workspace.memory;
+                let primary_only = context_filters
+                    .as_ref()
+                    .and_then(|f| f.primary_only)
+                    .unwrap_or(false);
+                let coord_req = crate::memory::search_coordinator::CoordinatedSearchRequest {
+                    query: q.to_string(),
+                    limit: Some(limit),
+                    fetch_limit: Some(limit),
+                    filters: context_filters.clone(),
+                    infer_zones: false,
+                    primary_only: Some(primary_only),
+                    depth: 0,
+                    requester_clearance: caller_clearance(),
+                    audit: None,
+                    record_access: false,
+                    ..Default::default()
+                };
                 match tokio::time::timeout(
                     CONTEXT_EMBED_TIMEOUT,
-                    crate::memory::hybrid_retrieval::search_pipelined(
-                        memory,
-                        q,
-                        limit,
-                        context_filters.as_ref(),
+                    crate::memory::search_coordinator::MemorySearchCoordinator::search(
+                        memory, None, coord_req,
                     ),
                 )
                 .await
                 {
                     Ok(searched) => {
-                        let pipelined = searched?;
-                        degraded = pipelined.degraded;
-                        degraded_reason = pipelined.degraded_reason;
-                        search_mode = Some(pipelined.mode);
-                        reranker_adapter = Some(pipelined.reranker_adapter);
-                        intent = Some(pipelined.intent);
-                        results = pipelined.docs;
+                        let coordinated = searched?;
+                        degraded = coordinated.degraded;
+                        degraded_reason = coordinated.degraded_reason;
+                        search_mode = Some(coordinated.search_mode);
+                        reranker_adapter = Some(coordinated.reranker_adapter);
+                        intent = Some(coordinated.intent);
+                        results = coordinated.docs;
                     }
                     Err(_) => {
                         tracing::warn!(
