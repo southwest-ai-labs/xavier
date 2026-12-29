@@ -12,7 +12,7 @@ use xavier_market::admission::{admit, AdmissionError, ListingPrivacyReport, Priv
 use xavier_market::ranking::{rank, text_score, Candidate, Weights};
 use xavier_market::{Listing, NewListing};
 
-use crate::data_commons::privacy::{check_k_anonymity, PrivacyPipeline};
+use crate::security::privacy::{check_k_anonymity, PrivacyPipeline};
 
 /// Builds the admission report for a listing request.
 ///

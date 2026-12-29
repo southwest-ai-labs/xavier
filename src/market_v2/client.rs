@@ -159,7 +159,7 @@ fn wrap_secret_for_seed(seed: &[u8; 32]) -> [u8; 32] {
 /// the seller lists, the value the chain records and the value the buyer
 /// recomputes are the same function.
 pub fn pack_content_hash(pack_bytes: &[u8], meta_utf8: &str) -> String {
-    crate::polygon_anchor::sealed_pack_content_hash(pack_bytes, meta_utf8)
+    xavier_crypto::sealed_pack_content_hash(pack_bytes, meta_utf8)
 }
 
 /// A deterministic dataset id for the local pilot, so the seller does not have
