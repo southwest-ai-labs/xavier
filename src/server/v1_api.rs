@@ -384,60 +384,19 @@ fn is_primary_memory(metadata: &serde_json::Value) -> bool {
 /// V1 memories add.
 pub async fn v1_memories_add(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Query(params): Query<V1AddParams>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
-    info!(
-        user_id = payload.user_id.as_deref().unwrap_or("default"),
-        "v1_memories_add"
-    );
+    use crate::app::add_memory_service::{
+        AddMemoryContext, AddMemoryError, AddMemoryMessage, AddMemoryRequest, AddMemoryService,
+    };
+    use crate::app::qmd_memory_adapter::QmdMemoryAdapter;
+    use crate::app::security_service::SecurityService;
+    use crate::security::clearance::default_clearance;
 
-    let content = if let Some(t) = payload.text {
-        t
-    } else if let Some(m) = payload.messages {
-        m.into_iter()
-            .map(|msg| format!("{}: {}", msg.role, msg.content))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        String::new()
-    };
-
-    // Ingest screening: never persist caller-supplied credentials in clear
-    // text. Mirrors the gate already applied by `POST /memory/add`; the
-    // detector work is CPU-bound, so it runs off the async runtime.
-    let screened = {
-        let raw = content.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::security::get_security_service().process_input(&raw)
-        })
-        .await
-    };
-    let content = match screened {
-        Ok(result) if result.allowed => result.sanitized_input.unwrap_or(content),
-        Ok(result) => {
-            info!("v1_memories_add blocked: secret material detected");
-            return Json(serde_json::json!({
-                "status": "blocked",
-                "reason": "security_policy_violation",
-                "detection": {
-                    "is_injection": result.detection.is_injection,
-                    "confidence": result.detection.confidence,
-                    "attack_type": result.detection.attack_type.as_str(),
-                }
-            }))
-            .into_response();
-        }
-        Err(error) => {
-            tracing::warn!(%error, "v1_memories_add security screening failed; rejecting input");
-            return Json(serde_json::json!({
-                "status": "blocked",
-                "reason": "security_screening_unavailable",
-            }))
-            .into_response();
-        }
-    };
-    let content_for_graph = content.clone();
+    let caller_label = payload.user_id.as_deref().unwrap_or("default").to_string();
+    info!(user_id = %caller_label, "v1_memories_add");
 
     let mut path = payload
         .path
@@ -465,8 +424,8 @@ pub async fn v1_memories_add(
     if path.is_empty() {
         path = "default".to_string();
     }
-    let mut meta = payload.metadata.unwrap_or(serde_json::json!({}));
 
+    let mut meta = payload.metadata.unwrap_or(serde_json::json!({}));
     let payload_kind_str = payload.kind.as_deref().unwrap_or("");
     let is_ssp = path.starts_with("stability/")
         || path.starts_with("features/")
@@ -507,41 +466,71 @@ pub async fn v1_memories_add(
             namespace = Some(value);
         }
     }
-    let meta_for_graph = meta.clone();
 
+    let raw_content_preview = payload.text.clone().unwrap_or_else(|| {
+        payload
+            .messages
+            .as_ref()
+            .map(|ms| {
+                ms.iter()
+                    .map(|m| format!("{}: {}", m.role, m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    });
     if let Err(error) = workspace
         .workspace
-        .ensure_within_storage_limit(&path, &content, &meta)
+        .ensure_within_storage_limit(&path, &raw_content_preview, &meta)
         .await
     {
         return crate::error::ApiError::validation(error.to_string()).into_response();
     }
 
     let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
-    match workspace
-        .workspace
-        .memory
-        .add_document_typed(
-            path,
-            content,
-            meta,
-            Some(TypedMemoryPayload {
-                kind: resolved_kind,
-                evidence_kind: payload.evidence_kind,
-                namespace,
-                provenance: payload.provenance,
-                ..Default::default()
-            }),
-        )
-        .await
-    {
-        Ok(id) => {
-            if let Err(error) = workspace
-                .workspace
-                .index_memory_entities(&id, &content_for_graph, &meta_for_graph)
-                .await
-            {
-                tracing::warn!(%error, memory_id = %id, "failed to index entity graph from v1 add");
+    let add_req = AddMemoryRequest {
+        text: payload.text,
+        messages: payload.messages.map(|ms| {
+            ms.into_iter()
+                .map(|m| AddMemoryMessage {
+                    role: m.role,
+                    content: m.content,
+                })
+                .collect()
+        }),
+        path: Some(path),
+        metadata: Some(meta),
+        typed: Some(TypedMemoryPayload {
+            kind: resolved_kind,
+            evidence_kind: payload.evidence_kind,
+            namespace,
+            provenance: payload.provenance,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or_else(default_clearance);
+    let caller_key = format!("v1:{}:{}", workspace.workspace_id, caller_label);
+    let mut ctx = AddMemoryContext::new(&workspace.workspace_id, &caller_key, caller_clearance);
+    ctx.default_path_prefix = "default".into();
+
+    let service = AddMemoryService::new(std::sync::Arc::new(SecurityService::new()));
+    let adapter = QmdMemoryAdapter::new(workspace.workspace.memory.clone());
+
+    match service.execute(&adapter, &ctx, add_req).await {
+        Ok(res) => {
+            let id = res.id;
+            if let Ok(Some(saved_doc)) = workspace.workspace.memory.get(&id).await {
+                if let Err(error) = workspace
+                    .workspace
+                    .index_memory_entities(&id, &saved_doc.content, &saved_doc.metadata)
+                    .await
+                {
+                    tracing::warn!(%error, memory_id = %id, "failed to index entity graph from v1 add");
+                }
             }
             // Vector backfill (MCP parity): the sync write may land without an
             // embedding when the provider hiccups; retry once in background so
@@ -586,7 +575,42 @@ pub async fn v1_memories_add(
             }))
             .into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
+        Err(AddMemoryError::RateLimited { retry_after }) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("Memory write rate limit exceeded; retry after {}s", retry_after.as_secs().max(1)),
+                "retry_after_secs": retry_after.as_secs().max(1),
+            })),
+        )
+            .into_response(),
+        Err(AddMemoryError::Validation(msg)) => {
+            crate::error::ApiError::validation(msg).into_response()
+        }
+        Err(AddMemoryError::ClearanceDenied(msg)) => {
+            crate::error::ApiError::forbidden(msg).into_response()
+        }
+        Err(AddMemoryError::SecurityBlocked {
+            is_injection,
+            confidence,
+            attack_type,
+        }) => {
+            info!(%attack_type, "v1_memories_add blocked by security screening");
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "status": "blocked",
+                    "reason": "security_policy_violation",
+                    "detection": {
+                        "is_injection": is_injection,
+                        "confidence": confidence,
+                        "attack_type": attack_type,
+                    }
+                })),
+            )
+                .into_response()
+        }
+        Err(AddMemoryError::Internal(msg)) => crate::error::ApiError::internal(msg).into_response(),
     }
 }
 
@@ -6731,6 +6755,9 @@ mod tests {
         let app = test_router(state, workspace.clone());
         let workspace_id = workspace.workspace_id.clone();
 
+        let seed_app = app.clone().layer(Extension(
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        ));
         for (text, path, clearance) in [
             (
                 "quokka lighthouse visible canary",
@@ -6757,7 +6784,7 @@ mod tests {
                     .to_string(),
                 ))
                 .expect("request");
-            let response = app.clone().oneshot(add).await.expect("add");
+            let response = seed_app.clone().oneshot(add).await.expect("add");
             assert_eq!(response.status(), 200, "seed {path}");
         }
 
