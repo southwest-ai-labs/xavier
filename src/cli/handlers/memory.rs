@@ -2372,21 +2372,28 @@ pub async fn search_memories_filtered(
     ) -> anyhow::Result<()> {
         match load_spawn_memory().await {
             Ok(memory) => {
-                let engine = xavier::memory::query_engine::MemoryQueryEngine::new();
-                let query_req = xavier::memory::query_engine::SearchQuery {
+                let req = xavier::memory::search_coordinator::CoordinatedSearchRequest {
                     query: query.to_string(),
-                    limit,
+                    limit: Some(limit),
                     filters: Some(filters.clone()),
+                    infer_zones: false,
+                    primary_only: Some(filters.primary_only.unwrap_or(false)),
+                    requester_clearance: xavier::security::clearance::ClearanceLevel::TopSecret,
+                    record_access: false,
                     ..Default::default()
                 };
-                match engine.search(&memory, query_req).await {
+                match xavier::memory::search_coordinator::MemorySearchCoordinator::search(
+                    &memory, None, req,
+                )
+                .await
+                {
                     Ok(res) => {
                         let items: Vec<serde_json::Value> = res
-                            .results
+                            .docs
                             .iter()
                             .map(|item| {
                                 serde_json::json!({
-                                    "id": item.id,
+                                    "id": item.id.clone().unwrap_or_default(),
                                     "path": item.path,
                                     "content": item.content,
                                     "metadata": item.metadata,

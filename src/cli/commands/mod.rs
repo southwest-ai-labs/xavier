@@ -25,6 +25,7 @@ pub mod data_commons;
 pub mod encrypt_private;
 pub mod encrypt_records;
 pub mod enums;
+#[cfg(feature = "data-commons")]
 pub mod governance;
 pub mod hook;
 pub mod http;
@@ -538,7 +539,12 @@ Run `xavier code scan .` in the repository root."
             Command::DataCommons { cmd } => {
                 data_commons::handle_data_commons_command(cmd.clone()).await
             }
+            #[cfg(feature = "data-commons")]
             Command::Governance { command } => governance::handle_governance(command.clone()).await,
+            #[cfg(not(feature = "data-commons"))]
+            Command::Governance { .. } => anyhow::bail!(
+                "governance DAO is an opt-in feature; recompile with --features data-commons"
+            ),
             #[cfg(feature = "experimental-tokenomics")]
             Command::Wallet { cmd } => wallet::handle_wallet_command(cmd.clone()).await,
             #[cfg(not(feature = "experimental-tokenomics"))]

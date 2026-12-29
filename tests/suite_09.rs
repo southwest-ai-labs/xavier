@@ -11,9 +11,11 @@ xavier::isolate_test_process!();
 #[path = "proxy_security_test.rs"]
 mod proxy_security_test;
 
+#[cfg(feature = "data-commons")]
 #[path = "quadratic_voting_edge_test.rs"]
 mod quadratic_voting_edge_test;
 
+#[cfg(feature = "data-commons")]
 #[path = "quadratic_voting_test.rs"]
 mod quadratic_voting_test;
 

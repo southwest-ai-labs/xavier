@@ -2867,7 +2867,7 @@
         "US-045"
       ],
       "files": [
-        "src/data_commons/privacy.rs",
+        "src/security/privacy.rs",
         "src/data_commons/training.rs"
       ],
       "tests": [
@@ -2878,7 +2878,7 @@
       "passes": true,
       "verified_by": "wave-8",
       "last_tested": "2026-09-13",
-      "implemented_in": "src/data_commons/privacy.rs, src/data_commons/training.rs",
+      "implemented_in": "src/security/privacy.rs, src/data_commons/training.rs",
       "notes": "Privacy pipeline supporting P2 scrubbing (emails, paths, keys), P3 Laplace differential privacy noise and k-anonymity checks complete.",
       "tier": "v1_core"
     },
