@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "data-commons")]
 use crate::data_commons::marketplace::{DataMarketplace, DatasetId};
 
 /// Search filters
@@ -16,6 +17,7 @@ pub struct SearchFilters {
 }
 
 /// Ranked search result
+#[cfg(feature = "data-commons")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RankedResult {
     pub dataset_id: DatasetId,
@@ -53,6 +55,7 @@ pub(crate) fn score_dataset(
 
 /// Search marketplace with filters and ranking by karma/reputation.
 /// `karma_map` provides karma per publisher wallet (for ranking).
+#[cfg(feature = "data-commons")]
 pub fn search_marketplace(
     _marketplace: &DataMarketplace,
     _query: &str,
@@ -81,6 +84,7 @@ pub async fn visible_space_ids(
 }
 
 /// Search over a provided list of dataset metadatas (for testing and direct use)
+#[cfg(feature = "data-commons")]
 pub fn search_over(
     query: &str,
     datasets: Vec<(DatasetId, String, String, String, u64, f64, String)>, // id, name, desc, category, price, rep, publisher
@@ -122,7 +126,7 @@ pub fn search_over(
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "data-commons"))]
 mod tests {
     use super::*;
     use crate::data_commons::marketplace::DatasetId;

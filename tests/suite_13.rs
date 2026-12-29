@@ -38,9 +38,11 @@ mod v1_api_ingest_test;
 #[path = "v1_memories_add_path_traversal.rs"]
 mod v1_memories_add_path_traversal;
 
+#[cfg(feature = "data-commons")]
 #[path = "verifiable_credential_edge_test.rs"]
 mod verifiable_credential_edge_test;
 
+#[cfg(feature = "data-commons")]
 #[path = "verifiable_credential_test.rs"]
 mod verifiable_credential_test;
 
