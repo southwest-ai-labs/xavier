@@ -193,6 +193,14 @@ jobs:
           else
             branch="ledger/promote-$sha"
           fi
+          # Prune stale ledger/promote-* branches without an open PR to prevent branch sprawl
+          open_heads=$(gh pr list --state open --limit 100 --json headRefName --jq '.[].headRefName' || true)
+          for old_branch in $(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/ledger/promote-" --jq '.[].ref | sub("^refs/heads/"; "")' || true); do
+            [ "$old_branch" = "$branch" ] && continue
+            if ! printf '%s\n' "$open_heads" | grep -Fxq "$old_branch"; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$old_branch" >/dev/null 2>&1 || true
+            fi
+          done
           if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" >/dev/null 2>&1; then
             git switch -c "$branch"
             git config user.name 'github-actions[bot]'
