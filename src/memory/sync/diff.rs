@@ -18,50 +18,34 @@ pub fn diff_manifests(
     local: &Manifest,
     remote: &Manifest,
 ) -> Result<(Vec<ManifestEntry>, Vec<ManifestEntry>)> {
-    let mut local_by_hash: std::collections::HashMap<&str, &ManifestEntry> =
-        std::collections::HashMap::new();
-    for entry in local {
-        local_by_hash.insert(&entry.chunk_hash, entry);
-    }
-
-    let mut remote_by_hash: std::collections::HashMap<&str, &ManifestEntry> =
-        std::collections::HashMap::new();
-    for entry in remote {
-        remote_by_hash.insert(&entry.chunk_hash, entry);
-    }
-
-    let mut to_push = Vec::new();
-    let mut to_pull = Vec::new();
-
-    // Entries in local but not remote → push
-    for entry in local {
-        match remote_by_hash.get(entry.chunk_hash.as_str()) {
-            None => {
-                to_push.push(entry.clone());
-            }
-            Some(remote_entry) => {
-                // Same hash, but remote is older → push
-                if remote_entry.revision < entry.revision {
-                    to_push.push(entry.clone());
-                }
-            }
+    fn key(e: &ManifestEntry) -> (bool, &str, &str) {
+        match e.record_path.as_deref() {
+            Some(p) if !p.is_empty() => (true, e.namespace.as_str(), p),
+            _ => (false, "", e.chunk_hash.as_str()),
         }
     }
-
-    // Entries in remote but not local → pull
-    for entry in remote {
-        match local_by_hash.get(entry.chunk_hash.as_str()) {
-            None => {
-                to_pull.push(entry.clone());
-            }
-            Some(local_entry) => {
-                // Same hash, but local is older → pull
-                if local_entry.revision < entry.revision {
-                    to_pull.push(entry.clone());
-                }
-            }
-        }
-    }
+    let send = |a: &ManifestEntry, b: Option<&ManifestEntry>, push: bool| match b {
+        None => !a.deleted,
+        Some(o) => match (a.deleted, o.deleted) {
+            (true, true) => false,
+            (true, false) => a.updated_at >= o.updated_at,
+            (false, true) => a.updated_at > o.updated_at,
+            (false, false) if a.chunk_hash == o.chunk_hash => o.revision < a.revision,
+            (false, false) => (a.updated_at, a.revision, push) > (o.updated_at, o.revision, false),
+        },
+    };
+    let lmap: std::collections::HashMap<_, _> = local.iter().map(|e| (key(e), e)).collect();
+    let rmap: std::collections::HashMap<_, _> = remote.iter().map(|e| (key(e), e)).collect();
+    let to_push = local
+        .iter()
+        .filter(|e| send(e, rmap.get(&key(e)).copied(), true))
+        .cloned()
+        .collect();
+    let to_pull = remote
+        .iter()
+        .filter(|e| send(e, lmap.get(&key(e)).copied(), false))
+        .cloned()
+        .collect();
 
     Ok((to_push, to_pull))
 }
@@ -106,6 +90,7 @@ mod tests {
             updated_at: Timestamp::now(),
             size_bytes: 100,
             record_path: None,
+            deleted: false,
         }
     }
 

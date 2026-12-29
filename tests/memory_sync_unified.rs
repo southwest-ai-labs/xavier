@@ -269,6 +269,7 @@ async fn legacy_manifest_push_pull() {
         updated_at: jiff::Timestamp::now(),
         size_bytes: 0,
         record_path: None,
+        deleted: false,
     }];
     let body = serde_json::to_string(&want).expect("serde");
     let pulled = send_json(&router, Method::POST, "/v1/memory/pull", Some(body)).await;

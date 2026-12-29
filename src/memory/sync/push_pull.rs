@@ -71,6 +71,18 @@ pub async fn entries_as_push_diffs(
 ) -> Result<Vec<ChunkDiff>> {
     let mut diffs = Vec::new();
     for entry in entries {
+        if entry.deleted {
+            diffs.push(ChunkDiff {
+                chunk_hash: entry.chunk_hash.clone(),
+                namespace: entry.namespace.clone(),
+                action: DiffAction::Delete,
+                data: None,
+                timestamp: std::time::SystemTime::try_from(entry.updated_at)
+                    .unwrap_or_else(|_| std::time::SystemTime::now()),
+                record_path: entry.record_path.clone(),
+            });
+            continue;
+        }
         // Fetch records from store for this namespace
         let records = store.list(&entry.namespace).await?;
         let matched: Vec<_> = records
