@@ -2571,76 +2571,60 @@ pub async fn v1_memories_get(
     Path(id): Path<String>,
     Query(params): Query<V1GetParams>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
-    }
-
     let requester_level = requester
         .map(|Extension(level)| level)
         .unwrap_or_else(crate::security::clearance::default_clearance);
 
-    match workspace.workspace.memory.get(&id).await {
-        Ok(Some(doc)) if is_primary_memory(&doc.metadata) => {
-            if !crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            ) {
-                return crate::error::ApiError::forbidden(
-                    "Access denied by classification clearance",
-                )
-                .into_response();
-            }
-            let mut final_content = doc.content.clone();
-            if let Some(ref s) = params.sections {
-                let sections_list = split_markdown_by_sections(&final_content);
-                let mut joined_content = String::new();
-                for idx_str in s.split(',') {
-                    if let Ok(idx) = idx_str.trim().parse::<usize>() {
-                        if idx > 0 && idx <= sections_list.len() {
-                            joined_content.push_str(&sections_list[idx - 1].1);
-                        }
-                    }
-                }
-                final_content = joined_content;
-            }
+    let doc = match ms::get_memory(&workspace, Some(requester_level), &id).await {
+        Ok(doc) if is_primary_memory(&doc.metadata) => doc,
+        Ok(_) => return crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(err) => return memory_err_response(err, false),
+    };
 
-            if let Some(ref r) = params.range {
-                let content_chars: Vec<char> = final_content.chars().collect();
-                let total_chars = content_chars.len();
-                let mut parts = r.split('-');
-                let start = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let end = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(total_chars);
-                let start = start.min(total_chars);
-                let end = end.min(total_chars).max(start);
-                final_content = content_chars[start..end].iter().collect();
-            }
-
-            Json(serde_json::json!({
-                "status": "ok",
-                "memory": V1MemoryResponse {
-                    embedding_status: embedding_status_of(&doc).to_string(),
-                    id: doc.id.unwrap_or_default(),
-                    memory: final_content,
-                    path: doc.path.clone(),
-                    user_id: Some(doc.path),
-                    score: None,
-                    metadata: doc.metadata,
+    let mut final_content = doc.content;
+    if let Some(ref s) = params.sections {
+        let sections_list = split_markdown_by_sections(&final_content);
+        let mut joined_content = String::new();
+        for idx_str in s.split(',') {
+            if let Ok(idx) = idx_str.trim().parse::<usize>() {
+                if idx > 0 && idx <= sections_list.len() {
+                    joined_content.push_str(&sections_list[idx - 1].1);
                 }
-            }))
-            .into_response()
+            }
         }
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
-        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
+        final_content = joined_content;
     }
+
+    if let Some(ref r) = params.range {
+        let content_chars: Vec<char> = final_content.chars().collect();
+        let total_chars = content_chars.len();
+        let mut parts = r.split('-');
+        let start = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let end = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(total_chars);
+        let start = start.min(total_chars);
+        let end = end.min(total_chars).max(start);
+        final_content = content_chars[start..end].iter().collect();
+    }
+
+    Json(serde_json::json!({
+        "status": "ok",
+        "memory": V1MemoryResponse {
+            embedding_status: doc.embedding_status,
+            id: doc.id,
+            memory: final_content,
+            path: doc.path.clone(),
+            user_id: Some(doc.path),
+            score: None,
+            metadata: doc.metadata,
+        }
+    }))
+    .into_response()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -2711,15 +2695,19 @@ fn memory_err_response(err: E, prune: bool) -> axum::response::Response {
 /// V1 memories prune.
 pub async fn v1_memories_prune(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<V1PruneRequest>,
 ) -> impl IntoResponse {
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
     let req = ms::MemoryPruneRequest {
         kind: payload.kind,
         path_prefix: payload.path_prefix,
         older_than_days: payload.older_than_days.unwrap_or(0),
         dry_run: payload.dry_run.unwrap_or(true),
     };
-    match ms::prune_memories(&workspace, None, req).await {
+    match ms::prune_memories(&workspace, Some(requester_level), req).await {
         Ok(res) => Json(V1PruneResponse {
             status: "ok".to_string(),
             matched: res.matched,
@@ -2734,9 +2722,13 @@ pub async fn v1_memories_prune(
 /// V1 memories update.
 pub async fn v1_memories_update(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
     let content = payload.text.or_else(|| {
         payload.messages.map(|msgs| {
             msgs.into_iter()
@@ -2757,7 +2749,7 @@ pub async fn v1_memories_update(
         provenance: payload.provenance,
         clearance: None,
     };
-    match ms::update_memory(&workspace, None, req).await {
+    match ms::update_memory(&workspace, Some(requester_level), req).await {
         Ok(res) => Json(serde_json::json!({
             "status": "ok",
             "message": "Memory updated successfully",
