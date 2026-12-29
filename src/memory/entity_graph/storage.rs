@@ -149,6 +149,9 @@ impl GraphData {
                 contradicts_edge_id: None,
                 created_at: relation.now,
                 updated_at: relation.now,
+                valid_at: Some(relation.now),
+                invalid_at: None,
+                expired_at: None,
             });
 
         entry.weight = (entry.weight + relation.weight).min(10.0);

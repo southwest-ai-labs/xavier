@@ -168,6 +168,7 @@ fn fingerprint_deduplication_folds_uppercase_accented_spanish_characters() {
         dedupe_key: None,
         updated_at_ms,
         symbols: vec![],
+        lifecycle_multiplier: 1.0,
     };
     let cands = HashMap::from([
         (

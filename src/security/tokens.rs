@@ -21,6 +21,8 @@ pub struct ApiTokenMetadata {
     pub expires_at: Option<jiff::Timestamp>,
     pub created_at: jiff::Timestamp,
     pub last_used_at: Option<jiff::Timestamp>,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 /// Store for managing API tokens in a persistent SQLite database.
@@ -63,11 +65,29 @@ impl TokenStore {
                     scopes TEXT NOT NULL,
                     expires_at TEXT,
                     created_at TEXT NOT NULL,
-                    last_used_at TEXT
+                    last_used_at TEXT,
+                    paused INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_api_tokens_partial_hash ON api_tokens(partial_hash);
                 "#,
                 )?;
+                let mut has_paused = false;
+                {
+                    let mut stmt = conn.prepare("PRAGMA table_info(api_tokens)")?;
+                    let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                    for col in cols {
+                        if col? == "paused" {
+                            has_paused = true;
+                            break;
+                        }
+                    }
+                }
+                if !has_paused {
+                    conn.execute(
+                        "ALTER TABLE api_tokens ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )?;
+                }
                 Ok(())
             })
             .await
@@ -102,6 +122,7 @@ impl TokenStore {
             expires_at,
             created_at: now,
             last_used_at: None,
+            paused: false,
         };
 
         ConnectionManager::global().with_conn(&self.project_id, {
@@ -111,8 +132,8 @@ impl TokenStore {
             let now_str = now.to_string();
             move |conn| {
                 conn.execute(
-                    "INSERT INTO api_tokens (id, name, hash, partial_hash, scopes, expires_at, created_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO api_tokens (id, name, hash, partial_hash, scopes, expires_at, created_at, paused)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
                     params![id, name, hashed, partial_hash, scopes_json, expires_at_str, now_str],
                 )?;
                 Ok(())
@@ -126,13 +147,14 @@ impl TokenStore {
     pub async fn list_tokens(&self) -> Result<Vec<ApiTokenMetadata>> {
         ConnectionManager::global().with_conn(&self.project_id, |conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, partial_hash, scopes, expires_at, created_at, last_used_at FROM api_tokens"
+                "SELECT id, name, partial_hash, scopes, expires_at, created_at, last_used_at, paused FROM api_tokens"
             )?;
             let rows = stmt.query_map([], |row| {
                 let expires_at_str: Option<String> = row.get(4)?;
                 let created_at_str: String = row.get(5)?;
                 let last_used_at_str: Option<String> = row.get(6)?;
                 let scopes_json: String = row.get(3)?;
+                let paused_int: i64 = row.get(7).unwrap_or(0);
 
                 Ok(ApiTokenMetadata {
                     id: row.get(0)?,
@@ -142,6 +164,7 @@ impl TokenStore {
                     expires_at: expires_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
                     created_at: created_at_str.parse::<jiff::Timestamp>().unwrap_or_else(|_| jiff::Timestamp::now()),
                     last_used_at: last_used_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
+                    paused: paused_int != 0,
                 })
             })?;
 
@@ -151,6 +174,55 @@ impl TokenStore {
             }
             Ok(tokens)
         }).await
+    }
+
+    /// Pauses or resumes a token without deleting it.
+    /// Returns the updated metadata, or `None` if no token with `id` exists.
+    pub async fn set_token_paused(
+        &self,
+        id: &str,
+        paused: bool,
+    ) -> Result<Option<ApiTokenMetadata>> {
+        let id = id.to_string();
+        let paused_int: i64 = i64::from(paused);
+        ConnectionManager::global()
+            .with_conn(&self.project_id, move |conn| {
+                let updated = conn.execute(
+                    "UPDATE api_tokens SET paused = ? WHERE id = ?",
+                    params![paused_int, id],
+                )?;
+                if updated == 0 {
+                    return Ok(None);
+                }
+                let mut stmt = conn.prepare(
+                    "SELECT id, name, partial_hash, scopes, expires_at, created_at, last_used_at, paused FROM api_tokens WHERE id = ?",
+                )?;
+                let mut rows = stmt.query_map(params![id], |row| {
+                    let expires_at_str: Option<String> = row.get(4)?;
+                    let created_at_str: String = row.get(5)?;
+                    let last_used_at_str: Option<String> = row.get(6)?;
+                    let scopes_json: String = row.get(3)?;
+                    let paused_val: i64 = row.get(7).unwrap_or(0);
+                    Ok(ApiTokenMetadata {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        partial_hash: row.get(2)?,
+                        scopes: serde_json::from_str(&scopes_json).unwrap_or_default(),
+                        expires_at: expires_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
+                        created_at: created_at_str
+                            .parse::<jiff::Timestamp>()
+                            .unwrap_or_else(|_| jiff::Timestamp::now()),
+                        last_used_at: last_used_at_str
+                            .and_then(|s| s.parse::<jiff::Timestamp>().ok()),
+                        paused: paused_val != 0,
+                    })
+                })?;
+                match rows.next() {
+                    Some(row) => Ok(Some(row?)),
+                    None => Ok(None),
+                }
+            })
+            .await
     }
 
     /// Revokes (deletes) a token.
@@ -179,6 +251,10 @@ impl TokenStore {
         let matches = self.get_by_partial_hash(&partial_hash).await?;
         for (meta, hashed) in matches {
             if verify(plaintext, &hashed).unwrap_or(false) {
+                // Reject paused tokens until re-enabled.
+                if meta.paused {
+                    return Ok(None);
+                }
                 // Check expiry
                 if let Some(expiry) = meta.expires_at {
                     if jiff::Timestamp::now() > expiry {
@@ -200,13 +276,14 @@ impl TokenStore {
         let partial = partial.to_string();
         ConnectionManager::global().with_conn(&self.project_id, move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, partial_hash, scopes, expires_at, created_at, last_used_at, hash FROM api_tokens WHERE partial_hash = ?"
+                "SELECT id, name, partial_hash, scopes, expires_at, created_at, last_used_at, hash, paused FROM api_tokens WHERE partial_hash = ?"
             )?;
             let rows = stmt.query_map(params![partial], |row| {
                 let expires_at_str: Option<String> = row.get(4)?;
                 let created_at_str: String = row.get(5)?;
                 let last_used_at_str: Option<String> = row.get(6)?;
                 let scopes_json: String = row.get(3)?;
+                let paused_int: i64 = row.get(8).unwrap_or(0);
 
                 let meta = ApiTokenMetadata {
                     id: row.get(0)?,
@@ -216,6 +293,7 @@ impl TokenStore {
                     expires_at: expires_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
                     created_at: created_at_str.parse::<jiff::Timestamp>().unwrap_or_else(|_| jiff::Timestamp::now()),
                     last_used_at: last_used_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
+                    paused: paused_int != 0,
                 };
                 let hashed: String = row.get(7)?;
                 Ok((meta, hashed))
@@ -278,7 +356,24 @@ mod tests {
 
         // 3. List
         let tokens = store.list_tokens().await.unwrap();
-        assert!(tokens.iter().any(|t| t.id == meta.id));
+        assert!(tokens.iter().any(|t| t.id == meta.id && !t.paused));
+
+        // 3b. Pause and resume
+        let paused_meta = store
+            .set_token_paused(&meta.id, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(paused_meta.paused);
+        assert!(store.validate_token(&plaintext).await.unwrap().is_none());
+
+        let resumed_meta = store
+            .set_token_paused(&meta.id, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!resumed_meta.paused);
+        assert!(store.validate_token(&plaintext).await.unwrap().is_some());
 
         // 4. Revoke
         store.revoke_token(&meta.id).await.unwrap();

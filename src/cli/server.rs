@@ -423,6 +423,12 @@ pub fn memory_large_body_routes() -> Router<CliState> {
                 r.can_add_memory()
             }))),
         )
+        .route(
+            "/v1/memories/import",
+            post(xavier::server::v1_import::v1_memories_import).layer(middleware::from_fn(
+                require_permission(|r| r.can_add_memory()),
+            )),
+        )
         .route("/memory/export-pack", post(export_pack_handler))
 }
 
@@ -1100,9 +1106,11 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
         .route(
             "/security/tokens/{id}",
-            delete(revoke_token_handler).layer(middleware::from_fn(require_permission(|r| {
-                r.can_manage_users()
-            }))),
+            delete(revoke_token_handler)
+                .patch(set_token_paused_handler)
+                .layer(middleware::from_fn(require_permission(|r| {
+                    r.can_manage_users()
+                }))),
         )
         .route(
             "/security/tokens/{id}/rotate",
