@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::info;
 
+use super::memory_service::{self as ms, MemoryServiceError as E};
+use crate::error::ApiError;
 use crate::{
     memory::{
         qmd_memory::query_with_embedding_filtered,
@@ -382,60 +384,19 @@ fn is_primary_memory(metadata: &serde_json::Value) -> bool {
 /// V1 memories add.
 pub async fn v1_memories_add(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Query(params): Query<V1AddParams>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
-    info!(
-        user_id = payload.user_id.as_deref().unwrap_or("default"),
-        "v1_memories_add"
-    );
+    use crate::app::add_memory_service::{
+        AddMemoryContext, AddMemoryError, AddMemoryMessage, AddMemoryRequest, AddMemoryService,
+    };
+    use crate::app::qmd_memory_adapter::QmdMemoryAdapter;
+    use crate::app::security_service::SecurityService;
+    use crate::security::clearance::default_clearance;
 
-    let content = if let Some(t) = payload.text {
-        t
-    } else if let Some(m) = payload.messages {
-        m.into_iter()
-            .map(|msg| format!("{}: {}", msg.role, msg.content))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        String::new()
-    };
-
-    // Ingest screening: never persist caller-supplied credentials in clear
-    // text. Mirrors the gate already applied by `POST /memory/add`; the
-    // detector work is CPU-bound, so it runs off the async runtime.
-    let screened = {
-        let raw = content.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::security::get_security_service().process_input(&raw)
-        })
-        .await
-    };
-    let content = match screened {
-        Ok(result) if result.allowed => result.sanitized_input.unwrap_or(content),
-        Ok(result) => {
-            info!("v1_memories_add blocked: secret material detected");
-            return Json(serde_json::json!({
-                "status": "blocked",
-                "reason": "security_policy_violation",
-                "detection": {
-                    "is_injection": result.detection.is_injection,
-                    "confidence": result.detection.confidence,
-                    "attack_type": result.detection.attack_type.as_str(),
-                }
-            }))
-            .into_response();
-        }
-        Err(error) => {
-            tracing::warn!(%error, "v1_memories_add security screening failed; rejecting input");
-            return Json(serde_json::json!({
-                "status": "blocked",
-                "reason": "security_screening_unavailable",
-            }))
-            .into_response();
-        }
-    };
-    let content_for_graph = content.clone();
+    let caller_label = payload.user_id.as_deref().unwrap_or("default").to_string();
+    info!(user_id = %caller_label, "v1_memories_add");
 
     let mut path = payload
         .path
@@ -463,8 +424,8 @@ pub async fn v1_memories_add(
     if path.is_empty() {
         path = "default".to_string();
     }
-    let mut meta = payload.metadata.unwrap_or(serde_json::json!({}));
 
+    let mut meta = payload.metadata.unwrap_or(serde_json::json!({}));
     let payload_kind_str = payload.kind.as_deref().unwrap_or("");
     let is_ssp = path.starts_with("stability/")
         || path.starts_with("features/")
@@ -505,41 +466,71 @@ pub async fn v1_memories_add(
             namespace = Some(value);
         }
     }
-    let meta_for_graph = meta.clone();
 
+    let raw_content_preview = payload.text.clone().unwrap_or_else(|| {
+        payload
+            .messages
+            .as_ref()
+            .map(|ms| {
+                ms.iter()
+                    .map(|m| format!("{}: {}", m.role, m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    });
     if let Err(error) = workspace
         .workspace
-        .ensure_within_storage_limit(&path, &content, &meta)
+        .ensure_within_storage_limit(&path, &raw_content_preview, &meta)
         .await
     {
         return crate::error::ApiError::validation(error.to_string()).into_response();
     }
 
     let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
-    match workspace
-        .workspace
-        .memory
-        .add_document_typed(
-            path,
-            content,
-            meta,
-            Some(TypedMemoryPayload {
-                kind: resolved_kind,
-                evidence_kind: payload.evidence_kind,
-                namespace,
-                provenance: payload.provenance,
-                ..Default::default()
-            }),
-        )
-        .await
-    {
-        Ok(id) => {
-            if let Err(error) = workspace
-                .workspace
-                .index_memory_entities(&id, &content_for_graph, &meta_for_graph)
-                .await
-            {
-                tracing::warn!(%error, memory_id = %id, "failed to index entity graph from v1 add");
+    let add_req = AddMemoryRequest {
+        text: payload.text,
+        messages: payload.messages.map(|ms| {
+            ms.into_iter()
+                .map(|m| AddMemoryMessage {
+                    role: m.role,
+                    content: m.content,
+                })
+                .collect()
+        }),
+        path: Some(path),
+        metadata: Some(meta),
+        typed: Some(TypedMemoryPayload {
+            kind: resolved_kind,
+            evidence_kind: payload.evidence_kind,
+            namespace,
+            provenance: payload.provenance,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let caller_clearance = requester
+        .map(|Extension(c)| c)
+        .unwrap_or_else(default_clearance);
+    let caller_key = format!("v1:{}:{}", workspace.workspace_id, caller_label);
+    let mut ctx = AddMemoryContext::new(&workspace.workspace_id, &caller_key, caller_clearance);
+    ctx.default_path_prefix = "default".into();
+
+    let service = AddMemoryService::new(std::sync::Arc::new(SecurityService::new()));
+    let adapter = QmdMemoryAdapter::new(workspace.workspace.memory.clone());
+
+    match service.execute(&adapter, &ctx, add_req).await {
+        Ok(res) => {
+            let id = res.id;
+            if let Ok(Some(saved_doc)) = workspace.workspace.memory.get(&id).await {
+                if let Err(error) = workspace
+                    .workspace
+                    .index_memory_entities(&id, &saved_doc.content, &saved_doc.metadata)
+                    .await
+                {
+                    tracing::warn!(%error, memory_id = %id, "failed to index entity graph from v1 add");
+                }
             }
             // Vector backfill (MCP parity): the sync write may land without an
             // embedding when the provider hiccups; retry once in background so
@@ -584,7 +575,42 @@ pub async fn v1_memories_add(
             }))
             .into_response()
         }
-        Err(e) => crate::error::ApiError::internal(e.to_string()).into_response(),
+        Err(AddMemoryError::RateLimited { retry_after }) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "status": "error",
+                "error": format!("Memory write rate limit exceeded; retry after {}s", retry_after.as_secs().max(1)),
+                "retry_after_secs": retry_after.as_secs().max(1),
+            })),
+        )
+            .into_response(),
+        Err(AddMemoryError::Validation(msg)) => {
+            crate::error::ApiError::validation(msg).into_response()
+        }
+        Err(AddMemoryError::ClearanceDenied(msg)) => {
+            crate::error::ApiError::forbidden(msg).into_response()
+        }
+        Err(AddMemoryError::SecurityBlocked {
+            is_injection,
+            confidence,
+            attack_type,
+        }) => {
+            info!(%attack_type, "v1_memories_add blocked by security screening");
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "status": "blocked",
+                    "reason": "security_policy_violation",
+                    "detection": {
+                        "is_injection": is_injection,
+                        "confidence": confidence,
+                        "attack_type": attack_type,
+                    }
+                })),
+            )
+                .into_response()
+        }
+        Err(AddMemoryError::Internal(msg)) => crate::error::ApiError::internal(msg).into_response(),
     }
 }
 
@@ -1745,14 +1771,15 @@ pub async fn v1_memories_search(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<V1SearchRequest>,
 ) -> impl IntoResponse {
-    let limit = payload.limit.unwrap_or(10).clamp(1, 100);
+    use crate::memory::hybrid_retrieval::RequestedSearchMode;
+    use crate::memory::search_coordinator::{
+        clamp_search_limit, CoordinatedSearchRequest, MemorySearchCoordinator, SearchAuditContext,
+    };
+
+    let limit = clamp_search_limit(payload.limit);
     let offset = payload.offset.unwrap_or(0);
     let fetch_limit = limit.saturating_add(offset);
 
-    let mut filters = payload.filters.clone().unwrap_or_default();
-    // Filtered inside the search: dropping derived documents from an already
-    // limited page left it short or empty.
-    filters.primary_only = Some(true);
     let search_memory = workspace.workspace.memory.clone();
     let search_docs = search_memory.doc_count().await;
     tracing::debug!(
@@ -1765,19 +1792,40 @@ pub async fn v1_memories_search(
         "v1 search start"
     );
 
-    let zones = payload
-        .active_zones
-        .clone()
-        .unwrap_or_else(|| crate::memory::schema::parse_zones_from_prompt(&payload.query));
-    if !zones.is_empty() {
-        filters.zones = Some(zones);
-    }
+    // F2.2: techo de lectura derivado de la identidad (F1). Sin extensión se
+    // asume el default del sistema (`Internal`), nunca un nivel elevado.
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    let search_mode = payload
+        .mode
+        .as_deref()
+        .and_then(RequestedSearchMode::parse)
+        .unwrap_or_default();
 
-    let search_result = match query_with_embedding_filtered(
+    let coordinated = match MemorySearchCoordinator::search(
         &workspace.workspace.memory,
-        &payload.query,
-        fetch_limit,
-        Some(&filters),
+        None,
+        CoordinatedSearchRequest {
+            query: payload.query.clone(),
+            limit: Some(limit),
+            fetch_limit: Some(fetch_limit),
+            filters: payload.filters.clone(),
+            active_zones: payload.active_zones.clone(),
+            infer_zones: true,
+            primary_only: Some(true),
+            include_activity: None,
+            search_mode,
+            depth: 0,
+            requester_clearance: requester_level,
+            audit: Some(SearchAuditContext {
+                subject: "v1".to_string(),
+                role: requester_level.as_str().to_string(),
+                route: "/v1/memories/search".to_string(),
+                operation: "memory.search".to_string(),
+            }),
+            record_access: false,
+        },
     )
     .await
     {
@@ -1796,59 +1844,19 @@ pub async fn v1_memories_search(
                 .into_response();
         }
     };
-    let (search_docs, pipeline_response) =
-        match crate::memory::hybrid_retrieval::rerank_with_pipeline(
-            crate::memory::hybrid_retrieval::global_pipeline(),
-            &payload.query,
-            search_result.documents,
-            !search_result.degraded,
-        ) {
-            Ok((docs, response)) => (docs, response),
-            Err(err) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({
-                        "status": "error",
-                        "error": format!("hybrid retrieval pipeline failed: {err}"),
-                        "degraded": true,
-                        "results": [],
-                    })),
-                )
-                    .into_response();
-            }
-        };
-    let degraded = search_result.degraded || pipeline_response.degraded;
-    let search_result = crate::memory::qmd_memory::search::EmbeddingSearchResult {
-        documents: search_docs,
-        degraded,
-    };
-
-    // F2.2: techo de lectura derivado de la identidad (F1). Sin extensión se
-    // asume el default del sistema (`Internal`), nunca un nivel elevado.
-    let requester_level = requester
-        .map(|Extension(level)| level)
-        .unwrap_or_else(crate::security::clearance::default_clearance);
-    let documents = search_result
-        .documents
+    let degraded = coordinated.degraded;
+    let documents = coordinated
+        .docs
         .into_iter()
-        .filter(|doc| is_primary_memory(&doc.metadata))
-        .filter(|doc| {
-            crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            )
-        })
         .skip(offset)
         .take(limit)
         .collect::<Vec<_>>();
 
     // Phase 1 access instrumentation (D6): only documents the requester can
     // actually see count as evidence of utility. Recording happens AFTER the
-    // primary-memory and clearance filters, so a memory the caller cannot read
-    // never gains utility and is never shielded from a prune by that probe.
-    // Recorded here (and not in `MemoryStore::get`) so internal reads from
-    // consolidation, GC, backup and ingestion do not bias the signal.
-    crate::memory::access::record_user_access(
+    // primary-memory, clearance, and pagination filters, so a memory the caller
+    // cannot read never gains utility and is never shielded from a prune.
+    MemorySearchCoordinator::record_access(
         &workspace.workspace.memory_manager,
         &workspace.workspace.memory,
         &documents,
@@ -2545,76 +2553,60 @@ pub async fn v1_memories_get(
     Path(id): Path<String>,
     Query(params): Query<V1GetParams>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
-    }
-
     let requester_level = requester
         .map(|Extension(level)| level)
         .unwrap_or_else(crate::security::clearance::default_clearance);
 
-    match workspace.workspace.memory.get(&id).await {
-        Ok(Some(doc)) if is_primary_memory(&doc.metadata) => {
-            if !crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            ) {
-                return crate::error::ApiError::forbidden(
-                    "Access denied by classification clearance",
-                )
-                .into_response();
-            }
-            let mut final_content = doc.content.clone();
-            if let Some(ref s) = params.sections {
-                let sections_list = split_markdown_by_sections(&final_content);
-                let mut joined_content = String::new();
-                for idx_str in s.split(',') {
-                    if let Ok(idx) = idx_str.trim().parse::<usize>() {
-                        if idx > 0 && idx <= sections_list.len() {
-                            joined_content.push_str(&sections_list[idx - 1].1);
-                        }
-                    }
-                }
-                final_content = joined_content;
-            }
+    let doc = match ms::get_memory(&workspace, Some(requester_level), &id).await {
+        Ok(doc) if is_primary_memory(&doc.metadata) => doc,
+        Ok(_) => return crate::error::ApiError::not_found("Memory not found").into_response(),
+        Err(err) => return memory_err_response(err, false),
+    };
 
-            if let Some(ref r) = params.range {
-                let content_chars: Vec<char> = final_content.chars().collect();
-                let total_chars = content_chars.len();
-                let mut parts = r.split('-');
-                let start = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let end = parts
-                    .next()
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(total_chars);
-                let start = start.min(total_chars);
-                let end = end.min(total_chars).max(start);
-                final_content = content_chars[start..end].iter().collect();
-            }
-
-            Json(serde_json::json!({
-                "status": "ok",
-                "memory": V1MemoryResponse {
-                    embedding_status: embedding_status_of(&doc).to_string(),
-                    id: doc.id.unwrap_or_default(),
-                    memory: final_content,
-                    path: doc.path.clone(),
-                    user_id: Some(doc.path),
-                    score: None,
-                    metadata: doc.metadata,
+    let mut final_content = doc.content;
+    if let Some(ref s) = params.sections {
+        let sections_list = split_markdown_by_sections(&final_content);
+        let mut joined_content = String::new();
+        for idx_str in s.split(',') {
+            if let Ok(idx) = idx_str.trim().parse::<usize>() {
+                if idx > 0 && idx <= sections_list.len() {
+                    joined_content.push_str(&sections_list[idx - 1].1);
                 }
-            }))
-            .into_response()
+            }
         }
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
-        _ => crate::error::ApiError::not_found("Memory not found").into_response(),
+        final_content = joined_content;
     }
+
+    if let Some(ref r) = params.range {
+        let content_chars: Vec<char> = final_content.chars().collect();
+        let total_chars = content_chars.len();
+        let mut parts = r.split('-');
+        let start = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let end = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(total_chars);
+        let start = start.min(total_chars);
+        let end = end.min(total_chars).max(start);
+        final_content = content_chars[start..end].iter().collect();
+    }
+
+    Json(serde_json::json!({
+        "status": "ok",
+        "memory": V1MemoryResponse {
+            embedding_status: doc.embedding_status,
+            id: doc.id,
+            memory: final_content,
+            path: doc.path.clone(),
+            user_id: Some(doc.path),
+            score: None,
+            metadata: doc.metadata,
+        }
+    }))
+    .into_response()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -2668,196 +2660,85 @@ pub async fn v1_memories_outline(
     }
 }
 
-/// Helper to extract the last accessed time for a `MemoryDocument`.
-fn get_doc_last_accessed(doc: &crate::memory::qmd_memory::MemoryDocument) -> jiff::Timestamp {
-    if let Some(last_accessed_val) = doc
-        .metadata
-        .get("last_accessed_at")
-        .and_then(|v| v.as_str())
-    {
-        if let Ok(parsed) = last_accessed_val.parse::<jiff::Timestamp>() {
-            return parsed;
+fn memory_err_response(err: E, prune: bool) -> axum::response::Response {
+    match err {
+        E::Validation(m) if prune => ApiError::validation(m).into_response(),
+        E::Validation(m) => ApiError::bad_request(m).into_response(),
+        E::NotFound(m) if prune => ApiError::not_found(m).into_response(),
+        E::NotFound(_) => ApiError::not_found("Memory not found").into_response(),
+        E::Forbidden(m) if prune => ApiError::forbidden(m).into_response(),
+        E::Forbidden(_) => {
+            ApiError::forbidden("Access denied by classification clearance").into_response()
         }
+        E::Internal(m) => ApiError::internal(m).into_response(),
     }
-    if let Some(updated_at_val) = doc.metadata.get("updated_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = updated_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(created_at_val) = doc.metadata.get("created_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = created_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    jiff::Timestamp::now()
 }
 
 /// V1 memories prune.
 pub async fn v1_memories_prune(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<V1PruneRequest>,
 ) -> impl IntoResponse {
-    let kind = payload.kind.filter(|s| !s.trim().is_empty());
-    let path_prefix = payload.path_prefix.filter(|s| !s.trim().is_empty());
-    let older_than_days = payload.older_than_days.unwrap_or(0);
-    let dry_run = payload.dry_run.unwrap_or(true);
-
-    if kind.is_none() && path_prefix.is_none() && older_than_days <= 0 {
-        return crate::error::ApiError::validation("At least one filter required").into_response();
-    }
-
-    // Filter documents under the read lock and collect only matched IDs/paths.
-    let now = jiff::Timestamp::now();
-    let matched_ids: Vec<String> = workspace
-        .workspace
-        .memory
-        .with_documents(|docs| {
-            let mut ids = Vec::new();
-            for doc in docs {
-                // 1. Filter by kind
-                if let Some(ref k) = kind {
-                    let doc_kind = doc
-                        .metadata
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if !doc_kind.eq_ignore_ascii_case(k) {
-                        continue;
-                    }
-                }
-
-                // 2. Filter by path_prefix
-                if let Some(ref prefix) = path_prefix {
-                    if !doc.path.starts_with(prefix) {
-                        continue;
-                    }
-                }
-
-                // 3. Filter by older_than_days
-                if older_than_days > 0 {
-                    let last_accessed = get_doc_last_accessed(doc);
-                    let threshold = now - jiff::Span::new().hours(older_than_days * 24);
-                    if last_accessed >= threshold {
-                        continue;
-                    }
-                }
-
-                ids.push(doc.id.clone().unwrap_or_else(|| doc.path.clone()));
-            }
-            ids
-        })
-        .await;
-
-    let matched = matched_ids.len();
-    let deleted = if !dry_run && !matched_ids.is_empty() {
-        match workspace.workspace.memory.delete_many(&matched_ids).await {
-            Ok(count) => count,
-            Err(err) => {
-                tracing::error!(error = %err, matched, "Failed to batch prune memories");
-                return crate::error::ApiError::internal(err.to_string()).into_response();
-            }
-        }
-    } else {
-        0
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    let req = ms::MemoryPruneRequest {
+        kind: payload.kind,
+        path_prefix: payload.path_prefix,
+        older_than_days: payload.older_than_days.unwrap_or(0),
+        dry_run: payload.dry_run.unwrap_or(true),
     };
-
-    Json(V1PruneResponse {
-        status: "ok".to_string(),
-        matched,
-        deleted,
-        dry_run,
-    })
-    .into_response()
+    match ms::prune_memories(&workspace, Some(requester_level), req).await {
+        Ok(res) => Json(V1PruneResponse {
+            status: "ok".to_string(),
+            matched: res.matched,
+            deleted: res.deleted,
+            dry_run: res.dry_run,
+        })
+        .into_response(),
+        Err(err) => memory_err_response(err, true),
+    }
 }
 
 /// V1 memories update.
 pub async fn v1_memories_update(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
     Json(payload): Json<V1AddMemoryRequest>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
-    }
-
-    let Some(existing) = workspace.workspace.memory.get(&id).await.ok().flatten() else {
-        return crate::error::ApiError::not_found("Memory not found").into_response();
+    let requester_level = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    let content = payload.text.or_else(|| {
+        payload.messages.map(|msgs| {
+            msgs.into_iter()
+                .map(|m| format!("{}: {}", m.role, m.content))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    });
+    let req = ms::MemoryUpdateRequest {
+        id,
+        content,
+        path: payload.path,
+        metadata: payload.metadata,
+        user_id: payload.user_id,
+        kind: payload.kind.as_deref().and_then(MemoryKind::parse),
+        evidence_kind: payload.evidence_kind,
+        namespace: payload.namespace,
+        provenance: payload.provenance,
+        clearance: None,
     };
-
-    let content = if let Some(text) = payload.text {
-        text
-    } else if let Some(messages) = payload.messages {
-        messages
-            .into_iter()
-            .map(|msg| format!("{}: {}", msg.role, msg.content))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        existing.content.clone()
-    };
-
-    let path = payload
-        .path
-        .clone()
-        .or(payload.user_id.clone())
-        .unwrap_or_else(|| existing.path.clone());
-    let mut metadata = existing.metadata.clone();
-    if let Some(extra) = payload.metadata {
-        if let (Some(target), Some(source)) = (metadata.as_object_mut(), extra.as_object()) {
-            for (key, value) in source {
-                target.insert(key.clone(), value.clone());
-            }
-        } else {
-            metadata = extra;
-        }
-    }
-
-    let mut namespace = payload.namespace;
-    if let Some(uid) = payload.user_id {
-        metadata["user_id"] = serde_json::json!(uid);
-        if namespace
-            .as_ref()
-            .and_then(|value| value.user_id.as_ref())
-            .is_none()
-        {
-            let mut value = namespace.unwrap_or_default();
-            value.user_id = metadata
-                .get("user_id")
-                .and_then(|entry| entry.as_str())
-                .map(|entry| entry.to_string());
-            namespace = Some(value);
-        }
-    }
-
-    let resolved_kind = payload.kind.as_deref().and_then(MemoryKind::parse);
-    match workspace
-        .workspace
-        .update_primary_memory(
-            &id,
-            path,
-            content,
-            metadata,
-            Some(TypedMemoryPayload {
-                kind: resolved_kind,
-                evidence_kind: payload.evidence_kind,
-                namespace,
-                provenance: payload.provenance,
-                ..Default::default()
-            }),
-        )
-        .await
-    {
-        Ok(Some(updated_id)) => Json(serde_json::json!({
+    match ms::update_memory(&workspace, Some(requester_level), req).await {
+        Ok(res) => Json(serde_json::json!({
             "status": "ok",
             "message": "Memory updated successfully",
-            "id": updated_id,
+            "id": res.id,
         }))
         .into_response(),
-        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+        Err(err) => memory_err_response(err, false),
     }
 }
 
@@ -2867,50 +2748,16 @@ pub async fn v1_memories_delete(
     requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return crate::error::ApiError::bad_request("Invalid memory ID").into_response();
-    }
-
     let requester_level = requester
         .map(|Extension(level)| level)
         .unwrap_or_else(crate::security::clearance::default_clearance);
-
-    match workspace.workspace.memory.get(&id).await {
-        Ok(Some(doc)) => {
-            if !crate::security::clearance::can_access(
-                requester_level,
-                crate::security::clearance::level_from_metadata(&doc.metadata),
-            ) {
-                return crate::error::ApiError::forbidden(
-                    "Access denied by classification clearance",
-                )
-                .into_response();
-            }
-        }
-        Ok(None) => return crate::error::ApiError::not_found("Memory not found").into_response(),
-        Err(error) => {
-            return crate::error::ApiError::internal(error.to_string()).into_response();
-        }
-    }
-
-    match workspace.workspace.memory.delete(&id).await {
-        Ok(Some(doc)) => {
-            if let Some(memory_id) = doc.id.clone().or_else(|| Some(doc.path.clone())) {
-                if let Err(error) = workspace.workspace.remove_memory_entities(&memory_id).await {
-                    tracing::warn!(%error, memory_id = %memory_id, "failed to remove entity graph memory index");
-                }
-            }
-            Json(serde_json::json!({
-                "status": "ok",
-                "message": "Memory deleted successfully"
-            }))
-            .into_response()
-        }
-        Ok(None) => crate::error::ApiError::not_found("Memory not found").into_response(),
-        Err(error) => crate::error::ApiError::internal(error.to_string()).into_response(),
+    match ms::delete_memory(&workspace, Some(requester_level), &id).await {
+        Ok(_) => Json(serde_json::json!({
+            "status": "ok",
+            "message": "Memory deleted successfully"
+        }))
+        .into_response(),
+        Err(err) => memory_err_response(err, false),
     }
 }
 
@@ -6882,6 +6729,9 @@ mod tests {
         let app = test_router(state, workspace.clone());
         let workspace_id = workspace.workspace_id.clone();
 
+        let seed_app = app.clone().layer(Extension(
+            crate::security::clearance::ClearanceLevel::TopSecret,
+        ));
         for (text, path, clearance) in [
             (
                 "quokka lighthouse visible canary",
@@ -6908,7 +6758,7 @@ mod tests {
                     .to_string(),
                 ))
                 .expect("request");
-            let response = app.clone().oneshot(add).await.expect("add");
+            let response = seed_app.clone().oneshot(add).await.expect("add");
             assert_eq!(response.status(), 200, "seed {path}");
         }
 

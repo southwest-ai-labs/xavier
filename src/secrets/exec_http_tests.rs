@@ -166,6 +166,7 @@ async fn test_state(engine: Arc<KeyLendingEngine>) -> CliState {
         openclaw_indexer: Arc::new(OpenClawAgentIndexer::new(Arc::new(NoopEmbedder))),
         multi_db: xavier::storage::multi_db::MultiDbManager::new(),
         system_scan_cache: Arc::new(AsyncRwLock::new(None)),
+        #[cfg(feature = "maloca")]
         maloca: xavier::maloca::MalocaStore::open(&temp_dir.path().join("maloca")),
     }
 }

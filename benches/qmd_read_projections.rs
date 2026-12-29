@@ -355,7 +355,11 @@ fn main() {
             older_than_days: None,
             dry_run: Some(true),
         };
-        let res = runtime.block_on(v1_memories_prune(Extension(ctx.clone()), Json(payload)));
+        let res = runtime.block_on(v1_memories_prune(
+            Extension(ctx.clone()),
+            None,
+            Json(payload),
+        ));
         std::hint::black_box(res);
     });
     print_comparison("v1_memories_prune (dry_run)", &prune_before, &prune_after);

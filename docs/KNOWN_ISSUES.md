@@ -1,7 +1,7 @@
 # Xavier — Known Issues & Remediation Guide
 
 - **Last updated:** `2026-12-25`
-- **Canonical workspace version:** `1.4.1` (`ADR-056` core scope active)
+- **Canonical workspace version:** `1.4.2` (`ADR-056` core scope active)
 - **Feature status:** [`FEATURE_STATUS.md`](FEATURE_STATUS.md)
 
 ## Active Known Issues

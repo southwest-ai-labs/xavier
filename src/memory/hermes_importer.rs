@@ -115,15 +115,29 @@ impl HermesImporter {
     }
 
     fn resolve_sessions_dir() -> PathBuf {
-        if let Ok(dir) = std::env::var("HERMES_SESSIONS_DIR") {
+        Self::resolve_sessions_dir_with(|key| std::env::var(key).ok())
+    }
+
+    fn resolve_sessions_dir_with<F>(mut get_env: F) -> PathBuf
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        use crate::utils::home::{missing_home_warning, non_empty_env, resolve_home_dir_with};
+
+        if let Some(dir) = non_empty_env(&mut get_env, "HERMES_SESSIONS_DIR") {
             return PathBuf::from(dir);
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let path = PathBuf::from(home).join(".hermes").join("sessions");
-            if path.exists() {
-                return path;
-            }
+        if let Some(home) = resolve_home_dir_with(&mut get_env) {
+            return home.join(".hermes").join("sessions");
         }
+        warn!(
+            "{}",
+            missing_home_warning(
+                "Hermes sessions",
+                &["HERMES_SESSIONS_DIR"],
+                ".hermes/sessions",
+            )
+        );
         PathBuf::from(".hermes/sessions")
     }
 
@@ -1231,5 +1245,24 @@ mod tests {
         assert_eq!(rec2_third.content, "First answer MODIFIED");
 
         Ok(())
+    }
+
+    #[test]
+    fn resolve_sessions_dir_uses_cross_platform_home_and_override() {
+        use crate::utils::home::{env_from, path_env_parts};
+        let tmp = tempdir().unwrap();
+        let sessions = tmp.path().join(".hermes/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let (h, drv, name) = path_env_parts(tmp.path());
+        let res = |e: &[(&str, &str)]| HermesImporter::resolve_sessions_dir_with(env_from(e));
+
+        assert_eq!(res(&[("HOME", h)]), sessions);
+        assert_eq!(res(&[("USERPROFILE", h)]), sessions);
+        assert_eq!(res(&[("HOMEDRIVE", drv), ("HOMEPATH", name)]), sessions);
+        assert_eq!(
+            res(&[("HERMES_SESSIONS_DIR", "/x"), ("HOME", h)]),
+            PathBuf::from("/x")
+        );
+        assert_eq!(res(&[]), PathBuf::from(".hermes/sessions"));
     }
 }

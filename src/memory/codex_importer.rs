@@ -130,23 +130,37 @@ impl CodexImporter {
     }
 
     fn resolve_sessions_dir() -> PathBuf {
-        if let Ok(dir) = std::env::var("CODEX_SESSIONS_DIR") {
+        Self::resolve_sessions_dir_with(|key| std::env::var(key).ok())
+    }
+
+    fn resolve_sessions_dir_with<F>(mut get_env: F) -> PathBuf
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        use crate::utils::home::{missing_home_warning, non_empty_env, resolve_home_dir_with};
+
+        if let Some(dir) = non_empty_env(&mut get_env, "CODEX_SESSIONS_DIR") {
             return PathBuf::from(dir);
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let path = PathBuf::from(home.clone()).join(".codex").join("sessions");
+        if let Some(home) = resolve_home_dir_with(&mut get_env) {
+            let path = home.join(".codex").join("sessions");
             if path.exists() {
                 return path;
             }
-            let path_archived = PathBuf::from(home.clone()).join(".codex").join("archived");
+            let path_archived = home.join(".codex").join("archived");
             if path_archived.exists() {
                 return path_archived;
             }
-            let path_root = PathBuf::from(home).join(".codex");
+            let path_root = home.join(".codex");
             if path_root.exists() {
                 return path_root;
             }
+            return path;
         }
+        warn!(
+            "{}",
+            missing_home_warning("Codex sessions", &["CODEX_SESSIONS_DIR"], ".codex/sessions")
+        );
         PathBuf::from(".codex/sessions")
     }
 
@@ -926,5 +940,24 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn resolve_sessions_dir_uses_cross_platform_home_and_override() {
+        use crate::utils::home::{env_from, path_env_parts};
+        let tmp = tempdir().unwrap();
+        let sessions = tmp.path().join(".codex/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let (h, drv, name) = path_env_parts(tmp.path());
+        let res = |e: &[(&str, &str)]| CodexImporter::resolve_sessions_dir_with(env_from(e));
+
+        assert_eq!(res(&[("HOME", h)]), sessions);
+        assert_eq!(res(&[("USERPROFILE", h)]), sessions);
+        assert_eq!(res(&[("HOMEDRIVE", drv), ("HOMEPATH", name)]), sessions);
+        assert_eq!(
+            res(&[("CODEX_SESSIONS_DIR", "/x"), ("HOME", h)]),
+            PathBuf::from("/x")
+        );
+        assert_eq!(res(&[]), PathBuf::from(".codex/sessions"));
     }
 }

@@ -4,22 +4,28 @@
 //! responsibilities within the Xavier cognitive memory system.
 pub mod agent;
 pub mod clavis;
+#[cfg(feature = "data-commons")]
 pub mod ivn;
+#[cfg(feature = "data-commons")]
 pub mod marketplace;
 pub mod memory;
 pub mod nodes;
 pub mod security;
 pub mod sync;
+#[cfg(feature = "data-commons")]
 pub mod training;
 
 pub use agent::*;
 pub use clavis::*;
+#[cfg(feature = "data-commons")]
 pub use ivn::*;
+#[cfg(feature = "data-commons")]
 pub use marketplace::*;
 pub use memory::*;
 pub use nodes::*;
 pub use security::*;
 pub use sync::*;
+#[cfg(feature = "data-commons")]
 pub use training::*;
 
 use axum::{http::StatusCode, Json};

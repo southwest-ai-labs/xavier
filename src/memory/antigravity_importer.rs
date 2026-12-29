@@ -151,18 +151,29 @@ impl AntigravityImporter {
     }
 
     fn resolve_brain_dir() -> PathBuf {
-        if let Ok(dir) = std::env::var("ANTIGRAVITY_BRAIN_DIR") {
+        Self::resolve_brain_dir_with(|key| std::env::var(key).ok())
+    }
+
+    fn resolve_brain_dir_with<F>(mut get_env: F) -> PathBuf
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        use crate::utils::home::{missing_home_warning, non_empty_env, resolve_home_dir_with};
+
+        if let Some(dir) = non_empty_env(&mut get_env, "ANTIGRAVITY_BRAIN_DIR") {
             return PathBuf::from(dir);
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let path = PathBuf::from(home)
-                .join(".gemini")
-                .join("antigravity")
-                .join("brain");
-            if path.exists() {
-                return path;
-            }
+        if let Some(home) = resolve_home_dir_with(&mut get_env) {
+            return home.join(".gemini").join("antigravity").join("brain");
         }
+        warn!(
+            "{}",
+            missing_home_warning(
+                "Antigravity brain directory",
+                &["ANTIGRAVITY_BRAIN_DIR"],
+                ".gemini/antigravity/brain",
+            )
+        );
         PathBuf::from(".gemini/antigravity/brain")
     }
 
@@ -983,5 +994,24 @@ mod tests {
         );
         assert_eq!(stats.skipped, 0);
         Ok(())
+    }
+
+    #[test]
+    fn resolve_brain_dir_uses_cross_platform_home_and_override() {
+        use crate::utils::home::{env_from, path_env_parts};
+        let tmp = tempdir().unwrap();
+        let brain = tmp.path().join(".gemini/antigravity/brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        let (h, drv, name) = path_env_parts(tmp.path());
+        let res = |e: &[(&str, &str)]| AntigravityImporter::resolve_brain_dir_with(env_from(e));
+
+        assert_eq!(res(&[("HOME", h)]), brain);
+        assert_eq!(res(&[("USERPROFILE", h)]), brain);
+        assert_eq!(res(&[("HOMEDRIVE", drv), ("HOMEPATH", name)]), brain);
+        assert_eq!(
+            res(&[("ANTIGRAVITY_BRAIN_DIR", "/x"), ("USERPROFILE", h)]),
+            PathBuf::from("/x")
+        );
+        assert_eq!(res(&[]), PathBuf::from(".gemini/antigravity/brain"));
     }
 }
