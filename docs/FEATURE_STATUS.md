@@ -1,7 +1,7 @@
 # Xavier Feature Status
 
-- **Last updated:** 2026-12-25
-- **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.4.2` (`main` includes `v1.4` remediation `#4349`, standalone agent readiness `#4358`, default feature trimming `#4359`, and `ADR-056` Phase B1 `#4364`; stacked PRs `#4365` HyDE/tests, `#4366` docs cleanup, `#4367` B2 `sqlx` opt-in, `#4368` B3 `release-safe` dep trim; `release/0.2.x` frozen at `0.2.32`)
+- **Last updated:** 2026-12-29
+- **Current workspace version (`Cargo.toml` / `panel-ui` / `src-tauri`):** `1.4.2` (`main` includes `v1.4` remediation `#4349`, unified `AddMemoryService` `#4494`/`#4527`/`#4529`, `memory_service` `#4500`/`#4528`/`#4534`, `MemorySearchCoordinator` `#4507`/`#4530`/`#4531`, and `ADR-056` Phase B1–B4 cuts `#4364`, `#4367`, `#4368`, `#4532` `maloca` opt-in, `#4533` `governance` opt-in, `#4535` `data_commons`/`polygon_anchor` opt-in, `#4537` dead `501` removal; `release/0.2.x` frozen at `0.2.32`)
 - **Core scope decision:** [`docs/adr/ADR-056-core-scope.md`](adr/ADR-056-core-scope.md)
 
 > **What the ledger covers:** the summary below is generated from `.gitcore/features.json`, which is promoted only by the Ledger Promoter. See **Runtime wiring by layer** for how the remaining opt-in crates and features are wired.
@@ -59,13 +59,14 @@ Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). 
 |---|---|---|
 | **Production Core** (`default` / `release-safe`) | HTTP, CLI, MCP (`stdio` + Streamable HTTP), `code-graph`, `pageindex`, panel, encrypted-at-rest (`XRK1`), HyDE HTTP + deterministic fallback, graph hops on encrypted memories | Apply `v1.4` quarantine/remediation on native Windows production DB with updated binary; resolve 5 Playwright auth `fixme` tests (`#2547`). |
 | `v1-audit` (in `release-safe` & `ci-safe`) | CLI `audit` / `remediate` and 4 read-only MCP audit tools (`xavier-audit`, `xavier-audit-bridge`, `xavier-remediation`) | Wired end-to-end; production `--apply` pending native Windows execution with verified backup receipt. |
-| **In-tree non-core product modules** (`mesh`, `espacio`, `maloca`, `telecom`, `data_commons`, `governance`, `humanchallenge`, `training`, `agents/swarm`, `auth2`, `enterprise`, `billing`, `chronicle`, `telegram`, `drive`) | Still linked in `src/` (~135k LOC) or behind opt-in flags (`market-v2`, `chain-bridge`, `byo-remote`, `embed-native`, `local-gllm`, `post-quantum`, `data-commons`, `dao-evm`, `experimental-*`) | Scheduled per `ADR-056` for staged extraction into separate HTTP/MCP services or redesign on top of Core primitives (`xavier-market` / `src/market_v2` remains active). |
+| **Opt-in gated non-core modules** (`maloca`, `data_commons`, `governance`, `polygon_anchor`, `humanchallenge`, `market-v2`, `telecom`, `training`, `telegram`, `postgres`, `chronicle`, `mesh`) | Excluded from `default` and `release-safe` behind opt-in Cargo features (`maloca`, `data-commons`, `market-v2`, `experimental-*`, `telegram`, `postgres`, `chronicle`, `mesh`) | Compiled only when explicitly requested (`xavier-market` / `src/market_v2` remains active). |
+| **Remaining in-tree non-core modules** (`espacio`, `agents/swarm`, `auth2`, `enterprise`, `billing`, `drive`, `wiki`) | Still linked in `src/` | Scheduled per `ADR-056` for staged extraction into separate HTTP/MCP services or redesign on top of Core primitives. |
 
 ## Current Surface Status (`v1.4.2` + `ADR-056` Core)
 
 | Surface | Current status | Notes |
 |---|---|---|
-| HTTP health/readiness | Stable | `/health` and `/readiness` work reliably. Deferred non-core stubs return explicit `501 NOT_IMPLEMENTED` (e.g. `/v1/maloca/models/*`, unconfigured OAuth providers, HTTP master key export/import, headless agent stubs, encrypted spaces HTTP, Clavis proxy/admin). |
+| HTTP health/readiness | Stable | `/health` and `/readiness` work reliably. Remaining non-core stubs return explicit `501 NOT_IMPLEMENTED` (unconfigured OAuth providers, HTTP master key export/import, headless agent/tool stubs, Clavis proxy/admin). `/v1/maloca/models/*` and unmounted `headless_memory_*` stubs were retired (`#4532`, `#4537`). |
 | HTTP memory add/search/stats | Stable | Authenticated memory write, hybrid BM25+vector+RRF search, HTTP HyDE with deterministic fallback, quarantine exclusion across all search/reconcile paths, and graph hops on encrypted memories. |
 | Canonical runtime config | Stable | `config/xavier.config.json` is canonical for non-secret config; `.env` is reserved for secrets and credentials. |
 | CLI (`xavier`) | Stable | Includes `http`, `mcp`, `code scan/reindex` (standalone without daemon), `audit`/`remediate` (`v1-audit`), `wiki`, `node`/`nodes`, `space`. `xavier space lock` remains a stub. |
@@ -73,7 +74,7 @@ Ledger: 111 stable, 0 beta, 0 in_progress, 1 planned (130 total, 85.4% stable). 
 | Panel UI & Tauri Desktop | Stable | React 19, Tailwind v4, Vite 8, Tauri v2 (`panel-ui/`, synced at `1.4.2`, 557/557 Vitest passing). 5 Playwright auth tests remain `fixme` (`#2547`). |
 | Windows Installers (Inno + WiX) | Stable | Both `XavierSetup.exe` (Inno Setup) and `XavierInstaller.msi` (WiX) ship via `.github/workflows/release.yml`. macOS `.dmg` installer pending (CLI tarball ships). |
 | Workspace/storage isolation | Stable | `XAVIER_WORKSPACE_DIR` / `XAVIER_DATA_DIR` isolate runtime, conversations, and self-management state cleanly. |
-| Public docs alignment | **Aligned (`2026-12-25`)** | Reconciled against `ADR-056` and current codebase; obsolete historical plans and stale internal docs removed. |
+| Public docs alignment | **Aligned (`2026-12-29`)** | Reconciled against `ADR-056` Phase B4 (`maloca`, `governance`, `data_commons`, `polygon_anchor` opt-in) and current codebase; obsolete historical plans and retired route rows removed. |
 
 ## XTSP (Token-Saving Protocol) — Ola 9
 
@@ -92,29 +93,17 @@ All 7 XTSP end-to-end tests pass:
 - `xtsp_fat_search`, `xtsp_page_in`, `xtsp_dedup`, `xtsp_full_flow`, `xtsp_persist`, `xtsp_prune`, `xtsp_token_savings`
 
 See `tests/xtsp/` for the complete integration test suite.
-## Maloca V1 Integration (Ola 15) — v0.13.0
+## Maloca V1 Integration (Opt-in `--features maloca`, ADR-056 B4)
 
 | Surface | Status | Notes |
 |---|---|---|
-| Unified Axum router | Stable | `v1_maloca_router` in `src/server/maloca/mod.rs`, merged into the live daemon (`src/cli/server.rs`). |
-| Ecosystem App Registry | Stable | `GET /v1/maloca/registry[/{app_id}]`, ETag-cached. |
-| Alignment audit | Stable | `GET /v1/maloca/alignment[/goals]` — GOAL.md compliance. |
-| Unified backlog | Stable | `GET /v1/maloca/backlog/unified|summary` — multi-repo aggregation, TTL cache. |
-| <a name="maloca-model-router"></a>Model Router | Unsupported | `/v1/maloca/models/*` return 501. Use `/v1/providers` instead. |
-| HumanChallenge engine | Stable | `POST challenges/generate|answer`, `GET list|stats`. |
-| Panel UI tabs | Stable | Registry / Goals / Backlog / Challenges / Models in `panel-ui/src/maloca/MalocaView.tsx`. |
-
-**Model Router unsupported contract.** `POST /v1/maloca/models/infer`, `GET /v1/maloca/models/list` and `GET /v1/maloca/models/health` all answer `501 Not Implemented`. `POST /v1/maloca/models/infer` needs `Authorization: Bearer <token>` like the other authenticated API routes (without it the auth middleware answers `401` first). The JSON body has five fields:
-
-| Field | Value |
-|---|---|
-| `status` | `"unsupported"` |
-| `feature` | `"maloca-model-router"` |
-| `route` | the requested path, e.g. `"/v1/maloca/models/infer"` |
-| `use_instead` | `"/v1/providers"` |
-| `docs` | `"docs/FEATURE_STATUS.md#maloca-model-router"` |
-
-Verified by `test_maloca_http_e2e` (5/5), `test_hc_e2e` (1/1), `maloca-core` unit suite (59/59) and the backoffice E2E `e2e_maloca_flow.spec.ts` (4/4).
+| Unified Axum router | Opt-in (`maloca`) | `v1_maloca_router` in `src/server/maloca/mod.rs`, mounted only when compiled with `--features maloca` (`#4532`). |
+| Ecosystem App Registry | Opt-in (`maloca`) | `GET /v1/maloca/registry[/{app_id}]`, ETag-cached. |
+| Alignment audit | Opt-in (`maloca`) | `GET /v1/maloca/alignment[/goals]` — GOAL.md compliance. |
+| Unified backlog | Opt-in (`maloca`) | `GET /v1/maloca/backlog/unified|summary` — multi-repo aggregation, TTL cache. |
+| <a name="maloca-model-router"></a>Model Router | Retired (`#4532`) | `/v1/maloca/models/*` 501 stubs were removed (`src/server/maloca/model_routes.rs` deleted). Use `/v1/providers` instead. |
+| HumanChallenge engine | Opt-in (`maloca` + `experimental-humanchallenge`) | `POST challenges/generate|answer`, `GET list|stats`. |
+| Panel UI tabs | Optional | Registry / Goals / Backlog / Challenges / Models in `panel-ui/src/maloca/MalocaView.tsx`. |
 
 ### Definition Of Core Readiness (Baseline Gate)
 - One canonical server contract for CLI, HTTP, MCP (`stdio` + Streamable HTTP), panel, and smoke scripts.

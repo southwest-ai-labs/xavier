@@ -319,12 +319,13 @@ The `v1-audit` opt-in feature bundles Xavier's information audit and remediation
 | Cargo Feature Flag | Default | Source Locations | Purpose & Current Status |
 |---|---|---|---|
 | `market-v2` / `byo-remote` | **No** | `crates/xavier-market/`, `crates/xavier-adapter-*` | Persistent capability catalog beta (`XAVIER_MARKET_V2=beta`) and BYO remote storage adapters. |
+| `maloca` | **No** | `src/maloca/`, `src/server/maloca/`, `vendor/maloca-core/` | Maloca ecosystem bridge, backlog/registry routes (`/maloca/*`, `/v1/maloca/*`); opt-in per ADR-056. |
 | `embed-native` / `local-gllm` | **No** | `crates/xavier-embed-ort/`, `gllm` | Local ONNX / GLLM (`wgpu`/`cuda`) embeddings; Ollama remains the production default. |
 | `experimental-telecom` | **No** | `src/telecom/`, `src/server/mesh_chat_routes.rs` | P2P node-to-node encrypted chat and `telecom_*` MCP tools. |
 | `experimental-humanchallenge` | **No** | `src/humanchallenge/` | Autonomous curation and human-in-the-loop challenge scoring. |
 | `experimental-training` | **No** | `crates/xavier-training-studio/`, `src/training/` | Training studio & dataset export pipeline. |
 | `experimental-wiki-vram` | **No** | `src/wiki/gpu_vram.rs` | GPU VRAM CSR graph traversal prototype. |
-| `post-quantum` / `data-commons` | **No** | `crates/xavier-vpack/`, `oqs` | Optional post-quantum cryptography and verifiable pack adapters; disabled by default. |
+| `post-quantum` / `data-commons` | **No** | `src/data_commons/`, `src/governance/`, `src/polygon_anchor/`, `oqs` | Optional data commons, governance DAO, polygon anchoring, and post-quantum crypto; disabled by default. |
 
 ### 4. Compilation Guide
 
@@ -332,7 +333,7 @@ The `v1-audit` opt-in feature bundles Xavier's information audit and remediation
 # Standard build with default Core features
 cargo build --release
 
-# Release-safe server profile (includes v1-audit + pageindex + telegram)
+# Release-safe server profile (includes self-manage + pageindex + espacio-mesh + v1-audit)
 cargo build --release --features release-safe
 
 # Ultra-lean headless server build (HTTP + MCP + CLI only)
@@ -369,10 +370,10 @@ Xavier is organized into modular subsystems designed for autonomous agent contex
 src/
 ├── memory/        — Hybrid RAG Engine (SQLite-vec + BM25 + Semantic Search + Belief Graph)
 ├── codebase/      — Code GraphDB (Tree-sitter AST symbol extraction & call dependency graphs)
-├── mesh/          — P2P Mesh Network (QUIC/Iroh transport, offline SQLite queue, keychains)
+├── mesh/          — P2P Mesh Network (QUIC/Iroh opt-in `--features mesh`, offline SQLite queue)
 ├── agents/        — Agent lifecycle, Provider Router (Ollama / Cloud LLM switching), Rate limits
 ├── server/        — Axum HTTP REST server, MCP Server (HTTP+SSE & Stdio)
-├── maloca/        — Maloca presentation bridge, HumanChallenge engine, Backlog & App Registry
+├── maloca/        — Opt-in (`--features maloca`) presentation bridge, Backlog & App Registry
 └── storage/       — Centralized SQLite connection management & PRAGMA configuration
 ```
 
@@ -390,7 +391,7 @@ src/
 
 All authenticated HTTP routes require the `X-Xavier-Token` or `Authorization: Bearer <token>` header.
 
-#### Maloca V1 Services (`/v1/maloca/*`)
+#### Maloca V1 Services (`/v1/maloca/*`, opt-in `--features maloca`)
 | Endpoint | Method | Description |
 |---|---|---|
 | `/v1/maloca/registry` | `GET` | List ecosystem applications (supports ETag `If-None-Match`) |
@@ -399,13 +400,7 @@ All authenticated HTTP routes require the `X-Xavier-Token` or `Authorization: Be
 | `/v1/maloca/alignment/goals` | `GET` | Retrieve canonical SWAL goals and verification criteria |
 | `/v1/maloca/backlog/unified` | `GET` | Query aggregated multi-repo features (`wave`, `status`, `priority`) |
 | `/v1/maloca/backlog/summary` | `GET` | Retrieve backlog progress metrics (30s TTL cache) |
-| `/v1/maloca/models/infer` | `POST` | Execute inference request via model router (placeholder, returns 501 Not Implemented) |
-| `/v1/maloca/models/list` | `GET` | List available Ollama and cloud LLM models (placeholder, returns 501 Not Implemented) |
-| `/v1/maloca/models/health` | `GET` | Query model engine health status (placeholder, returns 501 Not Implemented) |
-| `/v1/maloca/challenges/generate` | `POST` | Generate cognitive HumanChallenge candidate |
-| `/v1/maloca/challenges/answer` | `POST` | Submit response to challenge for semantic similarity scoring |
-| `/v1/maloca/challenges/list` | `GET` | List active challenges |
-| `/v1/maloca/challenges/stats` | `GET` | Retrieve challenge engine statistics |
+| `/v1/maloca/challenges/*` | `GET/POST` | HumanChallenge routes (also requires `--features experimental-humanchallenge`) |
 
 
 
