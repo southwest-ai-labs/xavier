@@ -26,6 +26,17 @@ pub enum MemoryServiceError {
     Internal(String),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryGetResult {
+    pub id: String,
+    pub path: String,
+    pub content: String,
+    pub metadata: Value,
+    pub revision: u64,
+    pub primary: bool,
+    pub embedding_status: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MemoryUpdateRequest {
     pub id: String,
@@ -105,6 +116,46 @@ async fn cleanup_entities(ws: &WorkspaceContext, id: &str) {
     if let Err(error) = ws.workspace.remove_memory_entities(id).await {
         tracing::warn!(%error, memory_id = %id, "failed to remove entity graph memory index");
     }
+}
+
+pub async fn get_memory(
+    ws: &WorkspaceContext,
+    caller_clearance: Option<ClearanceLevel>,
+    id: &str,
+) -> Result<MemoryGetResult> {
+    validate_memory_id(id)?;
+    let res = if let Ok(Some(record)) = ws.workspace.get_memory_record(id).await {
+        let embedding_status = if !record.embedding.is_empty() {
+            "indexed"
+        } else {
+            "pending"
+        };
+        MemoryGetResult {
+            id: record.id,
+            path: record.path,
+            content: record.content,
+            metadata: record.metadata,
+            revision: record.revision,
+            primary: record.primary,
+            embedding_status: embedding_status.to_string(),
+        }
+    } else if let Some(doc) = ws.workspace.memory.get(id).await.map_err(internal)? {
+        let vector_len = doc.embedding.len() + doc.content_vector.as_ref().map_or(0, Vec::len);
+        let embedding_status = if vector_len > 0 { "indexed" } else { "pending" };
+        MemoryGetResult {
+            id: doc.id.unwrap_or_else(|| id.to_string()),
+            path: doc.path,
+            content: doc.content,
+            metadata: doc.metadata,
+            revision: 1,
+            primary: true,
+            embedding_status: embedding_status.to_string(),
+        }
+    } else {
+        return Err(E::NotFound(format!("Memory not found: {id}")));
+    };
+    check_clearance(&res.metadata, caller_clearance)?;
+    Ok(res)
 }
 
 pub async fn update_memory(
@@ -226,4 +277,70 @@ pub async fn prune_memories(
         deleted,
         dry_run,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::RuntimeConfig;
+    use crate::workspace::{WorkspaceConfig, WorkspaceState};
+    use std::sync::Arc;
+
+    async fn test_ws() -> (tempfile::TempDir, WorkspaceContext) {
+        std::env::set_var("XAVIER_TOKEN", "test-token");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(
+            WorkspaceState::new(
+                WorkspaceConfig::from_env(),
+                RuntimeConfig::from_env(),
+                dir.path().to_path_buf(),
+            )
+            .await
+            .expect("workspace"),
+        );
+        let ws = WorkspaceContext {
+            workspace_id: "default".to_string(),
+            workspace: state,
+        };
+        (dir, ws)
+    }
+
+    #[tokio::test]
+    async fn get_memory_validates_id_checks_clearance_and_returns_record() {
+        let (_dir, ws) = test_ws().await;
+
+        let err = get_memory(&ws, Some(ClearanceLevel::TopSecret), "../bad")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MemoryServiceError::Validation(_)));
+
+        let err = get_memory(&ws, Some(ClearanceLevel::TopSecret), "missing-id")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MemoryServiceError::NotFound(_)));
+
+        let id = ws
+            .workspace
+            .memory
+            .add_document_typed(
+                "notes/secret-doc".to_string(),
+                "classified payload".to_string(),
+                serde_json::json!({ "clearance": "secret" }),
+                None,
+            )
+            .await
+            .expect("seed doc");
+
+        let err = get_memory(&ws, Some(ClearanceLevel::Internal), &id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MemoryServiceError::Forbidden(_)));
+
+        let got = get_memory(&ws, Some(ClearanceLevel::Secret), &id)
+            .await
+            .expect("authorized get");
+        assert_eq!(got.id, id);
+        assert_eq!(got.path, "notes/secret-doc");
+        assert_eq!(got.content, "classified payload");
+    }
 }

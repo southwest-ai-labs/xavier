@@ -1750,6 +1750,15 @@ fn needs_background_embedding(record: &crate::memory::store::MemoryRecord) -> bo
         && !crate::memory::sqlite_vec_store::at_rest::is_locked_placeholder(record)
 }
 
+fn map_memory_service_err(err: crate::server::memory_service::MemoryServiceError) -> anyhow::Error {
+    use crate::server::memory_service::MemoryServiceError as E;
+    match err {
+        E::Validation(m) => anyhow::Error::new(McpToolError::validation(m)),
+        E::NotFound(m) => anyhow::Error::new(McpToolError::not_found(m)),
+        E::Forbidden(m) | E::Internal(m) => anyhow::anyhow!(m),
+    }
+}
+
 /// Handles update/read/stats memory operations.
 pub async fn handle_memory_update(
     state: &AppState,
@@ -1760,52 +1769,29 @@ pub async fn handle_memory_update(
     match name {
         "get_memory" => {
             let id = require_str_arg(arguments, "id")?;
-            let (record_id, path, revision, primary, content, mut metadata) =
-                if let Ok(Some(record)) = workspace.workspace.get_memory_record(id).await {
-                    (
-                        record.id,
-                        record.path,
-                        record.revision,
-                        record.primary,
-                        record.content,
-                        record.metadata,
-                    )
-                } else if let Ok(Some(doc)) = workspace.workspace.memory.get(id).await {
-                    (
-                        doc.id.unwrap_or_else(|| id.to_string()),
-                        doc.path,
-                        1,
-                        true,
-                        doc.content,
-                        doc.metadata,
-                    )
-                } else {
-                    return Err(anyhow::Error::new(McpToolError::not_found(format!(
-                        "Memory not found: {id}"
-                    ))));
-                };
+            let mut got =
+                crate::server::memory_service::get_memory(workspace, Some(caller_clearance()), id)
+                    .await
+                    .map_err(map_memory_service_err)?;
 
-            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
-                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
-            }
-            scan_memory_metadata(state, &content, &mut metadata).await;
-            let content = render_memory_body(&metadata, &content, usize::MAX)
+            scan_memory_metadata(state, &got.content, &mut got.metadata).await;
+            let content = render_memory_body(&got.metadata, &got.content, usize::MAX)
                 .expect("unlimited memory body budget");
-            let separator = if needs_memory_boundary(&metadata) {
+            let separator = if needs_memory_boundary(&got.metadata) {
                 "\n"
             } else {
                 " "
             };
-            let public_meta = public_metadata(&metadata);
+            let public_meta = public_metadata(&got.metadata);
             Ok(serde_json::to_value(MCPToolResult {
                 content: vec![MCPContent::Text(MCPTextContent {
                     content_type: "text".to_string(),
                     text: format!(
                         "Id: {}\nPath: {}\nRevision: {}\nPrimary: {}\nContent:{separator}{}\nMetadata: {}",
-                        record_id,
-                        path,
-                        revision,
-                        primary,
+                        got.id,
+                        got.path,
+                        got.revision,
+                        got.primary,
                         content,
                         serde_json::to_string_pretty(&public_meta)?
                     ),
@@ -1816,53 +1802,35 @@ pub async fn handle_memory_update(
         }
         "memoryfragment_get" => {
             let id = require_str_arg(arguments, "id")?;
-            let (record_id, path, revision, content, gestalt_context, tags, mut metadata) =
-                if let Ok(Some(record)) = workspace.workspace.get_memory_record(id).await {
-                    let gc = record.metadata.get("gestalt_context").cloned();
-                    let tg = record.metadata.get("tags").cloned();
-                    (
-                        record.id,
-                        record.path,
-                        record.revision,
-                        record.content,
-                        gc,
-                        tg,
-                        record.metadata,
-                    )
-                } else if let Ok(Some(doc)) = workspace.workspace.memory.get(id).await {
-                    let gc = doc.metadata.get("gestalt_context").cloned();
-                    let tg = doc.metadata.get("tags").cloned();
-                    (
-                        doc.id.unwrap_or_else(|| id.to_string()),
-                        doc.path,
-                        1,
-                        doc.content,
-                        gc,
-                        tg,
-                        doc.metadata,
-                    )
-                } else {
-                    return Err(anyhow::Error::new(McpToolError::not_found(format!(
-                        "Memory not found: {id}"
-                    ))));
-                };
+            let mut got =
+                crate::server::memory_service::get_memory(workspace, Some(caller_clearance()), id)
+                    .await
+                    .map_err(map_memory_service_err)?;
 
-            if crate::security::clearance::level_from_metadata(&metadata) > caller_clearance() {
-                return Err(anyhow::anyhow!("Memory clearance exceeds caller clearance"));
-            }
-            scan_memory_metadata(state, &content, &mut metadata).await;
-            let content = render_memory_body(&metadata, &content, usize::MAX)
+            let gestalt_context = got.metadata.get("gestalt_context").cloned();
+            let tags = got.metadata.get("tags").cloned();
+            scan_memory_metadata(state, &got.content, &mut got.metadata).await;
+            let content = render_memory_body(&got.metadata, &got.content, usize::MAX)
                 .expect("unlimited memory body budget");
-            let separator = if needs_memory_boundary(&metadata) {
+            let separator = if needs_memory_boundary(&got.metadata) {
                 "\n"
             } else {
                 " "
             };
-            let public_meta = public_metadata(&metadata);
+            let public_meta = public_metadata(&got.metadata);
             Ok(serde_json::to_value(MCPToolResult {
                 content: vec![MCPContent::Text(MCPTextContent {
                     content_type: "text".to_string(),
-                    text: format!("Id: {}\nPath: {}\nRevision: {}\nContent:{separator}{}\nContext: {:?}\nTags: {:?}\nMetadata: {}", record_id, path, revision, content, gestalt_context, tags, serde_json::to_string_pretty(&public_meta)?),
+                    text: format!(
+                        "Id: {}\nPath: {}\nRevision: {}\nContent:{separator}{}\nContext: {:?}\nTags: {:?}\nMetadata: {}",
+                        got.id,
+                        got.path,
+                        got.revision,
+                        content,
+                        gestalt_context,
+                        tags,
+                        serde_json::to_string_pretty(&public_meta)?
+                    ),
                 })],
                 structured_content: None,
                 is_error: Some(false),
@@ -1908,12 +1876,10 @@ pub async fn handle_memory_delete(
             let kind = arguments
                 .get("kind")
                 .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
             let path_prefix = arguments
                 .get("path_prefix")
                 .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
             let older_than_days = arguments
                 .get("older_than_days")
@@ -1925,45 +1891,23 @@ pub async fn handle_memory_delete(
                 )));
             }
 
-            if kind.is_none() && path_prefix.is_none() && older_than_days <= 0 {
-                return Err(anyhow::Error::new(McpToolError::validation(
-                    "At least one filter required",
-                )));
-            }
-
-            // Run the CPU-bound scan off the Tokio workers.
-            let memory = &workspace.workspace.memory;
-            memory.ensure_loaded().await?;
-            let docs = std::sync::Arc::clone(&memory.docs).read_owned().await;
-            let matched = tokio::task::spawn_blocking(move || {
-                let threshold = jiff::Timestamp::now()
-                    .checked_sub(jiff::Span::new().hours(older_than_days.max(0) * 24))
-                    .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-                docs.iter()
-                    .filter(|doc| {
-                        kind.as_ref().is_none_or(|k| {
-                            doc.metadata
-                                .get("kind")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .eq_ignore_ascii_case(k)
-                        })
-                    })
-                    .filter(|doc| {
-                        path_prefix
-                            .as_ref()
-                            .is_none_or(|prefix| doc.path.starts_with(prefix))
-                    })
-                    .filter(|doc| older_than_days <= 0 || get_doc_last_accessed(doc) < threshold)
-                    .count()
-            })
+            let res = crate::server::memory_service::prune_memories(
+                workspace,
+                Some(caller_clearance()),
+                crate::server::memory_service::MemoryPruneRequest {
+                    kind,
+                    path_prefix,
+                    older_than_days,
+                    dry_run: true,
+                },
+            )
             .await
-            .map_err(|e| anyhow::anyhow!("memory_prune scan task failed: {e}"))?;
+            .map_err(map_memory_service_err)?;
 
             let payload = json!({
-                "matched": matched,
-                "deleted": 0,
-                "dry_run": true,
+                "matched": res.matched,
+                "deleted": res.deleted,
+                "dry_run": res.dry_run,
                 "hint": "use the HTTP admin endpoint POST /v1/memories/prune",
             });
 
@@ -2374,30 +2318,6 @@ async fn secure_mcp_external_input(
         return Ok(Err(super::server::mcp_text_result(serde_json::json!({ "status": "blocked", "blocked": true, "reason": "security_policy_violation", "message": format!("{label} blocked by security policy"), "detection": { "is_injection": result.is_injection, "confidence": result.detection_confidence, "attack_type": result.attack_type } }).to_string(), true)?));
     }
     Ok(Ok(result.sanitized_input.unwrap_or(result.original_input)))
-}
-
-/// Helper to extract the last accessed time for a `MemoryDocument`.
-fn get_doc_last_accessed(doc: &crate::memory::qmd_memory::MemoryDocument) -> jiff::Timestamp {
-    if let Some(last_accessed_val) = doc
-        .metadata
-        .get("last_accessed_at")
-        .and_then(|v| v.as_str())
-    {
-        if let Ok(parsed) = last_accessed_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(updated_at_val) = doc.metadata.get("updated_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = updated_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    if let Some(created_at_val) = doc.metadata.get("created_at").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = created_at_val.parse::<jiff::Timestamp>() {
-            return parsed;
-        }
-    }
-    jiff::Timestamp::now()
 }
 
 #[cfg(test)]
