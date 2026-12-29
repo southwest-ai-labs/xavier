@@ -218,95 +218,98 @@ impl QmdMemory {
 
         let Some(mut rx) = maybe_rx else { return };
         let ws = self.workspace_id.clone();
-        let (docs_w, cache_w, lazy_w, loaded_w, store_w) = (
+        let (docs_w, cache_w, epoch_w, lazy_w, loaded_w, store_w) = (
             Arc::downgrade(&self.docs),
             Arc::downgrade(&self.search_cache),
+            Arc::downgrade(&self.mutation_epoch),
             Arc::downgrade(&self.lazy_loaded),
             Arc::downgrade(&self.loaded),
             Arc::downgrade(&self.store),
         );
-
         let handle = tokio::spawn(async move {
-            use tokio::sync::broadcast::error::RecvError;
-            let unloaded_lazy = || {
-                lazy_w
-                    .upgrade()
-                    .is_some_and(|l| l.load(AtomicOrdering::Acquire))
-                    && loaded_w
-                        .upgrade()
-                        .is_some_and(|l| !l.load(AtomicOrdering::Acquire))
-            };
+            use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+            let flag =
+                |w: &Weak<AtomicBool>| w.upgrade().is_some_and(|b| b.load(AtomicOrdering::Acquire));
             loop {
-                match rx.recv().await {
-                    Ok(event) => {
-                        let Some((docs_arc, cache_arc)) = docs_w.upgrade().zip(cache_w.upgrade())
-                        else {
-                            break;
-                        };
-                        let ev_ws = match &event {
-                            StoreMutationEvent::Upserted(r) => r.workspace_id.as_str(),
-                            StoreMutationEvent::EmbeddingUpdated { workspace_id, .. }
-                            | StoreMutationEvent::Deleted { workspace_id, .. } => {
-                                workspace_id.as_str()
-                            }
-                        };
-                        if ev_ws != ws {
-                            continue;
-                        }
-                        if !unloaded_lazy() {
-                            let mut docs = docs_arc.write().await;
-                            match event {
-                                StoreMutationEvent::Upserted(record) => {
-                                    let doc = record.to_document();
-                                    match docs.iter_mut().find(|d| {
-                                        (doc.id.is_some() && d.id == doc.id)
-                                            || (d.id.is_none() && d.path == doc.path)
-                                    }) {
-                                        Some(cur) => *cur = doc,
-                                        None => docs.push(doc),
-                                    }
-                                }
-                                StoreMutationEvent::EmbeddingUpdated { id, embedding, .. } => {
-                                    if let Some(cur) = docs
-                                        .iter_mut()
-                                        .find(|d| d.id.as_deref() == Some(id.as_str()))
-                                    {
-                                        cur.content_vector = Some(embedding.clone());
-                                        cur.embedding = embedding;
-                                    }
-                                }
-                                StoreMutationEvent::Deleted { ids, .. } => {
-                                    docs.retain(|d| {
-                                        !d.id
-                                            .as_deref()
-                                            .is_some_and(|id| ids.iter().any(|x| x == id))
-                                    });
-                                }
-                            }
-                        }
-                        cache_arc.write().await.clear();
-                        crate::search::hybrid::invalidate_hybrid_cache().await;
-                    }
+                let (mut batch, mut lagged) = match rx.recv().await {
+                    Ok(ev) => (vec![ev], false),
                     Err(RecvError::Lagged(skipped)) => {
                         tracing::warn!(workspace_id = %ws, skipped, "QmdMemory mutation listener lagged; reloading");
-                        let (Some(docs_arc), Some(cache_arc), Some(store_arc)) =
-                            (docs_w.upgrade(), cache_w.upgrade(), store_w.upgrade())
-                        else {
-                            break;
-                        };
-                        if !unloaded_lazy() {
-                            if let Some(s) = store_arc.read().await.clone() {
+                        (Vec::new(), true)
+                    }
+                    Err(RecvError::Closed) => break,
+                };
+                while !lagged {
+                    match rx.try_recv() {
+                        Ok(ev) => batch.push(ev),
+                        Err(TryRecvError::Lagged(_)) => lagged = true,
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
+                }
+                let Some((docs_arc, cache_arc)) = docs_w.upgrade().zip(cache_w.upgrade()) else {
+                    break;
+                };
+                let unloaded = flag(&lazy_w) && !flag(&loaded_w);
+                if lagged {
+                    if !unloaded {
+                        if let Some(s) = store_w.upgrade() {
+                            if let Some(s) = s.read().await.clone() {
                                 if let Ok(st) = s.load_workspace_state(&ws).await {
                                     *docs_arc.write().await =
                                         st.memories.into_iter().map(|r| r.to_document()).collect();
                                 }
                             }
                         }
-                        cache_arc.write().await.clear();
-                        crate::search::hybrid::invalidate_hybrid_cache().await;
                     }
-                    Err(RecvError::Closed) => break,
+                } else {
+                    batch.retain(|ev| match ev {
+                        StoreMutationEvent::Upserted(r) => r.workspace_id == ws,
+                        StoreMutationEvent::EmbeddingUpdated { workspace_id, .. }
+                        | StoreMutationEvent::Deleted { workspace_id, .. } => workspace_id == &ws,
+                    });
+                    if batch.is_empty() {
+                        continue;
+                    }
+                    if !unloaded {
+                        let mut docs = docs_arc.write().await;
+                        for event in batch {
+                            match event {
+                                StoreMutationEvent::Upserted(record) => {
+                                    let doc = record.to_document();
+                                    let slot = docs.iter_mut().find(|d| {
+                                        (doc.id.is_some() && d.id == doc.id)
+                                            || (d.id.is_none() && d.path == doc.path)
+                                    });
+                                    if let Some(cur) = slot {
+                                        *cur = doc;
+                                    } else {
+                                        docs.push(doc);
+                                    }
+                                }
+                                StoreMutationEvent::EmbeddingUpdated { id, embedding, .. } => {
+                                    if let Some(cur) =
+                                        docs.iter_mut().find(|d| d.id.as_deref() == Some(&id))
+                                    {
+                                        cur.content_vector =
+                                            (!embedding.is_empty()).then(|| embedding.clone());
+                                        cur.embedding = embedding;
+                                    }
+                                }
+                                StoreMutationEvent::Deleted { ids, .. } => {
+                                    docs.retain(|d| {
+                                        d.id.as_deref()
+                                            .is_none_or(|id| !ids.iter().any(|x| x == id))
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
+                if let Some(ep) = epoch_w.upgrade() {
+                    ep.fetch_add(1, AtomicOrdering::SeqCst);
+                }
+                cache_arc.write().await.clear();
+                crate::search::hybrid::invalidate_hybrid_cache().await;
             }
         });
         *self.mutation_listener.write().await = Some(handle.abort_handle());
@@ -1788,7 +1791,6 @@ mod tests {
             content: c.into(),
             ..Default::default()
         };
-
         let dir = tempfile::tempdir().unwrap();
         let cfg = VecSqliteStoreConfig {
             path: dir.path().join("broadcast.db"),
@@ -1796,26 +1798,21 @@ mod tests {
         };
         let store = Arc::new(VecSqliteMemoryStore::new(cfg.clone()).await.unwrap());
         init_memory_store(store.clone() as Arc<dyn MemoryStore>);
-
         let mem = QmdMemory::new_with_workspace(Arc::new(AsyncRwLock::new(Vec::new())), "ws-a");
         mem.set_store(store.clone()).await;
         mem.init().await.unwrap();
         assert!(mem.search("zephyrblade", 5).await.unwrap().is_empty());
 
-        // Direct store writes (importers) + cross-workspace isolation.
-        store
-            .put_without_embedding(mk("r1", "ws-a", "Note zephyrblade"))
-            .await
-            .unwrap();
-        store
-            .put_without_embedding(mk("r2", "ws-b", "Other zephyrblade"))
-            .await
-            .unwrap();
+        for (id, ws, body) in [
+            ("r1", "ws-a", "Note zephyrblade"),
+            ("r2", "ws-b", "Other zephyrblade"),
+        ] {
+            store.put_without_embedding(mk(id, ws, body)).await.unwrap();
+        }
         tick().await;
         let hits = mem.search("zephyrblade", 5).await.unwrap();
         assert_eq!((hits.len(), hits[0].id.as_deref()), (1, Some("r1")));
 
-        // Shared-store embedding update (maintenance_reindex_handler path).
         let shared = get_memory_store()
             .and_then(|s| s.as_any().downcast_ref::<VecSqliteMemoryStore>().cloned())
             .expect("shared VecSqliteMemoryStore registered");
@@ -1828,7 +1825,6 @@ mod tests {
         tick().await;
         assert_eq!(mem.get("r1").await.unwrap().unwrap().embedding, emb);
 
-        // Direct store.update (POST /memory/reindex path).
         let mut up = store.get("ws-a", "r1").await.unwrap().unwrap();
         (up.content, up.embedding) = ("Updated cobaltforge".into(), vec![0.5_f32; 8]);
         store.update(up).await.unwrap();
@@ -1839,7 +1835,6 @@ mod tests {
             (1, &[0.5; 8][..])
         );
 
-        // Restart persistence + delete broadcast.
         drop((mem, store));
         let reopened = Arc::new(VecSqliteMemoryStore::new(cfg).await.unwrap());
         let after = QmdMemory::new_with_workspace(Arc::new(AsyncRwLock::new(Vec::new())), "ws-a");

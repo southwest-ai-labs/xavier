@@ -468,7 +468,7 @@ impl MemoryRecord {
             path: self.path.clone(),
             content: self.content.clone(),
             metadata,
-            content_vector: Some(self.embedding.clone()),
+            content_vector: (!self.embedding.is_empty()).then(|| self.embedding.clone()),
             embedding: self.embedding.clone(),
             cluster_id: self.cluster_id.clone(),
             parent_id: self.parent_id.clone(),
