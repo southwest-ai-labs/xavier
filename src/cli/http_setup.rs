@@ -424,6 +424,7 @@ pub(crate) async fn handle_space_token(
 
 /// Maloca reads are authenticated by default; only the status reads listed in
 /// `MALOCA_PUBLIC_READ_PATHS` are public.
+#[cfg(feature = "maloca")]
 const MALOCA_PUBLIC_READ_PATHS: &[&str] = &[
     "pack",
     "backlog",
@@ -434,9 +435,9 @@ const MALOCA_PUBLIC_READ_PATHS: &[&str] = &[
     "challenges/stats",
     "challenges/training-gate",
     "registry",
-    "models/health",
 ];
 
+#[cfg(feature = "maloca")]
 pub fn maloca_read_requires_auth(path: &str) -> bool {
     let rest = path
         .strip_prefix("/v1/maloca/")
@@ -458,6 +459,7 @@ pub fn maloca_read_requires_auth(path: &str) -> bool {
 /// one on 401. Every mutating verb goes through [`auth_middleware`]. OPTIONS
 /// passes through unchanged; CORS preflight is handled by the `CorsLayer`
 /// wrapping this middleware.
+#[cfg(feature = "maloca")]
 pub async fn maloca_mutation_auth_middleware(
     state: State<CliState>,
     req: Request<Body>,
@@ -1553,6 +1555,7 @@ mod space_token_tests {
             openclaw_indexer: Arc::new(OpenClawAgentIndexer::new(Arc::new(NoopEmbedder))),
             multi_db: xavier::storage::multi_db::MultiDbManager::new(),
             system_scan_cache: Arc::new(AsyncRwLock::new(None)),
+            #[cfg(feature = "maloca")]
             maloca: xavier::maloca::MalocaStore::open(&dir.path().join("maloca")),
         };
         (state, dir)
@@ -3713,6 +3716,7 @@ name = "demo"
 
     // ---- MALOCAPRIV: personal introspection/challenge reads need a credential ----
 
+    #[cfg(feature = "maloca")]
     const PROTECTED_READS: &[&str] = &[
         #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/pending-votes",
@@ -3723,6 +3727,7 @@ name = "demo"
         #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/list",
     ];
+    #[cfg(feature = "maloca")]
     const PUBLIC_READS: &[&str] = &[
         #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/stats",
@@ -3730,10 +3735,8 @@ name = "demo"
         "/v1/maloca/challenges/training-gate",
         "/v1/maloca/registry",
     ];
-    /// Public (no token needed) but answers 501: the model router is a
-    /// documented placeholder (docs/FEATURE_STATUS.md#maloca-model-router).
-    const PUBLIC_UNSUPPORTED_READS: &[&str] = &["/v1/maloca/models/health"];
 
+    #[cfg(feature = "maloca")]
     async fn maloca_app() -> (Router, tempfile::TempDir) {
         std::env::set_var("XAVIER_TOKEN", ROOT);
         let (state, tmp) = test_state().await;
@@ -3743,6 +3746,7 @@ name = "demo"
     }
 
     #[test]
+    #[cfg(feature = "maloca")]
     fn maloca_read_classification_is_segment_exact() {
         assert!(maloca_read_requires_auth("/v1/maloca/introspection"));
         assert!(maloca_read_requires_auth("/v1/maloca/introspection/x"));
@@ -3763,6 +3767,7 @@ name = "demo"
         assert!(maloca_read_requires_auth("/maloca/timeline"));
     }
 
+    #[cfg(feature = "maloca")]
     const LEGACY_PROTECTED_READS: &[&str] = &[
         "/maloca/support",
         "/maloca/reviews",
@@ -3774,6 +3779,7 @@ name = "demo"
         "/maloca/manager-actions",
         "/maloca/consent",
     ];
+    #[cfg(feature = "maloca")]
     const LEGACY_PUBLIC_READS: &[&str] = &[
         "/maloca/pack",
         "/maloca/backlog",
@@ -3784,6 +3790,7 @@ name = "demo"
     ];
 
     #[tokio::test]
+    #[cfg(feature = "maloca")]
     #[serial_test::serial]
     async fn maloca_legacy_personal_reads_require_auth() {
         std::env::set_var("XAVIER_TOKEN", ROOT);
@@ -3821,6 +3828,7 @@ name = "demo"
     }
 
     #[tokio::test]
+    #[cfg(feature = "maloca")]
     #[serial_test::serial]
     async fn maloca_personal_reads_require_auth_and_public_reads_do_not() {
         let (app, _tmp) = maloca_app().await;
@@ -3855,16 +3863,10 @@ name = "demo"
                 "{path} must stay public"
             );
         }
-        for path in PUBLIC_UNSUPPORTED_READS {
-            assert_eq!(
-                call(&app, "GET", path, "").await,
-                StatusCode::NOT_IMPLEMENTED,
-                "{path} must stay public (no 401) and report 501 unsupported"
-            );
-        }
     }
 
     #[tokio::test]
+    #[cfg(feature = "maloca")]
     #[serial_test::serial]
     async fn maloca_personal_reads_accept_readonly_jwt() {
         let (app, _tmp) = maloca_app().await;

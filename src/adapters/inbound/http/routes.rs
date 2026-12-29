@@ -49,10 +49,12 @@ static SPACE_MANAGER: std::sync::Mutex<Option<Arc<crate::espacio::SpaceManager>>
     std::sync::Mutex::new(None);
 
 /// Module-level MalocaStore (initialized lazily)
+#[cfg(feature = "maloca")]
 static MALOCA_STORE: std::sync::OnceLock<Arc<crate::maloca::MalocaStore>> =
     std::sync::OnceLock::new();
 
 /// Get the global maloca store, initializing with default path if needed
+#[cfg(feature = "maloca")]
 pub fn get_maloca_store() -> Arc<crate::maloca::MalocaStore> {
     MALOCA_STORE
         .get_or_init(crate::maloca::MalocaStore::open_default)
@@ -186,28 +188,6 @@ pub fn create_router_with_agent_registry(agent_registry: Arc<dyn AgentLifecycleP
                     r.can_edit_config()
                 }))),
         )
-        // ── Training Datasets API ─────────────────────────────────────────
-        .route(
-            "/v1/training/datasets",
-            get(crate::adapters::inbound::http::handlers::training::list_datasets_handler),
-        )
-        .route(
-            "/v1/training/datasets/{id}",
-            get(crate::adapters::inbound::http::handlers::training::get_manifest_handler),
-        )
-        .route(
-            "/v1/training/datasets/{id}/train",
-            get(crate::adapters::inbound::http::handlers::training::get_train_split_handler),
-        )
-        .route(
-            "/v1/training/datasets/{id}/eval",
-            get(crate::adapters::inbound::http::handlers::training::get_eval_split_handler),
-        )
-        .route(
-            "/v1/training/bundles",
-            post(crate::adapters::inbound::http::handlers::training::create_bundle_handler),
-        )
-        .route("/v1/training/export", post(training_export_handler))
         // ── Clavis Key Vault API ─────────────────────────────────────────
         // Provider keys are secrets, so every route requires
         // `can_manage_secrets()` (admin only) via the same middleware as
@@ -234,6 +214,40 @@ pub fn create_router_with_agent_registry(agent_registry: Arc<dyn AgentLifecycleP
             "/v1/agents/mini-experts/invoke",
             post(mini_expert_invoke_handler),
         )
+        // ── Espacio Runtime API ───────────────────────────────────────────
+        .nest("/api/v1/espacio", espacio_routes());
+
+    // ── Maloca API (opt-in feature) ───────────────────────────────────────
+    #[cfg(feature = "maloca")]
+    let router = router.nest(
+        "/api/v1/maloca",
+        crate::maloca::nested_router(get_maloca_store()),
+    );
+
+    #[cfg(feature = "data-commons")]
+    let router = router
+        // ── Training Datasets API ─────────────────────────────────────────
+        .route(
+            "/v1/training/datasets",
+            get(crate::adapters::inbound::http::handlers::training::list_datasets_handler),
+        )
+        .route(
+            "/v1/training/datasets/{id}",
+            get(crate::adapters::inbound::http::handlers::training::get_manifest_handler),
+        )
+        .route(
+            "/v1/training/datasets/{id}/train",
+            get(crate::adapters::inbound::http::handlers::training::get_train_split_handler),
+        )
+        .route(
+            "/v1/training/datasets/{id}/eval",
+            get(crate::adapters::inbound::http::handlers::training::get_eval_split_handler),
+        )
+        .route(
+            "/v1/training/bundles",
+            post(crate::adapters::inbound::http::handlers::training::create_bundle_handler),
+        )
+        .route("/v1/training/export", post(training_export_handler))
         // ── Data Marketplace API ──────────────────────────────────────────
         .route(
             "/v1/marketplace/datasets",
@@ -287,13 +301,6 @@ pub fn create_router_with_agent_registry(agent_registry: Arc<dyn AgentLifecycleP
         .route(
             "/v1/ivn/karma/{agent}",
             get(crate::adapters::inbound::http::handlers::ivn::get_ivn_karma_handler),
-        )
-        // ── Espacio Runtime API ───────────────────────────────────────────
-        .nest("/api/v1/espacio", espacio_routes())
-        // ── Maloca API ────────────────────────────────────────────────────
-        .nest(
-            "/api/v1/maloca",
-            crate::maloca::nested_router(get_maloca_store()),
         );
 
     // Add enterprise plugin routes if feature is enabled
@@ -939,6 +946,7 @@ pub async fn maintenance_reindex_handler(
 
 // ─── Training Datasets API ─────────────────────────────────────────────────
 
+#[cfg(feature = "data-commons")]
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct TrainingExportRequest {
     /// Deterministic seed for reproducible splits.
@@ -952,6 +960,7 @@ pub struct TrainingExportRequest {
     pub limit: Option<usize>,
 }
 
+#[cfg(feature = "data-commons")]
 #[derive(Debug, Serialize)]
 pub struct TrainingExportResponse {
     pub manifest: serde_json::Value,
@@ -960,6 +969,7 @@ pub struct TrainingExportResponse {
     pub audit: TrainingAuditDto,
 }
 
+#[cfg(feature = "data-commons")]
 #[derive(Debug, Serialize)]
 pub struct TrainingAuditDto {
     pub total_records_found: usize,
@@ -969,6 +979,7 @@ pub struct TrainingAuditDto {
 }
 
 /// POST /v1/training/export — generate a training bundle from telemetry data or curated items.
+#[cfg(feature = "data-commons")]
 pub async fn training_export_handler(
     Json(payload): Json<TrainingExportRequest>,
 ) -> impl axum::response::IntoResponse {
@@ -2669,6 +2680,7 @@ mod route_tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "data-commons")]
     async fn test_route_training_datasets_list() {
         use axum::response::Response;
         use http_body_util::BodyExt;
@@ -2699,6 +2711,7 @@ mod route_tests {
     /// The curated branch reads `data/curation/queue.json` relative to the working
     /// directory, so the test runs inside a tempdir (restored on drop).
     #[tokio::test]
+    #[cfg(feature = "data-commons")]
     async fn curated_export_excludes_revoked_and_private_items() {
         use crate::curation::CurationQueue;
 

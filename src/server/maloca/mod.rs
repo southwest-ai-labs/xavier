@@ -11,7 +11,6 @@ pub mod hc_cron_bridge;
 #[cfg(feature = "experimental-humanchallenge")]
 pub mod introspection_routes;
 pub mod live_sync;
-pub mod model_routes;
 pub mod model_service;
 pub mod registry_route;
 pub mod rewards;
@@ -75,14 +74,11 @@ pub fn v1_maloca_router_with_maloca_store(
     if let Some(store) = maloca_store {
         backlog_svc = backlog_svc.with_maloca_store(store);
     }
-    let model_svc = model_routes::ModelRouterService::new();
-
     let router = Router::new()
         .merge(registry_route::router(registry_mgr))
         .merge(alignment_route::router())
         .merge(roadmap_route::router(backlog_svc.clone()))
-        .merge(backlog_route::router(backlog_svc))
-        .merge(model_routes::router(model_svc));
+        .merge(backlog_route::router(backlog_svc));
 
     #[cfg(feature = "experimental-humanchallenge")]
     let router = router
