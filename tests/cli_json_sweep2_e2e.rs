@@ -191,6 +191,7 @@ async fn test_governance_list_json() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(feature = "data-commons")]
 #[serial_test::serial]
 async fn test_governance_status_json() {
     let env = CliTestEnv::new();
