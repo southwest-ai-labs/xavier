@@ -740,21 +740,7 @@ pub fn skill_embed_text(name: &str, description: &str) -> String {
 /// Cosine similarity clamped to [0, 1].
 /// Returns 0.0 on empty inputs, dimension mismatch, or zero-norm vectors.
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    let mut dot = 0.0_f32;
-    let mut norm_a = 0.0_f32;
-    let mut norm_b = 0.0_f32;
-    for (x, y) in a.iter().zip(b.iter()) {
-        dot += x * y;
-        norm_a += x * x;
-        norm_b += y * y;
-    }
-    if norm_a <= 0.0 || norm_b <= 0.0 {
-        return 0.0;
-    }
-    (dot / (norm_a.sqrt() * norm_b.sqrt())).clamp(0.0, 1.0)
+    xavier_core_logic::cosine_similarity(a, b).clamp(0.0, 1.0)
 }
 
 /// Owned ranking row: moved into `spawn_blocking` for the cosine loop.

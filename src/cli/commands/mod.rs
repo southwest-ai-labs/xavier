@@ -21,10 +21,12 @@ pub mod benchmark_runner;
 pub mod cleanup;
 pub mod code;
 pub mod config;
+#[cfg(feature = "data-commons")]
 pub mod data_commons;
 pub mod encrypt_private;
 pub mod encrypt_records;
 pub mod enums;
+#[cfg(feature = "data-commons")]
 pub mod governance;
 pub mod hook;
 pub mod http;
@@ -207,7 +209,7 @@ Run `xavier code scan .` in the repository root."
                     println!("Searching memories via HTTP API on {}", base_url);
                 }
                 // Prefer --max-results / -n flag over positional limit
-                let lim = (*max_results).or(*limit).unwrap_or(10);
+                let lim = (*max_results).or(*limit).unwrap_or(10).clamp(1, 100);
                 search_memories_filtered(
                     query,
                     lim,
@@ -535,10 +537,20 @@ Run `xavier code scan .` in the repository root."
                 };
                 crate::cli::handlers::doctor::handle_doctor(format, *verbose).await
             }
+            #[cfg(feature = "data-commons")]
             Command::DataCommons { cmd } => {
                 data_commons::handle_data_commons_command(cmd.clone()).await
             }
+            #[cfg(not(feature = "data-commons"))]
+            Command::DataCommons { .. } => anyhow::bail!(
+                "data-commons is an opt-in feature; recompile with --features data-commons"
+            ),
+            #[cfg(feature = "data-commons")]
             Command::Governance { command } => governance::handle_governance(command.clone()).await,
+            #[cfg(not(feature = "data-commons"))]
+            Command::Governance { .. } => anyhow::bail!(
+                "governance DAO is an opt-in feature; recompile with --features data-commons"
+            ),
             #[cfg(feature = "experimental-tokenomics")]
             Command::Wallet { cmd } => wallet::handle_wallet_command(cmd.clone()).await,
             #[cfg(not(feature = "experimental-tokenomics"))]

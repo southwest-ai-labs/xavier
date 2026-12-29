@@ -89,13 +89,8 @@ pub fn build_identity_anchor(
     }
 }
 
-/// Sealed-pack content hash: SHA-256(ciphertext ‖ meta_utf8) — on-chain only this hash (DL-F2-02).
-pub fn sealed_pack_content_hash(ciphertext: &[u8], meta_utf8: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(ciphertext);
-    hasher.update(meta_utf8.as_bytes());
-    crate::crypto::hex_encode(hasher.finalize())
-}
+/// Sealed-pack content hash: SHA-256(ciphertext ‖ meta_utf8) — re-exported from `xavier-crypto`.
+pub use xavier_crypto::sealed_pack_content_hash;
 
 /// Transport that submits `content_hash` to Polygon (or mocks).
 pub trait AnchorTransport: Send + Sync {

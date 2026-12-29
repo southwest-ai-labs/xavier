@@ -10,6 +10,7 @@ use xavier::node_identity::{
     CheckCodes, NodeBootstrap, NodeStore, NodeStorePaths, OrderMode, OrderedChallenge,
     PublicNodeIdentity, ShamirShare, ShamirSplit,
 };
+#[cfg(any(feature = "data-commons", feature = "market-v2"))]
 use xavier::polygon_anchor::{
     anchor_node_identity, anchor_sealed_pack, AnchorRegistry, EnvAnchorTransport,
 };
@@ -353,6 +354,7 @@ async fn cmd_status(
     Ok(())
 }
 
+#[cfg(any(feature = "data-commons", feature = "market-v2"))]
 async fn cmd_anchor(data_dir: Option<PathBuf>, dry_run: bool) -> Result<()> {
     let store = store_for(data_dir.clone());
     let pub_id = store
@@ -390,6 +392,12 @@ async fn cmd_anchor(data_dir: Option<PathBuf>, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(any(feature = "data-commons", feature = "market-v2")))]
+async fn cmd_anchor(_data_dir: Option<PathBuf>, _dry_run: bool) -> Result<()> {
+    bail!("polygon anchor is an opt-in feature; recompile with --features data-commons")
+}
+
+#[cfg(any(feature = "data-commons", feature = "market-v2"))]
 async fn cmd_anchor_pack(
     ciphertext_hex: Option<String>,
     cipher_file: Option<PathBuf>,
@@ -417,6 +425,17 @@ async fn cmd_anchor_pack(
     println!("  dry_run:      {}", receipt.dry_run);
     eprintln!("Ciphertext stays off-chain; only content_hash is registered.");
     Ok(())
+}
+
+#[cfg(not(any(feature = "data-commons", feature = "market-v2")))]
+async fn cmd_anchor_pack(
+    _ciphertext_hex: Option<String>,
+    _cipher_file: Option<PathBuf>,
+    _meta: String,
+    _dry_run: bool,
+    _data_dir: Option<PathBuf>,
+) -> Result<()> {
+    bail!("polygon anchor is an opt-in feature; recompile with --features data-commons")
 }
 
 fn parse_triplets(raw: &str) -> Result<[u16; 6]> {

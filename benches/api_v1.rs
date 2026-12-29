@@ -71,6 +71,7 @@ fn bench_v1_api(c: &mut Criterion) {
                 };
                 v1_memories_add(
                     Extension(context.clone()),
+                    None,
                     Query(V1AddParams { mode: None }),
                     Json(payload),
                 )
@@ -97,6 +98,7 @@ fn bench_v1_api(c: &mut Criterion) {
                 let payload = V1SearchRequest {
                     query: "benchmark document content".to_string(),
                     limit: Some(5),
+                    offset: None,
                     filters: None,
                     active_zones: None,
                     mode: None,

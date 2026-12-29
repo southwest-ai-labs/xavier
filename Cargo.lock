@@ -16134,7 +16134,7 @@ dependencies = [
 
 [[package]]
 name = "xavier"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "aes-gcm",
  "aho-corasick",
@@ -16265,7 +16265,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -16273,7 +16273,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-audit-bridge"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -16376,7 +16376,7 @@ dependencies = [
 
 [[package]]
 name = "xavier-remediation"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "jiff",
  "rusqlite",

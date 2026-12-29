@@ -500,6 +500,7 @@ mod tests {
             openclaw_indexer: Arc::new(OpenClawAgentIndexer::new(Arc::new(NoopEmbedder))),
             multi_db: xavier::storage::multi_db::MultiDbManager::new(),
             system_scan_cache: Arc::new(AsyncRwLock::new(None)),
+            #[cfg(feature = "maloca")]
             maloca: xavier::maloca::MalocaStore::open(&dir.path().join("maloca")),
         }
     }

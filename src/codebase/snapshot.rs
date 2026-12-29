@@ -168,6 +168,26 @@ fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+fn resolve_swal_repo_root_with<F: FnMut(&str) -> Option<String>>(
+    base_dir: Option<&Path>,
+    mut get_env: F,
+) -> PathBuf {
+    use crate::utils::home::{non_empty_env, resolve_swal_home_with};
+
+    if let Some(b) = base_dir {
+        b.to_path_buf()
+    } else if let Some(env_path) = non_empty_env(&mut get_env, "SWAL_REPOS_DIR") {
+        PathBuf::from(env_path)
+    } else {
+        resolve_swal_home_with(
+            &mut get_env,
+            "SWAL repository roots",
+            &["SWAL_REPOS_DIR"],
+            true,
+        )
+    }
+}
+
 /// Discover repository roots under SWAL projects workspace.
 ///
 /// Looks under `base_dir` (or `SWAL_REPOS_DIR` env var, or `~/proyectosSWAL`).
@@ -176,23 +196,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 pub fn discover_swal_repo_roots(base_dir: Option<&Path>) -> HashMap<String, PathBuf> {
     let mut map = HashMap::new();
 
-    let root_path = if let Some(b) = base_dir {
-        b.to_path_buf()
-    } else if let Ok(env_path) = std::env::var("SWAL_REPOS_DIR") {
-        PathBuf::from(env_path)
-    } else {
-        let home = std::env::var("HOME").map(PathBuf::from).ok();
-        let swal_home = home.as_ref().map(|h| h.join("proyectosSWAL"));
-        if let Some(ref p) = swal_home {
-            if p.exists() {
-                p.clone()
-            } else {
-                PathBuf::from("proyectosSWAL")
-            }
-        } else {
-            PathBuf::from("proyectosSWAL")
-        }
-    };
+    let root_path = resolve_swal_repo_root_with(base_dir, |key| std::env::var(key).ok());
 
     if !root_path.exists() {
         return map;
@@ -403,5 +407,24 @@ mod tests {
 
         let multi_snap = snapshots.iter().find(|s| s.repo == "repo-ts-py").unwrap();
         assert!(multi_snap.symbols_total >= 2);
+    }
+
+    #[test]
+    fn resolve_swal_repo_root_uses_cross_platform_home_and_override() {
+        use crate::utils::home::{env_from, path_env_parts};
+        let tmp = tempfile::tempdir().unwrap();
+        let swal = tmp.path().join("proyectosSWAL");
+        std::fs::create_dir_all(&swal).unwrap();
+        let (h, drv, name) = path_env_parts(tmp.path());
+        let res = |e: &[(&str, &str)]| resolve_swal_repo_root_with(None, env_from(e));
+
+        assert_eq!(res(&[("HOME", h)]), swal);
+        assert_eq!(res(&[("USERPROFILE", h)]), swal);
+        assert_eq!(res(&[("HOMEDRIVE", drv), ("HOMEPATH", name)]), swal);
+        assert_eq!(
+            res(&[("SWAL_REPOS_DIR", "/r"), ("USERPROFILE", h)]),
+            PathBuf::from("/r")
+        );
+        assert_eq!(res(&[]), PathBuf::from("proyectosSWAL"));
     }
 }

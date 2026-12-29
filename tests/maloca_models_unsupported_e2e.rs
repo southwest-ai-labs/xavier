@@ -109,21 +109,10 @@ async fn maloca_models_unsupported_e2e() {
 
         assert_eq!(
             resp.status(),
-            StatusCode::NOT_IMPLEMENTED,
-            "Endpoint {} should be 501 NOT_IMPLEMENTED",
+            StatusCode::NOT_FOUND,
+            "Retired 501 stub endpoint {} should return 404 NOT_FOUND",
             path
         );
-
-        let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-
-        let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(json["status"], "unsupported");
-        assert_eq!(json["use_instead"], "/v1/providers");
-        assert_eq!(json["feature"], "maloca-model-router");
-        assert_eq!(json["route"], path);
-        assert_eq!(json["docs"], "docs/FEATURE_STATUS.md#maloca-model-router");
     }
 
     shutdown.cancel();

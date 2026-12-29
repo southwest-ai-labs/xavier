@@ -19,6 +19,7 @@ pub mod hash;
 pub mod query_builder;
 pub mod reader;
 pub mod search;
+pub mod store_adapter;
 pub mod types;
 pub mod utils;
 pub mod writer;
@@ -29,6 +30,7 @@ pub use hash::*;
 pub use query_builder::*;
 pub use reader::*;
 pub use search::*;
+pub use store_adapter::CoordinatedMemoryStore;
 pub use types::*;
 pub use utils::*;
 pub use writer::*;
@@ -47,8 +49,10 @@ use std::sync::{RwLock as StdRwLock, Weak};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchMode {
-    /// Results include a contribution from vector/embedding similarity.
+    /// Results include a contribution from vector/embedding similarity and lexical/BM25.
     Hybrid,
+    /// Results are purely from vector/embedding cosine similarity.
+    Semantic,
     /// Results are lexical/FTS/BM25 only (no embedder configured, or the
     /// embedding call failed/timed out and search degraded gracefully).
     Lexical,
@@ -63,10 +67,11 @@ impl SearchMode {
         }
     }
 
-    /// String form used in JSON API responses ("hybrid" / "lexical").
+    /// String form used in JSON API responses ("hybrid" / "semantic" / "lexical").
     pub fn as_str(&self) -> &'static str {
         match self {
             SearchMode::Hybrid => "hybrid",
+            SearchMode::Semantic => "semantic",
             SearchMode::Lexical => "lexical",
         }
     }
@@ -317,6 +322,15 @@ impl QmdMemory {
         self.store.read().await.clone()
     }
 
+    /// Synchronized `MemoryStore` facade that delegates reads to the backing
+    /// store and mirrors every write/delete into this `QmdMemory`'s in-memory
+    /// document pool and search cache.
+    pub async fn coordinated_store(&self) -> Option<Arc<dyn MemoryStore>> {
+        self.store().await.map(|inner| {
+            Arc::new(CoordinatedMemoryStore::new(self.clone(), inner)) as Arc<dyn MemoryStore>
+        })
+    }
+
     /// Load workspace state from persistent store on startup.
     /// This is CRITICAL for persistence - without this, data written to the configured store
     /// before a restart would be lost on restart.
@@ -490,9 +504,20 @@ impl QmdMemory {
         limit: usize,
         filters: Option<&MemoryQueryFilters>,
     ) -> Result<(Vec<MemoryDocument>, SearchMode)> {
-        let (optimized, vector_used) = self
-            .search_hybrid_optimized_with_mode(query_text, limit, filters)
-            .await?;
+        self.search_filtered_opt(query_text, limit, filters, true)
+            .await
+    }
+
+    pub(crate) async fn search_filtered_opt(
+        &self,
+        query_text: &str,
+        limit: usize,
+        filters: Option<&MemoryQueryFilters>,
+        apply_lifecycle: bool,
+    ) -> Result<(Vec<MemoryDocument>, SearchMode)> {
+        let (optimized, vector_used) =
+            search::hybrid::search_hybrid_opt(self, query_text, limit, filters, apply_lifecycle)
+                .await?;
         if !optimized.is_empty() {
             return Ok((optimized, SearchMode::from_vector_used(vector_used)));
         }

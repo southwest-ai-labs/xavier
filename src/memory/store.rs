@@ -1493,6 +1493,9 @@ pub(crate) fn record_matches_filters(
     workspace_id: &str,
     filters: Option<&MemoryQueryFilters>,
 ) -> bool {
+    if !crate::memory::schema::matches_lifecycle_filter(&record.metadata, filters) {
+        return false;
+    }
     let Some(filters) = filters else {
         return true;
     };
@@ -1570,6 +1573,7 @@ pub(crate) fn filters_require_post_decrypt_match(filters: &MemoryQueryFilters) -
         || filters.recorded_before.is_some()
         || filters.zones.is_some()
         || filters.clearances.is_some()
+        || filters.lifecycle_states.is_some()
         || filters.tags_any.as_ref().is_some_and(|t| !t.is_empty())
         || filters.fragments_only == Some(true)
         || filters.primary_only == Some(true)

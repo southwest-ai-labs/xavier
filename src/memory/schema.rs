@@ -7,7 +7,49 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub use crate::domain::cycle_breaks::w30_01::MemoryKind;
+pub use crate::domain::cycle_breaks::w30_01::{MemoryKind, MemoryLifecycleState};
+
+impl MemoryLifecycleState {
+    /// Parse a lifecycle state name.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "active" | "resumed" => Some(Self::Active),
+            "archived" | "archive" => Some(Self::Archived),
+            "paused" | "pause" => Some(Self::Paused),
+            _ => None,
+        }
+    }
+
+    /// As str.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+/// Extract lifecycle state from memory metadata, defaulting to `Active`.
+pub fn lifecycle_state_from_metadata(metadata: &Value) -> MemoryLifecycleState {
+    metadata
+        .get("lifecycle_state")
+        .and_then(Value::as_str)
+        .and_then(MemoryLifecycleState::parse)
+        .unwrap_or(MemoryLifecycleState::Active)
+}
+
+/// True when `metadata` satisfies the lifecycle state filter (or is `Active` by default).
+pub fn matches_lifecycle_filter(metadata: &Value, filters: Option<&MemoryQueryFilters>) -> bool {
+    let state = lifecycle_state_from_metadata(metadata);
+    match filters
+        .and_then(|f| f.lifecycle_states.as_ref())
+        .filter(|states| !states.is_empty())
+    {
+        Some(states) => states.contains(&state),
+        None => state == MemoryLifecycleState::Active,
+    }
+}
 
 impl MemoryKind {
     /// Parse.
@@ -36,6 +78,8 @@ impl MemoryKind {
             "content_project" | "content-project" | "content project" => Some(Self::ContentProject),
             "video_asset" | "video-asset" | "video asset" => Some(Self::VideoAsset),
             "document" | "memory" | "note" => Some(Self::Document),
+            "preference" => Some(Self::Preference),
+            "context" => Some(Self::Context),
             "harness" => Some(Self::Harness),
             _ => None,
         }
@@ -67,6 +111,8 @@ impl MemoryKind {
             Self::ContentProject => "content_project",
             Self::VideoAsset => "video_asset",
             Self::Document => "document",
+            Self::Preference => "preference",
+            Self::Context => "context",
             Self::Harness => "harness",
         }
     }
@@ -393,6 +439,14 @@ pub fn matches_filters(
 ) -> bool {
     let include_activity = filters.and_then(|f| f.include_activity).unwrap_or(false);
     if !include_activity && is_noise_memory(path, metadata) {
+        return false;
+    }
+
+    if !matches_lifecycle_filter(metadata, filters) {
+        return false;
+    }
+
+    if !matches_bitemporal_filters(metadata, None, filters) {
         return false;
     }
 
@@ -793,6 +847,90 @@ fn parse_time(value: &str) -> Result<Timestamp> {
     Err(anyhow!("invalid timestamp value: {value}"))
 }
 
+/// Evaluates bi-temporal validity-window filters (`as_of`, `valid_at_after`,
+/// `valid_at_before`, `invalid_at_after`, `invalid_at_before`, `include_invalidated`)
+/// against a memory record's metadata (with optional `fallback_created_at`).
+///
+/// By default (when `include_invalidated` is not `true`, `as_of` is `None`, and
+/// neither `invalid_at_after` nor `invalid_at_before` is set), invalidated records
+/// (`expired_at IS NOT NULL` or `invalid_at <= now`) are excluded.
+pub fn matches_bitemporal_filters(
+    metadata: &Value,
+    fallback_created_at: Option<Timestamp>,
+    filters: Option<&MemoryQueryFilters>,
+) -> bool {
+    let now = Timestamp::now();
+    let include_invalidated = filters.and_then(|f| f.include_invalidated).unwrap_or(false);
+    let as_of = filters.and_then(|f| f.as_of.as_deref());
+    let valid_at_after = filters.and_then(|f| f.valid_at_after.as_deref());
+    let valid_at_before = filters.and_then(|f| f.valid_at_before.as_deref());
+    let invalid_at_after = filters.and_then(|f| f.invalid_at_after.as_deref());
+    let invalid_at_before = filters.and_then(|f| f.invalid_at_before.as_deref());
+    let has_invalid_range = invalid_at_after.is_some() || invalid_at_before.is_some();
+
+    let meta_valid_at = string_value(metadata, "valid_at")
+        .or_else(|| string_value(metadata, "reference_time"))
+        .or_else(|| string_value(metadata, "created_at"))
+        .or_else(|| {
+            metadata
+                .get("provenance")
+                .and_then(|p| string_value(p, "observed_at"))
+        })
+        .or_else(|| {
+            metadata
+                .get("provenance")
+                .and_then(|p| string_value(p, "recorded_at"))
+        })
+        .or_else(|| fallback_created_at.map(|ts| ts.to_string()));
+    let meta_invalid_at = string_value(metadata, "invalid_at");
+    let meta_expired_at = string_value(metadata, "expired_at");
+
+    if let Some(as_of_str) = as_of {
+        let Ok(as_of_ts) = parse_time(as_of_str) else {
+            return false;
+        };
+        if let Some(valid_str) = meta_valid_at.as_deref() {
+            let Ok(valid_ts) = parse_time(valid_str) else {
+                return false;
+            };
+            if valid_ts > as_of_ts {
+                return false;
+            }
+        }
+        if let Some(invalid_str) = meta_invalid_at.as_deref() {
+            if let Ok(invalid_ts) = parse_time(invalid_str) {
+                if invalid_ts <= as_of_ts {
+                    return false;
+                }
+            }
+        }
+    } else if !include_invalidated && !has_invalid_range {
+        if meta_expired_at.is_some() {
+            return false;
+        }
+        if let Some(invalid_str) = meta_invalid_at.as_deref() {
+            if let Ok(invalid_ts) = parse_time(invalid_str) {
+                if invalid_ts <= now {
+                    return false;
+                }
+            }
+        }
+    }
+
+    if !matches_time_window(meta_valid_at.as_deref(), valid_at_after, valid_at_before) {
+        return false;
+    }
+    if !matches_time_window(
+        meta_invalid_at.as_deref(),
+        invalid_at_after,
+        invalid_at_before,
+    ) {
+        return false;
+    }
+
+    true
+}
+
 fn matches_time_window(value: Option<&str>, after: Option<&str>, before: Option<&str>) -> bool {
     if after.is_none() && before.is_none() {
         return true;
@@ -999,5 +1137,59 @@ mod tests {
 
         let docs = resolve_metadata("docs/nota", &json!({}), "ws-1", None).expect("test assertion");
         assert_eq!(docs.clearance, ClearanceLevel::Internal);
+    }
+
+    #[test]
+    fn matches_bitemporal_filters_default_as_of_and_ranges() {
+        let active = json!({ "valid_at": "2026-01-10T00:00:00Z" });
+        let invalidated = json!({
+            "valid_at": "2026-01-01T00:00:00Z",
+            "invalid_at": "2026-02-01T00:00:00Z",
+            "expired_at": "2026-02-01T00:00:00Z"
+        });
+
+        assert!(matches_bitemporal_filters(&active, None, None));
+        assert!(!matches_bitemporal_filters(&invalidated, None, None));
+
+        let include_all = MemoryQueryFilters {
+            include_invalidated: Some(true),
+            ..Default::default()
+        };
+        assert!(matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&include_all)
+        ));
+
+        let as_of_jan = MemoryQueryFilters {
+            as_of: Some("2026-01-15T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert!(matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&as_of_jan)
+        ));
+
+        let as_of_mar = MemoryQueryFilters {
+            as_of: Some("2026-03-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert!(!matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&as_of_mar)
+        ));
+
+        let invalid_range = MemoryQueryFilters {
+            invalid_at_after: Some("2026-01-15T00:00:00Z".into()),
+            invalid_at_before: Some("2026-02-15T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert!(matches_bitemporal_filters(
+            &invalidated,
+            None,
+            Some(&invalid_range)
+        ));
     }
 }

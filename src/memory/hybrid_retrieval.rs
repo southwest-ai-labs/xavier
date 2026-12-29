@@ -95,6 +95,7 @@ pub fn rerank_with_pipeline(
     let mut docs_by_key: HashMap<String, MemoryDocument> = HashMap::with_capacity(docs.len());
     let mut ranked_ids: Vec<String> = Vec::with_capacity(docs.len());
 
+    let penalties = crate::retrieval::scoring::LifecyclePenalties::from_env();
     for (index, doc) in docs.into_iter().enumerate() {
         let base_key = doc
             .id
@@ -121,6 +122,7 @@ pub fn rerank_with_pipeline(
             .and_then(|value| value.parse::<jiff::Timestamp>().ok())
             .map(|ts| ts.as_millisecond().max(0) as u64)
             .unwrap_or(0);
+        let lifecycle_multiplier = f64::from(penalties.penalty_for_doc(&doc));
         candidates.insert(
             key.clone(),
             RetrievalCandidate {
@@ -131,6 +133,7 @@ pub fn rerank_with_pipeline(
                 dedupe_key: None,
                 updated_at_ms,
                 symbols: Vec::new(),
+                lifecycle_multiplier,
             },
         );
         docs_by_key.insert(key.clone(), doc);
@@ -143,38 +146,126 @@ pub fn rerank_with_pipeline(
     let mut ordered_docs = response
         .items
         .iter()
-        .filter_map(|item| docs_by_key.get(&item.id).cloned())
+        .filter_map(|item| {
+            let mut d = docs_by_key.get(&item.id)?.clone();
+            d.score = item.score as f32;
+            Some(d)
+        })
         .collect::<Vec<_>>();
     promote_identifier_matches(query, &mut ordered_docs, |doc| doc);
 
     Ok((ordered_docs, response))
 }
 
-/// Live search entry point shared by HTTP `/memory/search`, `/v1/memory/search`
-/// and the MCP memory tools.
+/// Requested retrieval mode passed by HTTP, MCP, and CLI callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestedSearchMode {
+    #[default]
+    Hybrid,
+    Bm25,
+    Semantic,
+}
+
+impl RequestedSearchMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hybrid" => Some(Self::Hybrid),
+            "bm25" | "lexical" => Some(Self::Bm25),
+            "semantic" | "vector" => Some(Self::Semantic),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Hybrid => "hybrid",
+            Self::Bm25 => "bm25",
+            Self::Semantic => "semantic",
+        }
+    }
+
+    pub fn to_store_mode(&self) -> crate::memory::store::HybridSearchMode {
+        match self {
+            Self::Hybrid => crate::memory::store::HybridSearchMode::Both,
+            Self::Bm25 => crate::memory::store::HybridSearchMode::Text,
+            Self::Semantic => crate::memory::store::HybridSearchMode::Vector,
+        }
+    }
+}
+
+/// Live search entry point shared by HTTP `/memory/search`, `/v1/memories/search`,
+/// `/headless/memory/search`, and the MCP memory tools.
 pub async fn search_pipelined(
     memory: &QmdMemory,
     query: &str,
     limit: usize,
     filters: Option<&MemoryQueryFilters>,
 ) -> anyhow::Result<PipelinedSearch> {
-    // Lazy workspaces load their docs from the persistent store on first use;
-    // a store failure is a backend error and must propagate, never look like
-    // an empty result set.
+    search_pipelined_with_mode(memory, query, limit, filters, RequestedSearchMode::Hybrid).await
+}
+
+/// Mode-aware live search entry point executing `hybrid`, `bm25`, or `semantic` retrieval.
+pub async fn search_pipelined_with_mode(
+    memory: &QmdMemory,
+    query: &str,
+    limit: usize,
+    filters: Option<&MemoryQueryFilters>,
+    requested_mode: RequestedSearchMode,
+) -> anyhow::Result<PipelinedSearch> {
     memory.ensure_loaded().await?;
-    let (docs, mode) = memory
-        .search_filtered_with_mode(query, limit, filters)
-        .await?;
-    let hybrid_signal = mode == SearchMode::Hybrid;
-    let embedder_was_configured = embedder_configured();
-    finish_pipelined_search(
-        query,
-        docs,
-        mode,
-        hybrid_signal,
-        embedder_was_configured,
-        None,
-    )
+    match requested_mode {
+        RequestedSearchMode::Hybrid => {
+            let (docs, mode) = memory
+                .search_filtered_opt(query, limit, filters, false)
+                .await?;
+            finish_pipelined_search(
+                query,
+                docs,
+                mode,
+                mode == SearchMode::Hybrid,
+                embedder_configured(),
+                None,
+            )
+        }
+        RequestedSearchMode::Bm25 => {
+            let docs = memory.bm25_search(query, limit, filters).await?;
+            finish_pipelined_search(query, docs, SearchMode::Lexical, false, false, None)
+        }
+        RequestedSearchMode::Semantic => {
+            let timeout_ms = std::env::var("XAVIER_EMBEDDING_FALLBACK_BUDGET_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(2000);
+            let query_vector = match tokio::time::timeout(
+                std::time::Duration::from_millis(timeout_ms),
+                crate::memory::qmd::reader::generate_embedding(query),
+            )
+            .await
+            {
+                Ok(Ok(v)) if !v.is_empty() => Some(v),
+                _ => None,
+            };
+
+            if let Some(vec) = query_vector {
+                let docs = memory.vsearch_filtered(vec, limit, filters).await?;
+                finish_pipelined_search(query, docs, SearchMode::Semantic, true, true, None)
+            } else {
+                let docs = memory.bm25_search(query, limit, filters).await?;
+                finish_pipelined_search(
+                    query,
+                    docs,
+                    SearchMode::Lexical,
+                    false,
+                    true,
+                    Some(
+                        "semantic search requested but embedding/vector backend unavailable; degraded to lexical/BM25"
+                            .to_string(),
+                    ),
+                )
+            }
+        }
+    }
 }
 
 fn finish_pipelined_search(
@@ -581,5 +672,44 @@ mod tests {
             engine.search(&memory, query).await.is_err(),
             "the query engine must not mask a backend error as Ok(empty)"
         );
+    }
+
+    #[test]
+    fn issue_4330_rerank_with_pipeline_preserves_lifecycle_penalty() {
+        let p = global_pipeline();
+        let mut sup = doc(
+            "old",
+            "s/old",
+            "Superseded by v2\nrust build cache janitor ramdisk",
+        );
+        sup.metadata = serde_json::json!({"kind": "skill", "status": "SUPERSEDED"});
+        let act = doc("new", "s/new", "The one rule for rust build cache.");
+        let (ord, _) = rerank_with_pipeline(p, "rust cache", vec![sup.clone(), act], true).unwrap();
+        assert_eq!(ord[0].id.as_deref(), Some("new"));
+        let (hist, _) = rerank_with_pipeline(p, "janitor ramdisk", vec![sup], false).unwrap();
+        assert_eq!(hist[0].id.as_deref(), Some("old"));
+    }
+
+    #[tokio::test]
+    async fn full_search_path_applies_lifecycle_penalty_exactly_once() {
+        let _env = crate::settings::tests::TempEnv::new();
+        std::env::set_var("XAVIER_EMBEDDER", "disabled");
+        std::env::remove_var("XAVIER_SUPERSEDED_PENALTY");
+        std::env::remove_var("XAVIER_DEPRECATED_PENALTY");
+        let now = jiff::Timestamp::now().to_string();
+        let mk = |status: &str| {
+            let mut d = doc("d1", "s/c.md", "The one rule for rust build cache target.");
+            d.metadata = serde_json::json!({"status": status, "updated_at": now});
+            QmdMemory::new(Arc::new(tokio::sync::RwLock::new(vec![d])))
+        };
+        let (a, s, d) = (mk("active"), mk("SUPERSEDED"), mk("DEPRECATED"));
+        let q = "rust build cache target";
+        let ap = search_pipelined(&a, q, 5, None).await.unwrap().docs[0].score;
+        let sp = search_pipelined(&s, q, 5, None).await.unwrap().docs[0].score;
+        let dp = search_pipelined(&d, q, 5, None).await.unwrap().docs[0].score;
+        assert!((sp / ap - 0.35).abs() < 1e-5 && (dp / ap - 0.50).abs() < 1e-5);
+        let ad = a.search_filtered_with_mode(q, 5, None).await.unwrap().0[0].score;
+        let sd = s.search_filtered_with_mode(q, 5, None).await.unwrap().0[0].score;
+        assert!((sd / ad - 0.35).abs() < 1e-5);
     }
 }

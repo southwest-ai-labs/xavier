@@ -343,20 +343,23 @@ pub async fn search_handler(
             "Search blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "results": <Vec<serde_json::Value>>::new(),
-            "query": payload.query,
-            "count": 0,
-            "blocked": true,
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            },
-            "workspace_id": scoped.workspace_id,
-        }))
-        .into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "results": <Vec<serde_json::Value>>::new(),
+                "query": payload.query,
+                "count": 0,
+                "blocked": true,
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                },
+                "workspace_id": scoped.workspace_id,
+            })),
+        )
+            .into_response();
     }
 
     let effective_query = sec_result.effective_input();
@@ -829,16 +832,19 @@ pub async fn add_handler(
             "Add blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
-            "status": "blocked",
-            "reason": "security_policy_violation",
-            "detection": {
-                "is_injection": sec_result.is_injection,
-                "confidence": sec_result.detection_confidence,
-                "attack_type": sec_result.attack_type,
-            }
-        }))
-        .into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "status": "blocked",
+                "reason": "security_policy_violation",
+                "detection": {
+                    "is_injection": sec_result.is_injection,
+                    "confidence": sec_result.detection_confidence,
+                    "attack_type": sec_result.attack_type,
+                }
+            })),
+        )
+            .into_response();
     }
 
     let effective_content = sec_result
@@ -1193,7 +1199,7 @@ pub async fn update_handler(
             "Update blocked by security: injection detected (confidence={})",
             sec_result.detection_confidence
         );
-        return axum::Json(serde_json::json!({
+        return forbidden_json(serde_json::json!({
             "status": "blocked",
             "reason": "security_policy_violation",
             "detection": {
@@ -1201,8 +1207,7 @@ pub async fn update_handler(
                 "confidence": sec_result.detection_confidence,
                 "attack_type": sec_result.attack_type,
             }
-        }))
-        .into_response();
+        }));
     }
 
     let effective_content = sec_result
@@ -1852,30 +1857,19 @@ async fn evict_deleted_from_index(
 /// Delete handler.
 pub async fn delete_handler(
     State(state): State<CliState>,
+    requester: Option<axum::extract::Extension<xavier::security::clearance::ClearanceLevel>>,
+    space: Option<Extension<SpaceContext>>,
     workspace: Option<Extension<WorkspaceContext>>,
-    headers: HeaderMap,
     axum::extract::Json(payload): axum::extract::Json<DeleteMemoryRequest>,
 ) -> Response {
-    let expected_token = match resolve_http_token() {
-        Ok(token) => token,
-        Err(e) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({"status":"error","message": format!("Token resolution failed: {e}")}),
-            );
-        }
+    let scoped = match scoped_memory(
+        &state,
+        space.as_ref().map(|e| &e.0),
+        workspace.as_ref().map(|e| &e.0),
+    ) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-
-    match presented_token(&headers) {
-        Some(token) if xavier::server::http::api::constant_time_compare(token, &expected_token) => {
-        }
-        _ => {
-            return json_response(
-                StatusCode::UNAUTHORIZED,
-                serde_json::json!({"status":"error","message":"Unauthorized"}),
-            );
-        }
-    }
 
     let id_or_path = payload
         .id
@@ -1888,25 +1882,71 @@ pub async fn delete_handler(
         );
     };
 
-    match state
-        .store
-        .delete(&state.workspace_id, id_or_path_str)
-        .await
-    {
-        Ok(Some(record)) => {
-            evict_deleted_from_index(
-                &state,
-                workspace.as_deref(),
-                std::slice::from_ref(&record.id),
-            )
-            .await;
+    let requester_level = requester
+        .map(|axum::extract::Extension(level)| level)
+        .unwrap_or_else(xavier::security::clearance::default_clearance);
+
+    match scoped.memory.get(id_or_path_str).await {
+        Ok(Some(existing)) => {
+            if !xavier::security::clearance::can_access(
+                requester_level,
+                xavier::security::clearance::level_from_metadata(&existing.metadata),
+            ) {
+                return json_response(
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({"status": "error", "message": "Access denied by classification clearance"}),
+                );
+            }
+        }
+        Ok(None) => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({"status": "not_found", "deleted": false, "id_or_path": id_or_path_str}),
+            );
+        }
+        Err(error) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"status": "error", "message": error.to_string()}),
+            );
+        }
+    }
+
+    let deleted = if scoped.space.is_some() {
+        scoped
+            .qmd
+            .delete(id_or_path_str)
+            .await
+            .map(|opt| opt.map(|doc| (doc.id.unwrap_or_else(|| doc.path.clone()), doc.path)))
+    } else {
+        state
+            .store
+            .delete(&state.workspace_id, id_or_path_str)
+            .await
+            .map(|opt| opt.map(|record| (record.id, record.path)))
+    };
+
+    match deleted {
+        Ok(Some((deleted_id, deleted_path))) => {
+            if scoped.space.is_none() {
+                evict_deleted_from_index(
+                    &state,
+                    workspace.as_deref(),
+                    std::slice::from_ref(&deleted_id),
+                )
+                .await;
+            } else if let Some(Extension(ws)) = workspace {
+                if let Err(error) = ws.workspace.remove_memory_entities(&deleted_id).await {
+                    tracing::warn!(%error, memory_id = %deleted_id, "failed to remove entity graph memory index");
+                }
+            }
             json_response(
                 StatusCode::OK,
                 serde_json::json!({
                     "status": "ok",
                     "deleted": true,
-                    "id": record.id,
-                    "path": record.path,
+                    "id": deleted_id,
+                    "path": deleted_path,
                 }),
             )
         }
@@ -2053,11 +2093,15 @@ pub async fn stats_handler(
     axum::Json(stats)
 }
 
+fn forbidden_json(body: serde_json::Value) -> axum::response::Response {
+    (axum::http::StatusCode::FORBIDDEN, axum::Json(body)).into_response()
+}
+
 /// Memory query handler.
 pub async fn memory_query_handler(
     State(state): State<CliState>,
     axum::Json(payload): axum::Json<MemoryQueryPayload>,
-) -> impl axum::response::IntoResponse {
+) -> axum::response::Response {
     let sec_result = state
         .security
         .process_input(&payload.query)
@@ -2072,7 +2116,7 @@ pub async fn memory_query_handler(
         });
 
     if !sec_result.allowed {
-        return axum::Json(serde_json::json!({
+        return forbidden_json(serde_json::json!({
             "status": "blocked",
             "reason": "security_policy_violation",
             "detection": {
@@ -2241,6 +2285,8 @@ pub async fn memory_query_handler(
         }
     }
 
+    search_results.truncate(limit);
+
     axum::Json(serde_json::json!({
         "status": "ok",
         "query": payload.query,
@@ -2248,6 +2294,7 @@ pub async fn memory_query_handler(
         "results": search_results,
         "workspace_id": state.workspace_id,
     }))
+    .into_response()
 }
 
 /// Search memories filtered.
@@ -2325,21 +2372,28 @@ pub async fn search_memories_filtered(
     ) -> anyhow::Result<()> {
         match load_spawn_memory().await {
             Ok(memory) => {
-                let engine = xavier::memory::query_engine::MemoryQueryEngine::new();
-                let query_req = xavier::memory::query_engine::SearchQuery {
+                let req = xavier::memory::search_coordinator::CoordinatedSearchRequest {
                     query: query.to_string(),
-                    limit,
+                    limit: Some(limit),
                     filters: Some(filters.clone()),
+                    infer_zones: false,
+                    primary_only: Some(filters.primary_only.unwrap_or(false)),
+                    requester_clearance: xavier::security::clearance::ClearanceLevel::TopSecret,
+                    record_access: false,
                     ..Default::default()
                 };
-                match engine.search(&memory, query_req).await {
+                match xavier::memory::search_coordinator::MemorySearchCoordinator::search(
+                    &memory, None, req,
+                )
+                .await
+                {
                     Ok(res) => {
                         let items: Vec<serde_json::Value> = res
-                            .results
+                            .docs
                             .iter()
                             .map(|item| {
                                 serde_json::json!({
-                                    "id": item.id,
+                                    "id": item.id.clone().unwrap_or_default(),
                                     "path": item.path,
                                     "content": item.content,
                                     "metadata": item.metadata,
@@ -2412,6 +2466,13 @@ pub async fn search_memories_filtered(
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
             match classify_error_response(status, body_text) {
+                CliHttpOutcome::SecurityBlocked { status, reason } => {
+                    eprintln!(
+                        "{}",
+                        crate::cli::config::security_blocked_message(status, &reason)
+                    );
+                    Err(crate::cli::config::security_blocked_error(status, &reason))
+                }
                 CliHttpOutcome::AuthFailed { status } => {
                     if offline_ok {
                         eprintln!("{}", auth_failed_message(status));
@@ -2469,17 +2530,11 @@ pub async fn add_memory_hierarchical(
     use crate::cli::commands::response::print_ok_envelope;
 
     let started = std::time::Instant::now();
-    if let Some(p) = path {
-        if p.trim().is_empty() {
-            anyhow::bail!("Invalid argument 'path': path cannot be empty");
-        }
-        if p.starts_with('/') {
-            anyhow::bail!("Invalid argument 'path': path cannot be absolute");
-        }
-        if p.split(['/', '\\']).any(|seg| seg == "..") {
-            anyhow::bail!("Invalid argument 'path': path cannot contain '..' traversal segments");
-        }
-    }
+    let normalized_path = path
+        .map(xavier::app::add_memory_service::validate_and_normalize_path)
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let path = normalized_path.as_deref();
     let content = secure_cli_input("memory content", content, 1_000_000)?;
     let title = title
         .map(|title| secure_cli_input("memory title", title, 512))
@@ -2535,9 +2590,18 @@ pub async fn add_memory_hierarchical(
 
     match response {
         Ok(resp) if resp.status().is_success() => {
+            let status = resp.status().as_u16();
+            let body_text = resp.text().await.unwrap_or_default();
+            if let Some(reason) = crate::cli::config::security_block_reason(&body_text) {
+                eprintln!(
+                    "{}",
+                    crate::cli::config::security_blocked_message(status, &reason)
+                );
+                return Err(crate::cli::config::security_blocked_error(status, &reason));
+            }
             if json {
                 let mut data: serde_json::Value =
-                    resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+                    serde_json::from_str(&body_text).unwrap_or_else(|_| serde_json::json!({}));
                 if let Some(obj) = data.as_object_mut() {
                     obj.insert("offline".to_string(), serde_json::json!(false));
                 }
@@ -2550,18 +2614,31 @@ pub async fn add_memory_hierarchical(
         Ok(resp) => {
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
-            if crate::cli::config::is_auth_failure(status) {
-                eprintln!(
-                    "{}",
-                    crate::cli::config::auth_failed_message(status.as_u16())
-                );
-                return Err(crate::cli::config::auth_failed_error(status.as_u16()));
+            match crate::cli::config::classify_error_response(status, body_text) {
+                crate::cli::config::CliHttpOutcome::SecurityBlocked { status, reason } => {
+                    eprintln!(
+                        "{}",
+                        crate::cli::config::security_blocked_message(status, &reason)
+                    );
+                    return Err(crate::cli::config::security_blocked_error(status, &reason));
+                }
+                crate::cli::config::CliHttpOutcome::AuthFailed { status } => {
+                    eprintln!("{}", crate::cli::config::auth_failed_message(status));
+                    return Err(crate::cli::config::auth_failed_error(status));
+                }
+                crate::cli::config::CliHttpOutcome::HttpError { status, body } => {
+                    emit_warn(format!(
+                        "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
+                        status, body
+                    ));
+                }
+                crate::cli::config::CliHttpOutcome::ConnectionRefused { detail } => {
+                    emit_warn(format!(
+                        "⚠️ CONNECTION_REFUSED ({}). Falling back to local offline database write...",
+                        detail
+                    ));
+                }
             }
-            emit_warn(format!(
-                "⚠️ Server HTTP {} ({}). Falling back to local offline database write...",
-                status.as_u16(),
-                body_text
-            ));
             offline_add_memory(
                 &content,
                 title.as_deref(),
@@ -2609,16 +2686,14 @@ async fn offline_add_memory(
     started: std::time::Instant,
 ) -> anyhow::Result<()> {
     use crate::cli::commands::response::print_ok_envelope;
+    use xavier::app::add_memory_service::{AddMemoryContext, AddMemoryRequest, AddMemoryService};
+    use xavier::app::qmd_memory_adapter::QmdMemoryAdapter;
+    use xavier::app::security_service::SecurityService;
+    use xavier::security::clearance::ClearanceLevel;
 
     match load_spawn_memory().await {
         Ok(memory) => {
-            let path = path
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("cli/add/{}", jiff::Timestamp::now().as_second()));
             let mut metadata = serde_json::json!({});
-            if let Some(t) = title {
-                metadata["title"] = serde_json::json!(t);
-            }
             if let Some(k) = kind {
                 metadata["kind"] = serde_json::json!(k);
             }
@@ -2630,23 +2705,31 @@ async fn offline_add_memory(
                 ..Default::default()
             };
 
-            match memory
-                .add_document_typed(
-                    path.clone(),
-                    content.to_string(),
-                    metadata,
-                    Some(typed_payload),
-                )
-                .await
-            {
-                Ok(id) => {
+            let req = AddMemoryRequest {
+                content: Some(content.to_string()),
+                path: path.map(|s| s.to_string()),
+                title: title.map(|s| s.to_string()),
+                metadata: Some(metadata),
+                typed: Some(typed_payload),
+                ..Default::default()
+            };
+            let mut ctx =
+                AddMemoryContext::new("default", "cli:offline", ClearanceLevel::TopSecret);
+            ctx.enforce_rate_limit = false;
+            ctx.default_path_prefix = "cli/add".into();
+
+            let service = AddMemoryService::new(std::sync::Arc::new(SecurityService::new()));
+            let adapter = QmdMemoryAdapter::new(memory);
+
+            match service.execute(&adapter, &ctx, req).await {
+                Ok(res) => {
                     if json {
                         print_ok_envelope(
                             "add",
                             started,
                             serde_json::json!({
-                                "id": id,
-                                "path": path,
+                                "id": res.id,
+                                "path": res.path,
                                 "offline": true,
                             }),
                         )?;
@@ -2654,7 +2737,7 @@ async fn offline_add_memory(
                         println!(
                             "✅ Memory added successfully offline to local SQLite-Vec database!"
                         );
-                        println!("Document ID: {id}");
+                        println!("Document ID: {}", res.id);
                     }
                     Ok(())
                 }
@@ -3616,6 +3699,7 @@ mod tests_manifest_clearance {
             ),
             multi_db: xavier::storage::multi_db::MultiDbManager::new(),
             system_scan_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            #[cfg(feature = "maloca")]
             maloca: xavier::maloca::MalocaStore::open(
                 &temp_dir.path().join("maloca-test-manifest"),
             ),

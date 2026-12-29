@@ -51,7 +51,7 @@ pub async fn memory_add(
         .ensure_within_storage_limit(&path, &content, &metadata)
         .await
     {
-        return crate::error::ApiError::validation(error.to_string()).into_ok_response();
+        return crate::error::ApiError::validation(error.to_string()).into_response();
     }
     #[derive(Debug, serde::Serialize)]
     pub struct AddMemoryResponse {
@@ -89,7 +89,7 @@ pub async fn memory_add(
         .await
     {
         return crate::error::ApiError::internal(format!("failed to add memory: {}", error))
-            .into_ok_response();
+            .into_response();
     }
 
     if embedding_pending {
@@ -137,19 +137,40 @@ pub async fn memory_add(
 /// Memory search.
 pub async fn memory_search(
     Extension(workspace): Extension<WorkspaceContext>,
+    requester: Option<Extension<crate::security::clearance::ClearanceLevel>>,
     Json(payload): Json<SearchRequest>,
 ) -> Response {
-    match crate::memory::hybrid_retrieval::search_pipelined(
+    use crate::memory::search_coordinator::{
+        CoordinatedSearchRequest, MemorySearchCoordinator, SearchAuditContext,
+    };
+
+    let requester_clearance = requester
+        .map(|Extension(level)| level)
+        .unwrap_or_else(crate::security::clearance::default_clearance);
+    let req = CoordinatedSearchRequest {
+        query: payload.query.clone(),
+        limit: Some(payload.limit),
+        filters: payload.filters,
+        requester_clearance,
+        audit: Some(SearchAuditContext {
+            subject: "http-v1".to_string(),
+            role: requester_clearance.as_str().to_string(),
+            route: "/v1/memory/search".to_string(),
+            operation: "memory.search".to_string(),
+        }),
+        ..Default::default()
+    };
+
+    match MemorySearchCoordinator::search(
         &workspace.workspace.memory,
-        &payload.query,
-        payload.limit,
-        payload.filters.as_ref(),
+        Some(&workspace.workspace.memory_manager),
+        req,
     )
     .await
     {
-        Ok(pipelined) => Json(SearchResponse {
+        Ok(coordinated) => Json(SearchResponse {
             status: "ok".to_string(),
-            results: pipelined
+            results: coordinated
                 .docs
                 .into_iter()
                 .map(|doc| SearchHit {
@@ -160,7 +181,7 @@ pub async fn memory_search(
                 })
                 .collect(),
             query: payload.query,
-            mode: pipelined.mode.as_str().to_string(),
+            mode: coordinated.search_mode.as_str().to_string(),
         })
         .into_response(),
         Err(error) => (

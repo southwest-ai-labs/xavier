@@ -2,12 +2,34 @@
 
 ## [Unreleased]
 
+## [1.4.2] — 2026-12-28
+
+### Added
+- **`--json` works on every CLI command** (alias `--agent`), with one output format for results and errors.
+- **`/v1/memories/search` returns `count`, `path` and `score`** in full and hybrid mode.
+
 ### Changed
-- **The panel has one side menu.** The top bar keeps only status and search.
+- **The panel has one side menu.** The top bar keeps only status and search, and the first-run guide is two steps that can be skipped.
 - **Peer sync refuses loopback and private addresses** unless they are listed in `XAVIER_ALLOWED_SYNC_PEERS`.
+- **Mesh pairing requires a pairing secret.**
+- **`scripts/backup.ps1` uses the SQLite backup API and saves to `%LOCALAPPDATA%\xavier\backups` by default.** Pass `-BackupRoot` to use another folder.
 
 ### Fixed
+- **A search for an exact name finds it.** Names such as `swal-core`, `src/lib.rs` or `1.4.1` lost their separators, and unrelated documents could rank above the match.
+- **`/v1/memories/search` keeps the results it has when its time limit passes.** It used to discard them and answer with a plain keyword search.
+- **Deleting a memory through v1 is fast on large stores.** Each delete rewrote the whole entity graph.
+- **Searches no longer serve cached results after a write or a delete.**
+- **Search filters work the same in MCP and HTTP.** Several fields, such as tags and clusters, were ignored.
+- **Session context has the same limits in MCP and HTTP**: 150, 800 or 2,400 tokens for `shallow`, `medium` and `deep`. Any other depth is an error.
+- **Deletes in the SQLite store remove the record and its index rows in one transaction.**
+- **Backups made on Windows can be restored on other systems**, and the other way round.
 - **Skill lists work on Windows without `HOME`**: the default store is found through `USERPROFILE`, and an empty list says how to set `XAVIER_SKILL_STORE`.
+- **The self-update checks the copied program on Windows** and finds the user folder there.
+- Panel controls have labels, work with the keyboard and show the focus.
+
+### Security
+- Peer sync and mesh requests check the resolved address, not only the name.
+- Child processes that use a leased secret no longer receive the credentials of the daemon.
 
 ## [1.4.1] — 2026-12-26
 
@@ -74,7 +96,7 @@ The `v0.2.31` tag exists but its release run failed and published nothing; 0.2.3
 - **Release: Windows installer check** (#4326). `installer/build-installer.ps1` leaves the session in `installer/`, so the release step looked for `dist\XavierInstaller.msi` in the wrong directory and failed the 0.2.31 run although WiX had built it. Paths now resolve from `$GITHUB_WORKSPACE`, and archive names stay flat when `release.yml` runs on a branch.
 - **E2E mesh private sync** (#4323). The test queried node B before its Iroh receiver was listening; it now waits (bounded to 30 s) for both receivers. Test-only.
 - **Ledger verification** (#4324). Three `src/` test ids are declared by module path so `verify-pipeline.sh` executes them (the `file.rs::fn` form matched 0 tests).
-- **Docs** (#4331). The Windows service guide points at `E:\proyectosSWAL\apps\xavier`.
+- **Docs** (#4331). Updated the Windows service guide checkout path.
 
 ## [0.2.31] — 2026-12-15
 

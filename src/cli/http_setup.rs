@@ -424,6 +424,7 @@ pub(crate) async fn handle_space_token(
 
 /// Maloca reads are authenticated by default; only the status reads listed in
 /// `MALOCA_PUBLIC_READ_PATHS` are public.
+#[cfg(feature = "maloca")]
 const MALOCA_PUBLIC_READ_PATHS: &[&str] = &[
     "pack",
     "backlog",
@@ -434,9 +435,9 @@ const MALOCA_PUBLIC_READ_PATHS: &[&str] = &[
     "challenges/stats",
     "challenges/training-gate",
     "registry",
-    "models/health",
 ];
 
+#[cfg(feature = "maloca")]
 pub fn maloca_read_requires_auth(path: &str) -> bool {
     let rest = path
         .strip_prefix("/v1/maloca/")
@@ -458,6 +459,7 @@ pub fn maloca_read_requires_auth(path: &str) -> bool {
 /// one on 401. Every mutating verb goes through [`auth_middleware`]. OPTIONS
 /// passes through unchanged; CORS preflight is handled by the `CorsLayer`
 /// wrapping this middleware.
+#[cfg(feature = "maloca")]
 pub async fn maloca_mutation_auth_middleware(
     state: State<CliState>,
     req: Request<Body>,
@@ -1553,6 +1555,7 @@ mod space_token_tests {
             openclaw_indexer: Arc::new(OpenClawAgentIndexer::new(Arc::new(NoopEmbedder))),
             multi_db: xavier::storage::multi_db::MultiDbManager::new(),
             system_scan_cache: Arc::new(AsyncRwLock::new(None)),
+            #[cfg(feature = "maloca")]
             maloca: xavier::maloca::MalocaStore::open(&dir.path().join("maloca")),
         };
         (state, dir)
@@ -2559,6 +2562,62 @@ name = "demo"
             .status(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn v1_memories_import_production_router() {
+        use xavier::security::auth::{generate_jwt, User, UserRole};
+        use xavier::workspace::{WorkspaceConfig, WorkspaceContext, WorkspaceState};
+        xavier::isolate_test_process!();
+        let _secret = EnvRestore::set("XAVIER_JWT_SECRET", "v1-import-prod-secret");
+        let _token = EnvRestore::set("XAVIER_TOKEN", "v1-import-prod-root-token");
+        let (state, _tmp) = test_state().await;
+        let cfg = WorkspaceConfig {
+            id: state.workspace_id.clone(),
+            memory_backend: xavier::memory::store::MemoryBackend::Memory,
+            ..WorkspaceConfig::from_env()
+        };
+        let ws = WorkspaceState::new(cfg, Default::default(), &state.workspace_dir)
+            .await
+            .unwrap();
+        let ctx = WorkspaceContext {
+            workspace_id: state.workspace_id.clone(),
+            workspace: Arc::new(ws),
+        };
+        let app = crate::cli::server::memory_large_body_routes()
+            .layer(axum::Extension(ctx))
+            .layer(axum::middleware::from_fn(
+                xavier::adapters::inbound::http::middleware::clearance::clearance_session_middleware,
+            ))
+            .layer(from_fn_with_state(state.clone(), auth_middleware))
+            .with_state(state);
+        let tok = |role| {
+            generate_jwt(
+                &User::new("u@example.invalid".into(), "U".into(), role),
+                b"v1-import-prod-secret",
+            )
+            .unwrap()
+        };
+        let req = |jwt: String| {
+            Request::builder()
+                .method("POST")
+                .uri("/v1/memories/import")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {jwt}"))
+                .body(Body::from(
+                    r#"{"format":"mem0","records":[{"id":"m1","memory":"ok"}]}"#,
+                ))
+                .unwrap()
+        };
+        let r1 = app
+            .clone()
+            .oneshot(req(tok(UserRole::Readonly)))
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::FORBIDDEN);
+        let r2 = app.oneshot(req(tok(UserRole::User))).await.unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
     }
 
     async fn production_memory_write(
@@ -3657,6 +3716,7 @@ name = "demo"
 
     // ---- MALOCAPRIV: personal introspection/challenge reads need a credential ----
 
+    #[cfg(feature = "maloca")]
     const PROTECTED_READS: &[&str] = &[
         #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/introspection/pending-votes",
@@ -3667,6 +3727,7 @@ name = "demo"
         #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/list",
     ];
+    #[cfg(feature = "maloca")]
     const PUBLIC_READS: &[&str] = &[
         #[cfg(feature = "experimental-humanchallenge")]
         "/v1/maloca/challenges/stats",
@@ -3674,10 +3735,8 @@ name = "demo"
         "/v1/maloca/challenges/training-gate",
         "/v1/maloca/registry",
     ];
-    /// Public (no token needed) but answers 501: the model router is a
-    /// documented placeholder (docs/FEATURE_STATUS.md#maloca-model-router).
-    const PUBLIC_UNSUPPORTED_READS: &[&str] = &["/v1/maloca/models/health"];
 
+    #[cfg(feature = "maloca")]
     async fn maloca_app() -> (Router, tempfile::TempDir) {
         std::env::set_var("XAVIER_TOKEN", ROOT);
         let (state, tmp) = test_state().await;
@@ -3687,6 +3746,7 @@ name = "demo"
     }
 
     #[test]
+    #[cfg(feature = "maloca")]
     fn maloca_read_classification_is_segment_exact() {
         assert!(maloca_read_requires_auth("/v1/maloca/introspection"));
         assert!(maloca_read_requires_auth("/v1/maloca/introspection/x"));
@@ -3707,6 +3767,7 @@ name = "demo"
         assert!(maloca_read_requires_auth("/maloca/timeline"));
     }
 
+    #[cfg(feature = "maloca")]
     const LEGACY_PROTECTED_READS: &[&str] = &[
         "/maloca/support",
         "/maloca/reviews",
@@ -3718,6 +3779,7 @@ name = "demo"
         "/maloca/manager-actions",
         "/maloca/consent",
     ];
+    #[cfg(feature = "maloca")]
     const LEGACY_PUBLIC_READS: &[&str] = &[
         "/maloca/pack",
         "/maloca/backlog",
@@ -3728,6 +3790,7 @@ name = "demo"
     ];
 
     #[tokio::test]
+    #[cfg(feature = "maloca")]
     #[serial_test::serial]
     async fn maloca_legacy_personal_reads_require_auth() {
         std::env::set_var("XAVIER_TOKEN", ROOT);
@@ -3765,6 +3828,7 @@ name = "demo"
     }
 
     #[tokio::test]
+    #[cfg(feature = "maloca")]
     #[serial_test::serial]
     async fn maloca_personal_reads_require_auth_and_public_reads_do_not() {
         let (app, _tmp) = maloca_app().await;
@@ -3799,16 +3863,10 @@ name = "demo"
                 "{path} must stay public"
             );
         }
-        for path in PUBLIC_UNSUPPORTED_READS {
-            assert_eq!(
-                call(&app, "GET", path, "").await,
-                StatusCode::NOT_IMPLEMENTED,
-                "{path} must stay public (no 401) and report 501 unsupported"
-            );
-        }
     }
 
     #[tokio::test]
+    #[cfg(feature = "maloca")]
     #[serial_test::serial]
     async fn maloca_personal_reads_accept_readonly_jwt() {
         let (app, _tmp) = maloca_app().await;
@@ -4345,6 +4403,270 @@ name = "demo"
         ] {
             let (st, _) = send(&app, method, path, "", Hdr::XToken, None).await;
             assert_eq!(st, StatusCode::OK, "{method} {path} must stay public");
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_surface_search_limits_and_json_parity() {
+        use axum::{routing::post, Extension};
+        use clap::Parser;
+        use serde_json::{json, Value};
+        use xavier::cli::{
+            commands::enums::Command, handlers::memory::memory_query_handler, state::Cli,
+        };
+        use xavier::memory::{
+            qmd_memory::MemoryDocument,
+            store::{MemoryRecord, MemoryStore},
+        };
+        use xavier::security::{
+            auth::{Claims, UserRole},
+            clearance::ClearanceLevel,
+        };
+        use xavier::server::mcp::{
+            server::handle_tool_call,
+            tools_memory::{with_mcp_caller, McpCaller},
+        };
+
+        let (cli, _tmp) = test_state().await;
+        let (app_st, ws) = crate::server::mcp::tests::test_state().await;
+        let q = "signed mesh manifest";
+        let mem = &ws.workspace.memory;
+        for (p, c, s) in [
+            ("notes/a", "Parity: signed mesh manifest alpha", "s-p"),
+            ("notes/b", "Parity: signed mesh manifest beta", "s-p"),
+        ] {
+            let m = json!({"kind": "decision", "session_id": s});
+            mem.add_document(p.into(), c.into(), m.clone())
+                .await
+                .unwrap();
+            let d = MemoryDocument {
+                path: p.into(),
+                content: c.into(),
+                metadata: m,
+                ..Default::default()
+            };
+            let rec = MemoryRecord::from_document(&cli.workspace_id, &d, true, None);
+            cli.store.put(rec).await.unwrap();
+        }
+
+        let clr = ClearanceLevel::TopSecret;
+        let app = crate::cli::server::memory_routes()
+            .route("/memory/query", post(memory_query_handler))
+            .layer(Extension(ws.clone()))
+            .layer(Extension(clr))
+            .with_state(cli);
+        let post_j = |u: &str, b: Value| {
+            let (app, u) = (app.clone(), u.to_string());
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(&u)
+                    .header("content-type", "application/json")
+                    .body(Body::from(b.to_string()))
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                (
+                    st,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+
+        // v1 search clamps limit 0 -> 1 and allows 500 -> 100
+        let (st, v0) = post_j("/v1/memories/search", json!({"query": q, "limit": 0})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v0["results"].as_array().unwrap().len(), 1);
+        assert!(v0["results"][0].get("content").is_none());
+        let (st, v500) = post_j("/v1/memories/search", json!({"query": q, "limit": 500})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v500["results"].as_array().unwrap().len(), 2);
+
+        // POST /memory/query truncates merged results to limit
+        let (st, mq) = post_j("/memory/query", json!({"query": q, "limit": 1})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(mq["count"], 1);
+        assert_eq!(mq["results"].as_array().unwrap().len(), 1);
+
+        // CLI --json flag on both search and recall
+        let s = Cli::try_parse_from(["xavier", "search", q, "-n", "500", "--json"]).unwrap();
+        let s_json = s.json_output();
+        let Some(Command::Search { max_results, .. }) = s.cmd else {
+            panic!()
+        };
+        assert_eq!((max_results, s_json), (Some(500), true));
+        let r = Cli::try_parse_from(["xavier", "recall", q, "--limit", "500", "--json"]).unwrap();
+        let Some(Command::Recall { limit, json, .. }) = r.cmd else {
+            panic!()
+        };
+        assert_eq!((limit, json), (500, true));
+
+        let sp = jiff::Span::new().hours(1);
+        let cl = Claims::new("u".into(), "u@x".into(), UserRole::Admin, sp);
+        let ca = McpCaller {
+            space: None,
+            clearance: clr,
+        };
+        let mcp = |t: &str, a: Value| {
+            let (s, w, c, m) = (app_st.clone(), ws.clone(), cl.clone(), ca.clone());
+            let n = t.to_string();
+            async move {
+                with_mcp_caller(m, handle_tool_call(s, w, Some(&c), &n, a))
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // MCP mem_search clamps limit to 100 and keeps candidates without duplicating results
+        let m_arg = json!({"query": q, "limit": 200});
+        let ms = &mcp("mem_search", m_arg).await["structuredContent"];
+        assert_eq!(ms["limit"], 100);
+        assert!(ms["candidates"].is_array());
+        assert!(ms.get("results").is_none());
+
+        // MCP xavier_context_search accepts limit 100, rejects 101, and returns structured snippet + id without full content
+        let c_arg = json!({"query": q, "session_id": "s-p", "limit": 100});
+        let c = mcp("xavier_context_search", c_arg).await;
+        assert_eq!(c["isError"], false);
+        let first = &c["structuredContent"]["results"][0];
+        assert!(first["id"].is_string());
+        assert!(first["snippet"].as_str().is_some_and(|s| s.contains(q)));
+        assert!(first.get("content").is_none());
+        assert!(first["score"].is_number());
+        let bad = mcp("xavier_context_search", json!({"query": q, "limit": 101})).await;
+        assert_eq!(bad["isError"], true);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn mesh_and_f12_admin_routes_enforce_rbac_on_production_router() {
+        use crate::cli::server::{build_app, AppDeps};
+        use xavier::security::auth::UserRole;
+        use xavier::workspace::{WorkspaceContext, WorkspaceState};
+
+        xavier::isolate_test_process!();
+        const SECRET: &str = "mesh-f12-rbac-production-jwt-secret";
+        const ROOT: &str = "mesh-f12-rbac-production-root-token";
+        let _secret = EnvRestore::set("XAVIER_JWT_SECRET", SECRET);
+        let _token = EnvRestore::set("XAVIER_TOKEN", ROOT);
+
+        let (state, _tmp) = test_state().await;
+        let ws = WorkspaceState::new_minimal(
+            state.workspace_id.clone(),
+            state.workspace_dir.clone(),
+            Arc::clone(&state.qmd_memory),
+            Arc::clone(&state.store),
+        )
+        .await;
+        let app = build_app(
+            state.clone(),
+            AppDeps {
+                workspace_ctx: WorkspaceContext {
+                    workspace_id: state.workspace_id.clone(),
+                    workspace: Arc::new(ws),
+                },
+                space_manager: None,
+                maloca_router: Router::new(),
+                event_bus_for_ws: state.event_bus.clone(),
+                no_ui: true,
+            },
+        );
+
+        use StatusCode as S;
+        let ro = format!("Bearer {}", jwt_for(UserRole::Readonly, SECRET));
+        let user = format!("Bearer {}", jwt_for(UserRole::User, SECRET));
+        let admin = format!("Bearer {}", jwt_for(UserRole::Admin, SECRET));
+
+        async fn req(
+            app: &Router,
+            m: &str,
+            uri: &str,
+            tok: Option<&str>,
+            body: Option<&str>,
+        ) -> (StatusCode, serde_json::Value) {
+            let mut b = Request::builder().method(m).uri(uri);
+            if let Some(t) = tok {
+                let h = if t.starts_with("Bearer ") {
+                    "authorization"
+                } else {
+                    "x-xavier-token"
+                };
+                b = b.header(h, t);
+            }
+            let r = match body {
+                Some(s) => b
+                    .header("content-type", "application/json")
+                    .body(Body::from(s.to_string())),
+                None => b.body(Body::empty()),
+            };
+            let resp = app.clone().oneshot(r.unwrap()).await.unwrap();
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (st, serde_json::from_slice(&bytes).unwrap_or_default())
+        }
+
+        let sm = r#"{"id":"net-seed-1","name":"Seed Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
+        let rm = r#"{"id":"net-root-1","name":"Root Mesh","template":"enterprise","is_host":true,"is_public":false}"#;
+        let sf = r#"{"id":"f1","name":"Seed F12","owner_node":"node-owner"}"#;
+        let m1 = r#"{"node_id":"node-marker-1"}"#;
+        let g1 = r#"{"resource_id":"res-1","target_node":"node-marker-1","permission":"manage"}"#;
+        let p1 = r#"{"title":"marker-proposal","description":"verification marker","category":"policy","required_endorsement":"core"}"#;
+        let e1 = r#"{"node_id":"node-marker-1","badge":"core"}"#;
+
+        let mut grant_id = String::new();
+        for (m, p, b, ok) in [
+            ("POST", "/v1/mesh/networks", Some(sm), S::CREATED),
+            ("GET", "/v1/mesh/networks/net-seed-1/invite", None, S::OK),
+            ("POST", "/v1/f12/networks", Some(sf), S::CREATED),
+            ("POST", "/v1/f12/networks/f1/members", Some(m1), S::OK),
+            ("POST", "/v1/f12/networks/f1/grants", Some(g1), S::CREATED),
+            ("POST", "/v1/mesh/dao/proposals", Some(p1), S::CREATED),
+            ("POST", "/v1/mesh/dao/endorsements", Some(e1), S::CREATED),
+        ] {
+            assert_eq!(req(&app, m, p, None, b).await.0, S::UNAUTHORIZED, "{m} {p}");
+            for tok in [&ro, &user] {
+                let st = req(&app, m, p, Some(tok), b).await.0;
+                assert_eq!(st, S::FORBIDDEN, "{m} {p}");
+            }
+            let (st, json) = req(&app, m, p, Some(&admin), b).await;
+            assert_eq!(st, ok, "{m} {p} admin");
+            if p.ends_with("/grants") {
+                grant_id = json["id"].as_str().expect("grant id").to_string();
+            }
+        }
+
+        // Root token succeeds on admin route
+        let st = req(&app, "POST", "/v1/mesh/networks", Some(ROOT), Some(rm))
+            .await
+            .0;
+        assert_eq!(st, S::CREATED);
+
+        // DELETE /v1/f12/networks/{id}/grants/{grant_id}
+        let rev = format!("/v1/f12/networks/f1/grants/{grant_id}");
+        let st = req(&app, "DELETE", &rev, None, None).await.0;
+        assert_eq!(st, S::UNAUTHORIZED);
+        for tok in [&ro, &user] {
+            let st = req(&app, "DELETE", &rev, Some(tok), None).await.0;
+            assert_eq!(st, S::FORBIDDEN);
+        }
+        assert_eq!(req(&app, "DELETE", &rev, Some(&admin), None).await.0, S::OK);
+
+        // Read-only listing routes remain accessible to Readonly and User JWTs
+        for tok in [&ro, &user] {
+            for p in [
+                "/v1/mesh/networks",
+                "/v1/f12/networks",
+                "/v1/mesh/dao/proposals",
+                "/v1/mesh/dao/endorsements",
+            ] {
+                let st = req(&app, "GET", p, Some(tok), None).await.0;
+                assert_eq!(st, S::OK, "GET {p}");
+            }
         }
     }
 }
