@@ -1,5 +1,13 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	lazy,
+	Suspense,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { authorizedFetch, getApiUrl } from "./api/client";
 import { useAuthStore } from "./auth/AuthProvider";
 import { BackupCodesPage } from "./auth/BackupCodesPage";
@@ -8,45 +16,80 @@ import { MasterKeyPage } from "./auth/MasterKeyPage";
 import { RecoveryPage } from "./auth/RecoveryPage";
 import { RegisterPage } from "./auth/RegisterPage";
 import { TwoFactorSetup } from "./auth/TwoFactorSetup";
-import AgentsView from "./components/AgentsView";
 import AppSidebar, {
 	type CoreViewId,
 	type NavViewId,
 	VIEW_TITLES,
 	type WorkspaceViewId,
 } from "./components/AppSidebar";
-import BookmarksView from "./components/BookmarksView";
-import { Brain2VramDashboard } from "./components/Brain2/Brain2VramDashboard";
 import ChatHistory from "./components/ChatHistory";
 import ChatThreadSwitcher from "./components/ChatThreadSwitcher";
-import ConfigModal, { type MainTab } from "./components/ConfigModal";
+import type { MainTab } from "./components/ConfigModal";
 import DraggableWidget from "./components/DraggableWidget";
 import InputArea from "./components/InputArea";
-import { MeshHubView } from "./components/Mesh/MeshHubView";
-import { OnboardingFlow } from "./components/Onboarding/OnboardingFlow";
 import { SecurityReminderBanner } from "./components/Onboarding/SecurityReminderBanner";
 import ParticleBackground from "./components/ParticleBackground";
-import { PureRagView } from "./components/PureRag/PureRagView";
-import RoadmapGraphView from "./components/RoadmapGraphView";
 import SkipLink from "./components/SkipLink";
 import SystemAlertBanner from "./components/SystemAlertBanner";
-import { AgentResponderSelect } from "./components/Telecom/AgentResponderSelect";
-import DirectChatView from "./components/Telecom/DirectChatView";
-import GroupRoomView from "./components/Telecom/GroupRoomView";
-import TelecomAuditTrailView from "./components/Telecom/TelecomAuditTrailView";
-import TelecomHubView from "./components/Telecom/TelecomHubView";
 import TopStatusBar from "./components/TopStatusBar";
-import UsageMetricsPanel from "./components/UsageMetricsPanel";
 import ErrorToast from "./components/ui/ErrorToast";
-import WalletView from "./components/WalletView";
 import { XavierLandingView } from "./components/XavierLandingView";
 import { isXavierCloudHostname } from "./config/cloud";
 import { initialBookmarks } from "./data";
-import { TrainingStudioView } from "./features/training-studio/TrainingStudioView";
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import { loadBuildFeatures, useFeature } from "./lib/buildFeatures";
 import { ThemeProvider } from "./lib/theme/theme-provider";
-import { MalocaView } from "./maloca";
+
+const AgentsView = lazy(() => import("./components/AgentsView"));
+const BookmarksView = lazy(() => import("./components/BookmarksView"));
+const Brain2VramDashboard = lazy(() =>
+	import("./components/Brain2/Brain2VramDashboard").then((m) => ({
+		default: m.Brain2VramDashboard,
+	})),
+);
+const ConfigModal = lazy(() => import("./components/ConfigModal"));
+const MeshHubView = lazy(() =>
+	import("./components/Mesh/MeshHubView").then((m) => ({
+		default: m.MeshHubView,
+	})),
+);
+const OnboardingFlow = lazy(() =>
+	import("./components/Onboarding/OnboardingFlow").then((m) => ({
+		default: m.OnboardingFlow,
+	})),
+);
+const PureRagView = lazy(() =>
+	import("./components/PureRag/PureRagView").then((m) => ({
+		default: m.PureRagView,
+	})),
+);
+const RoadmapGraphView = lazy(() => import("./components/RoadmapGraphView"));
+const AgentResponderSelect = lazy(() =>
+	import("./components/Telecom/AgentResponderSelect").then((m) => ({
+		default: m.AgentResponderSelect,
+	})),
+);
+const DirectChatView = lazy(
+	() => import("./components/Telecom/DirectChatView"),
+);
+const GroupRoomView = lazy(() => import("./components/Telecom/GroupRoomView"));
+const TelecomAuditTrailView = lazy(
+	() => import("./components/Telecom/TelecomAuditTrailView"),
+);
+const TelecomHubView = lazy(
+	() => import("./components/Telecom/TelecomHubView"),
+);
+const UsageMetricsPanel = lazy(() => import("./components/UsageMetricsPanel"));
+const WalletView = lazy(() => import("./components/WalletView"));
+const TrainingStudioView = lazy(() =>
+	import("./features/training-studio/TrainingStudioView").then((m) => ({
+		default: m.TrainingStudioView,
+	})),
+);
+const MalocaView = lazy(() =>
+	import("./maloca").then((m) => ({ default: m.MalocaView })),
+);
+
 import type {
 	BackendGraphData,
 	Bookmark,
@@ -474,9 +517,7 @@ function AppContent() {
 				await api<void>(`/panel/api/threads/${threadId}`, {
 					method: "DELETE",
 				});
-				setThreads((current) =>
-					current.filter((item) => item.id !== threadId),
-				);
+				setThreads((current) => current.filter((item) => item.id !== threadId));
 				if (selectedThreadIdRef.current === threadId) {
 					selectedThreadIdRef.current = null;
 					setSelectedThreadId(null);
@@ -1005,6 +1046,13 @@ function AppContent() {
 					</div>
 
 					{/* Active View Content */}
+					<Suspense
+						fallback={
+							<div className="flex-1 w-full flex items-center justify-center text-xs font-mono text-[var(--foreground-muted)]">
+								Loading view…
+							</div>
+						}
+					>
 					{isMalocaRoute ? (
 						<main
 							id="main-content"
@@ -1237,10 +1285,12 @@ function AppContent() {
 							</div>
 						</div>
 					)}
+					</Suspense>
 				</div>
 			</div>
 
 			{/* Modal Layer: Focused 8-tab Settings Modal */}
+			<Suspense fallback={null}>
 			<AnimatePresence mode="wait">
 				{isConfigOpen && (
 					<motion.div
@@ -1262,6 +1312,7 @@ function AppContent() {
 			{shouldShowOnboarding && (
 				<OnboardingFlow onComplete={handleCompleteOnboarding} />
 			)}
+			</Suspense>
 		</div>
 	);
 }
