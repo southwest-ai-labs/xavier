@@ -651,6 +651,26 @@ impl LegacyMigration for MigrationV14DedupNamespaceIndex {
     }
 }
 
+pub struct MigrationV15TimelineWorkspaceSeqIndex;
+
+impl LegacyMigration for MigrationV15TimelineWorkspaceSeqIndex {
+    fn version(&self) -> u32 {
+        15
+    }
+    fn description(&self) -> &str {
+        "Add composite index on timeline_events(workspace_id, sequence DESC, id DESC) for O(log N) audit chain appends"
+    }
+    fn run(&self, conn: &Connection) -> Result<()> {
+        if table_exists(conn, "timeline_events")? {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_timeline_workspace_seq \
+                 ON timeline_events (workspace_id, sequence DESC, id DESC);",
+            )?;
+        }
+        Ok(())
+    }
+}
+
 pub struct MigrationV12MemoryTombstones;
 
 impl LegacyMigration for MigrationV12MemoryTombstones {

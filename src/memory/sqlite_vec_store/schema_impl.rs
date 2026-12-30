@@ -89,6 +89,9 @@ impl VecSqliteMemoryStore {
                 manager
                     .add_migration(crate::storage::migrations::MigrationV13VectorAndEntityIndexes);
                 manager.add_migration(crate::storage::migrations::MigrationV14DedupNamespaceIndex);
+                manager.add_migration(
+                    crate::storage::migrations::MigrationV15TimelineWorkspaceSeqIndex,
+                );
                 manager.run_migrations(conn)?;
 
                 // Private-row encryption: clearance_level column + job tables.
