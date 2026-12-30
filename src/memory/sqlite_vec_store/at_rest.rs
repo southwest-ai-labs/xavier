@@ -116,9 +116,9 @@ pub fn peek_record_key_with_source() -> (Option<[u8; 32]>, KeySource) {
         }
     }
 
-    // (b) Existing key file only.
+    // (b) Existing key file only (cached in memory with FileStamp validation).
     let path = record_key_path();
-    match read_key_file(&path) {
+    match read_key_file_cached(&path) {
         Ok(Some(key)) => (Some(key), KeySource::File(path)),
         Ok(None) => (None, KeySource::Missing(path)),
         Err(e) => (None, KeySource::Unavailable(e.to_string())),
@@ -154,7 +154,108 @@ fn warn_no_key_once(reason: &str) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl FileStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            #[cfg(unix)]
+            ctime: meta.ctime(),
+            #[cfg(unix)]
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+}
+
+struct CachedRecordKey {
+    stamp: FileStamp,
+    key: zeroize::Zeroizing<[u8; 32]>,
+}
+
+static RECORD_KEY_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedRecordKey>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+static RECORD_KEY_FILE_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn record_key_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedRecordKey>> {
+    RECORD_KEY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Clear the in-memory node record key cache (zeroizing cached key bytes).
+pub fn clear_record_key_cache() {
+    if let Ok(mut guard) = record_key_cache().lock() {
+        guard.clear();
+    }
+}
+
+fn read_key_file_cached(path: &std::path::Path) -> Result<Option<[u8; 32]>> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Ok(mut guard) = record_key_cache().lock() {
+                guard.remove(path);
+            }
+            return Ok(None);
+        }
+        Err(e) => {
+            if let Ok(mut guard) = record_key_cache().lock() {
+                guard.remove(path);
+            }
+            return Err(anyhow::anyhow!(
+                "cannot stat record key file {}: {e}",
+                path.display()
+            ));
+        }
+    };
+    let stamp = FileStamp::from_metadata(&meta);
+    if let Ok(guard) = record_key_cache().lock() {
+        if let Some(entry) = guard.get(path) {
+            if entry.stamp == stamp {
+                return Ok(Some(*entry.key));
+            }
+        }
+    }
+    let loaded = read_key_file(path)?;
+    if let Some(key) = loaded {
+        if let Ok(mut guard) = record_key_cache().lock() {
+            guard.insert(
+                path.to_path_buf(),
+                CachedRecordKey {
+                    stamp,
+                    key: zeroize::Zeroizing::new(key),
+                },
+            );
+        }
+    }
+    Ok(loaded)
+}
+
 pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Option<[u8; 32]>> {
+    #[cfg(test)]
+    RECORD_KEY_FILE_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let hex = text
@@ -3363,5 +3464,57 @@ mod tests {
             Some(v) => std::env::set_var(RECORD_KEY_ENV, v),
             None => std::env::remove_var(RECORD_KEY_ENV),
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn record_key_file_cache_avoids_repeated_reads_and_invalidates_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.key");
+        let hex1 = "11".repeat(32);
+        let hex2 = "22".repeat(32);
+        std::fs::write(&path, &hex1).unwrap();
+        clear_record_key_cache();
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..500 {
+            assert_eq!(read_key_file(&path).unwrap(), Some([0x11; 32]));
+        }
+        let uncached_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let before = RECORD_KEY_FILE_READS.load(std::sync::atomic::Ordering::Relaxed);
+        let t1 = std::time::Instant::now();
+        for _ in 0..500 {
+            assert_eq!(read_key_file_cached(&path).unwrap(), Some([0x11; 32]));
+        }
+        let cached_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let after = RECORD_KEY_FILE_READS.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            after - before,
+            1,
+            "500 cached calls must perform 1 file read"
+        );
+        eprintln!(
+            "10WH_AT_REST_KEY_CACHE_BENCH calls=500 uncached_ms={uncached_ms:.2} cached_ms={cached_ms:.2} disk_reads={} speedup={:.1}x",
+            after - before,
+            uncached_ms / cached_ms.max(0.01)
+        );
+
+        // Explicit clear forces reload
+        clear_record_key_cache();
+        assert_eq!(read_key_file_cached(&path).unwrap(), Some([0x11; 32]));
+        assert_eq!(
+            RECORD_KEY_FILE_READS.load(std::sync::atomic::Ordering::Relaxed) - before,
+            2
+        );
+
+        // Deletion invalidates immediately (no negative caching)
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read_key_file_cached(&path).unwrap(), None);
+
+        // Recreated file with different key is picked up immediately
+        std::fs::write(&path, &hex2).unwrap();
+        assert_eq!(read_key_file_cached(&path).unwrap(), Some([0x22; 32]));
+        clear_record_key_cache();
     }
 }
