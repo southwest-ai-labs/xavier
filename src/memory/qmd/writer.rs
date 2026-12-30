@@ -407,33 +407,31 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
 
     let store = memory.store().await;
     {
-        // Hold the write guard across the duplicate check, store commit, and
-        // in-memory update so concurrent writers cannot race into duplicate
-        // store rows, while a store error still leaves `docs` untouched.
-        let mut docs = memory.docs.write().await;
-        let canonical_idx = if canonical_path {
-            if let Some((idx, existing)) = docs.iter().enumerate().find(|(_, d)| d.path == doc.path)
-            {
-                let stored_id = existing.id.clone();
-                doc.id = stored_id.clone().or(doc.id.take());
-                if stored_id.is_some()
-                    && is_identical_document(existing, &doc.path, &doc.content, &doc.metadata)
-                {
-                    return Ok(doc.id);
+        // Serialize concurrent store-backed writers with `write_lock` rather than
+        // holding `docs.write().await` across `store.put().await` so concurrent
+        // readers (`search`, `list`, `get`) are never stalled by SQLite or
+        // embedding I/O, while still preventing duplicate store rows and leaving
+        // `docs` untouched on store errors.
+        let _write_guard = memory.write_lock.lock().await;
+        {
+            let docs = memory.docs.read().await;
+            if canonical_path {
+                if let Some(existing) = docs.iter().find(|d| d.path == doc.path) {
+                    let stored_id = existing.id.clone();
+                    doc.id = stored_id.clone().or(doc.id.take());
+                    if stored_id.is_some()
+                        && is_identical_document(existing, &doc.path, &doc.content, &doc.metadata)
+                    {
+                        return Ok(doc.id);
+                    }
                 }
-                Some(idx)
-            } else {
-                None
-            }
-        } else {
-            if let Some(existing) = docs
+            } else if let Some(existing) = docs
                 .iter()
                 .find(|d| is_identical_document(d, &doc.path, &doc.content, &doc.metadata))
             {
                 return Ok(existing.id.clone().or(doc.id));
             }
-            None
-        };
+        }
 
         if let Some(store) = &store {
             let record = memory_record_from_document(&memory.workspace_id, &doc);
@@ -444,10 +442,17 @@ async fn add_validated(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<Op
             }
         }
 
-        if let Some(idx) = canonical_idx {
-            docs[idx] = doc.clone();
-        } else {
-            docs.push(doc.clone());
+        {
+            let mut docs = memory.docs.write().await;
+            if canonical_path {
+                if let Some(idx) = docs.iter().position(|d| d.path == doc.path) {
+                    docs[idx] = doc.clone();
+                } else {
+                    docs.push(doc.clone());
+                }
+            } else {
+                docs.push(doc.clone());
+            }
         }
     }
 
@@ -476,24 +481,27 @@ pub async fn update(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<()> {
     memory.ensure_loaded().await?;
     let store = memory.store().await;
     {
-        let mut docs = memory.docs.write().await;
-        let existing_idx = docs
-            .iter()
-            .position(|d| (doc.id.is_some() && d.id == doc.id) || d.path == doc.path);
-        let mut invalidated_embedding = false;
-        if let Some(idx) = existing_idx {
-            let existing = &docs[idx];
-            let content_changed = existing.content != doc.content;
-            let incoming_emb = effective_embedding(&doc);
-            let existing_emb = effective_embedding(existing);
-            let caller_supplied_new_embedding =
-                !incoming_emb.is_empty() && incoming_emb != existing_emb;
-            if content_changed && !caller_supplied_new_embedding {
-                doc.embedding.clear();
-                doc.content_vector = None;
-                invalidated_embedding = true;
+        let _write_guard = memory.write_lock.lock().await;
+        let invalidated_embedding = {
+            let docs = memory.docs.read().await;
+            let mut invalidated = false;
+            if let Some(existing) = docs
+                .iter()
+                .find(|d| (doc.id.is_some() && d.id == doc.id) || d.path == doc.path)
+            {
+                let content_changed = existing.content != doc.content;
+                let incoming_emb = effective_embedding(&doc);
+                let existing_emb = effective_embedding(existing);
+                let caller_supplied_new_embedding =
+                    !incoming_emb.is_empty() && incoming_emb != existing_emb;
+                if content_changed && !caller_supplied_new_embedding {
+                    doc.embedding.clear();
+                    doc.content_vector = None;
+                    invalidated = true;
+                }
             }
-        }
+            invalidated
+        };
 
         if let Some(store) = &store {
             let mut record = memory_record_from_document(&memory.workspace_id, &doc);
@@ -505,10 +513,16 @@ pub async fn update(memory: &QmdMemory, mut doc: MemoryDocument) -> Result<()> {
             store.update(record).await?;
         }
 
-        if let Some(idx) = existing_idx {
-            docs[idx] = doc.clone();
-        } else {
-            docs.push(doc.clone());
+        {
+            let mut docs = memory.docs.write().await;
+            if let Some(idx) = docs
+                .iter()
+                .position(|d| (doc.id.is_some() && d.id == doc.id) || d.path == doc.path)
+            {
+                docs[idx] = doc.clone();
+            } else {
+                docs.push(doc.clone());
+            }
         }
     }
 
@@ -2496,5 +2510,221 @@ mod cache_consistency_tests {
             ],
         )
         .await;
+    }
+
+    struct SlowMockStore {
+        inner: crate::memory::store::InMemoryMemoryStore,
+        delay: std::time::Duration,
+        fail_writes: std::sync::atomic::AtomicBool,
+        put_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SlowMockStore {
+        fn new(delay: std::time::Duration) -> Self {
+            Self {
+                inner: crate::memory::store::InMemoryMemoryStore::new(),
+                delay,
+                fail_writes: std::sync::atomic::AtomicBool::new(false),
+                put_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::memory::store::MemoryStore for SlowMockStore {
+        fn backend(&self) -> crate::memory::store::MemoryBackend {
+            self.inner.backend()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        async fn health(&self) -> anyhow::Result<String> {
+            self.inner.health().await
+        }
+        async fn put(&self, record: crate::memory::store::MemoryRecord) -> anyhow::Result<()> {
+            tokio::time::sleep(self.delay).await;
+            if self.fail_writes.load(Ordering::SeqCst) {
+                anyhow::bail!("injected store put failure");
+            }
+            self.put_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.put(record).await
+        }
+        async fn get(
+            &self,
+            workspace_id: &str,
+            id_or_path: &str,
+        ) -> anyhow::Result<Option<crate::memory::store::MemoryRecord>> {
+            self.inner.get(workspace_id, id_or_path).await
+        }
+        async fn update(&self, record: crate::memory::store::MemoryRecord) -> anyhow::Result<()> {
+            tokio::time::sleep(self.delay).await;
+            if self.fail_writes.load(Ordering::SeqCst) {
+                anyhow::bail!("injected store update failure");
+            }
+            self.inner.update(record).await
+        }
+        async fn delete(
+            &self,
+            workspace_id: &str,
+            id_or_path: &str,
+        ) -> anyhow::Result<Option<crate::memory::store::MemoryRecord>> {
+            self.inner.delete(workspace_id, id_or_path).await
+        }
+        async fn list(
+            &self,
+            workspace_id: &str,
+        ) -> anyhow::Result<Vec<crate::memory::store::MemoryRecord>> {
+            self.inner.list(workspace_id).await
+        }
+        async fn search(
+            &self,
+            workspace_id: &str,
+            query: &str,
+            filters: Option<&crate::memory::schema::MemoryQueryFilters>,
+        ) -> anyhow::Result<Vec<crate::memory::store::MemoryRecord>> {
+            self.inner.search(workspace_id, query, filters).await
+        }
+        async fn load_workspace_state(
+            &self,
+            workspace_id: &str,
+        ) -> anyhow::Result<crate::memory::store::DurableWorkspaceState> {
+            self.inner.load_workspace_state(workspace_id).await
+        }
+        async fn save_beliefs(
+            &self,
+            workspace_id: &str,
+            beliefs: Vec<crate::domain::memory::belief::BeliefEdge>,
+        ) -> anyhow::Result<()> {
+            self.inner.save_beliefs(workspace_id, beliefs).await
+        }
+        async fn save_session_token(
+            &self,
+            workspace_id: &str,
+            token: crate::memory::store::SessionTokenRecord,
+        ) -> anyhow::Result<()> {
+            self.inner.save_session_token(workspace_id, token).await
+        }
+        async fn is_session_token_valid(
+            &self,
+            workspace_id: &str,
+            token: &str,
+        ) -> anyhow::Result<bool> {
+            self.inner.is_session_token_valid(workspace_id, token).await
+        }
+        async fn save_checkpoint(
+            &self,
+            workspace_id: &str,
+            checkpoint: crate::checkpoint::Checkpoint,
+        ) -> anyhow::Result<()> {
+            self.inner.save_checkpoint(workspace_id, checkpoint).await
+        }
+        async fn load_checkpoint(
+            &self,
+            workspace_id: &str,
+            task_id: &str,
+            name: &str,
+        ) -> anyhow::Result<Option<crate::checkpoint::Checkpoint>> {
+            self.inner
+                .load_checkpoint(workspace_id, task_id, name)
+                .await
+        }
+        async fn list_checkpoints(
+            &self,
+            workspace_id: &str,
+            task_id: &str,
+        ) -> anyhow::Result<Vec<crate::checkpoint::Checkpoint>> {
+            self.inner.list_checkpoints(workspace_id, task_id).await
+        }
+        async fn delete_checkpoint(
+            &self,
+            workspace_id: &str,
+            task_id: &str,
+            name: &str,
+        ) -> anyhow::Result<()> {
+            self.inner
+                .delete_checkpoint(workspace_id, task_id, name)
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_readers_unblocked_during_slow_writes_dedup_and_error_integrity() {
+        let store = Arc::new(SlowMockStore::new(std::time::Duration::from_millis(200)));
+        let dyn_store: Arc<dyn crate::memory::store::MemoryStore> = store.clone();
+        let mem = Arc::new(open_mem(dyn_store).await);
+        mem.add(doc(Some("seed-1"), "n/seed", "seed_read_tok", None))
+            .await
+            .expect("seed");
+
+        // 1. Measure concurrent reader p99 during 200ms add() and 200ms update().
+        let mem_w = mem.clone();
+        let writer = tokio::spawn(async move {
+            mem_w
+                .add(doc(Some("w-1"), "n/slow-add", "slow_add_tok", None))
+                .await
+                .expect("slow add");
+            mem_w
+                .update(doc(Some("w-1"), "n/slow-add", "slow_upd_tok", None))
+                .await
+                .expect("slow update");
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let mut read_latencies_ms = Vec::new();
+        for i in 0..16usize {
+            let t0 = std::time::Instant::now();
+            let res = crate::memory::qmd::reader::search_with_cache_filtered(
+                &mem,
+                &format!("seed_read_tok {i}"),
+                5,
+                None,
+            )
+            .await
+            .expect("concurrent search");
+            assert!(!res.documents.is_empty());
+            let list_len = mem.docs.read().await.len();
+            assert!(list_len >= 1);
+            read_latencies_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        writer.await.expect("writer join");
+        read_latencies_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p99_ms = read_latencies_ms
+            [(read_latencies_ms.len() * 99 / 100).min(read_latencies_ms.len() - 1)];
+        eprintln!("10WH_WRITER_LOCK_DECOUPLE_BENCH slow_write_ms=200 reader_p99_ms={p99_ms:.2}");
+        assert!(
+            p99_ms < 100.0,
+            "concurrent readers must not stall on 200ms store writes (got p99={p99_ms:.2}ms)"
+        );
+
+        // 2. Two concurrent writers with identical path/content must not create duplicate rows.
+        let puts_before = store.put_calls.load(Ordering::SeqCst);
+        let (r1, r2) = tokio::join!(
+            mem.add(doc(None, "n/dup", "same_payload_tok", None)),
+            mem.add(doc(None, "n/dup", "same_payload_tok", None)),
+        );
+        r1.expect("dup writer 1");
+        r2.expect("dup writer 2");
+        let dup_count = mem
+            .docs
+            .read()
+            .await
+            .iter()
+            .filter(|d| d.path == "n/dup")
+            .count();
+        assert_eq!(
+            dup_count, 1,
+            "concurrent identical writers must not duplicate"
+        );
+        assert_eq!(store.put_calls.load(Ordering::SeqCst) - puts_before, 1);
+
+        // 3. Store error must leave `docs` completely intact.
+        let len_before_err = mem.docs.read().await.len();
+        store.fail_writes.store(true, Ordering::SeqCst);
+        assert!(mem
+            .add(doc(None, "n/fail", "fail_tok", None))
+            .await
+            .is_err());
+        assert_eq!(mem.docs.read().await.len(), len_before_err);
     }
 }

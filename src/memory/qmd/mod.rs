@@ -95,6 +95,9 @@ pub struct QmdMemory {
     pub(crate) loaded: Arc<AtomicBool>,
     /// Serializes the first lazy load so concurrent callers load once.
     pub(crate) load_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes store-backed writers (`add`, `update`) without holding `docs.write()`
+    /// across backing-store I/O so concurrent readers are never stalled.
+    pub(crate) write_lock: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     pub(crate) lazy_init_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -174,6 +177,7 @@ impl QmdMemory {
             lazy_loaded: Arc::new(AtomicBool::new(false)),
             loaded: Arc::new(AtomicBool::new(false)),
             load_lock: Arc::new(tokio::sync::Mutex::new(())),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             lazy_init_calls: Arc::default(),
         }
@@ -194,6 +198,7 @@ impl QmdMemory {
             lazy_loaded: Arc::new(AtomicBool::new(true)),
             loaded: Arc::new(AtomicBool::new(false)),
             load_lock: Arc::new(tokio::sync::Mutex::new(())),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             lazy_init_calls: Arc::default(),
         }
