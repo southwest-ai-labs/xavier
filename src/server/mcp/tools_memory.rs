@@ -426,7 +426,7 @@ fn needs_memory_boundary(metadata: &Value) -> bool {
     }
 }
 
-fn render_memory_body(metadata: &Value, body: &str, budget: usize) -> Option<String> {
+pub(super) fn render_memory_body(metadata: &Value, body: &str, budget: usize) -> Option<String> {
     if needs_memory_boundary(metadata) {
         crate::context::skill_controller::composer::bounded_quoted_block(
             "memory",
@@ -505,7 +505,7 @@ fn near_duplicate_key(content: &str) -> String {
 /// each, so a top-k page is not flooded by one templated report repeated
 /// hourly. Documents whose normalised key is empty are never collapsed.
 /// Output order follows first appearance of each distinct key.
-fn dedupe_near_duplicate_docs(
+pub(super) fn dedupe_near_duplicate_docs(
     docs: Vec<crate::memory::qmd_memory::MemoryDocument>,
 ) -> Vec<crate::memory::qmd_memory::MemoryDocument> {
     let mut out: Vec<crate::memory::qmd_memory::MemoryDocument> = Vec::with_capacity(docs.len());
@@ -535,9 +535,9 @@ fn dedupe_near_duplicate_docs(
 const MCP_SEARCH_QUERY_MAX_BYTES: usize = 8 * 1024;
 #[cfg(test)]
 const MCP_CREATE_PATH_MAX_CHARS: usize = crate::app::add_memory_service::MAX_MEMORY_PATH_CHARS;
-const MCP_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const MCP_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn validate_search_query(query: &str) -> anyhow::Result<()> {
+pub(super) fn validate_search_query(query: &str) -> anyhow::Result<()> {
     if query.trim().is_empty() {
         anyhow::bail!("'query' must be a non-empty string");
     }
