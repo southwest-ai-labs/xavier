@@ -258,19 +258,17 @@ impl QmdMemory {
                     break;
                 };
                 let unloaded = flag(&lazy_w) && !flag(&loaded_w);
-                if lagged {
-                    if !unloaded {
-                        if let Some(s) = store_w.upgrade() {
-                            if let Some(s) = s.read().await.clone() {
-                                if let Ok(st) = s.load_workspace_state(&ws).await {
-                                    let _wg = wl_arc.lock().await;
-                                    *docs_arc.write().await =
-                                        st.memories.into_iter().map(|r| r.to_document()).collect();
-                                }
+                if lagged && !unloaded {
+                    if let Some(s) = store_w.upgrade() {
+                        if let Some(s) = s.read().await.clone() {
+                            if let Ok(st) = s.load_workspace_state(&ws).await {
+                                let _wg = wl_arc.lock().await;
+                                *docs_arc.write().await =
+                                    st.memories.into_iter().map(|r| r.to_document()).collect();
                             }
                         }
                     }
-                } else {
+                } else if !lagged {
                     batch.retain(|ev| match ev {
                         StoreMutationEvent::Upserted(r) => r.workspace_id == ws,
                         StoreMutationEvent::EmbeddingUpdated { workspace_id, .. }
@@ -286,11 +284,10 @@ impl QmdMemory {
                             match event {
                                 StoreMutationEvent::Upserted(record) => {
                                     let doc = record.to_document();
-                                    let slot = docs.iter_mut().find(|d| {
+                                    if let Some(cur) = docs.iter_mut().find(|d| {
                                         (doc.id.is_some() && d.id == doc.id)
                                             || (d.id.is_none() && d.path == doc.path)
-                                    });
-                                    if let Some(cur) = slot {
+                                    }) {
                                         *cur = doc;
                                     } else {
                                         docs.push(doc);
