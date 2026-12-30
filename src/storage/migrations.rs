@@ -623,6 +623,34 @@ impl LegacyMigration for MigrationV13VectorAndEntityIndexes {
     }
 }
 
+pub struct MigrationV14DedupNamespaceIndex;
+
+impl LegacyMigration for MigrationV14DedupNamespaceIndex {
+    fn version(&self) -> u32 {
+        14
+    }
+    fn description(&self) -> &str {
+        "Add partial expression index for bounded namespace semantic deduplication"
+    }
+    fn run(&self, conn: &Connection) -> Result<()> {
+        if table_exists(conn, "memory_records")? {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_memories_ns_dedup \
+                 ON memory_records (\
+                     workspace_id, \
+                     json_extract(metadata, '$.namespace.project'), \
+                     json_extract(metadata, '$.namespace.scope'), \
+                     updated_at DESC\
+                 ) WHERE embedding IS NOT NULL; \
+                 CREATE INDEX IF NOT EXISTS idx_memories_encrypted_dedup \
+                 ON memory_records (workspace_id, updated_at DESC) \
+                 WHERE encrypted_dek IS NOT NULL AND embedding IS NOT NULL;",
+            )?;
+        }
+        Ok(())
+    }
+}
+
 pub struct MigrationV12MemoryTombstones;
 
 impl LegacyMigration for MigrationV12MemoryTombstones {
