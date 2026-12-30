@@ -535,13 +535,11 @@ impl MemoryStore for VecSqliteMemoryStore {
             Ok(records)
         }).await?;
 
+        let node_key = self.read_record_key();
         let mut results = Vec::with_capacity(records.len());
         for mut record in records {
-            let _ = super::at_rest::decrypt_for(
-                self.crypto.as_ref(),
-                &mut record,
-                self.record_key.as_ref(),
-            );
+            let _ =
+                super::at_rest::decrypt_for(self.crypto.as_ref(), &mut record, node_key.as_ref());
             results.push(record);
         }
         Ok(results)
@@ -690,7 +688,7 @@ impl MemoryStore for VecSqliteMemoryStore {
             let filters_owned = filters.clone();
             let workspace_owned = workspace_id.to_string();
             let crypto = self.crypto.clone();
-            let record_key = self.record_key;
+            let record_key = self.read_record_key();
             let records = self
                 .conn_provider
                 .with_conn(&self.project_id, move |conn| {
@@ -735,13 +733,11 @@ impl MemoryStore for VecSqliteMemoryStore {
             })
             .await?;
 
+        let node_key = self.read_record_key();
         let mut results = Vec::with_capacity(records.len());
         for mut record in records {
-            let _ = super::at_rest::decrypt_for(
-                self.crypto.as_ref(),
-                &mut record,
-                self.record_key.as_ref(),
-            );
+            let _ =
+                super::at_rest::decrypt_for(self.crypto.as_ref(), &mut record, node_key.as_ref());
             results.push(record);
         }
 
@@ -785,13 +781,11 @@ impl MemoryStore for VecSqliteMemoryStore {
             })
             .await?;
 
+        let node_key = self.read_record_key();
         let mut results = Vec::with_capacity(records.len());
         for mut record in records {
-            let _ = super::at_rest::decrypt_for(
-                self.crypto.as_ref(),
-                &mut record,
-                self.record_key.as_ref(),
-            );
+            let _ =
+                super::at_rest::decrypt_for(self.crypto.as_ref(), &mut record, node_key.as_ref());
             results.push(record);
         }
 
@@ -1430,13 +1424,11 @@ impl VecSqliteMemoryStore {
             })
             .await?;
 
+        let node_key = self.read_record_key();
         let mut results = Vec::with_capacity(records.len());
         for mut record in records {
-            let _ = super::at_rest::decrypt_for(
-                self.crypto.as_ref(),
-                &mut record,
-                self.record_key.as_ref(),
-            );
+            let _ =
+                super::at_rest::decrypt_for(self.crypto.as_ref(), &mut record, node_key.as_ref());
             results.push(record);
         }
         Ok(results)
