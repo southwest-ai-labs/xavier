@@ -223,13 +223,14 @@ impl QmdMemory {
 
         let Some(mut rx) = maybe_rx else { return };
         let ws = self.workspace_id.clone();
-        let (docs_w, cache_w, epoch_w, lazy_w, loaded_w, store_w) = (
+        let (docs_w, cache_w, epoch_w, lazy_w, loaded_w, store_w, write_lock_w) = (
             Arc::downgrade(&self.docs),
             Arc::downgrade(&self.search_cache),
             Arc::downgrade(&self.mutation_epoch),
             Arc::downgrade(&self.lazy_loaded),
             Arc::downgrade(&self.loaded),
             Arc::downgrade(&self.store),
+            Arc::downgrade(&self.write_lock),
         );
         let handle = tokio::spawn(async move {
             use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -251,7 +252,9 @@ impl QmdMemory {
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
-                let Some((docs_arc, cache_arc)) = docs_w.upgrade().zip(cache_w.upgrade()) else {
+                let (Some(docs_arc), Some(cache_arc), Some(wl_arc)) =
+                    (docs_w.upgrade(), cache_w.upgrade(), write_lock_w.upgrade())
+                else {
                     break;
                 };
                 let unloaded = flag(&lazy_w) && !flag(&loaded_w);
@@ -260,6 +263,7 @@ impl QmdMemory {
                         if let Some(s) = store_w.upgrade() {
                             if let Some(s) = s.read().await.clone() {
                                 if let Ok(st) = s.load_workspace_state(&ws).await {
+                                    let _wg = wl_arc.lock().await;
                                     *docs_arc.write().await =
                                         st.memories.into_iter().map(|r| r.to_document()).collect();
                                 }
@@ -276,6 +280,7 @@ impl QmdMemory {
                         continue;
                     }
                     if !unloaded {
+                        let _wg = wl_arc.lock().await;
                         let mut docs = docs_arc.write().await;
                         for event in batch {
                             match event {
