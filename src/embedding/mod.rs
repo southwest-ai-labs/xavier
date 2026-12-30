@@ -135,7 +135,7 @@ impl ApiFlavor {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenAICompatibleConfig {
     endpoint: String,
     api_key: Option<String>,
@@ -143,27 +143,27 @@ pub(crate) struct OpenAICompatibleConfig {
     dimension: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GllmConfig {
     model: String,
     dimension: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OllamaConfig {
     endpoint: String,
     model: String,
     dimension: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EmbedderBackendConfig {
     Gllm(GllmConfig),
     OpenAICompatible(OpenAICompatibleConfig),
     Ollama(OllamaConfig),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EmbedderConfig {
     Fallback(Vec<EmbedderBackendConfig>),
     Noop,
@@ -1057,9 +1057,18 @@ impl Embedder for CircuitBreakerEmbedder {
 /// How long a failed Ollama probe is trusted before probing again.
 const OLLAMA_PROBE_FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a successful Ollama `/v1/models` probe is cached before re-probing.
+const OLLAMA_PROBE_SUCCESS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Last failed probe. Embedders are rebuilt per query, so without this every
 /// search pays the full connect timeout while Ollama is down.
 static OLLAMA_PROBE_FAILURE: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// Last successful probe (`(probe_url, models, fetched_at)`). Without this,
+/// every uncached embedding spawns an OS thread + nested Tokio runtime +
+/// blocking `GET /v1/models` even when Ollama is healthy.
+static OLLAMA_PROBE_SUCCESS: std::sync::Mutex<Option<(String, Vec<String>, std::time::Instant)>> =
     std::sync::Mutex::new(None);
 
 fn ollama_probe_recently_failed(url: &str) -> bool {
@@ -1070,17 +1079,37 @@ fn ollama_probe_recently_failed(url: &str) -> bool {
         .is_some_and(|(failed, at)| failed == url && at.elapsed() < OLLAMA_PROBE_FAILURE_TTL)
 }
 
+fn ollama_probe_cached_success(url: &str) -> Option<Vec<String>> {
+    OLLAMA_PROBE_SUCCESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(cached_url, _, at)| cached_url == url && at.elapsed() < OLLAMA_PROBE_SUCCESS_TTL)
+        .map(|(_, models, _)| models.clone())
+}
+
 pub(crate) fn probe_ollama_models() -> Option<Vec<String>> {
     let probe_url = std::env::var("_XAVIER_TEST_OLLAMA_PROBE_URL")
         .unwrap_or_else(|_| "http://localhost:11434/v1/models".to_string());
+    if let Some(models) = ollama_probe_cached_success(&probe_url) {
+        return Some(models);
+    }
     if ollama_probe_recently_failed(&probe_url) {
         return None;
     }
     let models = probe_ollama_uncached(&probe_url);
-    if models.is_none() {
-        *OLLAMA_PROBE_FAILURE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some((probe_url, std::time::Instant::now()));
+    match &models {
+        Some(found) => {
+            *OLLAMA_PROBE_SUCCESS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) =
+                Some((probe_url, found.clone(), std::time::Instant::now()));
+        }
+        None => {
+            *OLLAMA_PROBE_FAILURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((probe_url, std::time::Instant::now()));
+        }
     }
     models
 }
@@ -1748,6 +1777,65 @@ mod tests {
         // mockito reuses server addresses: do not leave this one marked as down.
         *OLLAMA_PROBE_FAILURE.lock().unwrap() = None;
         std::env::remove_var("_XAVIER_TEST_OLLAMA_PROBE_URL");
+    }
+
+    /// While Ollama is healthy, only the first build/probe may hit `/v1/models`.
+    #[tokio::test]
+    async fn successful_ollama_probe_and_embedding_client_are_cached() {
+        let _temp_env = crate::settings::tests::TempEnv::new();
+        *OLLAMA_PROBE_SUCCESS.lock().unwrap() = None;
+        *OLLAMA_PROBE_FAILURE.lock().unwrap() = None;
+
+        let mut server = mockito::Server::new_async().await;
+        let body = r#"{"data":[{"id":"nomic-embed-text:latest"}]}"#;
+        let cached_mock = server
+            .mock("GET", "/v1/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .expect(1)
+            .create_async()
+            .await;
+        let uncached_mock = server
+            .mock("GET", "/v1/models-uncached")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .expect(20)
+            .create_async()
+            .await;
+
+        let cached_url = format!("{}/v1/models", server.url());
+        let uncached_url = format!("{}/v1/models-uncached", server.url());
+        std::env::set_var("_XAVIER_TEST_OLLAMA_PROBE_URL", &cached_url);
+        std::env::set_var("XAVIER_EMBEDDING_PROVIDER", "ollama");
+        std::env::set_var("XAVIER_OLLAMA_URL", server.url());
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..20 {
+            assert!(probe_ollama_uncached(&uncached_url).is_some());
+        }
+        let uncached_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..20 {
+            let models = probe_ollama_models().expect("cached probe");
+            assert_eq!(models, vec!["nomic-embed-text:latest".to_string()]);
+            let _client =
+                crate::memory::embedder::EmbeddingClient::from_env().expect("cached client");
+        }
+        let cached_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "10WH_EMBEDDER_CACHE_BENCH calls=20 uncached_ms={uncached_ms:.2} cached_ms={cached_ms:.2} speedup={:.1}x",
+            uncached_ms / cached_ms.max(0.01)
+        );
+
+        cached_mock.assert_async().await;
+        uncached_mock.assert_async().await;
+        *OLLAMA_PROBE_SUCCESS.lock().unwrap() = None;
+        std::env::remove_var("_XAVIER_TEST_OLLAMA_PROBE_URL");
+        std::env::remove_var("XAVIER_EMBEDDING_PROVIDER");
+        std::env::remove_var("XAVIER_OLLAMA_URL");
     }
 
     #[test]
