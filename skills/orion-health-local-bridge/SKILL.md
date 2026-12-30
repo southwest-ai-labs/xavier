@@ -22,7 +22,7 @@ Usa este skill cuando el usuario pida registrar, revisar o planificar sus comida
    - Importa sesiones de entrenamiento (`workout-session`) y peso (`bodyweight-log`, LOINC `29463-7`) de `BioHuman`, o comidas (`meal-log`) vía `ecosystemExchange.ts` (`importSwalHealthFile`).
    - Exporta solo perfil dietario consentido con `exportDietaryProfileFile` (cero PHI).
 2. **Cálculo de macros con fuentes verificadas GOS:**
-   - Usa `computeMealFromGosBasket()` (`gosBaseBasket.ts`) para calcular porciones offline con los 12 básicos verificados USDA FoodData Central (`FDC ID` + URL oficial).
+   - Usa `computeMealFromGosBasket()` (`gosBaseBasket.ts`) para calcular porciones offline con los 28 básicos verificados USDA FoodData Central (`FDC ID` + URL oficial).
    - Si un ingrediente no está en la canasta verificada, repórtalo en `unmatchedQueries` y nunca inventes sus macros.
 3. **Evaluación diaria y generación de brief:**
    - Ejecuta `evaluateDailyNutritionEnergy()` → `buildDailyAgentBrief()`.

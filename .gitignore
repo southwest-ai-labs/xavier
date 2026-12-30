@@ -140,3 +140,6 @@ crates/*/Cargo.lock
 
 # Local benchmark output (may contain private memories)
 benches/results/
+
+# Internal lab planning & session handoffs (never publish)
+docs/SWAL/
