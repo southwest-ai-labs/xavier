@@ -577,6 +577,14 @@ category = "Server & Network"
 secret = false
 
 [[variables]]
+name = "XAVIER_MCP_SURFACE"
+type = "string"
+default = "\"full\""
+description = "Set to `compact` to list only six core tools in `tools/list`. This changes discovery only. Unlisted tools remain callable."
+category = "Server & Network"
+secret = false
+
+[[variables]]
 name = "XAVIER_PANEL_STORE_DIR"
 type = "string"
 default = "(see `XAVIER_PANEL_UI_DIR` resolution)"

@@ -28,6 +28,9 @@ Xavier is the cognitive memory brain of the SWAL ecosystem. The repo is built
 in **waves** (sprints) with a **verifiable feature ledger**: nothing is "done"
 by declaration, only by a green verification run.
 
+For T3 tasks, keep the Xavier PRE result available across tool calls. At a scope change or after a handoff, use one `xavier_query` with `memory.search`, `path_prefix: "projects/xavier/decisions/"`, a concrete query, limit 3 and a 1200-character budget (ADR-057).
+On older MCP servers use `mem_search` with the same prefix in `filters`. Reuse the returned IDs, fetch only a needed record, and verify against the checkout. Keep empty results empty. Save durable decisions with evidence and the next step, never raw sessions.
+
 ## 2. Setup commands
 
 ```bash

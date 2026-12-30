@@ -9,10 +9,11 @@
 *Lista completa de decisiones de arquitectura (generada automáticamente desde `docs/adr/*.md` por `scripts/ledger-docs-sync.py`; no editar a mano).*
 
 <!-- adr:index:start -->
-Total ADRs: 43 (0 ID collisions). Generated from `docs/adr/*.md` by `scripts/ledger-docs-sync.py`; do not edit by hand.
+Total ADRs: 44 (0 ID collisions). Generated from `docs/adr/*.md` by `scripts/ledger-docs-sync.py`; do not edit by hand.
 
 | ID | Título | Estado | Fecha |
 |---|---|---|---|
+| [ADR-057](ADR-057-mcp-compact-query-pipeline.md) | Compact MCP Surface & Declarative Multi-Tool Query Pipeline (`xavier_query`) | Propuesto | 2026-12-29 |
 | [ADR-056](ADR-056-core-scope.md) | Core Scope and Retirement of Unused Workspace Crates | Aceptado | 2026-12-23 |
 | [ADR-054](ADR-054-swal-chain-dek-gate.md) | Sovereign DEK gate: on-chain receipt before releasing a wrapped key | Propuesto | 2026-12-07 |
 | [ADR-053](ADR-053-mcp-result-envelope-and-codegraph-freshness.md) | MCP 2026-07-28 result envelope and CodeGraph freshness | Aceptado | 2026-12-06 |
