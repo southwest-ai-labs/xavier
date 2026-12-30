@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     workspace_id TEXT NOT NULL,
     embedding BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_workspace
+    ON memory_embeddings (workspace_id, id);
 
 -- Unified memory_fts for full-text search.
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
@@ -267,6 +269,7 @@ CREATE TABLE IF NOT EXISTS memory_entities (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_entities_memory ON memory_entities(memory_id);
 CREATE INDEX IF NOT EXISTS idx_memory_entities_entity ON memory_entities(entity_id);
+CREATE INDEX IF NOT EXISTS idx_memory_entities_ws_entity ON memory_entities(workspace_id, entity_id, memory_id);
 
 -- Integrity chain.
 CREATE TABLE IF NOT EXISTS memory_chain (
@@ -591,6 +594,35 @@ impl LegacyMigration for MigrationV1InitialSchema {
     }
 }
 
+pub struct MigrationV13VectorAndEntityIndexes;
+
+impl LegacyMigration for MigrationV13VectorAndEntityIndexes {
+    fn version(&self) -> u32 {
+        13
+    }
+    fn description(&self) -> &str {
+        "Add workspace composite indexes for vector and entity search"
+    }
+    fn run(&self, conn: &Connection) -> Result<()> {
+        if table_exists(conn, "memory_embeddings")? {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_memory_embeddings_workspace ON memory_embeddings (workspace_id, id);",
+            )?;
+        }
+        if table_exists(conn, "memory_embeddings_768")? {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_memory_embeddings_768_workspace ON memory_embeddings_768 (workspace_id, id);",
+            )?;
+        }
+        if table_exists(conn, "memory_entities")? {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_memory_entities_ws_entity ON memory_entities (workspace_id, entity_id, memory_id);",
+            )?;
+        }
+        Ok(())
+    }
+}
+
 pub struct MigrationV12MemoryTombstones;
 
 impl LegacyMigration for MigrationV12MemoryTombstones {
@@ -635,6 +667,8 @@ CREATE TABLE IF NOT EXISTS memory_embeddings_768 (
     workspace_id TEXT NOT NULL,
     embedding BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_768_workspace
+    ON memory_embeddings_768 (workspace_id, id);
 "#;
 
 pub struct MigrationV10Embeddings768;
