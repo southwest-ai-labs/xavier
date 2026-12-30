@@ -437,33 +437,46 @@ pub fn matches_filters(
     workspace_id: &str,
     filters: Option<&MemoryQueryFilters>,
 ) -> bool {
+    matches_filters_resolving(path, metadata, workspace_id, filters).is_some()
+}
+
+/// Evaluates [`matches_filters`] and returns any [`ResolvedMemoryMetadata`]
+/// already computed during filter evaluation so callers (such as lexical
+/// scoring) can reuse it without running `resolve_metadata` a second time.
+///
+/// Returns `None` if the document is filtered out, `Some(None)` if it passed
+/// without needing metadata resolution (`filters.is_none()`), or
+/// `Some(Some(resolved))` if metadata was resolved to evaluate `filters`.
+pub fn matches_filters_resolving(
+    path: &str,
+    metadata: &Value,
+    workspace_id: &str,
+    filters: Option<&MemoryQueryFilters>,
+) -> Option<Option<ResolvedMemoryMetadata>> {
     let include_activity = filters.and_then(|f| f.include_activity).unwrap_or(false);
     if !include_activity && is_noise_memory(path, metadata) {
-        return false;
+        return None;
     }
 
     if !matches_lifecycle_filter(metadata, filters) {
-        return false;
+        return None;
     }
 
     if !matches_bitemporal_filters(metadata, None, filters) {
-        return false;
+        return None;
     }
 
     let Some(filters) = filters else {
-        return true;
+        return Some(None);
     };
     if filters.primary_only == Some(true) && metadata.get("source_path").is_some() {
-        return false;
+        return None;
     }
-    let resolved = match resolve_metadata(path, metadata, workspace_id, None) {
-        Ok(resolved) => resolved,
-        Err(_) => return false,
-    };
+    let resolved = resolve_metadata(path, metadata, workspace_id, None).ok()?;
 
     if let Some(kinds) = &filters.kinds {
         if !kinds.contains(&resolved.kind) {
-            return false;
+            return None;
         }
     }
 
@@ -472,7 +485,7 @@ pub fn matches_filters(
             .evidence_kind
             .is_some_and(|evidence_kind| evidence_kinds.contains(&evidence_kind))
         {
-            return false;
+            return None;
         }
     }
 
@@ -480,88 +493,88 @@ pub fn matches_filters(
         filters.org_id.as_deref(),
         resolved.namespace.org_id.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.workspace_id.as_deref(),
         resolved.namespace.workspace_id.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.user_id.as_deref(),
         resolved.namespace.user_id.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.agent_id.as_deref(),
         resolved.namespace.agent_id.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.session_id.as_deref(),
         resolved.namespace.session_id.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.project.as_deref(),
         resolved.namespace.project.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.scope.as_deref(),
         resolved.namespace.scope.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.source_app.as_deref(),
         resolved.provenance.source_app.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.source_type.as_deref(),
         resolved.provenance.source_type.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.repo_url.as_deref(),
         resolved.provenance.repo_url.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.file_path.as_deref(),
         resolved.provenance.file_path.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.symbol.as_deref(),
         resolved.provenance.symbol.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(filters.url.as_deref(), resolved.provenance.url.as_deref()) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.message_id.as_deref(),
         resolved.provenance.message_id.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_string_filter(
         filters.topic_key.as_deref(),
         resolved.provenance.topic_key.as_deref(),
     ) {
-        return false;
+        return None;
     }
 
     if !matches_time_window(
@@ -569,20 +582,20 @@ pub fn matches_filters(
         filters.observed_after.as_deref(),
         filters.observed_before.as_deref(),
     ) {
-        return false;
+        return None;
     }
     if !matches_time_window(
         resolved.provenance.recorded_at.as_deref(),
         filters.recorded_after.as_deref(),
         filters.recorded_before.as_deref(),
     ) {
-        return false;
+        return None;
     }
 
     if let Some(cluster_ids) = &filters.cluster_ids {
         let actual_cluster = metadata.get("cluster_id").and_then(|v| v.as_str());
         if !actual_cluster.is_some_and(|cluster| cluster_ids.contains(&cluster.to_string())) {
-            return false;
+            return None;
         }
     }
 
@@ -592,19 +605,19 @@ pub fn matches_filters(
             .and_then(|v| v.as_str())
             .map(MemoryLevel::parse);
         if !actual_level.is_some_and(|level| levels.contains(&level)) {
-            return false;
+            return None;
         }
     }
 
     if let Some(zones) = &filters.zones {
         if !zones.contains(&resolved.zone) {
-            return false;
+            return None;
         }
     }
 
     if let Some(clearances) = &filters.clearances {
         if !clearances.contains(&resolved.clearance) {
-            return false;
+            return None;
         }
     }
 
@@ -614,11 +627,11 @@ pub fn matches_filters(
         let prefix_segments: Vec<&str> = path_prefix.trim_end_matches('/').split('/').collect();
         let path_segments: Vec<&str> = path.trim_end_matches('/').split('/').collect();
         if path_segments.len() < prefix_segments.len() {
-            return false;
+            return None;
         }
         for (i, prefix_seg) in prefix_segments.iter().enumerate() {
             if path_segments[i] != *prefix_seg {
-                return false;
+                return None;
             }
         }
     }
@@ -629,7 +642,7 @@ pub fn matches_filters(
             .get("gestalt_context")
             .is_some_and(|value| value.is_string())
     {
-        return false;
+        return None;
     }
     if let Some(tags_any) = filters.tags_any.as_ref().filter(|tags| !tags.is_empty()) {
         let has_tag = metadata
@@ -642,11 +655,11 @@ pub fn matches_filters(
                     .any(|doc_tag| tags_any.iter().any(|wanted| wanted == doc_tag))
             });
         if !has_tag {
-            return false;
+            return None;
         }
     }
 
-    true
+    Some(Some(resolved))
 }
 
 fn ensure_object(metadata: Value) -> Value {

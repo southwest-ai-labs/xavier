@@ -15,8 +15,7 @@ use crate::memory::qmd_memory::types::{
 };
 use crate::memory::qmd_memory::utils::extract_speakers;
 use crate::memory::qmd_memory::QmdMemory;
-use crate::memory::schema::matches_filters;
-use crate::memory::schema::MemoryQueryFilters;
+use crate::memory::schema::{matches_filters, matches_filters_resolving, MemoryQueryFilters};
 use crate::utils::crypto::hex_encode;
 
 // ── Embedding cache operations ───────────────────────────────────────
@@ -213,18 +212,21 @@ pub async fn search_with_cache_filtered(
             .enumerate()
             .take_while(|_| !cancelled.is_cancelled())
             .filter_map(|(index, doc)| {
-                if !matches_filters(
+                let resolved = matches_filters_resolving(
                     &doc.path,
                     &doc.metadata,
                     &workspace_id,
                     owned_filters.as_ref(),
-                ) {
-                    return None;
-                }
+                )?;
                 if !include_activity && crate::memory::schema::is_noise_content(&doc.content) {
                     return None;
                 }
-                let score = crate::memory::qmd::search::scoring::lexical_score_with_query(doc, &lq);
+                let score =
+                    crate::memory::qmd::search::scoring::lexical_score_with_query_and_resolved(
+                        doc,
+                        &lq,
+                        resolved.as_ref(),
+                    );
                 (score > 0.0).then_some((score, index))
             })
             .collect();
