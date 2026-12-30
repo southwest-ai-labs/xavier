@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
 import type { ClearanceLevel, MeshPeer, MeshRole } from "../types";
 import MeshTopologyGraph from "./Mesh/MeshTopologyGraph";
+import { FormField } from "./ui/FormField";
 import { IconButton } from "./ui/IconButton";
 import { StatusIndicator } from "./ui/StatusIndicator";
 
@@ -305,10 +306,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                 </div>
 
                 <div className="flex items-center gap-4">
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase text-white/30 tracking-widest mb-1">
-                      Clearance Depth
-                    </p>
+                  <FormField className="text-right" label="Clearance Depth" labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block">
                     <select
                       value={peer.clearance}
                       onChange={(e) =>
@@ -325,11 +323,8 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <option value="secret">Secret</option>
                       <option value="top_secret">Top Secret</option>
                     </select>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase text-white/30 tracking-widest mb-1">
-                      Role
-                    </p>
+                  </FormField>
+                  <FormField className="text-right" label="Role" labelClassName="text-[10px] uppercase text-white/30 tracking-widest mb-1 block">
                     <select
                       value={peer.role}
                       onChange={(e) =>
@@ -345,7 +340,7 @@ export default function MeshConfig({ token }: MeshConfigProps) {
                       <option value="editor">Editor</option>
                       <option value="admin">Admin</option>
                     </select>
-                  </div>
+                  </FormField>
                   <IconButton
                     aria-label="Remove peer"
                     onClick={() => handleRemovePeer(peer.node_id)}

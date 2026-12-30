@@ -9,7 +9,7 @@ import {
   Sliders,
   User,
 } from "lucide-react";
-import React from "react";
+import React, { useId } from "react";
 import type { PureRagFiltersState } from "./types";
 
 interface PureRagFilterSidebarProps {
@@ -31,6 +31,7 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
   onFilterChange,
   onReset,
 }) => {
+  const idPrefix = useId();
   const toggleKind = (kindId: string) => {
     const exists = filters.kinds.includes(kindId);
     const newKinds = exists
@@ -47,6 +48,7 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
           <span>Filtros de Búsqueda</span>
         </div>
         <button
+          type="button"
           onClick={onReset}
           className="text-[var(--foreground)]/60 hover:text-[var(--foreground)] flex items-center gap-1 transition-colors font-mono text-[11px]"
           title="Restablecer filtros"
@@ -58,11 +60,12 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
 
       {/* Criterio de Ordenación / Ranking */}
       <div className="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] pb-3">
-        <label className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
+        <label htmlFor={`${idPrefix}-sort`} className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
           <ArrowUpDown className="w-3.5 h-3.5 text-amber-400" />
           <span>Criterio de Ranking y Orden</span>
         </label>
         <select
+          id={`${idPrefix}-sort`}
           data-testid="purerag-sort-select"
           value={filters.sortBy || "relevance_and_recency"}
           onChange={(e) =>
@@ -93,11 +96,12 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
 
       {/* Espacio de trabajo (Workspace) */}
       <div className="flex flex-col gap-1.5">
-        <label className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
+        <label htmlFor={`${idPrefix}-workspace`} className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
           <Layers className="w-3.5 h-3.5 text-blue-400" />
           <span>Espacio de Trabajo (Workspace)</span>
         </label>
         <input
+          id={`${idPrefix}-workspace`}
           type="text"
           value={filters.workspaceId}
           onChange={(e) =>
@@ -110,11 +114,12 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
 
       {/* Proyecto */}
       <div className="flex flex-col gap-1.5">
-        <label className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
+        <label htmlFor={`${idPrefix}-project`} className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
           <FolderGit2 className="w-3.5 h-3.5 text-purple-400" />
           <span>Proyecto</span>
         </label>
         <input
+          id={`${idPrefix}-project`}
           type="text"
           value={filters.project}
           onChange={(e) =>
@@ -127,11 +132,12 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
 
       {/* Usuario Compartido */}
       <div className="flex flex-col gap-1.5">
-        <label className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
+        <label htmlFor={`${idPrefix}-user`} className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
           <User className="w-3.5 h-3.5 text-amber-400" />
           <span>Usuario Compartido / Autor</span>
         </label>
         <input
+          id={`${idPrefix}-user`}
           type="text"
           value={filters.userId}
           onChange={(e) =>
@@ -145,13 +151,14 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
       {/* Umbral de Similitud (%) */}
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between text-[var(--foreground)]/70 font-mono">
-          <span className="flex items-center gap-1.5">
+          <label htmlFor={`${idPrefix}-similarity`} className="flex items-center gap-1.5">
             <Sliders className="w-3.5 h-3.5 text-emerald-400" />
             <span>Similitud Mínima</span>
-          </span>
+          </label>
           <span className="text-emerald-600 dark:text-emerald-400 font-bold">{filters.minSimilarity}%</span>
         </div>
         <input
+          id={`${idPrefix}-similarity`}
           type="range"
           min="0"
           max="95"
@@ -168,12 +175,13 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
       </div>
 
       {/* Modalidad de RAG (Texto vs Multimodal) */}
-      <div className="flex flex-col gap-1.5">
-        <label className="text-[var(--foreground)]/70 font-mono">Modalidad RAG</label>
+      <fieldset className="flex flex-col gap-1.5 border-0 p-0 m-0">
+        <legend className="text-[var(--foreground)]/70 font-mono mb-1.5">Modalidad RAG</legend>
         <div className="grid grid-cols-2 gap-1.5">
           {(["all", "text", "image", "video"] as const).map((m) => (
             <button
               key={m}
+              type="button"
               onClick={() => onFilterChange({ ...filters, modality: m })}
               className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono capitalize transition-all cursor-pointer ${
                 filters.modality === m
@@ -185,11 +193,11 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
             </button>
           ))}
         </div>
-      </div>
+      </fieldset>
 
       {/* Tipo de Documento / Kind */}
-      <div className="flex flex-col gap-2">
-        <label className="text-[var(--foreground)]/70 font-mono">Tipo de Memoria</label>
+      <fieldset className="flex flex-col gap-2 border-0 p-0 m-0">
+        <legend className="text-[var(--foreground)]/70 font-mono mb-2">Tipo de Memoria</legend>
         <div className="flex flex-col gap-1.5">
           {AVAILABLE_KINDS.map((k) => {
             const isChecked = filters.kinds.includes(k.id);
@@ -209,15 +217,16 @@ export const PureRagFilterSidebar: React.FC<PureRagFilterSidebarProps> = ({
             );
           })}
         </div>
-      </div>
+      </fieldset>
 
       {/* Rango Temporal */}
       <div className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-3">
-        <label className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
+        <label htmlFor={`${idPrefix}-horizon`} className="text-[var(--foreground)]/70 font-mono flex items-center gap-1.5">
           <Clock className="w-3.5 h-3.5 text-cyan-400" />
           <span>Horizonte Temporal</span>
         </label>
         <select
+          id={`${idPrefix}-horizon`}
           value={filters.timeHorizon}
           onChange={(e) =>
             onFilterChange({ ...filters, timeHorizon: e.target.value })

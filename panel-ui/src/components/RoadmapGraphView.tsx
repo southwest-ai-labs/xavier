@@ -10,6 +10,7 @@ import type { GraphData, GraphNode } from "../types";
 import { mergeFilteredGraphUpdate } from "../utils/roadmapGraph";
 import GraphCanvas from "./GraphCanvas";
 import GraphView from "./GraphView";
+import { FormField } from "./ui/FormField";
 
 type SubLayer = "roadmap" | "memory" | "code";
 
@@ -372,45 +373,24 @@ export default function RoadmapGraphView({
 									<X className="w-3.5 h-3.5" aria-hidden="true" />
 								</button>
 							)}
-							<div className="flex flex-col">
-								<label
-									htmlFor="roadmap-start-date"
-									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
-								>
-									Start Date
-								</label>
+							<FormField className="flex flex-col" label="Start Date" labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 								<input
-									id="roadmap-start-date"
 									type="date"
 									value={startDate}
 									onChange={(e) => setStartDate(e.target.value)}
 									className="h-7 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-emerald-500 transition-colors"
 								/>
-							</div>
-							<div className="flex flex-col">
-								<label
-									htmlFor="roadmap-end-date"
-									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
-								>
-									End Date
-								</label>
+							</FormField>
+							<FormField className="flex flex-col" label="End Date" labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 								<input
-									id="roadmap-end-date"
 									type="date"
 									value={endDate}
 									onChange={(e) => setEndDate(e.target.value)}
 									className="h-7 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-emerald-500 transition-colors"
 								/>
-							</div>
-							<div className="flex flex-col">
-								<label
-									htmlFor="roadmap-milestone"
-									className="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1"
-								>
-									Milestone
-								</label>
+							</FormField>
+							<FormField className="flex flex-col" label="Milestone" labelClassName="text-[10px] uppercase text-[var(--foreground-muted)] tracking-widest mb-1">
 								<select
-									id="roadmap-milestone"
 									value={selectedMilestone}
 									onChange={(e) => setSelectedMilestone(e.target.value)}
 									className="h-7 bg-[var(--surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs text-[var(--foreground)] outline-none focus:border-emerald-500 transition-colors w-32"
@@ -422,7 +402,7 @@ export default function RoadmapGraphView({
 										</option>
 									))}
 								</select>
-							</div>
+							</FormField>
 						</div>
 						<GraphView
 							data={filteredGraphData}

@@ -316,15 +316,24 @@ export const LoginPage: React.FC = () => {
                 animate={{ opacity: 1, height: "auto" }}
                 className="flex flex-col gap-2 pt-1"
               >
-                <p className="text-sm font-medium text-[var(--accent,#3b82f6)] text-center">
+                <label
+                  htmlFor="login-2fa-code"
+                  className="text-sm font-medium text-[var(--accent,#3b82f6)] text-center"
+                >
                   Enter 2FA Code
-                </p>
+                </label>
                 <TwoFactorInput
+                  id="login-2fa-code"
                   value={totpCode}
                   onChange={setTotpCode}
                   length={8}
+                  aria-label="Enter 2FA Code"
+                  aria-describedby="login-2fa-help"
                 />
-                <p className="text-xs text-[var(--foreground-muted,#8c909b)] text-center">
+                <p
+                  id="login-2fa-help"
+                  className="text-xs text-[var(--foreground-muted,#8c909b)] text-center"
+                >
                   6-digit authenticator code, or an 8-digit backup code
                 </p>
               </motion.div>

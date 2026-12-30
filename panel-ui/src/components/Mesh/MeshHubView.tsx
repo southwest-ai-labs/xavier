@@ -529,6 +529,7 @@ export const MeshHubView: React.FC<MeshHubViewProps> = ({
             >
               <input
                 type="text"
+                aria-label="Type a peer-to-peer message"
                 value={chatMessage}
                 onChange={(e) => setChatMessage(e.target.value)}
                 placeholder="Type a peer-to-peer message..."

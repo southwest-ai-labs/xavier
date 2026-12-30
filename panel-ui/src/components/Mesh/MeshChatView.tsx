@@ -245,6 +245,7 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
   }, [messages]);
 
   // Auto-scroll message stream to bottom when active messages change
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever messageList or activeChannelId changes
   useEffect(() => {
     if (
       activeChannelId &&
@@ -383,6 +384,7 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
             <input
               type="text"
+              aria-label="Search channels and peers"
               placeholder="Search channels & peers..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -554,6 +556,9 @@ export const MeshChatView: React.FC<MeshChatViewProps> = ({
             {/* Message Text Input */}
             <input
               type="text"
+              aria-label={`Message ${
+                activeChannel.type === "room" ? `#${activeChannel.name}` : activeChannel.name
+              }`}
               placeholder={`Message ${
                 activeChannel.type === "room" ? `#${activeChannel.name}` : activeChannel.name
               }...`}
