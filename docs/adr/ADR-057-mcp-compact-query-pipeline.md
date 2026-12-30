@@ -1,39 +1,33 @@
 # ADR-057: Compact MCP Surface & Declarative Multi-Tool Query Pipeline (`xavier_query`)
 
-- **Status:** Accepted (Phase 1 implemented; Phase 2 default switch pending validation)
-- **Date:** 2026-12-29
-- **Related:** `ADR-053` (MCP envelope), `ADR-056` (Core scope), `#4494`/`#4500`/`#4507` (Unified memory/search services)
+| Campo | Valor |
+|-------|-------|
+| **ID** | ADR-057 |
+| **Estado** | Propuesto |
+| **Fecha** | 2026-12-29 |
+| **Relacionados** | ADR-053, ADR-056 |
 
 ## Context
 
-Xavier registers **65 MCP tools** across 8 registries (`tools_core`, `tools_memory`, `tools_context`, `tools_secrets`, `tools_expert`, `tools_wiki`, `tools_pageindex`, `tools_audit`), including overlapping aliases (`search_memory`/`mem_search`/`memory_search`/`search_fragments`, `create_memory`/`memory_save`/`save_fragment`).
-In real multi-session agent workflows (T3 Code, Claude Code, Cursor), this creates three issues:
-1. **Schema token bloat:** advertising 65 JSON tool schemas consumes thousands of context tokens every turn and increases tool-selection ambiguity.
-2. **Multi-round-trip latency:** one engineering question often requires 3–4 sequential MCP calls (hybrid search + document tree + code-graph + full record fetch).
-3. **Inconsistent budgeting:** each tool truncates independently instead of packing cross-source results into one character budget.
-Executing arbitrary scripts (JS/Python/shell) to compose tools would widen the RCE surface and risk bypassing `ClearanceLevel` and `RedactionEngine`.
+Eager clients may load redundant aliases on every turn. Deferred clients have different costs. Composing reads in process lets both share a response budget. The server never evaluates scripts or SQL.
 
 ## Decision
 
-1. **In-process declarative pipeline (`xavier_query`):**
-   Add a read-only composite MCP tool `xavier_query` (`src/server/mcp/tools_query.rs`) executing up to `8` bounded read steps concurrently via `futures_util::future::join_all` against Xavier's unified in-process Rust services (zero HTTP loopback):
-   - `memory.search` → `MemorySearchCoordinator::search` (`hybrid` | `bm25` | `semantic`, clearance)
-   - `memory.get` → `memory_service::get_memory` (ID validation + clearance)
-   - `pageindex.search` → `tools_pageindex::handle_pageindex_tool` (`pageindex` feature)
-   - `codegraph.explore` → `tools_core::handle_core_tool`
-   - `audit.contradictions` → `tools_audit::handle_audit_tool` (`v1-audit` feature)
-2. **Snippet-first progressive disclosure (`src/memory/snippet.rs`):**
-   Project step outputs through `extract_query_window` + `clip_smart_boundary` under shared `budget_chars` (`256..=16384`, default `6000`), `snippet_chars` (`60..=1000`, default `240`), and `format` (`ids` | `snippet` | `full`, default `snippet`). Callers inspect snippets + IDs first and page in full records with `get_memory(id)` only when needed.
-3. **Compact MCP surface (`XAVIER_MCP_SURFACE=compact`):**
-   Filter `advertised_tools()` to **6 core tools** (~90% fewer advertised schemas): `xavier_query`, `memory_save`, `get_memory`, `xavier_context_save`, `secret_exec`, `xavier_run_command`. `handle_tool_call()` keeps dispatching all legacy tool names for full backward compatibility.
+Run up to eight independent reads via `join_all`. Memory search uses `MemorySearchCoordinator`. Memory lookup uses `memory_service`. Both apply caller clearance and the standard MCP quotation boundary. PageIndex, CodeGraph and audit reuse their original handlers and feature gates. The dispatcher scans nested arguments.
+Memory results default to snippets of 240 characters (60 to 1000 before quotation). Use `ids` for references or `full` for selected records. The shared budget defaults to 6000 characters (256 to 16384).
+`XAVIER_MCP_SURFACE=compact` advertises `xavier_query`, `mem_search`, `get_memory`, `memory_save`, `xavier_context_save` and `xavier_context_restore`. This changes discovery only. Legacy dispatch and permission checks remain active.
 
-## Security & Bounds Invariants
+## T3 retrieval protocol
 
-- **Injection pre-scan:** `handle_tool_call` recursively scans all strings in `steps[]` via `scan_json_value_for_injection`.
-- **Fail-closed clearance:** `memory.search` and `memory.get` enforce `caller_clearance()` before snippet projection.
-- **Hard caps:** `1..=8` steps, `budget_chars` in `256..=16384`, `snippet_chars` in `60..=1000`, read-only operators only.
+Start a task or a scope change with one call. Reuse the IDs already in context for subsequent tool calls. Save a short decision with its project namespace, evidence and next action when work changes state. Do not store transcripts. Discovery alone cannot force a client to invoke a tool.
 
-## Rollout Plan
+```json
+{"budget_chars":1200,"steps":[{"as":"prior","op":"memory.search","path_prefix":"projects/xavier/decisions/","query":"MCP compact surface","anchor":"ADR-057","limit":3}]}
+```
 
-- **Phase 1 (this PR):** Ship `xavier_query` + `XAVIER_MCP_SURFACE=full|compact` (default `full`), documented in `.env.example`, with unit tests for multi-step execution, clearance isolation, snippet budgeting, and compact surface filtering.
-- **Phase 2 (follow-up):** Validate in T3 Code / IDE sessions, add optional cross-step `$steps.<alias>` bindings or read-only `sql.select` views if needed, and consider flipping `xavier mcp` default to `compact` with `XAVIER_MCP_SURFACE=full` as opt-in fallback.
+`project` filters the memory namespace. For earlier CLI decisions without a project field, use a separate step with `path_prefix` such as `projects/xavier/decisions/`. Specifying both requires both to match. Optional `anchor` requires a literal case-insensitive match in the path or body of a retrieved candidate. Empty results mean no matching candidate in the retrieval window. Never retry globally without explicitly choosing a wider scope. Search omits execution telemetry under `gestalt/bus/executions/`. Memory formats only affect memory operations. Other sources return native data.
+The budget measures the serialized `results` object including keys and escaping, excluding outer metadata and the MCP text fallback. Overflow drops trailing hits, then reports a step error if it fits. Search uses the same 8 KiB query limit and 30 s wait limit as `mem_search`. Check `truncated` and `ok` before using results.
+
+## Rollout
+
+Keep `full` as default until client trials verify exact recall, empty results, schema size and response cost. Bindings between steps and SQL are outside this decision.
