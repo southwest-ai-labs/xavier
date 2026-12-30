@@ -2,29 +2,65 @@
 //!
 //! Provides the implementation and data structures for this module's
 //! responsibilities within the Xavier cognitive memory system.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
 use crate::embedding::{build_embedder_from_env, Embedder, EmbedderConfig};
+
+/// TTL for reusing a built `Arc<dyn Embedder>` (and its pooled HTTP client)
+/// when the resolved `EmbedderConfig` has not changed.
+const EMBEDDING_CLIENT_CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct CachedEmbeddingClient {
+    config: EmbedderConfig,
+    probe_url: Option<String>,
+    embedder: Arc<dyn Embedder>,
+    built_at: Instant,
+}
+
+static EMBEDDING_CLIENT_CACHE: OnceLock<Mutex<Option<CachedEmbeddingClient>>> = OnceLock::new();
 
 pub struct EmbeddingClient {
     embedder: Arc<dyn Embedder>,
 }
 
 impl EmbeddingClient {
-    /// From env.
+    /// From env (reuses the pooled embedder client when config is unchanged).
     pub fn from_env() -> Result<Self> {
         let config = EmbedderConfig::from_env();
         if !config.is_configured() {
             return Err(anyhow!("embedding provider is not configured"));
         }
+        let probe_url = std::env::var("_XAVIER_TEST_OLLAMA_PROBE_URL").ok();
+        let cache = EMBEDDING_CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+        if let Some(cached) = cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|c| {
+                c.config == config
+                    && c.probe_url == probe_url
+                    && c.built_at.elapsed() < EMBEDDING_CLIENT_CACHE_TTL
+            })
+        {
+            return Ok(Self {
+                embedder: Arc::clone(&cached.embedder),
+            });
+        }
 
-        Ok(Self {
-            embedder: config
-                .build_sync()
-                .map_err(|error| anyhow!(error.to_string()))?,
-        })
+        let embedder = config
+            .clone()
+            .build_sync()
+            .map_err(|error| anyhow!(error.to_string()))?;
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedEmbeddingClient {
+            config,
+            probe_url,
+            embedder: Arc::clone(&embedder),
+            built_at: Instant::now(),
+        });
+        Ok(Self { embedder })
     }
 
     /// Is configured from env.
