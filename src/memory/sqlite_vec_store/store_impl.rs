@@ -1595,51 +1595,54 @@ impl VecSqliteMemoryStore {
                     } else {
                         "memory_embeddings"
                     };
+                    let mut vec_query_ok = false;
                     let (sql, query_params) = match dedup_settings_c.scope {
                         crate::settings::types::DedupScope::PathExact => {
+                            // Single-query indexed fast path via idx_memories_columnar_path:
+                            // avoids scanning memory_embeddings* and skips redundant Query 2 on new paths.
                             (
-                                format!(
-                                    r#"
-                                 SELECT m.id, m.workspace_id, m.path, m.content, m.metadata, m.embedding,
-                                        m.created_at, m.updated_at, m.revision, m.primary_flag,
-                                        m.parent_id, m.cluster_id, m.level, m.relation, m.revisions,
-                                        m.encrypted_dek, m.content_iv, m.metadata_iv,
-                                        CAST(vec_distance_cosine(e.embedding, vec_f32(?1)) AS REAL) AS distance
-                                 FROM {} e
-                                 JOIN memory_records m ON m.id = e.id AND m.workspace_id = ?2
-                                 WHERE e.workspace_id = ?2 AND m.path = ?3
-                                 ORDER BY distance ASC
-                                 LIMIT 1
-                                 "#,
-                                    table_name
-                                ),
-                                vec![
-                                    rusqlite::types::Value::Text(emb_json),
-                                    rusqlite::types::Value::Text(record_c.workspace_id.clone()),
-                                    rusqlite::types::Value::Text(record_c.path.clone()),
-                                ]
+                                String::new(),
+                                Vec::new(),
                             )
                         }
                         crate::settings::types::DedupScope::Namespace => {
+                            // Bounded two-branch CTE: uses idx_memories_ns_dedup for plaintext rows
+                            // and idx_memories_kind_updated for encrypted rows, avoiding full-table scans.
                             (
                                 format!(
                                     r#"
+                                 WITH candidates AS (
+                                     SELECT id FROM (
+                                         SELECT id FROM memory_records
+                                         WHERE workspace_id = ?2
+                                           AND embedding IS NOT NULL
+                                           AND json_extract(metadata, '$.namespace.project') IS ?7
+                                           AND json_extract(metadata, '$.namespace.scope') IS ?8
+                                           AND json_extract(metadata, '$.namespace.org_id') IS ?3
+                                           AND json_extract(metadata, '$.namespace.user_id') IS ?4
+                                           AND json_extract(metadata, '$.namespace.agent_id') IS ?5
+                                           AND json_extract(metadata, '$.namespace.session_id') IS ?6
+                                         ORDER BY updated_at DESC
+                                         LIMIT 500
+                                     )
+                                     UNION ALL
+                                     SELECT id FROM (
+                                         SELECT id FROM memory_records
+                                         WHERE workspace_id = ?2
+                                           AND embedding IS NOT NULL
+                                           AND encrypted_dek IS NOT NULL
+                                         ORDER BY updated_at DESC
+                                         LIMIT 200
+                                     )
+                                 )
                                  SELECT m.id, m.workspace_id, m.path, m.content, m.metadata, m.embedding,
                                         m.created_at, m.updated_at, m.revision, m.primary_flag,
                                         m.parent_id, m.cluster_id, m.level, m.relation, m.revisions,
                                         m.encrypted_dek, m.content_iv, m.metadata_iv,
                                         CAST(vec_distance_cosine(e.embedding, vec_f32(?1)) AS REAL) AS distance
-                                 FROM {} e
-                                 JOIN memory_records m ON m.id = e.id AND m.workspace_id = ?2
-                                 WHERE e.workspace_id = ?2
-                                   AND (m.encrypted_dek IS NOT NULL OR (
-                                       json_extract(m.metadata, '$.namespace.org_id') IS ?3
-                                   AND json_extract(m.metadata, '$.namespace.user_id') IS ?4
-                                   AND json_extract(m.metadata, '$.namespace.agent_id') IS ?5
-                                   AND json_extract(m.metadata, '$.namespace.session_id') IS ?6
-                                   AND json_extract(m.metadata, '$.namespace.project') IS ?7
-                                   AND json_extract(m.metadata, '$.namespace.scope') IS ?8
-                                   ))
+                                 FROM candidates c
+                                 JOIN {} e ON e.id = c.id
+                                 JOIN memory_records m ON m.id = c.id AND m.workspace_id = ?2
                                  ORDER BY distance ASC
                                  LIMIT 20
                                  "#,
@@ -1659,10 +1662,12 @@ impl VecSqliteMemoryStore {
                         }
                     };
 
+                    if !sql.is_empty() {
                     match conn.prepare(&sql) {
                         Ok(mut stmt) => {
                             match stmt.query(rusqlite::params_from_iter(&query_params)) {
                                 Ok(mut rows) => {
+                                    vec_query_ok = true;
                                     let node_key = if crypto_c.is_some() { None } else { record_key_c.or_else(super::at_rest::resolve_record_key) };
                                     while let Ok(Some(row)) = rows.next() {
                                         let distance = match row.get::<_, rusqlite::types::Value>(18) {
@@ -1710,13 +1715,17 @@ impl VecSqliteMemoryStore {
                             tracing::warn!("v1_api: conn.prepare 1 error: {:?}", e);
                         }
                     }
+                    }
+                    if vec_query_ok {
+                        return Ok(best_cand);
+                    }
                 }
 
                 if best_cand.is_none() {
                     let (sql, query_params) = match dedup_settings_c.scope {
                         crate::settings::types::DedupScope::PathExact => {
                             (
-                                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM memory_records WHERE workspace_id = ? AND path = ?".to_string(),
+                                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM memory_records WHERE workspace_id = ? AND path = ? AND embedding IS NOT NULL ORDER BY updated_at DESC LIMIT 64".to_string(),
                                 vec![
                                     rusqlite::types::Value::Text(record_c.workspace_id.clone()),
                                     rusqlite::types::Value::Text(record_c.path.clone()),
@@ -1725,7 +1734,7 @@ impl VecSqliteMemoryStore {
                         }
                         crate::settings::types::DedupScope::Namespace => {
                             (
-                                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM memory_records WHERE workspace_id = ? AND (encrypted_dek IS NOT NULL OR (json_extract(metadata, '$.namespace.org_id') IS ? AND json_extract(metadata, '$.namespace.user_id') IS ? AND json_extract(metadata, '$.namespace.agent_id') IS ? AND json_extract(metadata, '$.namespace.session_id') IS ? AND json_extract(metadata, '$.namespace.project') IS ? AND json_extract(metadata, '$.namespace.scope') IS ?))".to_string(),
+                                "SELECT id, workspace_id, path, content, metadata, embedding, created_at, updated_at, revision, primary_flag, parent_id, cluster_id, level, relation, revisions, encrypted_dek, content_iv, metadata_iv FROM memory_records WHERE workspace_id = ? AND embedding IS NOT NULL AND (encrypted_dek IS NOT NULL OR (json_extract(metadata, '$.namespace.org_id') IS ? AND json_extract(metadata, '$.namespace.user_id') IS ? AND json_extract(metadata, '$.namespace.agent_id') IS ? AND json_extract(metadata, '$.namespace.session_id') IS ? AND json_extract(metadata, '$.namespace.project') IS ? AND json_extract(metadata, '$.namespace.scope') IS ?)) ORDER BY updated_at DESC LIMIT 500".to_string(),
                                 vec![
                                     rusqlite::types::Value::Text(record_c.workspace_id.clone()),
                                     record_ns.org_id.as_ref().map(|s| rusqlite::types::Value::Text(s.clone())).unwrap_or(rusqlite::types::Value::Null),
