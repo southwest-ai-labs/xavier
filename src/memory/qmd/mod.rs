@@ -318,47 +318,56 @@ impl QmdMemory {
         limit: usize,
         filters: Option<&MemoryQueryFilters>,
     ) -> Result<Vec<MemoryDocument>> {
+        let _ = self.ensure_loaded().await;
         let include_activity = filters.and_then(|f| f.include_activity).unwrap_or(false);
-        let docs = self.all_documents().await;
+        let docs = self.docs.clone().read_owned().await;
         let workspace_id = self.workspace_id.clone();
         let filters = filters.cloned();
         let query = query.to_string();
 
         // Full-corpus filtering + BM25 scoring is CPU-bound: run it off the
-        // Tokio workers.
+        // Tokio workers while holding only a shared read guard (no corpus clone).
         tokio::task::spawn_blocking(move || {
-            let filtered_docs: Vec<MemoryDocument> = docs
-                .into_iter()
-                .filter(|doc| {
+            let candidate_indices: Vec<usize> = docs
+                .iter()
+                .enumerate()
+                .filter(|(_, doc)| {
                     matches_filters(&doc.path, &doc.metadata, &workspace_id, filters.as_ref())
                 })
-                .filter(|doc| {
+                .filter(|(_, doc)| {
                     include_activity || !crate::memory::schema::is_noise_content(&doc.content)
                 })
+                .map(|(idx, _)| idx)
                 .collect();
 
-            if filtered_docs.is_empty() {
+            if candidate_indices.is_empty() {
                 return Vec::new();
             }
 
-            let scored = crate::search::bm25::score_documents(
+            let scored = crate::search::bm25::score_document_indices(
                 &query,
-                &filtered_docs,
+                &docs,
+                &candidate_indices,
                 crate::search::bm25::Bm25Params::default(),
             );
 
-            let mut results = Vec::new();
-            for (score, id) in scored.into_iter().take(limit) {
-                if let Some(doc) = filtered_docs
-                    .iter()
-                    .find(|d| d.id.as_deref() == Some(&id) || d.path == id)
-                {
-                    let mut d = doc.clone();
+            scored
+                .into_iter()
+                .take(limit)
+                .map(|(score, idx)| {
+                    // Preserve first-match semantics when an ID aliases another path.
+                    let key = docs[idx].id.as_deref().unwrap_or(&docs[idx].path);
+                    let first = candidate_indices
+                        .iter()
+                        .copied()
+                        .take_while(|&i| i < idx)
+                        .find(|&i| docs[i].id.as_deref() == Some(key) || docs[i].path == key)
+                        .unwrap_or(idx);
+                    let mut d = docs[first].clone();
                     d.score = score;
-                    results.push(d);
-                }
-            }
-            results
+                    d
+                })
+                .collect()
         })
         .await
         .map_err(|e| anyhow::anyhow!("bm25 scan task failed: {e}"))
@@ -1672,5 +1681,100 @@ mod tests {
         // In-memory list_directory fallback (no persistent store)
         let dir_nodes = populated.list_directory("docs").await.unwrap();
         assert_eq!(dir_nodes.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn bm25_search_returns_top_limit_with_exact_scores() {
+        let docs = vec![
+            MemoryDocument {
+                id: Some("d1".to_string()),
+                path: "notes/d1".to_string(),
+                content: "rust memory engine zero allocation bm25".to_string(),
+                metadata: serde_json::json!({}),
+                embedding: vec![0.1; 16],
+                ..Default::default()
+            },
+            MemoryDocument {
+                id: Some("d2".to_string()),
+                path: "notes/d2".to_string(),
+                content: "rust bm25 bm25 bm25".to_string(),
+                metadata: serde_json::json!({}),
+                embedding: vec![0.2; 16],
+                ..Default::default()
+            },
+            MemoryDocument {
+                id: Some("d3".to_string()),
+                path: "notes/d3".to_string(),
+                content: "unrelated document about gardening".to_string(),
+                metadata: serde_json::json!({}),
+                embedding: vec![0.3; 16],
+                ..Default::default()
+            },
+        ];
+        let expected = crate::search::bm25::score_documents(
+            "RUST bm25",
+            &docs,
+            crate::search::bm25::Bm25Params::default(),
+        );
+        let memory = QmdMemory::new(Arc::new(AsyncRwLock::new(docs)));
+
+        let results = memory.bm25_search("RUST bm25", 1, None).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id.as_deref(), Some(expected[0].1.as_str()));
+        assert!((results[0].score - expected[0].0).abs() <= 1e-6);
+    }
+
+    #[tokio::test]
+    #[ignore = "benchmark: run with --ignored --nocapture"]
+    async fn bench_bm25_search_50k_docs_768d() {
+        const TOTAL_DOCS: usize = 50_000;
+        const ITERS: usize = 10;
+
+        let docs: Vec<MemoryDocument> = (0..TOTAL_DOCS)
+            .map(|i| {
+                let content = if i % 250 == 0 {
+                    format!(
+                        "xavier cognitive memory engine rust bm25 retrieval latency doc {i}"
+                    )
+                } else {
+                    format!(
+                        "background synthetic corpus entry number {i} with ordinary filler words for benchmark testing"
+                    )
+                };
+                MemoryDocument {
+                    id: Some(format!("doc-{i}")),
+                    path: format!("notes/doc-{i}"),
+                    content,
+                    metadata: serde_json::json!({}),
+                    content_vector: Some(vec![0.01f32; 768]),
+                    embedding: vec![0.01f32; 768],
+                    ..Default::default()
+                }
+            })
+            .collect();
+
+        let memory = QmdMemory::new(Arc::new(AsyncRwLock::new(docs)));
+        let _warmup = memory
+            .bm25_search("xavier bm25 latency", 10, None)
+            .await
+            .unwrap();
+
+        let start = std::time::Instant::now();
+        let mut last_len = 0;
+        for _ in 0..ITERS {
+            let res = memory
+                .bm25_search("xavier bm25 latency", 10, None)
+                .await
+                .unwrap();
+            last_len = res.len();
+        }
+        let elapsed = start.elapsed();
+        let avg_ms = elapsed.as_secs_f64() * 1000.0 / ITERS as f64;
+        println!(
+            "[10WH-BM25] 50k docs (768d) x {ITERS} queries: total={:.2} ms, avg={:.2} ms/query (top={last_len})",
+            elapsed.as_secs_f64() * 1000.0,
+            avg_ms
+        );
+        assert_eq!(last_len, 10);
     }
 }
