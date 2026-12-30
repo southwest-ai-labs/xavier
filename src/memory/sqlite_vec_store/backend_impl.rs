@@ -147,19 +147,30 @@ impl VecSqliteMemoryStore {
                     } else {
                         "memory_embeddings"
                     };
+                    // Two-phase vector retrieval: rank compact vector rows by workspace index
+                    // first, then join `memory_records` only for top candidates and omit the
+                    // unused `m.embedding` BLOB to avoid scanning full records before LIMIT.
+                    let prefilter_limit = candidate_limit.saturating_mul(2).max(candidate_limit);
                     let vector_sql = format!(
                         r#"
-                        SELECT m.id, m.workspace_id, m.path, m.content, m.metadata, m.embedding,
+                        WITH top_k AS (
+                            SELECT id,
+                                   CAST(vec_distance_cosine(embedding, vec_f32(?1)) AS REAL) AS distance
+                            FROM {}
+                            WHERE workspace_id = ?2
+                            ORDER BY distance ASC
+                            LIMIT ?3
+                        )
+                        SELECT m.id, m.workspace_id, m.path, m.content, m.metadata, X'' AS embedding,
                                m.created_at, m.updated_at, m.revision, m.primary_flag,
                                m.parent_id, m.cluster_id, m.level, m.relation, m.revisions,
                                m.encrypted_dek, m.content_iv, m.metadata_iv,
-                               CAST(vec_distance_cosine(e.embedding, vec_f32(?1)) AS REAL) AS distance
-                        FROM {} e
-                        JOIN memory_records m ON m.id = e.id AND m.workspace_id = ?2
-                        WHERE e.workspace_id = ?2
-                          AND m.embedding_status IS NOT 'quarantined'
-                        ORDER BY distance ASC
-                        LIMIT ?3
+                               top_k.distance
+                        FROM top_k
+                        JOIN memory_records m ON m.id = top_k.id AND m.workspace_id = ?2
+                        WHERE m.embedding_status IS NOT 'quarantined'
+                        ORDER BY top_k.distance ASC
+                        LIMIT ?4
                     "#,
                         table_name
                     );
@@ -170,6 +181,7 @@ impl VecSqliteMemoryStore {
                             .query(params![
                                 embedding_json,
                                 workspace_id_c,
+                                prefilter_limit as i64,
                                 candidate_limit as i64
                             ])?;
                         let mut rank = 0usize;
@@ -227,7 +239,7 @@ impl VecSqliteMemoryStore {
                 let mut fts_rows = 0usize;
                 if let Some(fts_query) = fts::build_fts_query(&trimmed_query_c) {
                     let fts_sql = r#"
-                        SELECT m.id, m.workspace_id, m.path, m.content, m.metadata, m.embedding,
+                        SELECT m.id, m.workspace_id, m.path, m.content, m.metadata, X'' AS embedding,
                                m.created_at, m.updated_at, m.revision, m.primary_flag,
                                m.parent_id, m.cluster_id, m.level, m.relation, m.revisions,
                                m.encrypted_dek, m.content_iv, m.metadata_iv, CAST(bm25(memory_fts, 1.0, 0.8) AS REAL) AS rank
@@ -278,7 +290,7 @@ impl VecSqliteMemoryStore {
                     let mut kg_rank = 0usize;
                     let like_clauses = vec!["e.name LIKE ?"; entity_terms.len()].join(" OR ");
                     let kg_sql = format!(
-                        "SELECT DISTINCT m.id, m.workspace_id, m.path, m.content, m.metadata, m.embedding, \
+                        "SELECT DISTINCT m.id, m.workspace_id, m.path, m.content, m.metadata, X'' AS embedding, \
                                 m.created_at, m.updated_at, m.revision, m.primary_flag, \
                                 m.parent_id, m.cluster_id, m.level, m.relation, m.revisions, \
                                 m.encrypted_dek, m.content_iv, m.metadata_iv \
