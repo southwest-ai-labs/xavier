@@ -276,8 +276,99 @@ fn exact_metadata_hits(resolved: &ResolvedMemoryMetadata, normalized_query: &str
     .count()
 }
 
+/// Zero-allocation ASCII case-insensitive substring check.
+///
+/// Safe for UTF-8 strings because `to_ascii_lowercase` only modifies single-byte
+/// ASCII characters (`A`–`Z`) and preserves exact byte lengths and boundaries.
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let trimmed = needle.trim();
+    let h = haystack.as_bytes();
+    let n = trimmed.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Zero-allocation conservative pre-check for [`exact_metadata_hits`].
+///
+/// Inspects only the raw JSON fields (and `doc.path`) that `resolve_metadata`
+/// can map into the 8 provenance/namespace fields checked by
+/// `exact_metadata_hits`. If this returns `false`, `exact_metadata_hits` is
+/// guaranteed to be `0`, allowing non-matching documents to skip
+/// `resolve_metadata` (`serde_json::from_value`) completely.
+fn raw_metadata_may_match_query(doc: &MemoryDocument, normalized_query: &str) -> bool {
+    if contains_ascii_ignore_case(normalized_query, &doc.path) {
+        return true;
+    }
+    let Some(obj) = doc.metadata.as_object() else {
+        return false;
+    };
+
+    const TOP_KEYS: [&str; 9] = [
+        "symbol",
+        "file_path",
+        "source_path",
+        "repo_url",
+        "url",
+        "session_id",
+        "agent_id",
+        "user_id",
+        "project",
+    ];
+    for key in TOP_KEYS {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            if contains_ascii_ignore_case(normalized_query, s) {
+                return true;
+            }
+        }
+    }
+    if let Some(first_project) = obj
+        .get("projects")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str())
+    {
+        if contains_ascii_ignore_case(normalized_query, first_project) {
+            return true;
+        }
+    }
+    if let Some(prov) = obj.get("provenance").and_then(|v| v.as_object()) {
+        for key in ["symbol", "file_path", "repo_url", "url"] {
+            if let Some(s) = prov.get(key).and_then(|v| v.as_str()) {
+                if contains_ascii_ignore_case(normalized_query, s) {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(ns) = obj.get("namespace").and_then(|v| v.as_object()) {
+        for key in ["session_id", "agent_id", "user_id", "project"] {
+            if let Some(s) = ns.get(key).and_then(|v| v.as_str()) {
+                if contains_ascii_ignore_case(normalized_query, s) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Lexical scoring for general (non-LOCOMO) documents using precomputed query context.
 pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> f32 {
+    lexical_score_with_query_and_resolved(doc, lq, None)
+}
+
+/// Lexical scoring with optional pre-resolved metadata from filter evaluation.
+///
+/// Reuses `pre_resolved` when available to avoid duplicate `resolve_metadata`
+/// (`serde_json::from_value`) calls, and skips metadata resolution altogether
+/// on non-matching documents via [`raw_metadata_may_match_query`].
+pub fn lexical_score_with_query_and_resolved(
+    doc: &MemoryDocument,
+    lq: &LexicalQuery<'_>,
+    pre_resolved: Option<&ResolvedMemoryMetadata>,
+) -> f32 {
     if lq.normalized_query.is_empty() {
         return 0.0;
     }
@@ -359,13 +450,21 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         }
     }
 
-    let memory_kind = doc
-        .metadata
-        .get("memory_kind")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
-    let resolved = resolved_doc_metadata(doc);
-    let exact_metadata_hits = resolved.as_ref().map_or(0, |resolved| {
+    let owned_resolved;
+    let resolved: Option<&ResolvedMemoryMetadata> = match pre_resolved {
+        Some(resolved) => Some(resolved),
+        None => {
+            // Fast path: when content and path had zero hits and none of the raw
+            // provenance/namespace metadata fields appear in the query, skip
+            // `resolve_metadata` (`serde_json::from_value`) altogether.
+            if score == 0.0 && !raw_metadata_may_match_query(doc, lq.normalized_query) {
+                return 0.0;
+            }
+            owned_resolved = resolved_doc_metadata(doc);
+            owned_resolved.as_ref()
+        }
+    };
+    let exact_metadata_hits = resolved.map_or(0, |resolved| {
         exact_metadata_hits(resolved, lq.normalized_query)
     });
 
@@ -376,6 +475,11 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         return 0.0;
     }
 
+    let memory_kind = doc
+        .metadata
+        .get("memory_kind")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
     let category = doc
         .metadata
         .get("category")
@@ -389,7 +493,7 @@ pub fn lexical_score_with_query(doc: &MemoryDocument, lq: &LexicalQuery<'_>) -> 
         score += 5.0;
     }
 
-    if let Some(resolved) = &resolved {
+    if let Some(resolved) = resolved {
         match resolved.kind {
             MemoryKind::Repo | MemoryKind::File | MemoryKind::Symbol | MemoryKind::Url => {
                 score += 5.0;
@@ -1628,5 +1732,171 @@ mod tests {
                 reference_lexical_score_with(&d, &q, 30.0, ts).to_bits()
             );
         }
+    }
+
+    #[test]
+    fn lexical_score_with_query_and_resolved_matches_unprecomputed_parity() {
+        let mut docs = vec![
+            MemoryDocument {
+                id: Some("d-sym".into()),
+                path: "notes/sym.md".into(),
+                content: "unrelated body text".into(),
+                metadata: serde_json::json!({
+                    "provenance": {
+                        "symbol": "perform_hybrid_search",
+                        "file_path": "src/memory/backend_impl.rs",
+                        "repo_url": "https://github.com/southwest-ai-labs/xavier",
+                        "url": "https://docs.xavier.local/adr-057"
+                    },
+                    "namespace": {
+                        "session_id": "sess-9981",
+                        "agent_id": "agent-alpha",
+                        "user_id": "user-bela",
+                        "project": "xavier-core"
+                    }
+                }),
+                embedding: vec![],
+                content_vector: None,
+                ..Default::default()
+            },
+            MemoryDocument {
+                id: Some("d-path".into()),
+                path: "projects/xavier/decisions/adr-057.md".into(),
+                content: "completely different words here".into(),
+                metadata: serde_json::json!({}),
+                embedding: vec![],
+                content_vector: None,
+                ..Default::default()
+            },
+            MemoryDocument {
+                id: Some("d-miss".into()),
+                path: "notes/miss.md".into(),
+                content: "nothing relevant in this note".into(),
+                metadata: serde_json::json!({
+                    "namespace": { "project": "other-repo", "scope": "notes" }
+                }),
+                embedding: vec![],
+                content_vector: None,
+                ..Default::default()
+            },
+        ];
+        // Also test top-level legacy keys mapped by resolve_metadata
+        docs.push(MemoryDocument {
+            id: Some("d-top".into()),
+            path: "notes/top.md".into(),
+            content: "unrelated".into(),
+            metadata: serde_json::json!({
+                "symbol": "RecordKeyCache",
+                "projects": ["swal-lab"]
+            }),
+            embedding: vec![],
+            content_vector: None,
+            ..Default::default()
+        });
+
+        let queries = [
+            "perform_hybrid_search",
+            "src/memory/backend_impl.rs",
+            "https://github.com/southwest-ai-labs/xavier",
+            "https://docs.xavier.local/adr-057",
+            "sess-9981",
+            "agent-alpha",
+            "user-bela",
+            "xavier-core",
+            "projects/xavier/decisions/adr-057.md",
+            "recordkeycache",
+            "swal-lab",
+            "totally_absent_token_xyz",
+        ];
+
+        for q in queries {
+            let lq = LexicalQuery::new(q);
+            for d in &docs {
+                let resolved = resolved_doc_metadata(d);
+                let s_none = lexical_score_with_query(d, &lq);
+                let s_pre = lexical_score_with_query_and_resolved(d, &lq, resolved.as_ref());
+                assert_eq!(
+                    s_none.to_bits(),
+                    s_pre.to_bits(),
+                    "score parity mismatch for query='{q}' doc='{}': none={s_none} pre={s_pre}",
+                    d.path
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bench_50k_docs_search_with_cache_filtered_zero_alloc() {
+        let mut docs = Vec::with_capacity(50_000);
+        for i in 0..50_000usize {
+            let is_hit = i % 10_000 == 0;
+            docs.push(MemoryDocument {
+                id: Some(format!("id-{i:05}")),
+                path: format!("notes/item-{i:05}.md"),
+                content: if is_hit {
+                    format!("adr_zero_alloc_token compact query benchmark hit {i}")
+                } else {
+                    "Routine telemetry heartbeat record with no matching terms.".into()
+                },
+                metadata: serde_json::json!({
+                    "primary_flag": true,
+                    "namespace": { "project": "xavier", "scope": "decisions" },
+                    "provenance": { "file_path": "src/telemetry/heartbeat.rs" }
+                }),
+                embedding: vec![],
+                content_vector: None,
+                ..Default::default()
+            });
+        }
+
+        // Baseline: simulate pre-patch per-doc resolve_metadata on all 50k docs
+        let lq = LexicalQuery::new("adr_zero_alloc_token compact query");
+        let t_base = std::time::Instant::now();
+        let mut base_hits = 0usize;
+        for d in &docs {
+            let resolved = resolved_doc_metadata(d);
+            if lexical_score_with_query_and_resolved(d, &lq, resolved.as_ref()) > 0.0 {
+                base_hits += 1;
+            }
+        }
+        let baseline_ms = t_base.elapsed().as_secs_f64() * 1000.0;
+
+        let memory =
+            crate::memory::qmd::QmdMemory::new(std::sync::Arc::new(tokio::sync::RwLock::new(docs)));
+
+        let t_nofilt = std::time::Instant::now();
+        let res_nofilt = crate::memory::qmd::reader::search_with_cache_filtered(
+            &memory,
+            "adr_zero_alloc_token compact query",
+            10,
+            None,
+        )
+        .await
+        .expect("unfiltered 50k search");
+        let nofilt_ms = t_nofilt.elapsed().as_secs_f64() * 1000.0;
+
+        let filters = crate::memory::schema::MemoryQueryFilters {
+            primary_only: Some(true),
+            ..Default::default()
+        };
+        let t_filt = std::time::Instant::now();
+        let res_filt = crate::memory::qmd::reader::search_with_cache_filtered(
+            &memory,
+            "adr_zero_alloc_token compact query",
+            10,
+            Some(&filters),
+        )
+        .await
+        .expect("filtered 50k search");
+        let filt_ms = t_filt.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(base_hits, 5);
+        assert_eq!(res_nofilt.documents.len(), 5);
+        assert_eq!(res_filt.documents.len(), 5);
+        eprintln!(
+            "10WH_QMD_META_50K_BENCH baseline_ms={baseline_ms:.2} nofilt_ms={nofilt_ms:.2} filt_ms={filt_ms:.2} speedup_nofilt={:.1}x speedup_filt={:.1}x",
+            baseline_ms / nofilt_ms.max(0.01),
+            baseline_ms / filt_ms.max(0.01)
+        );
     }
 }
