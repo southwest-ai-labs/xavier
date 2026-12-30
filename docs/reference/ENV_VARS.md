@@ -183,6 +183,7 @@
 | `XAVIER_JWT_SECRET` | `string` | (none) | HMAC signing secret for user-session JWTs issued by `/auth/login` and validated by the MCP/API JWT middleware. Must be set for `/auth/*` login to work at all. | ✅ |
 | `XAVIER_LOG_LEVEL` | `string` | `"info"` | Log level: `trace`, `debug`, `info`, `warn`, `error` | ❌ |
 | `XAVIER_MCP_PORT` | `u16` | `crate::cli::mcp::DEFAULT_MCP_PORT` | Port for the MCP HTTP+SSE server started alongside `xavier http`. `0` disables the MCP HTTP endpoint. | ❌ |
+| `XAVIER_MCP_SURFACE` | `string` | `"full"` | Set to `compact` to list only six core tools in `tools/list`. This changes discovery only. Unlisted tools remain callable. | ❌ |
 | `XAVIER_METRICS_AUTH_DISABLED` | `bool` | `false` | Disable authentication requirement on the /metrics Prometheus endpoint | ❌ |
 | `XAVIER_PANEL_STORE_DIR` | `string` | (see `XAVIER_PANEL_UI_DIR` resolution) | Override directory for the Maloca/panel conversations store. | ❌ |
 | `XAVIER_PORT` | `u16` | `8006` | HTTP server port | ❌ |

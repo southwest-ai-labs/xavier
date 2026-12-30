@@ -138,37 +138,37 @@ describe("Unified Left Sidebar & Slim Header Shell", () => {
 
 		// Workspace views
 		fireEvent.click(screen.getByTestId("nav-roadmap"));
-		expect(screen.getByTestId("roadmap-graph-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("roadmap-graph-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Roadmap Graph");
 
 		fireEvent.click(screen.getByTestId("nav-artifacts"));
-		expect(screen.getByTestId("bookmarks-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("bookmarks-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Saved Artifacts");
 
 		fireEvent.click(screen.getByTestId("nav-agents"));
-		expect(screen.getByTestId("agents-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("agents-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Agents");
 
 		fireEvent.click(screen.getByTestId("nav-usage"));
-		expect(screen.getByTestId("usage-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("usage-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Usage Metrics");
 
 		// Network routes stay inside unified shell (sidebar + header remain mounted)
 		fireEvent.click(screen.getByTestId("nav-operations"));
-		expect(screen.getByTestId("maloca-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("maloca-view")).toBeInTheDocument();
 		expect(screen.getByTestId("app-sidebar")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Operations");
 
 		fireEvent.click(screen.getByTestId("nav-mesh"));
-		expect(screen.getByTestId("mesh-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("mesh-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Mesh Hub");
 
 		fireEvent.click(screen.getByTestId("nav-wallet"));
-		expect(screen.getByTestId("wallet-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("wallet-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Wallet");
 
 		fireEvent.click(screen.getByTestId("nav-telecom"));
-		expect(screen.getByTestId("telecom-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("telecom-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Telecom");
 	});
 
@@ -176,20 +176,20 @@ describe("Unified Left Sidebar & Slim Header Shell", () => {
 		window.history.replaceState({}, "", "/?tab=purerag");
 		const { unmount } = render(<App />);
 
-		expect(screen.getByTestId("purerag-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("purerag-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("Knowledge");
 		unmount();
 
 		window.history.replaceState({}, "", "/?tab=brain2");
 		const res2 = render(<App />);
-		expect(screen.getByTestId("brain2-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("brain2-view")).toBeInTheDocument();
 		expect(screen.getByTestId("header-view-title")).toHaveTextContent("VRAM & Runtime");
 		res2.unmount();
 
 		window.history.replaceState({}, "", "/");
 		window.location.hash = "#/wallet";
 		render(<App />);
-		expect(screen.getByTestId("wallet-view")).toBeInTheDocument();
+		expect(await screen.findByTestId("wallet-view")).toBeInTheDocument();
 		expect(screen.getByTestId("app-sidebar")).toBeInTheDocument();
 	});
 

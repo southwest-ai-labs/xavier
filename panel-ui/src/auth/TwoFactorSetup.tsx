@@ -19,6 +19,7 @@ export const TwoFactorSetup: React.FC = () => {
     (state) => state.setPendingBackupCodes,
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: setup2FA must run only once on mount to avoid rotating TOTP secret
   useEffect(() => {
     const init2FA = async () => {
       try {
@@ -35,7 +36,6 @@ export const TwoFactorSetup: React.FC = () => {
       }
     };
     void init2FA();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleVerify = async () => {
@@ -94,7 +94,12 @@ export const TwoFactorSetup: React.FC = () => {
           </p>
         </div>
 
-        <TwoFactorInput value={code} onChange={setCode} />
+        <TwoFactorInput
+          id="two-factor-setup-code"
+          label="6-digit verification code"
+          value={code}
+          onChange={setCode}
+        />
 
         {error && (
           <div className="mt-4 text-red-500 text-[10px] uppercase tracking-widest bg-red-500/10 border border-red-500/20 p-2 rounded-lg">

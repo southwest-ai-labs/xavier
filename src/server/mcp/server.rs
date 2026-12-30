@@ -44,19 +44,41 @@ pub fn get_xavier_tools(_has_telecom: bool) -> Vec<MCPTool> {
     tools.extend(super::tools_pageindex::get_pageindex_tools());
     #[cfg(feature = "v1-audit")]
     tools.extend(super::tools_audit::get_xavier_audit_tools());
+    tools.extend(super::tools_query::get_query_tools());
     tools
 }
+
+/// Core 6-tool surface advertised when `XAVIER_MCP_SURFACE=compact` (ADR-057).
+pub const COMPACT_MCP_TOOLS: &[&str] = &[
+    "xavier_query",
+    "memory_save",
+    "get_memory",
+    "xavier_context_save",
+    "mem_search",
+    "xavier_context_restore",
+];
 
 /// The tools to offer the current caller: those it can actually use.
 ///
 /// Space tools need the root credential and a node with spaces enabled, and
-/// `memoryfragment_delete` only points at the HTTP endpoint. Calling a tool
-/// that is not listed still reaches its handler and its own error.
+/// `memoryfragment_delete` only points at the HTTP endpoint. When
+/// `XAVIER_MCP_SURFACE=compact`, only [`COMPACT_MCP_TOOLS`] are advertised.
+/// Calling a tool that is not listed still reaches its handler and its own error.
 pub fn advertised_tools(has_telecom: bool) -> Vec<MCPTool> {
+    let compact = std::env::var("XAVIER_MCP_SURFACE")
+        .map(|v| v.trim().eq_ignore_ascii_case("compact"))
+        .unwrap_or(false);
+    tools_for_surface(has_telecom, compact)
+}
+
+pub(super) fn tools_for_surface(has_telecom: bool, compact: bool) -> Vec<MCPTool> {
     let spaces_usable = root_credential_present()
         && crate::adapters::inbound::http::routes::get_space_manager().is_some();
     let mut tools = get_xavier_tools(has_telecom);
     tools.retain(|t| {
+        if compact {
+            return COMPACT_MCP_TOOLS.contains(&t.name.as_str());
+        }
         t.name != "memoryfragment_delete" && (spaces_usable || !t.name.starts_with("espacio_"))
     });
     tools
@@ -169,6 +191,10 @@ pub async fn handle_tool_call(
             continue;
         }
         scan_json_value_for_injection(&*state.security_service, key, value).await?;
+    }
+
+    if name == "xavier_query" {
+        return super::tools_query::handle_query_tool(state, workspace, claims, arguments).await;
     }
 
     #[cfg(feature = "pageindex")]

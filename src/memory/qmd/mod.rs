@@ -97,6 +97,9 @@ pub struct QmdMemory {
     pub(crate) load_lock: Arc<tokio::sync::Mutex<()>>,
     /// Abort handle for the background store-mutation subscriber task.
     pub(crate) mutation_listener: Arc<AsyncRwLock<Option<tokio::task::AbortHandle>>>,
+    /// Serializes store-backed writers (`add`, `update`) without holding `docs.write()`
+    /// across backing-store I/O so concurrent readers are never stalled.
+    pub(crate) write_lock: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     pub(crate) lazy_init_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -177,6 +180,7 @@ impl QmdMemory {
             loaded: Arc::new(AtomicBool::new(false)),
             load_lock: Arc::new(tokio::sync::Mutex::new(())),
             mutation_listener: Arc::new(AsyncRwLock::new(None)),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             lazy_init_calls: Arc::default(),
         }
@@ -198,6 +202,7 @@ impl QmdMemory {
             loaded: Arc::new(AtomicBool::new(false)),
             load_lock: Arc::new(tokio::sync::Mutex::new(())),
             mutation_listener: Arc::new(AsyncRwLock::new(None)),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             lazy_init_calls: Arc::default(),
         }

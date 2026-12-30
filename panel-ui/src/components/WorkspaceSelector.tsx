@@ -210,6 +210,7 @@ export default function WorkspaceSelector({
                 <form onSubmit={handleCreateWorkspace} className="flex gap-1">
                   <input
                     type="text"
+                    aria-label="New workspace name"
                     value={newWorkspaceName}
                     onChange={(e) => setNewWorkspaceName(e.target.value)}
                     placeholder="workspace-name"

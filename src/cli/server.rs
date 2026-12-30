@@ -1678,7 +1678,8 @@ pub fn build_app(state: CliState, deps: AppDeps) -> axum::Router {
         )
     };
 
-    app.layer(build_cors_layer())
+    app.layer(tower_http::compression::CompressionLayer::new())
+        .layer(build_cors_layer())
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(middleware::from_fn(
             xavier::adapters::inbound::http::middleware::timeout::timeout_middleware,

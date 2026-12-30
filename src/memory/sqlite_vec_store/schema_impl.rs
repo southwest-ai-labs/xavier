@@ -86,6 +86,9 @@ impl VecSqliteMemoryStore {
                     crate::storage::migrations::MigrationV11CleanupMemorySymbolLinks,
                 );
                 manager.add_migration(crate::storage::migrations::MigrationV12MemoryTombstones);
+                manager
+                    .add_migration(crate::storage::migrations::MigrationV13VectorAndEntityIndexes);
+                manager.add_migration(crate::storage::migrations::MigrationV14DedupNamespaceIndex);
                 manager.run_migrations(conn)?;
 
                 // Private-row encryption: clearance_level column + job tables.
@@ -565,55 +568,59 @@ impl VecSqliteMemoryStore {
     }
 
     fn migrate_embeddings_on_startup(conn: &Connection) -> Result<()> {
-        // 1. Check if we already migrated embeddings (either vector table is non-empty)
-        let current_count: i64 = conn
+        // 1. O(1) existence check instead of scanning both vector tables with COUNT(*).
+        let has_vectors: i64 = conn
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM memory_embeddings) + (SELECT COUNT(*) FROM memory_embeddings_768)",
+                "SELECT EXISTS(SELECT 1 FROM memory_embeddings LIMIT 1) OR EXISTS(SELECT 1 FROM memory_embeddings_768 LIMIT 1)",
                 (),
                 |row| row.get(0),
             )
-            .context("startup embedding migration: failed to count vector tables")?;
+            .context("startup embedding migration: failed to check vector tables")?;
 
-        if current_count > 0 {
+        if has_vectors > 0 {
             return Ok(());
         }
 
-        // 2. Query all existing memories with non-null embeddings
-        let mut select_stmt = conn
-            .prepare(
-                "SELECT id, workspace_id, embedding FROM memory_records WHERE embedding IS NOT NULL",
-            )
-            .context("startup embedding migration: failed to prepare memory_records select")?;
-        let mut select_rows = select_stmt
-            .query(())
-            .context("startup embedding migration: failed to query memory_records")?;
+        // 2. Batch all legacy embedding migrations inside one transaction.
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let mut migrated = 0usize;
+        {
+            let mut select_stmt = tx
+                .prepare(
+                    "SELECT id, workspace_id, embedding FROM memory_records WHERE embedding IS NOT NULL",
+                )
+                .context("startup embedding migration: failed to prepare memory_records select")?;
+            let mut insert_default = tx.prepare(
+                "INSERT OR REPLACE INTO memory_embeddings (id, workspace_id, embedding) VALUES (?1, ?2, ?3)",
+            )?;
+            let mut insert_768 = tx.prepare(
+                "INSERT OR REPLACE INTO memory_embeddings_768 (id, workspace_id, embedding) VALUES (?1, ?2, ?3)",
+            )?;
+            let mut select_rows = select_stmt
+                .query(())
+                .context("startup embedding migration: failed to query memory_records")?;
 
-        let mut migrated = 0;
-        // 3. Loop and migrate each embedding to the dimension-matched vector table
-        while let Some(row) = select_rows.next()? {
-            let id: String = row.get(0)?;
-            let workspace_id: String = row.get(1)?;
-            let embedding_blob: Vec<u8> = row.get(2)?;
+            while let Some(row) = select_rows.next()? {
+                let id: String = row.get(0)?;
+                let workspace_id: String = row.get(1)?;
+                let embedding_blob: Vec<u8> = row.get(2)?;
 
-            let floats = vector::deserialize_embedding(&embedding_blob);
-            if floats.is_empty() {
-                continue;
+                let floats = vector::deserialize_embedding(&embedding_blob);
+                if floats.is_empty() {
+                    continue;
+                }
+
+                let native_vec_blob = vector::serialize_embedding(&floats);
+                if floats.len() == 768 {
+                    insert_768.execute(params![id, workspace_id, native_vec_blob])?;
+                } else {
+                    insert_default.execute(params![id, workspace_id, native_vec_blob])?;
+                }
+                migrated += 1;
             }
-
-            let native_vec_blob = vector::serialize_embedding(&floats);
-            let table_name = if floats.len() == 768 {
-                "memory_embeddings_768"
-            } else {
-                "memory_embeddings"
-            };
-            let sql = format!(
-                "INSERT OR REPLACE INTO {} (id, workspace_id, embedding) VALUES (?1, ?2, ?3)",
-                table_name
-            );
-
-            conn.execute(&sql, params![id, workspace_id, native_vec_blob])?;
-            migrated += 1;
         }
+        tx.commit()?;
 
         if migrated > 0 {
             tracing::info!(

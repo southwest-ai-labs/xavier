@@ -214,6 +214,7 @@ function IntrospectionChat({
     void startSession();
   }, [startSession]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to bottom when new turns arrive
   useEffect(() => {
     if (turns.length >= 0) {
       bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
@@ -394,6 +395,7 @@ function IntrospectionChat({
         <div className="pt-3 border-t border-[var(--border-subtle)] shrink-0">
           <div className="flex gap-2">
             <textarea
+              aria-label="Escribe tu respuesta de introspección"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {

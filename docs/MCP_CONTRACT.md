@@ -95,6 +95,7 @@ Both JSON-RPC transports assemble the tool catalog dynamically in `src/server/mc
 | `xavier_dispatch_skill` | No | Yes | Dispatch a task to the best skill |
 | `xavier_issue_context_package` | No | Yes | Analyze a GitHub issue (title, body, repo) and produce a PreciseChange contex... |
 | `xavier_local_status` | No | Yes | Report Xavier local-first operation mode and reachability. \ Returns: mode (l... |
+| `xavier_query` | No | Yes | Run up to eight read-only operations in parallel with a shared character budget |
 | `xavier_run_command` | No | Yes | Execute a shell command via Xavier RTK Kernel Proxy with output condensation ... |
 | `xavier_skill_ack` | No | Yes | Acknowledge that a delivered skill was invoked or completed (idempotent) |
 | `xavier_skill_list` | No | Yes | List indexed skills with costs |

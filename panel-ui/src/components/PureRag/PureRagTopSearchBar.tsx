@@ -1,5 +1,5 @@
 import { Sparkles, Terminal, X } from "lucide-react";
-import React from "react";
+import React, { useId } from "react";
 import { IconButton } from "../ui/IconButton";
 
 interface PureRagTopSearchBarProps {
@@ -19,6 +19,7 @@ export const PureRagTopSearchBar: React.FC<PureRagTopSearchBarProps> = ({
   latencyMs,
   onClear,
 }) => {
+  const searchId = useId();
   return (
     <div className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-2xl p-3 sm:p-4 shadow-xl flex flex-col gap-2 transition-all">
       <div className="flex items-center gap-3">
@@ -27,7 +28,9 @@ export const PureRagTopSearchBar: React.FC<PureRagTopSearchBarProps> = ({
         </div>
 
         <div className="relative flex-1">
+          <label htmlFor={searchId} className="sr-only">Buscar en la memoria RAG</label>
           <input
+            id={searchId}
             type="text"
             data-testid="purerag-search-input"
             value={query}
