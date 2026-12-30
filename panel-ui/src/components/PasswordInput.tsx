@@ -1,6 +1,6 @@
 import { Eye, EyeOff } from "lucide-react";
 import type React from "react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { IconButton } from "./ui/IconButton";
 
 interface PasswordInputProps
@@ -13,16 +13,19 @@ export const PasswordInput: React.FC<PasswordInputProps> = ({
   label,
   variant = "default",
   className,
+  id,
   ...props
 }) => {
   const [show, setShow] = useState(false);
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   const isStudio = variant === "studio";
 
   return (
     <div className={isStudio ? "w-full" : "flex flex-col gap-1 w-full"}>
       {label && (
         <label
-          htmlFor={props.id}
+          htmlFor={inputId}
           className={
             isStudio
               ? "block text-sm font-medium text-[var(--foreground,#e5e7eb)]/85 mb-2"
@@ -35,6 +38,7 @@ export const PasswordInput: React.FC<PasswordInputProps> = ({
       <div className="relative">
         <input
           {...props}
+          id={inputId}
           type={show ? "text" : "password"}
           className={
             isStudio

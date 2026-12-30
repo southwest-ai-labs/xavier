@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
+import { FormField } from "../../components/ui/FormField";
 import {
   malocaApi,
   MarketListing,
@@ -18,6 +19,8 @@ import {
 } from "lucide-react";
 
 export function MarketplaceView() {
+  const consentNodeFieldId = useId();
+  const fieldLabelClass = "block text-xs font-mono text-[var(--foreground)] mb-1";
   const [subView, setSubView] = useState<"catalogue" | "seller" | "consent">("catalogue");
 
   // Catalogue State
@@ -73,6 +76,7 @@ export function MarketplaceView() {
     }
   };
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload marketplace data when activeConsentNodeId changes
   useEffect(() => {
     void fetchMarketData(activeConsentNodeId);
   }, [activeConsentNodeId]);
@@ -369,8 +373,7 @@ export function MarketplaceView() {
             </p>
 
             <form onSubmit={handleCreateListing} className="space-y-4 max-w-xl">
-              <div>
-                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Seller Identity / Node ID</label>
+              <FormField label="Seller Identity / Node ID" labelClassName={fieldLabelClass}>
                 <input
                   type="text"
                   required
@@ -378,10 +381,9 @@ export function MarketplaceView() {
                   onChange={(e) => setSellerId(e.target.value)}
                   className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
                 />
-              </div>
+              </FormField>
 
-              <div>
-                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Listing Title</label>
+              <FormField label="Listing Title" labelClassName={fieldLabelClass}>
                 <input
                   type="text"
                   required
@@ -390,10 +392,9 @@ export function MarketplaceView() {
                   onChange={(e) => setNewTitle(e.target.value)}
                   className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
                 />
-              </div>
+              </FormField>
 
-              <div>
-                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Description</label>
+              <FormField label="Description" labelClassName={fieldLabelClass}>
                 <textarea
                   rows={3}
                   placeholder="Package contents, schema information, provenance details..."
@@ -401,11 +402,10 @@ export function MarketplaceView() {
                   onChange={(e) => setNewDesc(e.target.value)}
                   className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)] resize-none"
                 />
-              </div>
+              </FormField>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Price (Credits)</label>
+                <FormField label="Price (Credits)" labelClassName={fieldLabelClass}>
                   <input
                     type="number"
                     min={0}
@@ -414,10 +414,9 @@ export function MarketplaceView() {
                     onChange={(e) => setNewPrice(Number(e.target.value))}
                     className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
                   />
-                </div>
+                </FormField>
 
-                <div>
-                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">License</label>
+                <FormField label="License" labelClassName={fieldLabelClass}>
                   <select
                     value={newLicense}
                     onChange={(e) => setNewLicense(e.target.value)}
@@ -429,17 +428,16 @@ export function MarketplaceView() {
                     <option value="apache-2.0">apache-2.0</option>
                     <option value="proprietary-research">proprietary-research</option>
                   </select>
-                </div>
+                </FormField>
 
-                <div>
-                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Terms Version</label>
+                <FormField label="Terms Version" labelClassName={fieldLabelClass}>
                   <input
                     type="text"
                     value={newTermsVersion}
                     onChange={(e) => setNewTermsVersion(e.target.value)}
                     className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
                   />
-                </div>
+                </FormField>
               </div>
 
               <div className="flex items-center gap-3 mt-2">
@@ -522,9 +520,10 @@ export function MarketplaceView() {
 
             <form onSubmit={handleSaveConsent} className="space-y-5 max-w-xl">
               <div>
-                <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Target Node ID</label>
+                <label htmlFor={consentNodeFieldId} className={fieldLabelClass}>Target Node ID</label>
                 <div className="flex gap-2">
                   <input
+                    id={consentNodeFieldId}
                     type="text"
                     required
                     value={consentNodeId}
@@ -549,8 +548,8 @@ export function MarketplaceView() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-mono text-[var(--foreground)] mb-2">Consent Tier</label>
+              <fieldset className="border-0 p-0 m-0">
+                <legend className="block text-xs font-mono text-[var(--foreground)] mb-2">Consent Tier</legend>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {[
                     { id: "off", label: "Off", desc: "No telemetry or data leaves node." },
@@ -575,32 +574,28 @@ export function MarketplaceView() {
                     </button>
                   ))}
                 </div>
-              </div>
+              </fieldset>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Terms Version</label>
+                <FormField label="Terms Version" labelClassName={fieldLabelClass}>
                   <input
                     type="text"
                     required
-                    aria-label="Terms Version"
                     value={consentTermsVer}
                     onChange={(e) => setConsentTermsVer(e.target.value)}
                     className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
                   />
-                </div>
+                </FormField>
 
-                <div>
-                  <label className="block text-xs font-mono text-[var(--foreground)] mb-1">Consent Version</label>
+                <FormField label="Consent Version" labelClassName={fieldLabelClass}>
                   <input
                     type="text"
                     required
-                    aria-label="Consent Version"
                     value={consentVer}
                     onChange={(e) => setConsentVer(e.target.value)}
                     className="w-full bg-[var(--surface)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--border-focus)]"
                   />
-                </div>
+                </FormField>
               </div>
 
               <div className="flex items-center gap-3">

@@ -524,6 +524,7 @@ export function DaoGovernancePanel({
 					<Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-white/30" />
 					<input
 						type="text"
+						aria-label="Search proposals by title, description, or author node"
 						value={searchQuery}
 						onChange={(e) => setSearchQuery(e.target.value)}
 						placeholder="Search proposals by title, description, or author node..."
@@ -534,6 +535,7 @@ export function DaoGovernancePanel({
 				<div className="relative flex items-center">
 					<Filter className="w-3.5 h-3.5 absolute left-3 text-white/30" />
 					<select
+						aria-label="Filter proposals by status"
 						value={statusFilter}
 						onChange={(e) => setStatusFilter(e.target.value)}
 						className="w-full bg-black/40 border border-white/10 text-white/80 text-xs pl-9 pr-3 py-2.5 rounded-xl outline-none focus:border-[#39ff14]/40 transition-all font-mono appearance-none"

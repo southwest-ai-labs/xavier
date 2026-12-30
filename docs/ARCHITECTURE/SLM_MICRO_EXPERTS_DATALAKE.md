@@ -259,7 +259,7 @@ Toda la sesión de introspección se almacena en SQLite local (`introspection_se
 
 ## 4. Multi-Tier Privacy & Anonymization Engine
 
-Xavier implements a multi-tier privacy architecture in [`src/data_commons/privacy.rs`](../../src/data_commons/privacy.rs).
+Xavier implements a multi-tier privacy architecture in [`src/security/privacy.rs`](../../src/security/privacy.rs).
 
 ### 4.1. Privacy Levels
 
@@ -374,7 +374,7 @@ Each line is an independently parsable JSON object tailored for standard causal 
 
 ### 5.3. `anonymization_audit.json` Schema
 
-Emitted from [`PrivacyAuditReport`](../../src/data_commons/privacy.rs#L50-L69):
+Emitted from [`PrivacyAuditReport`](../../src/security/privacy.rs#L416-L438):
 
 ```json
 {
@@ -586,7 +586,7 @@ To maintain traceability without exposing source identities:
 This specification operationalizes the following modules in the Xavier architecture:
 
 - [`src/data_commons/training.rs`](../../src/data_commons/training.rs): Deterministic training bundle exporter, ChaCha8 RNG splitting, and dataset scanning.
-- [`src/data_commons/privacy.rs`](../../src/data_commons/privacy.rs): Three-level privacy pipeline, Laplace DP noise generator, and $k$-anonymity verification.
+- [`src/security/privacy.rs`](../../src/security/privacy.rs): Three-level privacy pipeline, Laplace DP noise generator, and $k$-anonymity verification.
 - [`src/humanchallenge/curation_gate.rs`](../../src/humanchallenge/curation_gate.rs): Human-in-the-loop quality threshold verification.
 - [`src/agents/mini_experts.rs`](../../src/agents/mini_experts.rs): Persistent registry for local mini-experts, data structures, clearance mappings, and serialization formats.
 - [`src/server/training_routes.rs`](../../src/server/training_routes.rs): Axum REST API exposing dataset streaming, curation queues, and bundle exports.

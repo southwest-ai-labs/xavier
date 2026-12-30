@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useId, useMemo, useState } from "react";
 import {
   Building2,
   Landmark,
@@ -80,6 +80,8 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
   onClose,
   onComplete,
 }) => {
+  const autoSyncLabelId = useId();
+  const allowPeerRelayLabelId = useId();
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [networkName, setNetworkName] = useState("");
   const [selectedTemplate, setSelectedTemplate] = useState<NetworkTemplate>("enterprise");
@@ -202,10 +204,10 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
                 />
               </div>
 
-              <div className="space-y-3">
-                <label className="text-xs font-medium uppercase tracking-wider text-white/70 block">
+              <fieldset className="space-y-3 border-0 p-0 m-0">
+                <legend className="text-xs font-medium uppercase tracking-wider text-white/70 block mb-3">
                   Select Network Template
-                </label>
+                </legend>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {TEMPLATE_OPTIONS.map((tmpl) => {
                     const Icon = tmpl.icon;
@@ -238,17 +240,17 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
                     );
                   })}
                 </div>
-              </div>
+              </fieldset>
             </div>
           )}
 
           {/* STEP 2: Host vs Client Mode */}
           {step === 2 && (
             <div className="space-y-6">
-              <div className="space-y-3">
-                <label className="text-xs font-medium uppercase tracking-wider text-white/70 block">
+              <fieldset className="space-y-3 border-0 p-0 m-0">
+                <legend className="text-xs font-medium uppercase tracking-wider text-white/70 block mb-3">
                   Node Operating Mode
-                </label>
+                </legend>
                 <div className="grid grid-cols-1 gap-4">
                   {/* Option 1: Master Host */}
                   <button
@@ -298,7 +300,7 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
                     </div>
                   </button>
                 </div>
-              </div>
+              </fieldset>
 
               {!isMasterHost && (
                 <div className="space-y-2 p-4 rounded-xl bg-white/[0.02] border border-white/10">
@@ -332,11 +334,12 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
                   {/* Auto-Sync Toggle */}
                   <div className="flex items-center justify-between p-3 rounded-lg bg-black/30 border border-white/5">
                     <div>
-                      <p className="text-xs font-medium text-white">Automated Sync</p>
+                      <p id={autoSyncLabelId} className="text-xs font-medium text-white">Automated Sync</p>
                       <p className="text-[10px] text-white/40">Periodic background synchronization</p>
                     </div>
                     <input
                       type="checkbox"
+                      aria-labelledby={autoSyncLabelId}
                       checked={autoSync}
                       onChange={(e) => setAutoSync(e.target.checked)}
                       className="w-4 h-4 accent-[#39ff14] cursor-pointer"
@@ -346,11 +349,12 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
                   {/* Peer Relay Toggle */}
                   <div className="flex items-center justify-between p-3 rounded-lg bg-black/30 border border-white/5">
                     <div>
-                      <p className="text-xs font-medium text-white font-mono">Allow Peer Relay</p>
+                      <p id={allowPeerRelayLabelId} className="text-xs font-medium text-white font-mono">Allow Peer Relay</p>
                       <p className="text-[10px] text-white/40">Forward encrypted traffic for peers</p>
                     </div>
                     <input
                       type="checkbox"
+                      aria-labelledby={allowPeerRelayLabelId}
                       checked={allowPeerRelay}
                       onChange={(e) => setAllowPeerRelay(e.target.checked)}
                       className="w-4 h-4 accent-[#39ff14] cursor-pointer"
@@ -410,9 +414,9 @@ export const CreateNetworkWizard: React.FC<CreateNetworkWizardProps> = ({
                   <QrCodeDisplay value={inviteCode} />
                   <div className="flex-1 w-full space-y-3">
                     <div>
-                      <label className="text-[10px] uppercase tracking-wider text-white/40 block mb-1">
+                      <p className="text-[10px] uppercase tracking-wider text-white/40 block mb-1">
                         Network Invite Token
-                      </label>
+                      </p>
                       <div className="flex items-center gap-2">
                         <code className="flex-1 bg-black/50 border border-white/10 p-2.5 rounded-lg text-xs font-mono text-[#39ff14] break-all select-all">
                           {inviteCode}

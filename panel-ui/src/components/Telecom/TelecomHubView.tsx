@@ -444,6 +444,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
             />
             <input
               type="text"
+              aria-label={`Search ${activeTab}`}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={`Search ${activeTab}...`}
@@ -588,6 +589,7 @@ export const TelecomHubView: React.FC<TelecomHubViewProps> = ({
               >
                 <input
                   type="text"
+                  aria-label={`Send encrypted message to ${selectedRoom.name}`}
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
                   placeholder={`Send encrypted message to ${selectedRoom.name}...`}

@@ -17,7 +17,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { useAuthStore } from "../auth/AuthProvider";
 import { XAVIER_CLOUD_HOSTNAME } from "../config/cloud";
 
@@ -26,6 +26,7 @@ interface WalletViewProps {
 }
 
 export const WalletView = React.memo(function WalletView({ onClose }: WalletViewProps) {
+  const dailyLimitId = useId();
   const { user } = useAuthStore();
   const [copiedKey, setCopiedKey] = useState(false);
   const [polygonAddress, setPolygonAddress] = useState(() => {
@@ -255,11 +256,12 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
             {agentDelegationEnabled && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-white/5">
                 <div>
-                  <label className="block text-xs font-mono text-slate-600 dark:text-white/70 mb-1">
+                  <label htmlFor={dailyLimitId} className="block text-xs font-mono text-slate-600 dark:text-white/70 mb-1">
                     Tope de Gasto Diario del Agente (SWAL / día)
                   </label>
                   <div className="flex items-center gap-2">
                     <input
+                      id={dailyLimitId}
                       type="number"
                       value={dailyLimit}
                       onChange={(e) => handleUpdateLimit(e.target.value)}
@@ -315,6 +317,7 @@ export const WalletView = React.memo(function WalletView({ onClose }: WalletView
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
+                  aria-label="Dirección pública de Polygon / EVM"
                   placeholder="0x... (Dirección pública Polygon / EVM)"
                   value={polygonAddress}
                   onChange={(e) => setPolygonAddress(e.target.value)}
