@@ -91,7 +91,7 @@ jobs:
           shared-key: e2e-ci-safe
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Build ci-safe nextest archive
@@ -171,7 +171,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -253,7 +253,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -338,7 +338,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -422,7 +422,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -516,7 +516,7 @@ jobs:
           shared-key: e2e-mesh
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Build mesh nextest archive
@@ -587,7 +587,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -651,7 +651,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -719,7 +719,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -786,7 +786,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -851,7 +851,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -911,7 +911,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -974,7 +974,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
@@ -1034,7 +1034,7 @@ jobs:
         with:
           toolchain: 1.101.0
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Download ci-safe archive
