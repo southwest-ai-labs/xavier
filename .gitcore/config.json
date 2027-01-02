@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "protocol_version": "4.1.0",
+  "project": "xavier",
+  "ring": 0,
+  "visibility": "public",
+  "canonical_repo": "southwest-ai-labs/xavier",
+  "default_branch": "main",
+  "local_tier": 1,
+  "stitch": {
+    "workspace_id": "6984d0b4-bac3-41da-8561-42d3d77939e4"
+  },
+  "cores": {
+    "required": [],
+    "excluded": [
+      "@swal/local-node",
+      "@swal/inventory"
+    ]
+  },
+  "stack": {
+    "active": [
+      "node",
+      "rust"
+    ],
+    "retired": [
+      "polygon-amoy"
+    ]
+  },
+  "budgets": {
+    "max_agents_md_lines": 120,
+    "max_pr_lines": 500,
+    "max_file_lines": 600,
+    "rule_of_three_min_callers": 3
+  },
+  "checks": {
+    "test": "cargo test",
+    "build": "npm run build"
+  }
+}
